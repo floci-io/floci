@@ -188,7 +188,7 @@ class DockerGlueScriptRunnerTest {
                 glueService, connectionResolver);
         inS3("glue-demo", "scripts/job.py", "pass");
         GlueScriptRunner.Run run = new GlueScriptRunner.Run("jr_1", "etl", "000000000000", "us-east-1", ROLE, SCRIPT,
-                List.of("--JOB_NAME", "etl"), "public.ecr.aws/glue/aws-glue-libs:5", null,
+                List.of("--JOB_NAME", "etl"), "amazon/aws-glue-libs:5", null,
                 clock.instant(), Duration.ZERO, List.of("missing-rs"));
 
         GlueScriptRunner.Outcome outcome = runner.run(run, progress);
@@ -249,7 +249,7 @@ class DockerGlueScriptRunnerTest {
 
     private GlueScriptRunner.Run runWithConnections(List<String> connections) {
         return new GlueScriptRunner.Run("jr_1", "etl", "000000000000", "us-east-1", ROLE, SCRIPT,
-                List.of("--JOB_NAME", "etl"), "public.ecr.aws/glue/aws-glue-libs:5", null,
+                List.of("--JOB_NAME", "etl"), "amazon/aws-glue-libs:5", null,
                 clock.instant(), Duration.ZERO, connections);
     }
 
