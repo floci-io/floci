@@ -16,6 +16,8 @@ import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Domain;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import io.floci.aws.services.amplifygen3.model.Gen3Integration;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -63,6 +65,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     private final Gen3DeploymentStore deployments;
     private final Gen3DomainStore domains;
     private final Gen3AccessStore access;
+    private final Gen3ConnectStore connect;
+    private final Gen3GitConnections git;
     private final CloudWatchLogsService logs;
     private final RegionResolver regionResolver;
     private final Clock clock;
@@ -70,19 +74,21 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     @Inject
     public AmplifyGen3Service(StorageFactory storageFactory, Gen3DeploymentStore deployments, Gen3DomainStore domains,
-                              Gen3AccessStore access, CloudWatchLogsService logs, RegionResolver regionResolver,
-                              Clock clock) {
+                              Gen3AccessStore access, Gen3ConnectStore connect, Gen3GitConnections git,
+                              CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this(storageFactory.create(SERVICE, "amplifygen3-apps.json", new TypeReference<Map<String, Gen3App>>() {}),
-                deployments, domains, access, logs, regionResolver, clock);
+                deployments, domains, access, connect, git, logs, regionResolver, clock);
     }
 
     AmplifyGen3Service(AccountAwareStorageBackend<Gen3App> apps, Gen3DeploymentStore deployments,
-                       Gen3DomainStore domains, Gen3AccessStore access, CloudWatchLogsService logs,
-                       RegionResolver regionResolver, Clock clock) {
+                       Gen3DomainStore domains, Gen3AccessStore access, Gen3ConnectStore connect,
+                       Gen3GitConnections git, CloudWatchLogsService logs, RegionResolver regionResolver, Clock clock) {
         this.apps = apps;
         this.deployments = deployments;
         this.domains = domains;
         this.access = access;
+        this.connect = connect;
+        this.git = git;
         this.logs = logs;
         this.regionResolver = regionResolver;
         this.clock = clock;
@@ -101,6 +107,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             throw Gen3Settings.invalid("DefaultEnvironmentsConfiguration needs one PRODUCTION and one PREVIEW entry.");
         }
         Map<String, String> tags = tags(request);
+        git.checkSource(request.path("SourceConfig"), region);
         synchronized (lock) {
             if (apps.get(key(region, name)).isPresent()) {
                 throw new AwsException("ConflictException", "App with name '" + name + "' already exists", 409);
@@ -127,6 +134,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 permissions.path("PermissionMode").stringValue(null));
         ObjectNode members = MAPPER.createObjectNode();
         members.set("NetworkConfig", given.path("EnvironmentNetworkConfig").deepCopy());
+        checkConnectors(members, region);
         members.set("Backend", given.path("Backend").deepCopy());
         Gen3Settings.updateEnvironment(settings, members, app.settings());
         source.forEach(repository -> Gen3Settings.trackRepository(settings, type,
@@ -146,6 +154,8 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
 
     public void updateApp(String name, JsonNode request, String region) {
         AmplifyGen3RequestShapes.check("UpdateApp", with(request, "AppName", name));
+        requireApp(name, region);
+        git.checkSource(request.path("SourceConfig"), region);
         synchronized (lock) {
             Gen3App app = requireApp(name, region);
             ObjectNode settings = app.settings().deepCopy();
@@ -219,13 +229,14 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     /**
-     * Deletes the app with its environments, deployments, domains and access control. Their log groups stay, as on
-     * AWS.
+     * Deletes the app with its environments, deployments, domains and access control, and disconnects it from its
+     * integrations. Their log groups stay, as on AWS.
      */
     public void deleteApp(String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteApp", named(name));
         synchronized (lock) {
-            requireApp(name, region);
+            requireApp(name, region).environments().values()
+                    .forEach(environment -> connect.disconnect(region, environment.arn()));
             apps.delete(key(region, name));
             deployments.deleteOfApp(region, name);
             domains.deleteOfApp(region, name);
@@ -248,6 +259,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             }
             ObjectNode settings = Gen3Settings.ofNewEnvironment(Gen3Settings.CUSTOM,
                     request.get("EnvironmentRoleArn").stringValue(), null);
+            checkConnectors(request, region);
             Gen3Settings.updateEnvironment(settings, request, app.settings());
             deliverAccessLogs(appName, name, settings, region);
             Gen3Environment environment = environment(app, name, Gen3Settings.CUSTOM, settings, tags, region);
@@ -275,6 +287,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             Gen3App app = requireApp(appName, region);
             Gen3Environment environment = requireEnvironment(app, name);
             ObjectNode settings = environment.settings().deepCopy();
+            checkConnectors(request, region);
             Gen3Settings.updateEnvironment(settings, request, app.settings());
             Gen3Settings.checkRollout(environment.type(), Gen3Settings.preset(settings));
             deliverAccessLogs(appName, name, settings, region);
@@ -288,12 +301,14 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         AmplifyGen3RequestShapes.check("DeleteEnvironment", named(appName, name));
         synchronized (lock) {
             Gen3App app = requireApp(appName, region);
-            if (!Gen3Settings.CUSTOM.equals(requireEnvironment(app, name).type())) {
+            Gen3Environment environment = requireEnvironment(app, name);
+            if (!Gen3Settings.CUSTOM.equals(environment.type())) {
                 throw Gen3Settings.invalid("Environment '" + name + "' cannot be deleted: every app has it.");
             }
             apps.put(key(region, appName), app.withoutEnvironment(name));
             deployments.deleteOfEnvironment(region, appName, name);
             access.deleteControl(region, appName, name);
+            connect.disconnect(region, environment.arn());
         }
     }
 
@@ -333,9 +348,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         changeVariables(appName, name, region, variables -> {
             for (JsonNode variable : request.get("EnvironmentVariables")) {
                 String key = variable.get("Key").stringValue();
-                if (RUNTIME_VARIABLES.contains(key)) {
-                    throw Gen3Settings.invalid("Environment variable name '" + key + "' is reserved by the runtime.");
-                }
+                checkVariableName(key);
                 variables.put(key, new Variable(variable.get("Value").stringValue(),
                         variable.get("Type").stringValue(), variable.path("Scope").stringValue("ALL"),
                         variable.path("Comment").stringValue(null)));
@@ -346,6 +359,17 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
                 throw Gen3Settings.invalid("The environment variables of an environment can be up to 4 KB together.");
             }
         });
+    }
+
+    /** The variables a deployment made now gets, with those of the integrations the environment is connected to. */
+    Map<String, Variable> deployedVariables(Gen3Environment environment, String region) {
+        return connect.variables(region, environment);
+    }
+
+    static void checkVariableName(String name) {
+        if (RUNTIME_VARIABLES.contains(name)) {
+            throw Gen3Settings.invalid("Environment variable name '" + name + "' is reserved by the runtime.");
+        }
     }
 
     public void deleteVariables(String appName, String name, List<String> keys, String region) {
@@ -436,6 +460,14 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         if (domain.isPresent()) {
             return domain.get().tags();
         }
+        Optional<Gen3NetworkConnector> connector = connect.connectorOfArn(region, arn);
+        if (connector.isPresent()) {
+            return connector.get().tags();
+        }
+        Optional<Gen3Integration> integration = connect.integrationOfArn(region, arn);
+        if (integration.isPresent()) {
+            return integration.get().tags();
+        }
         Tagged tagged = tagged(region, arn);
         return tagged.environment() == null ? tagged.app().tags() : tagged.environment().tags();
     }
@@ -467,6 +499,16 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             Optional<Gen3Domain> domain = domain(region, arn);
             if (domain.isPresent()) {
                 domains.put(domain.get().withTags(change.apply(new TreeMap<>(domain.get().tags()))));
+                return;
+            }
+            Optional<Gen3NetworkConnector> connector = connect.connectorOfArn(region, arn);
+            if (connector.isPresent()) {
+                connect.put(connector.get().withTags(change.apply(new TreeMap<>(connector.get().tags()))));
+                return;
+            }
+            Optional<Gen3Integration> integration = connect.integrationOfArn(region, arn);
+            if (integration.isPresent()) {
+                connect.put(integration.get().withTags(change.apply(new TreeMap<>(integration.get().tags()))));
                 return;
             }
             Tagged tagged = tagged(region, arn);
@@ -524,7 +566,21 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
     }
 
     Gen3App requireApp(String name, String region) {
-        return apps.get(key(region, name)).orElseThrow(() -> notFound("App with name '" + name + "' not found"));
+        return findApp(name, region).orElseThrow(() -> notFound("App with name '" + name + "' not found"));
+    }
+
+    Optional<Gen3App> findApp(String name, String region) {
+        return apps.get(key(region, name));
+    }
+
+    /** Refuses a network connector that does not exist. An empty ARN takes one away. */
+    private void checkConnectors(JsonNode request, String region) {
+        for (Map.Entry<String, JsonNode> given : request.path("NetworkConfig").properties()) {
+            String arn = given.getValue().stringValue("");
+            if (!arn.isEmpty() && connect.connectorOfArn(region, arn).isEmpty()) {
+                throw Gen3Settings.invalid("Network connector '" + arn + "' not found");
+            }
+        }
     }
 
     private static Gen3Environment requireEnvironment(Gen3App app, String name) {
@@ -539,7 +595,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return new AwsException("ResourceNotFoundException", message, 404);
     }
 
-    private List<Gen3App> inRegion(String region) {
+    List<Gen3App> inRegion(String region) {
         return apps.scan(key -> key.startsWith(region + "/"));
     }
 
@@ -549,8 +605,12 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         return Pagination.paginate(sorted, name, maxResults, nextToken, MAX_PER_PAGE, AmplifyGen3RequestShapes.INVALID);
     }
 
+    static ObjectNode object() {
+        return MAPPER.createObjectNode();
+    }
+
     static ObjectNode named(String appName) {
-        return MAPPER.createObjectNode().put("AppName", appName);
+        return object().put("AppName", appName);
     }
 
     static ObjectNode named(String appName, String environmentName) {
@@ -584,5 +644,7 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         apps.clear();
         domains.clear();
         access.clear();
+        connect.clear();
+        git.clear();
     }
 }

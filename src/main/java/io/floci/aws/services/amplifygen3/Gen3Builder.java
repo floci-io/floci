@@ -41,12 +41,15 @@ public class Gen3Builder {
     private final BuildContainers containers;
     private final CloudWatchLogsService logs;
     private final EmulatorConfig config;
+    private final Gen3GitConnections connections;
 
     @Inject
-    public Gen3Builder(BuildContainers containers, CloudWatchLogsService logs, EmulatorConfig config) {
+    public Gen3Builder(BuildContainers containers, CloudWatchLogsService logs, EmulatorConfig config,
+                       Gen3GitConnections connections) {
         this.containers = containers;
         this.logs = logs;
         this.config = config;
+        this.connections = connections;
     }
 
     /** A build that failed, with the reason code of its deployment. */
@@ -111,8 +114,10 @@ public class Gen3Builder {
             log.line("Cloning " + git.repositoryUrl());
             Commit commit;
             try {
-                commit = RepositoryClone.run(containers, build,
-                        RepositoryClone.variables(git.repositoryUrl(), git.ref(), null), log);
+                Map<String, String> variables = RepositoryClone.variables(git.repositoryUrl(), git.ref(),
+                        connections.headOf(git), git.commitId());
+                variables.putAll(connections.login(git, deployment.region()));
+                commit = RepositoryClone.run(containers, build, variables, log);
             } catch (BuildContainers.TimedOutException e) {
                 throw e;
             } catch (IOException e) {

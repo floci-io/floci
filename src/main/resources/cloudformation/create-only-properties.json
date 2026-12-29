@@ -25,6 +25,20 @@
     "AppName",
     "EnvironmentName"
   ],
+  "AWS::AmplifyGen3::IntegrationConfiguration": [
+    "IntegrationName",
+    "IntegrationTypeId",
+    "ResourceConfiguration/S3",
+    "ResourceConfiguration/Dsql",
+    "ResourceConfiguration/Custom"
+  ],
+  "AWS::AmplifyGen3::IntegrationConnection": [
+    "IntegrationArn",
+    "EnvironmentArn"
+  ],
+  "AWS::AmplifyGen3::NetworkConnector": [
+    "NetworkConnectorName"
+  ],
   "AWS::AmplifyUIBuilder::Component": [
     "AppId",
     "EnvironmentName"

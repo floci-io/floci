@@ -391,7 +391,7 @@ public class Gen3SignIn {
         return page(400, "Sign-in expired", "<p>Open the site again to sign in.</p>");
     }
 
-    private static Response page(int status, String title, String body) {
+    static Response page(int status, String title, String body) {
         return uncached(Response.status(status).type(MediaType.TEXT_HTML_TYPE.withCharset("UTF-8"))
                 .header("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
                 .entity(Html.page(title, List.of(body)))).build();

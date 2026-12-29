@@ -107,8 +107,12 @@ import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
+import io.floci.aws.services.opensearch.ElasticsearchConnectionController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
+import io.floci.aws.services.opensearch.ElasticsearchPackageController;
+import io.floci.aws.services.opensearch.OpenSearchConnectionController;
 import io.floci.aws.services.opensearch.OpenSearchController;
+import io.floci.aws.services.opensearch.OpenSearchPackageController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCryptoController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyKekValidationController;
@@ -458,7 +462,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("es"), Set.of(),
-                        Set.of(OpenSearchController.class, ElasticsearchController.class)),
+                        Set.of(OpenSearchController.class, ElasticsearchController.class,
+                                OpenSearchConnectionController.class, ElasticsearchConnectionController.class,
+                                OpenSearchPackageController.class, ElasticsearchPackageController.class)),
                 descriptor("ec2", "ec2", config.services().ec2().enabled(), true,
                         "ec2", storageMode(config.storage().services().ec2().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.EC2, ServiceProtocol.QUERY,

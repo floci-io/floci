@@ -1,10 +1,13 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.amplify.DomainDns;
+import io.floci.aws.services.amplifygen3.Gen3GitProvider.File;
+import io.floci.aws.services.amplifygen3.Gen3GitProvider.Folder;
 import io.floci.aws.services.amplifygen3.model.Gen3AccessControl;
 import io.floci.aws.services.amplifygen3.model.Gen3AccessControl.Condition;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
@@ -18,6 +21,9 @@ import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider;
 import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider.Oidc;
+import io.floci.aws.services.amplifygen3.model.Gen3Integration;
+import io.floci.aws.services.amplifygen3.model.Gen3IntegrationConnection;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -32,6 +38,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -56,19 +63,29 @@ public class AmplifyGen3Controller {
     private final Gen3Aliases aliases;
     private final Gen3Domains domains;
     private final Gen3Access access;
+    private final Gen3NetworkConnectors connectors;
+    private final Gen3Integrations integrations;
+    private final Gen3GitConnections gitConnections;
+    private final Gen3GitDeliveries gitDeliveries;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
-                                 Gen3Access access, RegionResolver regionResolver, ObjectMapper objectMapper) {
+                                 Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
+                                 Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
+                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
         this.aliases = aliases;
         this.domains = domains;
         this.access = access;
+        this.connectors = connectors;
+        this.integrations = integrations;
+        this.gitConnections = gitConnections;
+        this.gitDeliveries = gitDeliveries;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -343,6 +360,14 @@ public class AmplifyGen3Controller {
         return ok(object());
     }
 
+    @POST
+    @Path("/apps/{appName}/fork-pr-authorizations")
+    public Response acceptForkPullRequestDeployment(@Context HttpHeaders headers,
+                                                    @PathParam("appName") String appName, String body) {
+        boolean accepted = gitDeliveries.accept(appName, members(body), region(headers));
+        return ok(object().put("Outcome", accepted ? "ACCEPTED" : "ALREADY_ACCEPTED"));
+    }
+
     @GET
     @Path(ENVIRONMENT + "/aliases")
     public Response listAliases(@Context HttpHeaders headers, @PathParam("appName") String appName,
@@ -470,6 +495,214 @@ public class AmplifyGen3Controller {
         return Response.accepted(object()).build();
     }
 
+    @POST
+    @Path("/network-connectors")
+    public Response createNetworkConnector(@Context HttpHeaders headers, String body) {
+        connectors.create(members(body), region(headers));
+        return ok(object().put("Status", "CREATING"));
+    }
+
+    @GET
+    @Path("/network-connectors")
+    public Response listNetworkConnectors(@Context HttpHeaders headers, @QueryParam("status") String status,
+                                          @QueryParam("maxResults") String maxResults,
+                                          @QueryParam("nextToken") String nextToken) {
+        return page("NetworkConnectors", connectors.list(status, size(maxResults), nextToken, region(headers)),
+                this::connectorSummaryNode);
+    }
+
+    @GET
+    @Path("/network-connectors/{name}")
+    public Response getNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name) {
+        return ok(connectorNode(connectors.get(name, region(headers))));
+    }
+
+    @PATCH
+    @Path("/network-connectors/{name}")
+    public Response updateNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name, String body) {
+        connectors.update(name, members(body), region(headers));
+        return ok(object().put("Status", "UPDATING"));
+    }
+
+    @DELETE
+    @Path("/network-connectors/{name}")
+    public Response deleteNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name) {
+        connectors.delete(name, region(headers));
+        return ok(object().put("Status", "DELETING"));
+    }
+
+    @GET
+    @Path("/network-connectors/{name}/environments")
+    public Response getEnvironmentsForNetworkConnector(@Context HttpHeaders headers, @PathParam("name") String name,
+                                                       @QueryParam("maxResults") String maxResults,
+                                                       @QueryParam("nextToken") String nextToken) {
+        return page("ConnectorReferences", connectors.environments(name, size(maxResults), nextToken, region(headers)),
+                this::referenceNode);
+    }
+
+    @GET
+    @Path("/integration-types")
+    public Response listIntegrationTypes(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+                                         @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationTypes", integrations.types(size(maxResults), nextToken), this::typeNode);
+    }
+
+    @POST
+    @Path("/integration-configurations")
+    public Response createIntegrationConfiguration(@Context HttpHeaders headers, String body) {
+        return ok(object().put("IntegrationArn", integrations.create(members(body), region(headers)).arn()));
+    }
+
+    @GET
+    @Path("/integration-configurations")
+    public Response listIntegrationConfigurations(@Context HttpHeaders headers,
+                                                  @QueryParam("maxResults") String maxResults,
+                                                  @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationConfigurations", integrations.list(size(maxResults), nextToken, region(headers)),
+                this::integrationNode);
+    }
+
+    @GET
+    @Path("/integration-configurations/{name}")
+    public Response getIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name) {
+        return ok(integrationNode(integrations.get(name, region(headers))));
+    }
+
+    @PATCH
+    @Path("/integration-configurations/{name}")
+    public Response updateIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name,
+                                                   String body) {
+        integrations.update(name, members(body), region(headers));
+        return ok(object());
+    }
+
+    @DELETE
+    @Path("/integration-configurations/{name}")
+    public Response deleteIntegrationConfiguration(@Context HttpHeaders headers, @PathParam("name") String name) {
+        integrations.delete(name, region(headers));
+        return ok(object());
+    }
+
+    @POST
+    @Path("/integration-connections")
+    public Response createIntegrationConnection(@Context HttpHeaders headers, String body) {
+        Gen3IntegrationConnection connection = integrations.connect(members(body), region(headers));
+        return ok(object().put("ConnectionId", connection.id())
+                .put("IntegrationName", connection.integrationName()));
+    }
+
+    @GET
+    @Path("/integration-connections")
+    public Response listIntegrationConnections(@Context HttpHeaders headers,
+                                               @QueryParam("integrationArn") String integrationArn,
+                                               @QueryParam("environmentArn") String environmentArn,
+                                               @QueryParam("maxResults") String maxResults,
+                                               @QueryParam("nextToken") String nextToken) {
+        return page("IntegrationConnections", integrations.listConnections(integrationArn, environmentArn,
+                size(maxResults), nextToken, region(headers)), this::connectionNode);
+    }
+
+    @GET
+    @Path("/integration-connections/{id}")
+    public Response getIntegrationConnection(@Context HttpHeaders headers, @PathParam("id") String id) {
+        return ok(connectionNode(integrations.getConnection(id, region(headers))));
+    }
+
+    @DELETE
+    @Path("/integration-connections/{id}")
+    public Response deleteIntegrationConnection(@Context HttpHeaders headers, @PathParam("id") String id) {
+        integrations.disconnect(id, region(headers));
+        return ok(object());
+    }
+
+    @POST
+    @Path("/git-connections/authorization/start")
+    public Response startAuthorizationFlow(@Context HttpHeaders headers, String body) {
+        return ok(object().put("GitProviderAuthorizationUrl",
+                gitConnections.startAuthorization(members(body), region(headers))));
+    }
+
+    @GET
+    @Path("/git-connections/connections")
+    public Response listGitConnections(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+                                       @QueryParam("nextToken") String nextToken) {
+        return page("GitConnections", gitConnections.list(size(maxResults), nextToken, region(headers)),
+                connection -> object().put("Provider", connection.provider()).put("Owner", connection.owner()));
+    }
+
+    @DELETE
+    @Path("/git-connections/connections")
+    public Response deleteGitConnection(@Context HttpHeaders headers, @Context UriInfo uri) {
+        gitConnections.delete(gitMembers(uri), region(headers));
+        return Response.noContent().build();
+    }
+
+    @GET
+    @Path("/git-connections/repositories")
+    public Response listRepositories(@Context HttpHeaders headers, @Context UriInfo uri,
+                                     @QueryParam("maxResults") String maxResults,
+                                     @QueryParam("nextToken") String nextToken) {
+        ObjectNode request = gitMembers(uri);
+        return page("Repositories", gitConnections.repositories(request, size(maxResults), nextToken,
+                region(headers)), repository -> {
+            ObjectNode node = object().put("Provider", request.get("Provider").stringValue())
+                    .put("Owner", request.get("Owner").stringValue()).put("Name", repository.name())
+                    .put("DefaultBranch", repository.defaultBranch()).put("RepositoryPath", repository.path());
+            if (repository.updatedAt() != null) {
+                node.put("UpdatedAt", EpochSeconds.fromInstant(repository.updatedAt()));
+            }
+            return repository.cloneUrl() == null ? node : node.put("CloneUrl", repository.cloneUrl());
+        });
+    }
+
+    @GET
+    @Path("/git-connections/git-branches")
+    public Response listGitBranches(@Context HttpHeaders headers, @Context UriInfo uri,
+                                    @QueryParam("maxResults") String maxResults,
+                                    @QueryParam("nextToken") String nextToken) {
+        return page("Branches", gitConnections.branches(gitMembers(uri), size(maxResults), nextToken,
+                region(headers)), branch -> object().put("Name", branch));
+    }
+
+    @GET
+    @Path("/git-connections/file")
+    public Response getFile(@Context HttpHeaders headers, @Context UriInfo uri) {
+        ObjectNode request = gitMembers(uri);
+        File file = gitConnections.file(request, region(headers));
+        return ok(object().put("FilePath", request.get("FilePath").stringValue()).put("Content", file.content())
+                .put("Sha", file.sha()).put("Size", file.size()));
+    }
+
+    @GET
+    @Path("/git-connections/folder")
+    public Response getFolder(@Context HttpHeaders headers, @Context UriInfo uri) {
+        ObjectNode request = gitMembers(uri);
+        Folder folder = gitConnections.folder(request, region(headers));
+        ObjectNode answer = object().put("FolderPath", request.get("FolderPath").stringValue());
+        references(answer.putArray("SubFolders"), folder.folders());
+        references(answer.putArray("Files"), folder.files());
+        return ok(answer);
+    }
+
+    private static void references(ArrayNode list, List<String> paths) {
+        paths.forEach(path -> list.addObject().put("AbsolutePath", path)
+                .put("RelativePath", path.substring(path.lastIndexOf('/') + 1)));
+    }
+
+    /** The members the requests to a Git provider have in their query. */
+    private ObjectNode gitMembers(UriInfo uri) {
+        ObjectNode members = object();
+        for (String member : List.of("Provider", "Owner", "RepositoryName", "RepositoryPath", "FilePath",
+                "FolderPath", "Branch")) {
+            String value = uri.getQueryParameters().getFirst(Character.toLowerCase(member.charAt(0))
+                    + member.substring(1));
+            if (value != null) {
+                members.put(member, value);
+            }
+        }
+        return members;
+    }
+
     private ObjectNode domainSummaryNode(Gen3Domain domain) {
         ObjectNode node = object().put("DomainAssociationArn", domain.arn()).put("DomainName", domain.domainName())
                 .put("DomainStatus", domain.status());
@@ -535,7 +768,8 @@ public class AmplifyGen3Controller {
 
     private ObjectNode aliasNode(Gen3Alias alias) {
         ObjectNode node = object().put("AliasName", alias.name()).put("AliasArn", alias.arn())
-                .put("Type", "ENVIRONMENT").put("Url", "https://" + alias.host());
+                .put("Type", alias.preview() == null ? "ENVIRONMENT" : alias.preview().type())
+                .put("Url", "https://" + alias.host());
         node.set("RoutingConfig", routingNode(alias.deploymentId()));
         return node.put("CreatedAt", alias.createdAt()).put("UpdatedAt", alias.updatedAt());
     }
@@ -699,6 +933,66 @@ public class AmplifyGen3Controller {
             }
         }
         return node.put("Status", Gen3AccessControl.ENABLED).put("EnabledAt", control.enabledAt());
+    }
+
+    private ObjectNode connectorSummaryNode(Gen3NetworkConnector connector) {
+        return object().put("NetworkConnectorName", connector.name()).put("NetworkConnectorArn", connector.arn())
+                .put("Status", Gen3NetworkConnector.ACTIVE);
+    }
+
+    private ObjectNode connectorNode(Gen3NetworkConnector connector) {
+        ObjectNode node = connectorSummaryNode(connector);
+        node.set("SubnetIds", objectMapper.valueToTree(connector.subnetIds()));
+        node.set("SecurityGroupIds", objectMapper.valueToTree(connector.securityGroupIds()));
+        return changedAt(node.put("NetworkConnectorRoleArn", connector.roleArn())
+                .put("CreatedAt", connector.createdAt()), connector.updatedAt());
+    }
+
+    private ObjectNode referenceNode(Gen3NetworkConnectors.Reference reference) {
+        ObjectNode node = object().put("EnvironmentName", reference.environment().name())
+                .put("EnvironmentArn", reference.environment().arn()).put("AppName", reference.app().name())
+                .put("AppArn", reference.app().arn());
+        return node.set("ConnectionTypes", objectMapper.valueToTree(reference.connectionTypes()));
+    }
+
+    private ObjectNode typeNode(Gen3Integrations.Type type) {
+        ObjectNode node = object().put("Id", type.id()).put("Name", type.title());
+        ArrayNode variables = node.putArray("EnvironmentVariables");
+        type.variables().forEach(key -> variables.addObject().put("Key", key));
+        return node;
+    }
+
+    private ObjectNode integrationNode(Gen3Integration integration) {
+        ObjectNode node = object().put("IntegrationName", integration.name())
+                .put("IntegrationArn", integration.arn()).put("IntegrationTypeId", integration.typeId());
+        if (integration.resource() != null) {
+            node.set("ResourceConfiguration", integration.resource());
+        }
+        ArrayNode variables = node.putArray("EnvironmentVariables");
+        integration.variables().forEach((key, variable) -> {
+            if (variable.value() == null) {
+                return;
+            }
+            ObjectNode entry = variables.addObject().put("Key", key);
+            if (variable.override() != null) {
+                entry.put("KeyOverride", variable.override());
+            }
+            if (!"SENSITIVE".equals(variable.type())) {
+                entry.put("Value", variable.value());
+            }
+            entry.put("Type", variable.type());
+        });
+        return changedAt(node.put("CreatedAt", integration.createdAt()), integration.updatedAt());
+    }
+
+    private ObjectNode connectionNode(Gen3IntegrationConnection connection) {
+        return object().put("ConnectionId", connection.id()).put("IntegrationName", connection.integrationName())
+                .put("IntegrationArn", connection.integrationArn())
+                .put("EnvironmentArn", connection.environmentArn()).put("CreatedAt", connection.createdAt());
+    }
+
+    private static ObjectNode changedAt(ObjectNode node, Double updatedAt) {
+        return updatedAt == null ? node : node.put("UpdatedAt", updatedAt);
     }
 
     private ObjectNode variableNode(Map.Entry<String, Variable> entry) {

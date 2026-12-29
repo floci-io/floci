@@ -1,5 +1,8 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -178,6 +181,12 @@ interface EmrQueryEngine {
         return EmrClusterHostRoutes.address(hostLabel(), baseUrl, clusterId);
     }
 
+    /**
+     * The engine's {@code config.properties} settings with in-transit encryption, on {@code port}, with the primary
+     * node's {@code stores}, the primary node named {@code primaryHost} ({@link #httpsSettings}).
+     */
+    Map<String, String> tls(String primaryHost, int port, EmrTlsCertificates.Stores stores);
+
     /** Every engine Floci runs. */
     static List<EmrQueryEngine> all() {
         return List.of(EmrTrino.ENGINE, EmrPresto.ENGINE);
@@ -207,6 +216,84 @@ interface EmrQueryEngine {
     /** The same, over HTTPS where the engine serves it ({@code tls}). */
     static String server(String host, int port, boolean tls) {
         return (tls ? "https://" : "http://") + host + ":" + port;
+    }
+
+    /**
+     * An engine's {@code config.properties} settings with in-transit encryption, as EMR "Sets http-server.http.enabled
+     * to false on all nodes, which disables HTTP in favor of HTTPS" and "Sets http-server.https.* values" (Release
+     * Guide, "Using SSL/TLS and configuring LDAPS with Presto"), and its "internal communication between the ...
+     * coordinator and workers uses TLS" (Management Guide, "Understanding in-transit encryption"): HTTPS alone on
+     * {@code port}, with the node's key store, and the nodes reaching each other over it with that key store and the
+     * node's trust store, in the engine's {@code trustStorePath} and {@code trustStorePassword}, where the cluster's
+     * certificates give one, else Java's own authorities, as the node's Hadoop trusts; the coordinator found at the
+     * primary node's name, which the cluster's certificates are for.
+     */
+    static Map<String, String> httpsSettings(String primaryHost, int port, EmrTlsCertificates.Stores stores,
+                                             String trustStorePath, String trustStorePassword) {
+        Map<String, String> tls = new LinkedHashMap<>();
+        tls.put("http-server.http.enabled", "false");
+        tls.put("http-server.https.enabled", "true");
+        tls.put("http-server.https.port", String.valueOf(port));
+        tls.put("http-server.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("http-server.https.keystore.key", stores.keyPassword());
+        tls.put("internal-communication.https.required", "true");
+        tls.put("internal-communication.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("internal-communication.https.keystore.key", stores.keyPassword());
+        if (stores.trustStore() != null) {
+            tls.put(trustStorePath, EmrTlsCertificates.TRUST_STORE);
+            tls.put(trustStorePassword, stores.trustPassword());
+        }
+        tls.put("discovery.uri", server(primaryHost, port, true));
+        return tls;
+    }
+
+    /**
+     * A node's {@code node.properties}: the address the other nodes, and the node itself, reach it at, its node's
+     * {@code host}, which the engine would otherwise pick from the node's addresses, link-local ones and those of
+     * other networks among them, and IP addresses, which the cluster's certificates are not for; then the cluster's
+     * {@code <engine>-node}. A worker's ({@link #workerNode}), and the coordinator's with in-transit encryption.
+     */
+    static Map<String, String> addressedNode(Map<String, String> classification, String host) {
+        Map<String, String> node = new LinkedHashMap<>();
+        node.put("node.internal-address", host);
+        node.putAll(classification);
+        return node;
+    }
+
+    /**
+     * EMR's command for the engine's CLI, the executable jar {@code cli}: on the image's Java 17, which a release whose
+     * default is Java 8 has besides, to the cluster's coordinator, whose address {@code serverVariable} holds, unless
+     * the step names a server of its own. Over HTTPS it trusts the node's trust store, its path and password read from
+     * the Hadoop configuration's ssl-server.xml with the Release Guide's own commands for a HiveServer2 client on the
+     * primary node ("In-transit encryption in HiveServer2"), as the Management Guide's examples run {@code trino-cli}
+     * on a cluster with in-transit encryption naming no server or trust store ("Using LDAP authentication with
+     * Trino"), and its self-signed certificate goes in trustedCertificates.pem for the cluster's clients to trust
+     * ("Using PEM certificates"); where the cluster's certificates give no trust store, it trusts Java's own
+     * authorities, and where the step names a trust store of its own, that one, as the CLI takes each option once.
+     * "PrestoDB and Trino both use the same command line executable, presto-cli", PrestoDB's with the same trust store
+     * options (PrestoDB 0.287's ClientOptions).
+     */
+    static String cliCommand(String cli, String serverVariable) {
+        return """
+                #!/bin/bash
+                java=/usr/lib/jvm/jre-17/bin/java
+                [ -x "$java" ] || java=java
+                own=
+                for argument in "$@"; do
+                  case "$argument" in
+                    --server|--server=*) exec "$java" -jar %1$s "$@" ;;
+                    --truststore-*) own=1 ;;
+                  esac
+                done
+                server="${%2$s:-localhost:%3$d}"
+                trust=()
+                if [ -z "$own" ] && [ "${server#https://}" != "$server" ]; then
+                  store=$(sed -n '/ssl.server.truststore.location/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
+                  password=$(sed -n '/ssl.server.truststore.password/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
+                  [ ! -f "$store" ] || trust=(--truststore-path "$store" --truststore-password "$password")
+                fi
+                exec "$java" -jar %1$s --server "$server" "${trust[@]}" "$@"
+                """.formatted(cli, serverVariable, PORT, EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml");
     }
 
     /** {@code properties} as the lines of a Java properties file, in their order. */

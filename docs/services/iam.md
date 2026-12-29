@@ -4776,8 +4776,9 @@ member read included: a launch's third interface's groups are checked past a sec
 none (an existing interface it attaches), as AWS launches on every interface the request numbers,
 though Floci's handler launches on the first alone.
 
-`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. The prefixes come from
-botocore's patterns of the two ID shapes: `i-` names an EC2 instance, `mi-` a managed node.
+`ssm:SendCommand` is checked on each node its `InstanceIds` name as well as on its document. An EC2 instance's ARN and a
+managed node's both end in `${InstanceId}`. Botocore's patterns tell them apart: the `InstanceId` of an action on managed
+nodes alone, such as `DeregisterManagedInstance`, begins `mi-` or `eks_c:`, and that of an action on both `i-` or `mi-`.
 
 Nothing of this is written out in Java. The table gives each IAM operation its action, types and
 members from the Service Reference and botocore, as for any other service, and what neither says
@@ -5865,6 +5866,17 @@ floci populates:
   condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action". The
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
+  `request-condition-keys.json`.
+- `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action, each
+  of which the Service Reference lists the key on ("Filters access by the name of the AWS Region"). The [EC2 User
+  Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html) says which Region:
+  "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys". Its
+  [Region example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region)
+  follows a policy using `aws:RequestedRegion` with "Alternatively, you can use the condition key ec2:Region, which is
+  specific to Amazon EC2 and is supported by all Amazon EC2 API actions."
+  `tools/aws/fetch_ec2_equated_condition_keys.py` reads every page the guide's table of contents lists and vendors
+  each such sentence, these two being the guide's only ones, to `tools/aws/sources/ec2-equated-condition-keys.json`;
+  the actions taking the key, and the global key whose value it holds (`equatedKeys`), come from the same
   `request-condition-keys.json`.
 - `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
   `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or

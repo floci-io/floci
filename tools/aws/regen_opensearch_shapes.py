@@ -19,8 +19,24 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/opensearch-request-s
 MODEL = Path("opensearch/2021-01-01")
 
 OPERATIONS = (
+    "AcceptInboundConnection",
+    "AssociatePackage",
+    "AssociatePackages",
     "AuthorizeVpcEndpointAccess",
+    "CreateOutboundConnection",
+    "CreatePackage",
+    "DeletePackage",
+    "DescribeInboundConnections",
+    "DescribeOutboundConnections",
+    "DescribePackages",
+    "DissociatePackage",
+    "DissociatePackages",
+    "GetPackageVersionHistory",
+    "ListDomainsForPackage",
+    "ListPackagesForDomain",
     "RevokeVpcEndpointAccess",
+    "UpdatePackage",
+    "UpdatePackageScope",
 )
 
 

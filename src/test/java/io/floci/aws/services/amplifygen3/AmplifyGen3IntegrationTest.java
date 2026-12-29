@@ -33,7 +33,9 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -395,6 +397,62 @@ class AmplifyGen3IntegrationTest {
 
     private static RequestSpecification s3() {
         return given().header("Authorization", auth(ACCOUNT, "s3")).contentType("text/plain");
+    }
+
+    @Test
+    void integrationKeepsItsSecretToItself() {
+        String name = "queue-" + UUID.randomUUID().toString().substring(0, 8);
+        gen3().when().get("/integration-types").then().statusCode(200)
+                .body("IntegrationTypes.find { it.Id == 'aws:s3:bucket' }.EnvironmentVariables.Key",
+                        contains("BUCKET_NAME", "BUCKET_REGION"));
+        gen3().body("{\"IntegrationName\":\"" + name + "\",\"IntegrationTypeId\":\"custom\",\"Tags\":{\"a\":\"1\"},"
+                        + "\"EnvironmentVariables\":[{\"Key\":\"TOKEN\",\"Value\":\"hidden\",\"Type\":\"SENSITIVE\"}]}")
+                .when().post("/integration-configurations").then().statusCode(200)
+                .body("IntegrationArn", endsWith(":integration-configuration/" + name));
+        try {
+            gen3().when().get("/integration-configurations/" + name).then().statusCode(200)
+                    .body("EnvironmentVariables[0].Key", equalTo("TOKEN"))
+                    .body("EnvironmentVariables[0].Value", nullValue());
+        } finally {
+            gen3().when().delete("/integration-configurations/" + name).then().statusCode(200);
+        }
+        refused(gen3().when().get("/network-connectors/absent").then(), 404, "ResourceNotFoundException",
+                "Network connector 'absent' not found");
+    }
+
+    @Test
+    void gitAccountIsConnectedOnAPageOfFloci() {
+        String url = gen3().body("{\"Provider\":\"GITHUB\",\"RedirectUrl\":\""
+                + "https://us-east-1.console.aws.amazon.com/amplify/home\"}").when()
+                .post("/git-connections/authorization/start").then().statusCode(200).extract()
+                .path("GitProviderAuthorizationUrl");
+        String page = url.substring(url.indexOf("/_floci/"));
+        given().when().get(page).then().statusCode(200).contentType(containsString("text/html"))
+                .body(containsString("Connect a GitHub account"));
+        given().contentType("application/x-www-form-urlencoded; charset=UTF-8").formParam("token", " ").when()
+                .post(page).then().statusCode(400).body(containsString("Enter an access token."));
+
+        gen3().when().get("/git-connections/connections").then().statusCode(200).body("GitConnections", empty());
+        gen3().queryParam("provider", "GITHUB").queryParam("owner", "nobody").when()
+                .delete("/git-connections/connections").then().statusCode(204);
+        gen3().queryParam("provider", "GITHUB").queryParam("owner", "nobody").when()
+                .get("/git-connections/repositories").then().statusCode(409)
+                .header("x-amzn-errortype", containsString("GitConnectionDisconnectedException"));
+        refused(gen3().queryParam("provider", "GITHUB").when().get("/git-connections/repositories").then(), 400,
+                "ValidationException", "1 validation error detected: Value null at 'owner' failed to satisfy "
+                        + "constraint: Member must not be null");
+    }
+
+    @Test
+    void onlyADeliveredCommitOfAForkCanBeAccepted() {
+        given().contentType("application/json").queryParam("t", "none").body("{}").when()
+                .post("/_floci/amplifygen3/git-webhooks").then().statusCode(404);
+        gen3().body("{\"EnvironmentName\":\"preview\",\"CommitSha\":\"" + "a".repeat(40) + "\"}").when()
+                .post("/apps/absent/fork-pr-authorizations").then().statusCode(404)
+                .header("x-amzn-errortype", containsString("ResourceNotFoundException"));
+        gen3().body("{\"EnvironmentName\":\"preview\",\"CommitSha\":\"abc\"}").when()
+                .post("/apps/absent/fork-pr-authorizations").then().statusCode(400)
+                .header("x-amzn-errortype", containsString("ValidationException"));
     }
 
     @Test

@@ -486,7 +486,7 @@ class WebSocketLambdaPermissionIntegrationTest {
     }
 
     private static String sourceArn(String api, String path) {
-        return WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, api, path);
+        return EnforcementFixtures.executeApiArn(REGION, ACCOUNT, api, path);
     }
 
     /**

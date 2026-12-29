@@ -20,6 +20,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.File;
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.nio.file.Files;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.function.Consumer;
 
 /**
  * Manages the Docker lifecycle of OpenSearch containers for real-mode domains.
@@ -62,6 +64,7 @@ public class OpenSearchDomainManager {
     private final ContainerDetector containerDetector;
     private final PortAllocator portAllocator;
     private final OpenSearchSecurityFronts securityFronts;
+    private final OpenSearchPackageStore packages;
     private final EmulatorConfig config;
     private volatile boolean dockerUnavailableLogged;
     private boolean shuttingDown;
@@ -79,12 +82,14 @@ public class OpenSearchDomainManager {
                                    ContainerDetector containerDetector,
                                    PortAllocator portAllocator,
                                    OpenSearchSecurityFronts securityFronts,
+                                   OpenSearchPackageStore packages,
                                    EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.portAllocator = portAllocator;
         this.securityFronts = securityFronts;
+        this.packages = packages;
         this.config = config;
     }
 
@@ -239,8 +244,16 @@ public class OpenSearchDomainManager {
 
             ContainerSpec spec = specBuilder.build();
 
-            info = securityPlugin
-                    ? lifecycleManager.createAndStart(spec, containerId -> placeSecurityConfig(containerId, domain))
+            Map<String, byte[]> dictionaries =
+                    packages.dictionaries(arn.accountId(), arn.region(), domain.getDomainName());
+            Consumer<String> placeFiles = containerId -> {
+                if (securityPlugin) {
+                    placeSecurityConfig(containerId, domain);
+                }
+                dictionaries.forEach((id, content) -> placeDictionary(containerId, image, id, content));
+            };
+            info = securityPlugin || !dictionaries.isEmpty()
+                    ? lifecycleManager.createAndStart(spec, placeFiles)
                     : lifecycleManager.createAndStart(spec);
         } catch (RuntimeException e) {
             portAllocator.release(hostPort);
@@ -449,6 +462,49 @@ public class OpenSearchDomainManager {
         } catch (Exception e) {
             // Silently ignore during polling
             return false;
+        }
+    }
+
+    /** Where a node finds a dictionary, from its configuration directory: the path an analyzer's settings name. */
+    static String dictionaryPath(String packageId) {
+        return "analyzers/" + packageId;
+    }
+
+    /** Places a dictionary in the domain's container, or nothing for a domain without one. */
+    public void placeDictionary(Domain domain, String packageId, byte[] content) {
+        if (hasText(domain.getContainerId())) {
+            placeDictionary(domain.getContainerId(), resolveImage(domain.getEngineVersion()), packageId, content);
+        }
+    }
+
+    private void placeDictionary(String containerId, String image, String packageId, byte[] content) {
+        RetryingTarCopier.copyBytes(lifecycleManager.getDockerClient(), containerId,
+                isElasticsearch(image) ? "/usr/share/elasticsearch/config" : "/usr/share/opensearch/config",
+                dictionaryPath(packageId), content, 0644);
+    }
+
+    /**
+     * Has the domain's updateable search analyzers read their dictionaries again, as AWS does once a new version is
+     * associated. Not for a node with the Security plugin, which takes no request without a user's credentials, nor
+     * for Elasticsearch, whose image does not have the API.
+     */
+    public void refreshSearchAnalyzers(Domain domain) {
+        if (!hasText(domain.getContainerId()) || !hasText(domain.getEndpoint())
+                || Boolean.TRUE.equals(domain.getSecurityPluginEnabled())
+                || isElasticsearch(resolveImage(domain.getEngineVersion()))) {
+            return;
+        }
+        try {
+            HttpURLConnection connection = (HttpURLConnection) URI.create(
+                    domain.getEndpoint() + "/_plugins/_refresh_search_analyzers/*").toURL().openConnection();
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(2000);
+            connection.setReadTimeout(10_000);
+            LOG.debugv("Refreshed the search analyzers of OpenSearch domain {0}: {1}", domain.getDomainName(),
+                    connection.getResponseCode());
+        } catch (IOException e) {
+            LOG.warnv("Could not refresh the search analyzers of OpenSearch domain {0}: {1}", domain.getDomainName(),
+                    e.getMessage());
         }
     }
 

@@ -30,11 +30,17 @@ public final class RepositoryClone {
      * @param commitId the commit to build, or null for the latest of {@code ref}
      */
     public static Map<String, String> variables(String repository, String ref, String commitId) {
+        return variables(repository, ref, null, commitId);
+    }
+
+    /** @param fetched the full name of a reference that is no branch and no tag, to use in place of {@code ref} */
+    public static Map<String, String> variables(String repository, String ref, String fetched, String commitId) {
         Map<String, String> variables = new LinkedHashMap<>();
         // Without a token Git asks for no password, which nothing could answer.
         variables.put("GIT_TERMINAL_PROMPT", "0");
         variables.put("FLOCI_REPOSITORY", repository);
         variables.put("FLOCI_BRANCH", ref);
+        variables.put("FLOCI_FETCH", fetched == null ? "" : fetched);
         variables.put("FLOCI_COMMIT", commitId == null ? "" : commitId);
         return variables;
     }
@@ -49,7 +55,7 @@ public final class RepositoryClone {
     }
 
     /** What Git signs in to {@code repository} with, and to no other host. Empty for one that is not at an HTTP URL. */
-    static Map<String, String> login(String repository, String token) {
+    public static Map<String, String> login(String repository, String token) {
         URI uri;
         try {
             uri = new URI(repository);
@@ -92,8 +98,15 @@ public final class RepositoryClone {
                   chmod 700 %1$s/askpass
                   export GIT_ASKPASS=%1$s/askpass
                 fi
-                git clone --quiet --branch="$FLOCI_BRANCH" -- "$FLOCI_REPOSITORY" %2$s
-                cd %2$s
+                if [ -n "$FLOCI_FETCH" ]; then
+                  git clone --quiet --no-checkout -- "$FLOCI_REPOSITORY" %2$s
+                  cd %2$s
+                  git fetch --quiet origin "$FLOCI_FETCH"
+                  git checkout --quiet --detach FETCH_HEAD
+                else
+                  git clone --quiet --branch="$FLOCI_BRANCH" -- "$FLOCI_REPOSITORY" %2$s
+                  cd %2$s
+                fi
                 if [ -n "$FLOCI_COMMIT" ]; then
                   commit=$(git rev-parse --verify --quiet --end-of-options "$FLOCI_COMMIT^{commit}") || {
                     echo "The branch has no commit $FLOCI_COMMIT."
