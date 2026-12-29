@@ -628,6 +628,7 @@ public class ElastiCacheQueryHandler {
                   .elem("AuthTokenEnabled", authTokenEnabled)
                   .elem("TransitEncryptionEnabled", transitEncryptionEnabled(g))
                   .elem("AtRestEncryptionEnabled", g.isAtRestEncryptionEnabled());
+        appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }
@@ -1340,6 +1341,13 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
         return (g.getAuthMode() == AuthMode.PASSWORD || g.getAuthToken() != null) && g.getUserGroupIds().isEmpty();
     }
 
+    /** The group and each of its member clusters say that a ROTATE waits for its SET. */
+    private static void appendPendingAuthToken(XmlBuilder xml, ReplicationGroup g) {
+        if (authTokenEnabled(g) && g.rotatesAuthToken()) {
+            xml.start("PendingModifiedValues").elem("AuthTokenStatus", "ROTATING").end("PendingModifiedValues");
+        }
+    }
+
     private static String logDeliveryConfigurationsXml(List<LogDeliveryConfiguration> configurations) {
         XmlBuilder xml = new XmlBuilder().start("LogDeliveryConfigurations");
         for (LogDeliveryConfiguration c : configurations) {
@@ -1380,9 +1388,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
-        if (authTokenEnabled && g.rotatesAuthToken()) {
-            xml.start("PendingModifiedValues").elem("AuthTokenStatus", "ROTATING").end("PendingModifiedValues");
-        }
+        appendPendingAuthToken(xml, g);
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }

@@ -2470,6 +2470,12 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                             "AuthTokenUpdateStrategy DELETE is allowed only when transitioning to RBAC: "
                                     + "add a user group in the same request.", 400);
                 }
+                // A group's access control is either an AUTH token or its user groups, so the token would be of no use.
+                if (authToken.givesToken() && !nextUserGroupIds.isEmpty()) {
+                    throw new AwsException("InvalidParameterCombination",
+                            "The auth token of a replication group with a user group cannot be changed: "
+                                    + "remove its user groups in the same request.", 400);
+                }
 
                 Set<String> nextUserIds = new HashSet<>(group.getAssociatedUserIds());
                 nextUserIds.addAll(directUsersToAdd);
@@ -2502,7 +2508,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
                 }
                 if (hadUserGroups && nextUserGroupIds.isEmpty()) {
                     group.setTransitEncryptionEnabled(group.isEncryptedInTransit());
-                    group.setAuthMode(group.getAuthToken() != null ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
+                    // A token a ROTATE left optional is still one until its SET.
+                    group.setAuthMode(group.getAuthToken() != null && group.getAuthMode() == AuthMode.PASSWORD
+                            ? AuthMode.PASSWORD : AuthMode.NO_AUTH);
                 }
                 if (authToken.givesToken()) {
                     updateAuthToken(group, authToken);

@@ -106,7 +106,10 @@ public class ReplicationGroup {
     public void setProxyPort(int proxyPort) { this.proxyPort = proxyPort; }
 
     public String getAuthToken() { return authToken; }
-    public void setAuthToken(String authToken) { this.authToken = authToken; }
+    /** A group created with a blank token has none; earlier versions stored it as it was sent. */
+    public void setAuthToken(String authToken) {
+        this.authToken = authToken == null || authToken.isBlank() ? null : authToken;
+    }
 
     public String getPreviousAuthToken() { return previousAuthToken; }
     public void setPreviousAuthToken(String previousAuthToken) { this.previousAuthToken = previousAuthToken; }

@@ -95,6 +95,41 @@ class ElastiCacheAuthTokenTest {
         requireTokens(group, List.of(FIRST), List.of(SECOND));
     }
 
+    // Catches: a token answered as changed while the group asks its user groups, which counts once they are gone.
+    @ParameterizedTest
+    @ValueSource(strings = {"ROTATE", "SET"})
+    void aGroupWithAUserGroupRefusesAToken(String strategy) {
+        user("DefaultPassword-0123456789");
+        ElastiCacheAuthProxy.PasswordValidator group = create("AuthToken", FIRST);
+        done(modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", "ROTATE"));
+
+        refused("InvalidParameterCombination", modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", strategy,
+                "UserGroupIdsToAdd.member.1", "app"));
+        assertFalse(group.hasMembers());
+        requireTokens(group, List.of(FIRST, SECOND), List.of());
+
+        done(modify("UserGroupIdsToAdd.member.1", "app"));
+        refused("InvalidParameterCombination", modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", strategy));
+        done(modify("RemoveUserGroups", "true"));
+        requireTokens(group, List.of(FIRST, SECOND), List.of());
+    }
+
+    // Catches: an optional token that a group asks for without a SET, once it had a user group in between.
+    @Test
+    void anOptionalTokenStaysOptionalWhenAUserGroupComesAndGoes() {
+        user("DefaultPassword-0123456789");
+        ElastiCacheAuthProxy.PasswordValidator group = create("TransitEncryptionEnabled", "true");
+        done(modify("AuthToken", FIRST, "AuthTokenUpdateStrategy", "ROTATE"));
+
+        done(modify("UserGroupIdsToAdd.member.1", "app"));
+        done(modify("RemoveUserGroups", "true"));
+        assertEquals(AuthMode.NO_AUTH, group.authMode());
+
+        done(modify("AuthToken", FIRST, "AuthTokenUpdateStrategy", "SET"));
+        assertEquals(AuthMode.PASSWORD, group.authMode());
+        requireTokens(group, List.of(FIRST), List.of(SECOND));
+    }
+
     // Catches: the token before a ROTATE that survives the move to user groups and is taken once they are gone.
     @Test
     void aDeleteTakesBothTokensAway() {
@@ -193,6 +228,29 @@ class ElastiCacheAuthTokenTest {
         assertFalse(described().contains("PendingModifiedValues"));
     }
 
+    // Catches: a client that reads the rotation from the member cluster it asks about.
+    @Test
+    void aMemberClusterTellsOfTheRotation() {
+        create("AuthToken", FIRST);
+        done(modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", "ROTATE"));
+        assertTrue(memberDescribed().contains("<AuthTokenStatus>ROTATING</AuthTokenStatus>"));
+
+        done(modify("AuthToken", SECOND, "AuthTokenUpdateStrategy", "SET"));
+        assertFalse(memberDescribed().contains("PendingModifiedValues"));
+    }
+
+    // Catches: a group without a token that says it has one, and that it is rotating.
+    @Test
+    void aBlankTokenIsNone() {
+        create("AuthToken", "", "TransitEncryptionEnabled", "true");
+
+        assertTrue(described().contains("<AuthTokenEnabled>false</AuthTokenEnabled>"));
+        assertFalse(described().contains("PendingModifiedValues"));
+        ReplicationGroup stored = JacksonConfig.jsonMapper().readValue("{\"authToken\":\"\"}", ReplicationGroup.class);
+        assertFalse(stored.rotatesAuthToken());
+        assertFalse(stored.takesAuthToken(""));
+    }
+
     @Test
     void anInvalidTokenIsAnsweredAsOnAws() {
         create("AuthToken", FIRST);
@@ -234,6 +292,11 @@ class ElastiCacheAuthTokenTest {
 
     private String described() {
         return done(handler.handle("DescribeReplicationGroups", group(), "us-east-1"));
+    }
+
+    /** What the group's first member cluster answers. */
+    private String memberDescribed() {
+        return done(handler.handle("DescribeCacheClusters", parameters("CacheClusterId", "sessions-001"), "us-east-1"));
     }
 
     /** The user group {@code app} with a {@code default} user of the password. */
