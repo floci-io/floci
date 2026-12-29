@@ -1292,9 +1292,15 @@ class EmrServerlessSparkRunnerTest {
                 // shuffle service.
                 "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
                 "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
+                // Its hive-site after the image's, the key store settings of the cluster's HiveServer2 where its run
+                // holds them, before Floci's and the cluster's, so the cluster's own take their place.
+                "    tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ]"
+                        + " || [ ! -f /usr/share/aws/emr/security/conf/hiveserver2-ssl.xml ]"
+                        + " || tls=\"<xi:include href=\\\"file:///usr/share/aws/emr/security/conf/"
+                        + "hiveserver2-ssl.xml\\\"/>\"",
                 "    printf '%s\\n' '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">' \"$include\""
-                        + " \"$FLOCI_HIVE_SITE\" '</configuration>' > /tmp/floci-hive-conf/\"$(basename \"$site\")\""
-                        + " || exit",
+                        + " \"$tls\" \"$FLOCI_HIVE_SITE\" '</configuration>'"
+                        + " > /tmp/floci-hive-conf/\"$(basename \"$site\")\" || exit",
                 "  done",
                 "  export HIVE_CONF_DIR=/tmp/floci-hive-conf",
                 "fi"))
