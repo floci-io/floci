@@ -16,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * Central helper for child-container volume management across RDS, OpenSearch, MSK, and ECR.
@@ -95,6 +96,10 @@ public final class ContainerStorageHelper {
      * Never change it, and never use it to name a newly created resource.
      */
     static final String LEGACY_PREFIX = "floci-";
+
+    /** The services whose containers keep their data under the persistent path when that is a host directory. */
+    static final Set<String> HOST_PATH_SERVICES = Set.of("amazonmq", "amplifygen3", "aps", "docdb", "dsql", "ec2",
+            "memorydb", "msk", "neptune", "opensearch", "rds", "timestream-influxdb");
 
     private ContainerStorageHelper() {}
 
@@ -278,13 +283,20 @@ public final class ContainerStorageHelper {
         return namespace.isBlank() ? String.valueOf(config.port()) : namespace + "/" + config.port();
     }
 
+    /** Where a container of {@code service}, one of {@link #HOST_PATH_SERVICES}, keeps the resource's data. */
     public static Path hostResourcePath(EmulatorConfig config, String service, String resourceId) {
-        String namespace = resourceNamespace(config);
-        Path base = Path.of(config.storage().hostPersistentPath());
-        if (namespace.isBlank()) {
-            return base.resolve(service).resolve(resourceId);
-        }
-        return base.resolve(namespace).resolve(service).resolve(resourceId);
+        return serviceDirectory(config, config.storage().hostPersistentPath(), service).resolve(resourceId);
+    }
+
+    /** The directories of {@link #hostResourcePath}, by service, as this process sees them. */
+    public static Stream<Path> serviceDirectories(EmulatorConfig config) {
+        return HOST_PATH_SERVICES.stream()
+                .map(service -> serviceDirectory(config, config.storage().persistentPath(), service));
+    }
+
+    private static Path serviceDirectory(EmulatorConfig config, String base, String service) {
+        // A blank namespace adds nothing to the path.
+        return Path.of(base, resourceNamespace(config), service);
     }
 
     /**

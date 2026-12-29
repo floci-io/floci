@@ -29,6 +29,7 @@ import tools.jackson.core.type.TypeReference;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -370,6 +371,36 @@ class EmulatorInfoControllerTest {
         assertTrue(Files.exists(cognitoPools));
         assertTrue(Files.exists(regionMigration));
         assertTrue(Files.exists(dockerLogins));
+    }
+
+    /** A database's directory belongs to its engine's user, and only that user may open it. */
+    @Test
+    void resetPassesByWhatContainersKeepUnderTheHostPath() throws IOException {
+        Path unopenedStore = Files.writeString(tempDir.resolve("ssm-parameters.json"), "{}");
+        Path engineFile = Files.writeString(Files.createDirectories(tempDir.resolve("opensearch/domain"))
+                .resolve("state.json"), "{}");
+        Path database = Files.createDirectories(tempDir.resolve("rds/db1"));
+        EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(resetConfig.docker().resourceNamespace()).thenReturn(Optional.empty());
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory factory = new StorageFactory(persistentSettings());
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(database);
+        Files.setPosixFilePermissions(database, Set.of());
+        try {
+            EmulatorInfoController restarted = new EmulatorInfoController(serviceRegistry, initLifecycleState, factory,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors,
+                    new AwsResetPreservedPaths(resetConfig));
+            assertEquals(Map.of("status", "OK"), restarted.reset().getEntity());
+        } finally {
+            Files.setPosixFilePermissions(database, permissions);
+            factory.shutdownAll();
+        }
+
+        assertFalse(Files.exists(unopenedStore));
+        assertTrue(Files.exists(engineFile));
     }
 
     private StorageSettings persistentSettings() {

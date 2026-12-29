@@ -52,6 +52,9 @@ the Pricing snapshot path, `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PAT
 `FLOCI_STORAGE_REGION_MIGRATION_FILE` and the `FLOCI_DOCKER_DOCKER_CONFIG_PATH` directory, so there is no need to
 replace the data volume, trust a new CA or log in to registries again.
 
+With `FLOCI_STORAGE_HOST_PERSISTENT_PATH`, the data of databases, brokers and other containers stays in the directory of
+its service, such as `<persistent-path>/rds`.
+
 Reset keeps the Region migration file but can delete the stores its mappings name. A service not used since startup,
 such as AppConfig, then fails its next call with a missing migration source. Unset
 `FLOCI_STORAGE_REGION_MIGRATION_FILE` and restart Floci after a reset.

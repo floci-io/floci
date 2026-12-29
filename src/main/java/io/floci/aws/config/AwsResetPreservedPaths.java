@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.lifecycle.ResetPreservedPaths;
 import io.floci.aws.services.pricing.PricingService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -25,6 +26,8 @@ public class AwsResetPreservedPaths implements ResetPreservedPaths {
     public Set<Path> paths() {
         Set<Path> paths = new HashSet<>();
         paths.add(Path.of(config.storage().persistentPath(), PricingService.AWS_PRICE_LIST_DIRECTORY));
+        // What a container keeps there stays, as its volume does: the .wal and .json files in it are its engine's.
+        ContainerStorageHelper.serviceDirectories(config).forEach(paths::add);
         Stream.of(config.aiMockConfigFile(),
                         config.services().stepfunctions().mockConfigFile(),
                         config.services().pricing().snapshotPath(),

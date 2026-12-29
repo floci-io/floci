@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -30,6 +32,11 @@ class AwsResetPreservedPathsTest {
         when(config.storage().regionMigrationFile()).thenReturn(empty);
         when(config.docker().dockerConfigPath()).thenReturn(blank);
 
-        assertEquals(Set.of(Path.of("/data", "pricing")), new AwsResetPreservedPaths(config).paths());
+        when(config.docker().resourceNamespace()).thenReturn(blank);
+
+        assertEquals(Stream.of("pricing", "amazonmq", "amplifygen3", "aps", "docdb", "dsql", "ec2", "memorydb", "msk",
+                        "neptune", "opensearch", "rds", "timestream-influxdb")
+                .map(name -> Path.of("/data", name)).collect(Collectors.toSet()),
+                new AwsResetPreservedPaths(config).paths());
     }
 }
