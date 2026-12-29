@@ -20948,11 +20948,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static Map<String, String> volumeStatusDetails(Volume volume) {
         Map<String, String> details = new LinkedHashMap<>();
         details.put("io-enabled", "passed");
-        String type = volume.getVolumeType();
-        if (("io1".equals(type) || "io2".equals(type) || "gp3".equals(type))
-                && volume.getAttachments().stream().anyMatch(a -> "attached".equals(a.getState()))) {
-            details.put("io-performance", "normal");
-        }
+        boolean measuresPerformance = switch (volumeTypeOrGp2(volume.getVolumeType())) {
+            case "gp3", "io1", "io2" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> "attached".equals(attachment.getState()));
+            default -> false;
+        };
+        details.put("io-performance", measuresPerformance ? "normal" : "not-applicable");
         return details;
     }
 

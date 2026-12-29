@@ -29,9 +29,11 @@ class Ec2DescribeVolumeStatusIntegrationTest {
                 assertEquals("us-east-1a", item.availabilityZone());
                 assertEquals("ok", item.volumeStatus().statusAsString());
                 List<VolumeStatusDetails> details = item.volumeStatus().details();
-                assertEquals(1, details.size());
+                assertEquals(2, details.size());
                 assertEquals("io-enabled", details.getFirst().nameAsString());
                 assertEquals("passed", details.getFirst().status());
+                assertEquals("io-performance", details.getLast().nameAsString());
+                assertEquals("not-applicable", details.getLast().status());
                 assertTrue(other.describeVolumeStatus().volumeStatuses().stream()
                         .noneMatch(volume -> id.equals(volume.volumeId())));
             } finally {
