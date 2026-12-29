@@ -40,6 +40,7 @@ import software.amazon.awssdk.services.dynamodb.model.PutRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryRequest;
 import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
+import software.amazon.awssdk.services.dynamodb.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.dynamodb.model.ReturnValue;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
@@ -96,11 +97,13 @@ class DynamoDbTest {
             try {
                 ddb.deleteTable(DeleteTableRequest.builder().tableName(VECTOR_TABLE_NAME).build());
             } catch (Exception ignored) {}
-            // Nothing to delete when stronglyConsistentGlobalTable did not get as far as creating it.
             try {
                 ddb.deleteTable(DeleteTableRequest.builder().tableName(STRONG_TABLE_NAME).build());
-            } catch (Exception ignored) {}
-            ddb.close();
+            } catch (ResourceNotFoundException ignored) {
+                // stronglyConsistentGlobalTable did not get as far as creating it.
+            } finally {
+                ddb.close();
+            }
         }
     }
 
