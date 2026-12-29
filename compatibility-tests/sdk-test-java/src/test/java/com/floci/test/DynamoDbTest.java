@@ -43,6 +43,7 @@ import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
 import software.amazon.awssdk.services.dynamodb.model.SearchResultItem;
 import software.amazon.awssdk.services.dynamodb.model.SearchVectorsRequest;
 import software.amazon.awssdk.services.dynamodb.model.SearchVectorsResponse;
+import software.amazon.awssdk.services.dynamodb.model.TableClass;
 import software.amazon.awssdk.services.dynamodb.model.TableStatus;
 import software.amazon.awssdk.services.dynamodb.model.TagResourceRequest;
 import software.amazon.awssdk.services.dynamodb.model.TimeToLiveStatus;
@@ -291,7 +292,8 @@ class DynamoDbTest {
         UpdateTableResponse updated = ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(TABLE_NAME)
                 .replicaUpdates(ReplicationGroupUpdate.builder()
-                        .update(UpdateReplicationGroupMemberAction.builder().regionName(replicaRegion).build())
+                        .update(UpdateReplicationGroupMemberAction.builder().regionName(replicaRegion)
+                                .tableClassOverride(TableClass.STANDARD).build())
                         .build())
                 .build());
 

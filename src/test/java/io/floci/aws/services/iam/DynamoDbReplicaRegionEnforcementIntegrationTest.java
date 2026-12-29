@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
+import software.amazon.awssdk.services.dynamodb.model.TableClass;
 
 import java.net.URI;
 import java.util.List;
@@ -116,7 +117,8 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     }
 
     private static ReplicationGroupUpdate updated(String region) {
-        return ReplicationGroupUpdate.builder().update(u -> u.regionName(region)).build();
+        return ReplicationGroupUpdate.builder().update(u -> u.regionName(region).tableClassOverride(TableClass.STANDARD))
+                .build();
     }
 
     private static String tableName() {

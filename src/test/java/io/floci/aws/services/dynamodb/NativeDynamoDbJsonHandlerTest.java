@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -1551,6 +1552,79 @@ class NativeDynamoDbJsonHandlerTest {
                 () -> handler.handle("UpdateTable", request, "us-east-1"));
 
         assertEquals(message.replace("OMP:", "One or more parameter values were invalid:"), ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"STANDARD"}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1"}}]} | ValidationException | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}}]} | ValidationException | Region xx-nope-1 is not supported. The latest version of global tables are only supported in the following regions: [ap-south-2, ap-south-1, eu-south-1, eu-south-2, me-central-1, il-central-1, ca-central-1, ap-east-2, mx-central-1, eu-central-1, eu-central-2, us-west-1, us-west-2, me-west-1, af-south-1, eu-north-1, eu-west-3, eu-west-2, eu-west-1, ap-northeast-3, ap-northeast-2, ap-northeast-1, me-south-1, sa-west-1, sa-east-1, ap-east-1, ca-west-1, ap-southeast-1, ap-southeast-2, ap-southeast-3, ap-southeast-4, ap-southeast-5, us-east-1, ap-southeast-6, us-east-2, ap-southeast-7].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-east-1"}}]} | ValidationException | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"xx-nope-1"}}]} | ValidationException | Update table operation with more than one create or delete replica actions not allowed
+            {"ReplicaUpdates":[{},{"Create":{"RegionName":"us-east-1"}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"EVENTUAL"} | ValidationException | Only Replica Create actions are supported when MultiRegionConsistency parameter is provided.
+            {"ReplicaUpdates":[{"Delete":{}}],"BillingMode":"X"} | ValidationException | 2 validation errors detected: Value null at 'replicaUpdates.1.member.delete.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]
+            {"ReplicaUpdates":[{"Disassociate":null,"Create":{"RegionName":"us-east-1"}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Disassociate":{"RegionName":"xx-nope-1"}}]} | ValidationException | Region xx-nope-1 is not supported. The latest version of global tables are only supported in the following regions: [ap-south-2, ap-south-1, eu-south-1, eu-south-2, me-central-1, il-central-1, ca-central-1, ap-east-2, mx-central-1, eu-central-1, eu-central-2, us-west-1, us-west-2, me-west-1, af-south-1, eu-north-1, eu-west-3, eu-west-2, eu-west-1, ap-northeast-3, ap-northeast-2, ap-northeast-1, me-south-1, sa-west-1, sa-east-1, ap-east-1, ca-west-1, ap-southeast-1, ap-southeast-2, ap-southeast-3, ap-southeast-4, ap-southeast-5, us-east-1, ap-southeast-6, us-east-2, ap-southeast-7].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"xx-nope-1"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}},{"Create":{"RegionName":"yy-nope-1"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [yy-nope-1, xx-nope-1].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}},{"Create":{"RegionName":"yy-nope-1"}}],"MultiRegionConsistency":"EVENTUAL"} | ValidationException | Update table operation with more than one create or delete replica actions not allowed
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"xx-nope-1"}},{"Delete":{"RegionName":"yy-nope-1"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Only Replica Create actions are supported when MultiRegionConsistency parameter is provided.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","GlobalSecondaryIndexes":[{"IndexName":"idx1"}]}}]} | ValidationException | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","GlobalSecondaryIndexes":[{"IndexName":"idx1","ProvisionedThroughputOverride":{"ReadCapacityUnits":1}}]}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","OnDemandThroughputOverride":{}}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-east-1"}}]} | ValidationException | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"EVENTUAL"} | ValidationException | There are no actions specified in the Replica Update Action of the request.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}},{"Create":{"RegionName":"yy-nope-1"}},{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Cannot add, delete, or update duplicate regions through ReplicaUpdates.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"xx-nope-1"}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"xx-nope-1"}}]} | ValidationException | Cannot target multiple regions with the same action
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}},{"Create":{"RegionName":"yy-nope-1"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-east-1"}}]} | ValidationException | Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"xx-nope-1"}},{"Delete":{"RegionName":"yy-nope-1"}}],"MultiRegionConsistency":"EVENTUAL"} | ValidationException | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}]} | ValidationException | Invalid table-class-override parameter provided. Please try again with a valid table-class-override value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"ReplicaUpdates":[{"Create":{}}],"TableClass":"STANDARD"} | ValidationException | OMP
+            {"ReplicaUpdates":[null,{"Create":{"RegionName":"us-east-1"}}]} | InternalFailure | ``
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"},"Update":{"RegionName":"xx-nope-1","TableClassOverride":"STANDARD"}}]} | ValidationException | Update table operation with more than one type of replica actions not allowed.
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"xx-nope-1"}},{"Delete":{"RegionName":"us-east-1"}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"STANDARD"}},{"Update":{"RegionName":"us-west-2","TableClassOverride":"STANDARD"}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{}]} | ValidationException | Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-east-2"}}]} | ValidationException | Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.
+            {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"TableClass":"X"} | ValidationException | Invalid table-class-override parameter provided. Please try again with a valid table-class-override value: [STANDARD, STANDARD_INFREQUENT_ACCESS].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-west-2","TableClassOverride":"X"}},{"Create":{}}]} | ValidationException | OMP
+            {"ReplicaUpdates":[{"Create":{}}],"TableClass":"X"} | ValidationException | OMP
+            {"ReplicaUpdates":[null],"TableClass":"X"} | InternalFailure | ``
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1","ProvisionedThroughputOverride":{"ReadCapacityUnits":0},"OnDemandThroughputOverride":{"MaxReadRequestUnits":0},"KMSMasterKeyId":"","GlobalSecondaryIndexes":[{"IndexName":"x y","ProvisionedThroughputOverride":{"ReadCapacityUnits":0},"OnDemandThroughputOverride":{"MaxReadRequestUnits":0}},{}]}}]} | ValidationException | 5 validation errors detected: Value '0' at 'replicaUpdates.1.member.create.globalSecondaryIndexes.1.member.provisionedThroughputOverride.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value 'x y' at 'replicaUpdates.1.member.create.globalSecondaryIndexes.1.member.indexName' failed to satisfy constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+; Value null at 'replicaUpdates.1.member.create.globalSecondaryIndexes.2.member.indexName' failed to satisfy constraint: Member must not be null; Value '' at 'replicaUpdates.1.member.create.kMSMasterKeyId' failed to satisfy constraint: Member must have length greater than or equal to 1; Value '0' at 'replicaUpdates.1.member.create.provisionedThroughputOverride.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1
+            {"ReplicaUpdates":[{"Update":{"ProvisionedThroughputOverride":{"ReadCapacityUnits":0},"GlobalSecondaryIndexes":[]}}]} | ValidationException | 3 validation errors detected: Value '[]' at 'replicaUpdates.1.member.update.globalSecondaryIndexes' failed to satisfy constraint: Member must have length greater than or equal to 1; Value '0' at 'replicaUpdates.1.member.update.provisionedThroughputOverride.readCapacityUnits' failed to satisfy constraint: Member must have value greater than or equal to 1; Value null at 'replicaUpdates.1.member.update.regionName' failed to satisfy constraint: Member must not be null
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-1","OnDemandThroughputOverride":{"MaxReadRequestUnits":0}}}]} | ValidationException | Cannot add or delete the local region through ReplicaUpdates. Use CreateTable, DeleteTable, or UpdateTable as required.
+            {"ReplicaUpdates":[{"Update":{},"Delete":{},"Disassociate":{},"Create":{"RegionName":"us-east-1","GlobalSecondaryIndexes":[]}}]} | ValidationException | 4 validation errors detected: Value '[]' at 'replicaUpdates.1.member.create.globalSecondaryIndexes' failed to satisfy constraint: Member must have length greater than or equal to 1; Value null at 'replicaUpdates.1.member.update.regionName' failed to satisfy constraint: Member must not be null; Value null at 'replicaUpdates.1.member.delete.regionName' failed to satisfy constraint: Member must not be null; Value null at 'replicaUpdates.1.member.disassociate.regionName' failed to satisfy constraint: Member must not be null
+            {"GlobalTableWitnessUpdates":[{"Delete":{}}],"MultiRegionConsistency":"X","ReplicaUpdates":[{"Delete":{}}],"BillingMode":"X","SSESpecification":{"SSEType":"X"},"StreamSpecification":{},"AttributeDefinitions":[{}]} | ValidationException | 8 validation errors detected: Value null at 'replicaUpdates.1.member.delete.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value 'X' at 'sSESpecification.sSEType' failed to satisfy constraint: Member must satisfy enum value set: [AES256, KMS]; Value null at 'globalTableWitnessUpdates.1.member.delete.regionName' failed to satisfy constraint: Member must not be null; Value 'X' at 'multiRegionConsistency' failed to satisfy constraint: Member must satisfy enum value set: [EVENTUAL, STRONG]; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null; Value null at 'attributeDefinitions.1.member.attributeType' failed to satisfy constraint: Member must not be null; Value null at 'attributeDefinitions.1.member.attributeName' failed to satisfy constraint: Member must not be null
+            {"GlobalTableSettingsReplicationMode":"X","MultiRegionConsistency":"X","BillingMode":"X","StreamSpecification":{},"GlobalSecondaryIndexUpdates":[{"Delete":{}}]} | ValidationException | 5 validation errors detected: Value 'X' at 'globalTableSettingsReplicationMode' failed to satisfy constraint: Member must satisfy enum value set: [ENABLED, ENABLED_WITH_OVERRIDES, DISABLED]; Value 'X' at 'billingMode' failed to satisfy constraint: Member must satisfy enum value set: [PROVISIONED, PAY_PER_REQUEST]; Value 'X' at 'multiRegionConsistency' failed to satisfy constraint: Member must satisfy enum value set: [EVENTUAL, STRONG]; Value null at 'globalSecondaryIndexUpdates.1.member.delete.indexName' failed to satisfy constraint: Member must not be null; Value null at 'streamSpecification.streamEnabled' failed to satisfy constraint: Member must not be null
+            {"GlobalSecondaryIndexUpdates":[null,{"Delete":{}}]} | InternalFailure | ``
+            """)
+    void updateTableChecksReplicaUpdatesBeforeTheTable(String changes, String code, String message) {
+        ObjectNode request = (ObjectNode) json(changes);
+        request.put("TableName", "Missing");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "us-east-1"));
+
+        assertEquals(code, ex.getErrorCode());
+        assertEquals(message.replace("OMP", "One or more parameter values were invalid"),
+                Objects.requireNonNullElse(ex.getMessage(), ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"Update\":{\"RegionName\":\"eu-west-1\",\"TableClassOverride\":\"STANDARD\"}}",
+            "{\"Update\":{\"RegionName\":\"us-west-2\",\"TableClassOverride\":\"STANDARD\"}}",
+            "{\"Delete\":{\"RegionName\":\"us-west-2\"}}"})
+    void updateTableRefusesAChangeToAReplicaThatIsNotThere(String update) throws Exception {
+        createOnDemandTable("Tbl");
+
+        assertEquals("Replica specified in the Replica Update or Replica Delete action of the request was not found.",
+                expectValidationException("UpdateTable",
+                        json("{\"TableName\":\"Tbl\",\"ReplicaUpdates\":[" + update + "]}")).getMessage());
     }
 
     @Test
