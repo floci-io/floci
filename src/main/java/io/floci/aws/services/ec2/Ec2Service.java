@@ -1554,6 +1554,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
+        giveStoredVolumesTheirBaseline();
         settleInterruptedEbsDataCopies();
         if (config.services().ec2().mock()) {
             return;
@@ -1583,6 +1584,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Runs after the restore loop, so anything legitimately revived above is already
         // accounted for and only genuine leftovers are left to collect.
         containerManager.reconcileOrphanedContainers(this::instanceContainerStillWanted);
+    }
+
+    /**
+     * Gives each stored volume the baseline its type takes ({@link #withBaseline}), as a new one gets it: a gp2
+     * volume stored before it held its baseline IOPS, or a gp3 one before it held 3000 IOPS and 125 MiB/s, holds 0,
+     * which DescribeVolumes and {@code ec2:VolumeIops} leave out.
+     */
+    private void giveStoredVolumesTheirBaseline() {
+        int given = 0;
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume volume = entry.value();
+            if (volume == null) {
+                continue;
+            }
+            int iops = volume.getIops();
+            Integer throughput = volume.getThroughput();
+            withBaseline(volume);
+            if (volume.getIops() != iops || !Objects.equals(volume.getThroughput(), throughput)) {
+                putForOwner(volumes, entry, volume);
+                given++;
+            }
+        }
+        if (given > 0) {
+            LOG.infov("Gave {0} stored EBS volume(s) the baseline performance of their type", given);
+        }
     }
 
     /**
@@ -6227,7 +6253,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
                             inst.setRootDeviceName(rootDeviceName);
                             for (LaunchVolume planned : launchVolumes) {
-                                Volume volume = withKeyArn(withGp3Baseline(newVolume(region, az,
+                                Volume volume = withKeyArn(withBaseline(newVolume(region, az,
                                         planned.volumeType(), planned.size(), planned.encrypted(), planned.kmsKeyId(),
                                         planned.iops(), planned.throughput(), planned.snapshotId(),
                                         ebsDefaults.encryptedByDefault(), ebsDefaults::kmsKeyId)), region);
@@ -14778,7 +14804,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "block-device-mapping.volume-type" -> matchesFilterValue(values, catalogImage.rootVolumeType);
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> catalogImage.idsAndAliases().stream().anyMatch(id -> matchesFilterValue(values, id));
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "name" -> matchesFilterValue(values, image.getName());
             case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());
@@ -14866,7 +14892,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "description" -> matchesFilterValue(values, image.getDescription());
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> matchesFilterValue(values, image.getImageId());
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "name" -> matchesFilterValue(values, image.getName());
             case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());
@@ -15473,6 +15499,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The tags currently on one resource in {@code region}, as CreateTags and DeleteTags maintain them. */
     public List<Tag> resourceTags(String region, String resourceId) {
         return List.copyOf(tagsOf(region, resourceId).orElse(List.of()));
+    }
+
+    /**
+     * The id of the key pair {@code accountId} holds in {@code region} under {@code keyName}, which a key pair's ARN
+     * names it by where its tags are kept under its id; empty when it holds none. Reads only.
+     */
+    public Optional<String> keyPairId(String accountId, String region, String keyName) {
+        return keyPairsNamed(accountId, region, List.of(keyName)).stream().findFirst().map(KeyPair::getKeyPairId);
+    }
+
+    /**
+     * The key pairs {@code accountId} holds in {@code region} under {@code names}, read without changing the store,
+     * as IAM's reads of the key pair an ARN names by its name must; the store keeps each under its id.
+     */
+    private List<KeyPair> keyPairsNamed(String accountId, String region, Collection<String> names) {
+        String inRegion = key(region, "");
+        return AccountAwareStorageBackend.readAllInAccount(keyPairs, accountId, k -> k.startsWith(inRegion)).stream()
+                .filter(keyPair -> names.contains(keyPair.getKeyName()))
+                .toList();
     }
 
     /** The tags currently on one resource in the account and Region its ARN names. */
@@ -20478,7 +20523,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireCompletedData(source);
         }
         int volumeSize = volumeSizeFrom(source, size);
-        Volume vol = withGp3Baseline(newVolume(region, zone, volumeType, volumeSize,
+        Volume vol = withBaseline(newVolume(region, zone, volumeType, volumeSize,
                 asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops != null ? iops : 0, throughput,
                 snapshotId));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
@@ -20609,14 +20654,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
-     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     * Refuses a volume type CreateVolume and ModifyVolume do not know, with {@link #unknownVolumeType} (measured).
+     * Type names are matched ignoring case, as both calls match them; a launch matches them exactly
+     * ({@link #requireLaunchableVolumeType}).
      */
     public static void requireCreatableVolumeType(String volumeType) {
         if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
+    }
+
+    /** The error CreateVolume, ModifyVolume and launches answer for a volume type they don't take (measured). */
+    private static AwsException unknownVolumeType(String volumeType) {
+        return new AwsException("UnknownVolumeType", "Unsupported volume type '" + volumeType + "' for volume creation.",
+                400);
     }
 
     /**
@@ -20816,20 +20867,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     static final int GP3_BASELINE_THROUGHPUT = 125;
 
     /**
-     * Gives {@code volume}, made to be stored, AWS's baseline of 3000 IOPS and 125 MiB/s when it is {@code gp3} or
-     * {@code gp3a} and names less or none, as ModifyVolume gives a volume changed to gp3. AWS raises rather than
-     * refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000, {@code Throughput} 124 or 0
-     * one with 125, {@code gp3a} included, from CreateVolume and from a launch's block device mapping alike), though the per-GiB limit still refuses more than the size takes. The
-     * volumes a launch's IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's,
-     * as CreateVolume's does.
+     * A {@code gp2} volume's baseline, which it holds as its IOPS, as botocore documents a volume's {@code Iops}: "For
+     * gp2 volumes, this represents the baseline performance of the volume". The EBS User Guide: "Baseline IOPS
+     * performance scales linearly between a minimum of 100 and a maximum of 16,000 at a rate of 3 IOPS per GiB of
+     * volume size"; the evaluation suite's recorded gp2 volumes of 1, 8 and 40 GiB describe with 100, 100 and 120.
      */
-    private static Volume withGp3Baseline(Volume volume) {
+    static final int GP2_IOPS_PER_GIB = 3;
+    static final int GP2_MIN_IOPS = 100;
+    static final int GP2_MAX_IOPS = 16000;
+
+    /**
+     * Gives {@code volume}, made to be stored, the performance AWS gives its type when the request names none: a
+     * {@code gp2} volume its baseline IOPS at its size ({@link #gp2BaselineIops}), and a {@code gp3} or {@code gp3a}
+     * one the baseline of 3000 IOPS and 125 MiB/s when it names less or none, as ModifyVolume gives a volume changed
+     * to gp3. AWS raises rather than refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000,
+     * {@code Throughput} 124 or 0 one with 125, {@code gp3a} included, from CreateVolume and from a launch's block
+     * device mapping alike), though the per-GiB limit still refuses more than the size takes. The volumes a launch's
+     * IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's, as CreateVolume's
+     * does.
+     */
+    private static Volume withBaseline(Volume volume) {
         String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
         if (type != null && THROUGHPUT_VOLUME_TYPES.contains(type)) {
             volume.setIops(atLeastGp3BaselineIops(volume.getIops()));
             volume.setThroughput(atLeastGp3BaselineThroughput(volume.getThroughput()));
+        } else if ("gp2".equals(type)) {
+            volume.setIops(gp2BaselineIops(volume.getSize()));
         }
         return volume;
+    }
+
+    /** The IOPS of a {@code gp2} volume of {@code sizeGib}: 3 per GiB, at least 100 and at most 16,000. */
+    static int gp2BaselineIops(int sizeGib) {
+        return Math.clamp((long) sizeGib * GP2_IOPS_PER_GIB, GP2_MIN_IOPS, GP2_MAX_IOPS);
     }
 
     /** {@code iops} for a {@code gp3} or {@code gp3a} volume, raised to the baseline when less or none. */
@@ -20898,6 +20968,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .flatMap(Optional::stream)
                 .filter(v -> matchesFilters(v, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    private static final Set<String> VOLUME_STATUS_FILTERS = Set.of(
+            "action.code", "action.description", "action.event-id", "attachment-status.instance-id",
+            "attachment-status.io-performance", "availability-zone", "event.description", "event.event-id",
+            "event.event-type", "event.not-after", "event.not-before", "volume-status.details-name",
+            "volume-status.details-status", "volume-status.status");
+
+    PaginatedResult<Volume> describeVolumeStatus(String region, List<String> ids,
+                                                 List<Map.Entry<String, List<String>>> filters,
+                                                 Integer maxResults, String nextToken) {
+        requireSupportedFilters(filterNames(filters), VOLUME_STATUS_FILTERS);
+        if (maxResults != null && ids != null && !ids.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "VolumeId cannot be used with MaxResults", 400);
+        }
+        if (maxResults != null && maxResults < 5) {
+            throw new AwsException("InvalidMaxResults", "MaxResults must be at least 5", 400);
+        }
+        int pageSize = maxResults == null ? Integer.MAX_VALUE : Math.min(maxResults, 1000);
+        List<Volume> matching = describeVolumes(region, ids, List.of()).stream()
+                .filter(volume -> filters.stream().allMatch(filter -> matchesVolumeStatusFilter(volume, filter)))
+                .toList();
+        return Pagination.paginate(matching, Volume::getVolumeId, pageSize, nextToken, "ec2-volume-status",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
+    }
+
+    private boolean matchesVolumeStatusFilter(Volume volume, Map.Entry<String, List<String>> filter) {
+        List<String> values = filter.getValue();
+        return switch (filter.getKey()) {
+            case "availability-zone" -> matchesValue(values, volume.getAvailabilityZone());
+            case "attachment-status.instance-id" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> matchesValue(values, attachment.getInstanceId()));
+            case "volume-status.status" -> matchesValue(values, "ok");
+            case "volume-status.details-name" -> volumeStatusDetails(volume).keySet().stream()
+                    .anyMatch(name -> matchesValue(values, name));
+            case "volume-status.details-status" -> volumeStatusDetails(volume).values().stream()
+                    .anyMatch(status -> matchesValue(values, status));
+            default -> false;
+        };
+    }
+
+    static Map<String, String> volumeStatusDetails(Volume volume) {
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("io-enabled", "passed");
+        boolean measuresPerformance = switch (volumeTypeOrGp2(volume.getVolumeType())) {
+            case "gp3", "io1", "io2" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> "attached".equals(attachment.getState()));
+            default -> false;
+        };
+        details.put("io-performance", measuresPerformance ? "normal" : "not-applicable");
+        return details;
     }
 
     public void deleteVolume(String region, String volumeId) {
@@ -21039,8 +21160,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private static void requireLaunchableVolumeType(String volumeType) {
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
     }
 
@@ -21137,7 +21257,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // An io1, io2 or io2a target always has IOPS here: asked, or kept, or refused above.
                 targetThroughput = null;
             } else {
-                targetIops = null;
+                // A gp2 volume holds its baseline, at the size it is changed to, as a new one does.
+                targetIops = "gp2".equals(targetType) ? gp2BaselineIops(targetSize) : null;
                 targetThroughput = null;
                 targetMultiAttach = false;
             }
@@ -21564,8 +21685,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * answers them, which the IAM condition keys the request-resources table reads from a resource's members are
      * valued from: a network interface of any kind, stored, held by an instance or owned by an endpoint or a NAT
      * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
-     * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
-     * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
+     * the id a request names it by, one a launch takes the catalog's default image for included, a key pair under
+     * its name, which its ARN names it by where the store keeps it under its id, a transit gateway attachment of
+     * either kind, a VPC attachment of the caller's or another account's to a gateway of the caller's and a peering
+     * attachment the caller is a party to, seen from the Region, and the caller's record of each
+     * other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
      * EC2 answers for included. All of them come from one pass over the stores, so a request naming many costs no
      * more lookups than one naming a single resource. Empty for a type it does not answer for. An id it holds nothing
      * under is absent, and the request fails on it. Reads only: it creates no default resources, moves no record kept
@@ -21601,6 +21725,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .forEach(image -> held.putIfAbsent(image.getImageId(), image));
             return held;
         }
+        if ("key-pair".equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            keyPairsNamed(callerAccountId(), region, ids)
+                    .forEach(keyPair -> held.putIfAbsent(keyPair.getKeyName(), keyPair));
+            return held;
+        }
+        if ("transit-gateway-attachment".equals(type)) {
+            // Kept apart by kind, each read where it is stored, as Describe answers them: a VPC attachment under its
+            // owner's account and Region, the gateway's owner seeing one another account made to its gateway, and a
+            // peering attachment under its id in the account that made it, seen from either side. One read per
+            // account holding the key, no scan.
+            Map<String, Object> held = new HashMap<>();
+            String account = callerAccountId();
+            for (String id : ids) {
+                String storeKey = key(region, id);
+                AccountAwareStorageBackend.readInAccount(transitGatewayVpcAttachments, account, storeKey)
+                        .or(() -> entryInAnyAccount(transitGatewayVpcAttachments, defaultAccountId, storeKey,
+                                attachment -> AccountAwareStorageBackend.readInAccount(transitGateways, account,
+                                        key(region, attachment.getTransitGatewayId())).isPresent())
+                                .map(AccountAwareStorageBackend.AccountEntry::value))
+                        .ifPresent(attachment -> held.putIfAbsent(id, attachment));
+                entryInAnyAccount(transitGatewayPeeringAttachments, defaultAccountId, id,
+                        attachment -> isPartyTo(attachment, account, region))
+                        .ifPresent(entry -> held.putIfAbsent(id, entry.value()));
+            }
+            return held;
+        }
         if (!"network-interface".equals(type)) {
             return Map.of();
         }
@@ -21619,8 +21770,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The store holding the records of the resource type {@code type}, as the Service Reference names the type, under
      * the Region and id of each ({@link #key}), its records being what Describe answers for it; null for a type kept
      * otherwise or not at all. A network interface, a peering connection and an image are answered as their Describe
-     * operations build them ({@link #heldResources}), and a transit gateway attachment is kept apart by kind and read
-     * from either side of it.
+     * operations build them ({@link #heldResources}), a key pair by its name, and a transit gateway attachment is
+     * kept apart by kind and read from either side of it.
      */
     private StorageBackend<String, ?> heldStore(String type) {
         return switch (type) {

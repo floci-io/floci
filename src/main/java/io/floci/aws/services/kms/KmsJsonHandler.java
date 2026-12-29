@@ -8,7 +8,6 @@ import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.ParameterWindows;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -952,36 +951,18 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = pendingWindowInDays(request);
+        int days = KmsService.pendingWindowInDays(integer(request, "PendingWindowInDays"));
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", key.getArn());
-        response.put("DeletionDate", key.getDeletionDate());
+        if (key.getDeletionDate() > 0) {
+            response.put("DeletionDate", key.getDeletionDate());
+        }
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
-    }
-
-    /**
-     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
-     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
-     * says KMS reads when the request gives none.
-     */
-    private static int pendingWindowInDays(JsonNode request) {
-        ParameterWindows.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
-        Integer days = integer(request, "PendingWindowInDays");
-        if (days == null) {
-            return Math.toIntExact(window.defaultValue());
-        }
-        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
-        range.require("pendingWindowInDays", days);
-        if (days < window.min() || window.max() < days) {
-            throw new AwsException("ValidationException",
-                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
-        }
-        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -1341,6 +1322,9 @@ public class KmsJsonHandler {
         addAlgorithms(k, keyMetadata);
         if (k.getDeletionDate() > 0) {
             keyMetadata.put("DeletionDate", k.getDeletionDate());
+        }
+        if (k.getPendingDeletionWindowInDays() != null) {
+            keyMetadata.put("PendingDeletionWindowInDays", k.getPendingDeletionWindowInDays());
         }
         return keyMetadata;
     }

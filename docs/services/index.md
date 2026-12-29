@@ -77,20 +77,20 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Amazon Macie](macie2.md) | `/admin`, `/macie`, `/admin/configuration` | REST JSON | 8 |
 | [Amazon Inspector](inspector2.md) | `/delegatedadminaccounts/*`, `/status/batch/get`, `/enable`, `/disable`, `/organizationconfiguration/*` | REST JSON | 8 |
 | [Amazon Verified Permissions](verifiedpermissions.md) | `POST /` + `X-Amz-Target: VerifiedPermissions.*` | JSON 1.0 | 34 |
-| [Security Hub](securityhub.md) | `/organization/*`, `/accounts`, `/findingAggregator/*`, `/configurationPolicy*`, `/standards*`, `/members*`, `/tags/*`, `/findings*` | REST JSON | 34 |
+| [Security Hub](securityhub.md) | `/organization/*`, `/accounts`, `/findingAggregator/*`, `/configurationPolicy*`, `/standards*`, `/members*`, `/tags/*`, `/findings*`, `/insights*`, `/actionTargets*`, `/automationrules/*` | REST JSON | 48 |
 | [Amazon Detective](detective.md) | `/orgs/*`, `/graphs/list`, `/graph`, `/graph/*`, `/tags/*` | REST JSON | 13 |
 | [Amazon Connect](connect.md) | `/instance`, `/instance/{instanceId}/*`, `/tags/*` | REST JSON | 15 |
 | [Amazon AppIntegrations](appintegrations.md) | `/eventIntegrations/*`, `/dataIntegrations/*`, `/applications/*`, `/tags/*` | REST JSON | 23 |
 | [Amazon Data Lifecycle Manager](dlm.md) | `/policies`, `/policies/{policyId}`, `/tags/{resourceArn}` | REST JSON | 8 |
 | [ElastiCache](elasticache.md) | `POST /` with `Action=` param + TCP proxy | Query + RESP | 39 |
-| [MemoryDB](memorydb.md) | `POST /` + `X-Amz-Target: AmazonMemoryDB.*` + TCP proxy | JSON 1.1 + RESP | 13 |
+| [MemoryDB](memorydb.md) | `POST /` + `X-Amz-Target: AmazonMemoryDB.*` + TCP proxy | JSON 1.1 + RESP | 23 |
 | [Aurora DSQL](dsql.md) | `/cluster`, `/cluster/{identifier}`, `/cluster/{identifier}/policy` + TLS endpoint | REST JSON + wire | 9 |
 | [RDS](rds.md) | `POST /` with `Action=` param + TCP proxy | Query + wire | 125 |
 | [RDS Data API](rds-data.md) | `/Execute`, `/BatchExecute`, `/BeginTransaction`, `/CommitTransaction`, `/RollbackTransaction` | REST JSON | 5 |
 | [Performance Insights](pi.md) | `POST /` + `X-Amz-Target: PerformanceInsightsv20180227.*` | JSON 1.1 | 6 |
 | [Timestream for InfluxDB](timestream-influxdb.md) | `POST /` + `X-Amz-Target: AmazonTimestreamInfluxDB.*` + InfluxDB container | JSON 1.0 + InfluxDB HTTP | 24 |
 | [MSK](msk.md) | `/v1/clusters/...`, `/api/v2/clusters/...` + Redpanda broker | REST JSON + Kafka | 25 |
-| [Amazon MQ](amazonmq.md) | `/v1/brokers/...` + RabbitMQ broker | REST JSON + AMQP | 6 |
+| [Amazon MQ](amazonmq.md) | `/v1/brokers/...`, `/v1/configurations/...` + RabbitMQ broker | REST JSON + AMQP | 16 |
 | [MWAA](mwaa.md) | `/` REST paths for environments + CLI/web proxy | REST JSON | 11 |
 | [Athena](athena.md) | `/workgroups`, `/query-executions`, ..., or `POST /` + `X-Amz-Target: AmazonAthena.*` | REST JSON / JSON 1.1 | 35 |
 | [Glue](glue.md) | `POST /` + `X-Amz-Target: AWSGlue.*` | JSON 1.1 | 145 |
@@ -99,7 +99,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [DocumentDB](docdb.md) | `POST /` with `Action=` param + MongoDB container | Query + MongoDB wire | 17 |
 | [DMS](dms.md) | `POST /` + `X-Amz-Target: AmazonDMSv20160101.*` | JSON 1.1 | 32 |
 | [QuickSight](quicksight.md) | `/accounts/{AwsAccountId}/...` | REST JSON, metadata only | 26 |
-| [Redshift](redshift.md) | `POST /` with `Action=` param + PostgreSQL container | Query + PostgreSQL wire (+ CFN) | 69 |
+| [Redshift](redshift.md) | `POST /` with `Action=` param + PostgreSQL container | Query + PostgreSQL wire (+ CFN) | 70 |
 | [Redshift Data API](redshift-data.md) | `POST /` + `X-Amz-Target: RedshiftData.*` | JSON 1.1 | 12 |
 | [Redshift Serverless](redshift-serverless.md) | `POST /` + `X-Amz-Target: RedshiftServerless.*` | JSON 1.1 | 58 |
 | [EMR](emr.md) | `POST /` + `X-Amz-Target: ElasticMapReduce.*` | JSON 1.1 | 64 |
@@ -108,17 +108,17 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Data Firehose](firehose.md) | `POST /` + `X-Amz-Target: Firehose_20150804.*` | JSON 1.1 | 12 |
 | [ECS](ecs.md) | `POST /` + `X-Amz-Target: AmazonEC2ContainerServiceV20141113.*` | JSON 1.1 | 59 |
 | [EFS](efs.md) | `/2015-02-01/...` | REST JSON | 32 |
-| [EC2](ec2.md) | `POST /` with `Action=` param | EC2 Query | 244 |
+| [EC2](ec2.md) | `POST /` with `Action=` param | EC2 Query | 245 |
 | [EC2 Instance Connect](ec2-instance-connect.md) | `POST /` + `X-Amz-Target: AWSEC2InstanceConnectService.*` | JSON 1.1 | 2 |
 | [Lightsail](lightsail.md) | `POST /` + `X-Amz-Target: Lightsail_20161128.*` | JSON 1.1 | 79 (of 161 recognized; the rest answer `UnsupportedOperation`) |
 | [ACM](acm.md) | `POST /` + `X-Amz-Target: CertificateManager.*` | JSON 1.1 | 21 |
 | [ECR](ecr.md) | `POST /` + `X-Amz-Target: AmazonEC2ContainerRegistry_V20150921.*` (control plane) and `/v2/...` (data plane proxied to `registry:2`) | JSON 1.1 + OCI Distribution | 49 |
 | [AWS Resource Groups](resource-groups.md) | `/groups`, `/groups-list`, `/get-group`, `/get-group-query`, `/delete-group`, `/group-resources`, `/list-group-resources`, `/update-group`, `/update-group-query`, `/get-group-configuration`, `/put-group-configuration`, `/ungroup-resources`, `/resources/*`, `/get-account-settings`, `/update-account-settings` | REST JSON | 18 |
-| [Resource Groups Tagging API](resource-groups-tagging.md) | `POST /` + `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*` | JSON 1.1 | 7 |
+| [Resource Groups Tagging API](resource-groups-tagging.md) | `POST /` + `X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*` | JSON 1.1 | 9 |
 | [Resource Explorer](resource-explorer.md) | `POST /{OperationName}`, rewritten to `/_re2/*` for the four paths S3 Vectors also claims | REST JSON | 32 |
 | [SES](ses.md) | `POST /` with `Action=` param | Query | 70 |
 | [SES v2](ses.md#v2) | `/v2/email/*` | REST JSON | 107 |
-| [OpenSearch](opensearch.md) | `/2021-01-01/opensearch/...`, legacy `/2015-01-01/es/...` | REST JSON | 43 |
+| [OpenSearch](opensearch.md) | `/2021-01-01/opensearch/...`, legacy `/2015-01-01/es/...` | REST JSON | 72 |
 | [AppConfig](appconfig.md) | `/applications/...`, `/deploymentstrategies/...`, `/settings` | REST JSON | 35 |
 | [AppConfigData](appconfig.md#data-plane) | `/configurationsessions`, `/configuration` | REST JSON | 2 |
 | [AppSync](appsync.md) | `/v1/apis/...` | REST JSON | 58 |
@@ -139,7 +139,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [CodePipeline](codepipeline.md) | `POST /` + `X-Amz-Target: CodePipeline_20150709.*` | JSON 1.1 | 44 |
 | [AWS Amplify](amplify.md) | `/apps`, `/webhooks`, `/artifacts`, `/tags/{resourceArn}` | REST JSON | 37 |
 | [AWS Amplify Backend](amplifybackend.md) | `/backend`, `/s3Buckets` | REST JSON | 31 |
-| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/source-uploads`, `/runtime`, `/violations` | REST JSON | 30 |
+| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/domains`, `/source-uploads`, `/runtime`, `/violations`, `/network-connectors`, `/integration-types`, `/integration-configurations`, `/integration-connections`, `/git-connections` | REST JSON | 70 |
 | [AWS Amplify UI Builder](amplifyuibuilder.md) | `/app/{appId}/environment/{environmentName}`, `/export/app`, `/tokens/{provider}`, `/tags/{resourceArn}` | REST JSON | 28 |
 | [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 19 |
 | [IAM Roles Anywhere](rolesanywhere.md) | `/trustanchors`, `/profiles`, `/crls`, `/subjects`, `/put-notifications-settings`, `/reset-notifications-settings` | REST JSON | 30 |
@@ -148,7 +148,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Service Quotas](servicequotas.md) | `POST /` + `X-Amz-Target: ServiceQuotasV20190624.*` | JSON 1.1 | 26 |
 | [AWS Budgets](budgets.md) | `POST /` + `X-Amz-Target: AWSBudgetServiceGateway.*` | JSON 1.1 | 28 |
 | [AWS RAM](ram.md) | `POST /{operationname}` (lowercase), `DELETE /deleteresourceshare` | REST JSON | 16 |
-| [Control Catalog](controlcatalog.md) | `/get-control`, `/list-controls`, `/domains`, `/objectives`, `/common-controls` | REST JSON | 5 |
+| [Control Catalog](controlcatalog.md) | `/get-control`, `/list-controls`, `/domains`, `/objectives`, `/common-controls`, `/list-control-mappings` | REST JSON | 6 |
 | [AWS Marketplace](marketplace.md) | Marketplace Catalog API | REST JSON | 70 |
 | [Control Tower](controltower.md) | `/list-landingzones`, `/get-landingzone`, `/create-landingzone`, `/*-baseline*` | REST JSON | 28 |
 | [Managed Prometheus (AMP)](managed-prometheus.md) | `/workspaces/*`, `/workspaces/*/rulegroupsnamespaces/*`, `/workspaces/*/alertmanager/definition`, `/workspaces/*/configuration`, `/workspaces/*/logging`, `/workspaces/*/logging/query`, `/workspaces/*/policy`, `/workspaces/*/anomalydetectors/*`, `/scrapers/*`, `/scrapers/*/logging-configuration`, `/scraperconfiguration`, `/tags/*`; Prometheus-compatible APIs at `/workspaces/*/api/v1/*` and `/workspaces/*/alertmanager/api/v2/*` (Cortex) and `/workspaces/*/anomalydetectors/preview` | REST JSON | 44 |
@@ -169,7 +169,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [Comprehend](comprehend.md) | `POST /` + `X-Amz-Target: Comprehend_20171127.*` | JSON 1.1 | 5 |
 | [Rekognition](rekognition.md) | `POST /` + `X-Amz-Target: RekognitionService.*` | JSON 1.1 | 22 |
 | [Translate](translate.md) | `POST /` + `X-Amz-Target: AWSShineFrontendService_20170701.*` | JSON 1.1 | 10 |
-| [Transcribe](transcribe.md) | `POST /` + `X-Amz-Target: Transcribe.*` | JSON 1.1 | 11 |
+| [Transcribe](transcribe.md) | `POST /` + `X-Amz-Target: Transcribe.*` | JSON 1.1 | 22 |
 | [Pricing](pricing.md) | `POST /` + `X-Amz-Target: AWSPriceListService.*` | JSON 1.1 | 5 |
 | [Cost Explorer](ce.md) | `POST /` + `X-Amz-Target: AWSInsightsIndexService.*` | JSON 1.1 | 28 |
 | [Cost and Usage Reports](cur.md) | `POST /` + `X-Amz-Target: AWSOrigamiServiceGatewayService.*` | JSON 1.1 | 7 |

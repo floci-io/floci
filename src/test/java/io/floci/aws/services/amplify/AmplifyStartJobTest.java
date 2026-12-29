@@ -4,10 +4,10 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.amplify.AmplifyBuilder.Commit;
 import io.floci.aws.services.amplify.AmplifyBuilder.Progress;
 import io.floci.aws.services.amplify.AmplifyBuilder.Request;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
+import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
@@ -60,7 +60,7 @@ class AmplifyStartJobTest {
     private static final String ACCOUNT = "000000000000";
     private static final String MAIN = "main";
     private static final String REPOSITORY = "https://git.example.com/site.git";
-    private static final Commit HEAD = new Commit("0a1b2c3d", 1_766_000_000, "Add the page");
+    private static final Commit HEAD = new Commit("0a1b2c3d", 1_766_000_000, "Ann", "Add the page");
 
     private final Deque<Runnable> workers = new ArrayDeque<>();
     private final S3Service s3 = mock(S3Service.class);

@@ -106,7 +106,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     IamPolicyEvaluator policyEvaluator;
 
     private static KeyPair signingKeys;
-    private static String certificateBase64;
+    static String certificateBase64;
     private static boolean providerRegistered;
 
     @BeforeAll
@@ -1023,7 +1023,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .body("ErrorResponse.Error.Message", equalTo("Response signature invalid"));
     }
 
-    private static Transform enveloped(XMLSignatureFactory factory) {
+    static Transform enveloped(XMLSignatureFactory factory) {
         return transform(factory, Transform.ENVELOPED, null);
     }
 
@@ -1217,12 +1217,12 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), Map.of(), recipient);
     }
 
-    private static String assertion(String role, String provider, Instant expiry, String audience,
-                                    String issuer, boolean sign, boolean unrelatedConfirmation,
-                                    Function<XMLSignatureFactory, List<Transform>> transforms,
-                                    String roleSessionName, Map<String, List<String>> principalTags,
-                                    List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
-                                    String recipient) {
+    static String assertion(String role, String provider, Instant expiry, String audience,
+                            String issuer, boolean sign, boolean unrelatedConfirmation,
+                            Function<XMLSignatureFactory, List<Transform>> transforms,
+                            String roleSessionName, Map<String, List<String>> principalTags,
+                            List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
+                            String recipient) {
         String sessionNameAttribute = roleSessionName == null ? ""
                 : "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\"><saml:AttributeValue>"
                         + roleSessionName + "</saml:AttributeValue></saml:Attribute>";

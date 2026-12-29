@@ -28,7 +28,6 @@ arn-regex	src/main/java/io/floci/aws/core/common/PassedRoles.java	1
 arn-regex	src/main/java/io/floci/aws/services/bedrockagentcore/BedrockAgentCoreHarnessService.java	1
 arn-regex	src/main/java/io/floci/aws/services/cloudformation/CloudFormationService.java	1
 arn-regex	src/main/java/io/floci/aws/services/cloudwatch/metrics/ResourceMetricsConfigurationService.java	1
-arn-regex	src/main/java/io/floci/aws/services/controlcatalog/ControlCatalogService.java	1
 arn-regex	src/main/java/io/floci/aws/services/dsql/DsqlClusterPolicies.java	2
 arn-regex	src/main/java/io/floci/aws/services/emr/EmrSessions.java	1
 arn-regex	src/main/java/io/floci/aws/services/emrserverless/EmrServerlessJobRunService.java	1

@@ -34,14 +34,16 @@ public class SAMLTrustPolicyEvaluator {
      * {@code claims} are the assertion's claims by name, which a policy reads under the
      * Service Authorization Reference's {@code saml:} keys ({@code saml:aud}, {@code saml:sub}).
      * {@code roleSessionName} is the assertion's {@code RoleSessionName} attribute, which a policy
-     * reads as {@code sts:RoleSessionName}, or null when the assertion carries none. {@code roleTags}
-     * holds the tags of the role being assumed under the keys the generated table gives its type
-     * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it,
-     * beside the source identity the assertion sets, as {@code sts:SourceIdentity}.
+     * reads as {@code sts:RoleSessionName}, or null when the assertion carries none. {@code requestKeys}
+     * holds every other key of the request under its full name: its global keys and its connection's,
+     * none of them a signer's, the tags of the role being assumed under the keys the generated table
+     * gives its type ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), the session tags
+     * the assertion passes, as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and the source
+     * identity it sets, as {@code sts:SourceIdentity}.
      */
     public boolean allows(String document, String providerArn, Map<String, List<String>> claims,
-                          String roleSessionName, Map<String, List<String>> roleTags) {
-        return allows(SAML_ACTION, document, providerArn, claims, roleSessionName, roleTags);
+                          String roleSessionName, Map<String, List<String>> requestKeys) {
+        return allows(SAML_ACTION, document, providerArn, claims, roleSessionName, requestKeys);
     }
 
     /**
@@ -52,21 +54,21 @@ public class SAMLTrustPolicyEvaluator {
      */
     public boolean allowsCompanion(String action, String document, String providerArn,
                                    Map<String, List<String>> claims, String roleSessionName,
-                                   Map<String, List<String>> roleTags) {
-        return allows(action, document, providerArn, claims, roleSessionName, roleTags);
+                                   Map<String, List<String>> requestKeys) {
+        return allows(action, document, providerArn, claims, roleSessionName, requestKeys);
     }
 
 
     private boolean allows(String action, String document, String providerArn,
                            Map<String, List<String>> claims, String roleSessionName,
-                           Map<String, List<String>> roleTags) {
+                           Map<String, List<String>> requestKeys) {
         try {
             JsonNode root = mapper.readTree(document);
             JsonNode statements = root.path("Statement");
             if (!TrustPolicyStatements.wellFormed(statements)) {
                 return false;
             }
-            Map<String, List<String>> context = context(claims, roleSessionName, roleTags);
+            Map<String, List<String>> context = context(claims, roleSessionName, requestKeys);
             String version = JsonNodes.asText(root.path("Version"), null);
             if (statements.isArray()) {
                 boolean allowed = false;
@@ -97,13 +99,12 @@ public class SAMLTrustPolicyEvaluator {
     }
 
     /**
-     * The request context the trust policy is read with: the keys given in full ({@code roleTags}: the role's tags,
-     * the assertion's request tags and source identity), each claim under its {@code saml:} key, and the session
-     * name as {@code sts:RoleSessionName} where the assertion names one.
+     * The request context the trust policy is read with: {@code requestKeys} as given, each claim under its
+     * {@code saml:} key, and the session name as {@code sts:RoleSessionName} where the assertion names one.
      */
     private static Map<String, List<String>> context(Map<String, List<String>> claims, String roleSessionName,
-                                                     Map<String, List<String>> roleTags) {
-        Map<String, List<String>> context = new HashMap<>(roleTags);
+                                                     Map<String, List<String>> requestKeys) {
+        Map<String, List<String>> context = new HashMap<>(requestKeys);
         claims.forEach((name, values) -> context.put(SAML_KEY_PREFIX + name, values));
         return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }

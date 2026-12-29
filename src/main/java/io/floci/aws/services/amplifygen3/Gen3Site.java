@@ -5,6 +5,8 @@ import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplifygen3.Gen3SiteRules.Route;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain.Routing;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -23,7 +25,10 @@ import java.util.function.IntSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Finds the deployment that serves a visitor of an {@code amplify.app} host, and what of it answers the request. */
+/**
+ * Finds the deployment that serves a visitor of an {@code amplify.app} host or a custom domain, and what of it answers
+ * the request.
+ */
 @ApplicationScoped
 public class Gen3Site {
 
@@ -41,27 +46,29 @@ public class Gen3Site {
     private final AmplifyGen3Service gen3;
     private final Gen3Aliases aliases;
     private final Gen3DeploymentStore deployments;
+    private final Gen3DomainStore domains;
     private final AmplifySiteFiles files;
     private final IntSupplier percent;
 
     @Inject
     public Gen3Site(AmplifyGen3Service gen3, Gen3Aliases aliases, Gen3DeploymentStore deployments,
-                    AmplifySiteFiles files) {
-        this(gen3, aliases, deployments, files, () -> ThreadLocalRandom.current().nextInt(100));
+                    Gen3DomainStore domains, AmplifySiteFiles files) {
+        this(gen3, aliases, deployments, domains, files, () -> ThreadLocalRandom.current().nextInt(100));
     }
 
     /** @param percent draws a number from 0 to 99, which decides who gets the new deployment during a rollout */
-    Gen3Site(AmplifyGen3Service gen3, Gen3Aliases aliases, Gen3DeploymentStore deployments, AmplifySiteFiles files,
-             IntSupplier percent) {
+    Gen3Site(AmplifyGen3Service gen3, Gen3Aliases aliases, Gen3DeploymentStore deployments, Gen3DomainStore domains,
+             AmplifySiteFiles files, IntSupplier percent) {
         this.gen3 = gen3;
         this.aliases = aliases;
         this.deployments = deployments;
+        this.domains = domains;
         this.files = files;
         this.percent = percent;
     }
 
-    /** What a host names: the alias of an environment, or one deployment. The other of the two is null. */
-    record Hosted(Gen3Alias alias, Gen3Deployment deployment) {
+    /** What a host names: the alias of an environment, one deployment, or a redirect. The others are null. */
+    record Hosted(Gen3Alias alias, Gen3Deployment deployment, Redirect redirect) {
 
         String accountId() {
             return alias == null ? deployment.accountId() : alias.accountId();
@@ -80,6 +87,18 @@ public class Gen3Site {
         }
     }
 
+    /** The redirect of a custom domain, which answers with {@code status}. */
+    record Redirect(int status, String target) {
+
+        private static final Pattern HOST_ALONE = Pattern.compile("(https://[^/?#]+)/?");
+
+        /** AWS does not document what becomes of the path. Floci keeps it for a target that is no more than a host. */
+        String location(String rawPath, String rawQuery) {
+            Matcher host = HOST_ALONE.matcher(target);
+            return host.matches() ? host.group(1) + rawPath + (rawQuery == null ? "" : "?" + rawQuery) : target;
+        }
+    }
+
     /**
      * The deployment for a visitor.
      *
@@ -92,21 +111,25 @@ public class Gen3Site {
     record Answer(int status, String bucket, String key, String location) {
     }
 
-    static boolean isSiteHost(String host) {
-        return HOST.matcher(host.toLowerCase(Locale.ROOT)).matches();
-    }
-
     /** Looked up in every account, since a visitor signs nothing. */
     Optional<Hosted> hosted(String host) {
         Matcher site = HOST.matcher(host.toLowerCase(Locale.ROOT));
         if (!site.matches()) {
-            return Optional.empty();
+            return domains.serving(host.replaceFirst(":\\d+$", "")).map(this::hosted);
         }
         Optional<Hosted> alias = deployments.aliasOfHost(site.group(1) + Gen3Aliases.DOMAIN)
-                .map(found -> new Hosted(found, null));
+                .map(found -> new Hosted(found, null, null));
         Matcher own = DEPLOYMENT.matcher(site.group(1));
         return alias.isPresent() || !own.matches() ? alias
-                : deployments.inAnyAccount(own.group(2), own.group(1)).map(found -> new Hosted(null, found));
+                : deployments.inAnyAccount(own.group(2), own.group(1)).map(found -> new Hosted(null, found, null));
+    }
+
+    /** An alias that was deleted leaves its domain with nothing to serve. */
+    private Hosted hosted(Gen3Domain domain) {
+        Routing routing = domain.routing();
+        return routing.aliasArn() == null
+                ? new Hosted(null, null, new Redirect(routing.redirectStatus(), routing.targetUrl()))
+                : new Hosted(deployments.aliasOfArn(routing.aliasArn()).orElse(null), null, null);
     }
 
     /**
@@ -123,7 +146,7 @@ public class Gen3Site {
         Optional<Gen3Alias> current;
         JsonNode skew;
         synchronized (gen3.lock()) {
-            current = aliases.current(stored.region(), stored.appName(), stored.environmentName());
+            current = aliases.current(stored);
             if (current.isEmpty()) {
                 return Optional.empty();
             }
@@ -203,6 +226,33 @@ public class Gen3Site {
         }
     }
 
+    /** The manifest of a deployment with a server. Its deployment fails for one that cannot be applied. */
+    Optional<Gen3Manifest> manifest(String bucket, String folder) {
+        String key = folder + Gen3Manifest.FILE;
+        if (!files.exists(bucket, key)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Gen3Manifest.parse(new String(files.head(bucket, key, Gen3Manifest.MAX_BYTES),
+                    StandardCharsets.UTF_8)));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The file of a path under {@code folder}, or the index of the folder it names. */
+    Optional<String> fileOrIndex(String bucket, String folder, String path) {
+        if (Arrays.asList(path.split("/")).contains("..")) {
+            return Optional.empty();
+        }
+        String key = folder + path.replaceFirst("^/+", "");
+        if (!key.endsWith("/") && files.exists(bucket, key)) {
+            return Optional.of(key);
+        }
+        String index = key + (key.endsWith("/") ? "" : "/") + INDEX;
+        return files.exists(bucket, index) ? Optional.of(index) : Optional.empty();
+    }
+
     /** The file of a path, which for a folder is its index. */
     private Optional<String> file(String bucket, String folder, String path) {
         if (Arrays.asList(path.split("/")).contains("..")) {
@@ -216,7 +266,7 @@ public class Gen3Site {
         return files.exists(bucket, key) ? Optional.of(key) : Optional.empty();
     }
 
-    private static Optional<String> decoded(String rawPath) {
+    static Optional<String> decoded(String rawPath) {
         try {
             return Optional.of(URLDecoder.decode(rawPath.replace("+", "%2B"), StandardCharsets.UTF_8));
         } catch (IllegalArgumentException malformed) {

@@ -105,6 +105,12 @@ class EmrDockerRunnerNightlyIntegrationTest {
     // fetches a page trusting it, its answer an error where the fetch fails.
     private static final String CERTIFICATE_FILE = "/tmp/floci-ca.pem";
     private static final String CURL_TRUSTING_CERTIFICATE = "curl -sSf -m 20 --cacert " + CERTIFICATE_FILE + " ";
+    // The Release Guide's commands for a HiveServer2 client on the primary node, which read the trust store and its
+    // password out of /etc/hadoop/conf/ssl-server.xml ("In-transit encryption in HiveServer2").
+    private static final String TRUST_STORE_FROM_SSL_SERVER = "TRUSTSTORE_PATH=$(sed -n"
+            + " '/ssl.server.truststore.location/,+2p' /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\""
+            + " '/value/{print $3}') && TRUSTSTORE_PASSWORD=$(sed -n '/ssl.server.truststore.password/,+2p'"
+            + " /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\" '/value/{print $3}')";
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -428,7 +434,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration,
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
@@ -478,10 +485,7 @@ class EmrDockerRunnerNightlyIntegrationTest {
         assertEquals(0, tezUiHttp.exitCode(), tezUiHttp.summary());
         // A step, which on EMR runs on the primary node, finds the trust store as the Release Guide's commands for a
         // HiveServer2 client there read it out of /etc/hadoop/conf/ssl-server.xml, and its Hadoop takes the files.
-        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", "TRUSTSTORE_PATH=$(sed -n"
-                + " '/ssl.server.truststore.location/,+2p' /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\""
-                + " '/value/{print $3}') && TRUSTSTORE_PASSWORD=$(sed -n '/ssl.server.truststore.password/,+2p'"
-                + " /etc/hadoop/conf/ssl-server.xml | awk -F \"[><]\" '/value/{print $3}')"
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", TRUST_STORE_FROM_SSL_SERVER
                 + " && keytool -list -keystore \"$TRUSTSTORE_PATH\" -storepass \"$TRUSTSTORE_PASSWORD\""
                 + " | grep -q trustedCertEntry && [ -f \"$HADOOP_CONF_DIR/ssl-client.xml\" ]"));
         // A Hive query's Tez application master, on the core node, logs its DAG to the timeline server over TLS,
@@ -495,11 +499,38 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 CURL_TRUSTING_CERTIFICATE + "\"https://$FLOCI_HDFS_HOST:8188/ws/v1/timeline/TEZ_DAG_ID\"");
         assertEquals(0, dags.exitCode(), dags.summary());
         assertTrue(dags.stdout().contains("\"entitytype\":\"TEZ_DAG_ID\""), dags.stdout());
+        // That step's Hive kept its tables in the cluster's metastore, which serves TLS with it too from emr-7.3.0,
+        // valid for the primary node's name, and a Spark SQL step reads one back through it, as Spark's defaults from
+        // emr-7.4.0 have it trust the metastore's certificate.
+        ContainerExec.Result metastore = trustingCertificate(core, "openssl s_client -connect"
+                + " \"$FLOCI_HDFS_HOST:9083\" -CAfile " + CERTIFICATE_FILE + " -verify_return_error"
+                + " -verify_hostname \"$FLOCI_HDFS_HOST\" < /dev/null");
+        assertEquals(0, metastore.exitCode(), metastore.summary());
+        assertTrue(metastore.stdout().contains("Verify return code: 0 (ok)"), metastore.stdout());
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c",
+                "spark-sql -S -e 'SELECT x * 10 + n FROM tls_counts' | grep -qx 11"));
+        // Its HiveServer2, started as the cluster got ready, serves TLS with the zip file's certificate, valid for the
+        // primary node's name, and a step connects to it there with the Release Guide's JDBC URL, the trust store and
+        // its password read out of ssl-server.xml. Its web interface serves TLS too, from emr-7.3.0.
+        ContainerExec.Result hiveServer = trustingCertificate(core, "openssl s_client -connect"
+                + " \"$FLOCI_HDFS_HOST:10000\" -CAfile " + CERTIFICATE_FILE + " -verify_return_error"
+                + " -verify_hostname \"$FLOCI_HDFS_HOST\" < /dev/null");
+        assertEquals(0, hiveServer.exitCode(), hiveServer.summary());
+        assertTrue(hiveServer.stdout().contains("Verify return code: 0 (ok)"), hiveServer.stdout());
+        String primary = emr("DescribeCluster", "{\"ClusterId\": \"" + clusterId + "\"}").then().statusCode(200)
+                .extract().jsonPath().getString("Cluster.MasterPublicDnsName");
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c", TRUST_STORE_FROM_SSL_SERVER
+                + " && beeline -n hadoop -u \"jdbc:hive2://" + primary + ":10000/default;ssl=true;"
+                + "sslTrustStore=$TRUSTSTORE_PATH;trustStorePassword=$TRUSTSTORE_PASSWORD\" --silent=true"
+                + " --outputformat=csv2 -e 'SELECT 41 + 1' | grep -qx 42"));
+        ContainerExec.Result hiveWeb = answerTrustingCertificate(core, "https://$FLOCI_HDFS_HOST:10002/jmx");
+        assertEquals(0, hiveWeb.exitCode(), hiveWeb.summary());
     }
 
     @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
@@ -716,24 +747,6 @@ class EmrDockerRunnerNightlyIntegrationTest {
         String quoted = Arrays.stream(urls).map(url -> "\"" + url + "\"").collect(Collectors.joining(" "));
         return trustingCertificate(container, "for url in " + quoted + "; do " + CURL_TRUSTING_CERTIFICATE
                 + "\"$url\" > /dev/null || exit; done");
-    }
-
-    /**
-     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
-     * the test's bucket, by its name.
-     */
-    private String inTransitSecurityConfiguration() {
-        String name = "docker-runner-in-transit-" + System.nanoTime();
-        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
-                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
-        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
-                .put("SecurityConfiguration", """
-                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
-                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
-        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
-        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

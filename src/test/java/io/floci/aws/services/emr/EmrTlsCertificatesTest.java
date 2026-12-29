@@ -29,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -62,6 +63,7 @@ class EmrTlsCertificatesTest {
         KeyStore trust = load(stores.trustStore(), server.get("ssl.server.truststore.password"));
         assertEquals(Pem.parseCertificate(CERTIFICATE.certificatePem()), trust.getCertificate("trusted-0"));
         assertNotEquals(server.get("ssl.server.keystore.password"), server.get("ssl.server.truststore.password"));
+        assertEquals(server.get("ssl.server.truststore.password"), stores.trustPassword());
         // Its clients trust the same, with what the cluster's hadoop-ssl-client adds, and show no certificate.
         Map<String, String> client = stores.sslClient();
         assertEquals(EmrTlsCertificates.TRUST_STORE, client.get("ssl.client.truststore.location"));
@@ -84,6 +86,7 @@ class EmrTlsCertificatesTest {
                 Map.of());
 
         assertNull(stores.trustStore());
+        assertNull(stores.trustPassword());
         assertTrue(stores.sslServer().keySet().stream().noneMatch(name -> name.contains("truststore")),
                 stores.sslServer()::toString);
         assertEquals(Map.of(), stores.sslClient());
@@ -154,9 +157,11 @@ class EmrTlsCertificatesTest {
         Map<String, byte[]> entries = entries(out.toByteArray());
         assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", "emr/",
                 "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
-                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
+                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/keystore-thrift.jks",
+                "usr/share/aws/emr/security/conf/truststore.jks",
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
                 "usr/share/aws/emr/security/conf/spark-history-ssl.conf",
+                "usr/share/aws/emr/security/conf/hive-ssl.xml",
                 "emr/instance-controller/emr-encryption/privateKey.pem",
                 "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
         Map<String, String> files = certificateFiles();
@@ -170,7 +175,11 @@ class EmrTlsCertificatesTest {
         history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
                 StandardCharsets.UTF_8)));
         assertEquals(EmrTlsCertificates.sparkHistory(stores.sslServer()), history);
+        assertArrayEquals(EmrTlsCertificates.siteFile(EmrTlsCertificates.hive(stores)),
+                entries.get("usr/share/aws/emr/security/conf/hive-ssl.xml"));
         assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
+        // The metastore's copy, the file the Release Guide has Spark trust.
+        assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore-thrift.jks"));
         String server = new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
                 StandardCharsets.UTF_8);
         assertTrue(server.contains("<property>\n  <name>ssl.server.keystore.location</name>\n"
@@ -203,6 +212,31 @@ class EmrTlsCertificatesTest {
         Map<String, String> untrusting = EmrTlsCertificates.sparkHistory(EmrTlsCertificates.stores(LOCATION,
                 ZipFixtures.zipOf(files), Map.of(), Map.of()).sslServer());
         assertFalse(untrusting.containsKey("spark.ssl.historyServer.trustStore"), untrusting.toString());
+    }
+
+    @Test
+    void aClustersHiveServesTlsWithTheKeyStoreItsSslServerXmlNamesAndItsMetastoreWithTheThriftCopyItsClientsTrust()
+            throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(),
+                Map.of("ssl.server.keystore.location", "/etc/own/keystore.jks"), Map.of());
+        String password = stores.sslServer().get("ssl.server.keystore.password");
+
+        Map<String, String> hive = EmrTlsCertificates.hive(stores);
+
+        // HiveServer2's from the cluster's own store, its hadoop-ssl-server's; the metastore's from Floci's copy, which
+        // its clients trust, opened with the password the cluster's settings may not name.
+        assertEquals(List.of("hive.server2.keystore.path", "hive.server2.keystore.password",
+                "hive.server2.webui.keystore.path", "hive.server2.webui.keystore.password",
+                "hive.metastore.keystore.path", "hive.metastore.keystore.password",
+                "hive.metastore.truststore.path", "hive.metastore.truststore.password"),
+                new ArrayList<>(hive.keySet()));
+        assertEquals(List.of("/etc/own/keystore.jks", password, "/etc/own/keystore.jks", password,
+                EmrTlsCertificates.THRIFT_KEY_STORE, stores.keyPassword(), EmrTlsCertificates.THRIFT_KEY_STORE,
+                stores.keyPassword()), new ArrayList<>(hive.values()));
+        // Hive opens a store and its key with that one password, and a client trusts the key entry's certificate.
+        assertNotNull(load(stores.keyStore(), stores.keyPassword()).getKey("emr",
+                stores.keyPassword().toCharArray()));
+        assertNotNull(load(stores.keyStore(), stores.keyPassword()).getCertificate("emr"));
     }
 
     @Test
@@ -272,6 +306,35 @@ class EmrTlsCertificatesTest {
             }
         }
         return entries;
+    }
+
+    @Test
+    void aQueryEnginesContainerGetsTheNodesKeyStoreAndTrustStoreAloneInEmrsFolder() throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writeOnEngine(stores, out);
+
+        Map<String, byte[]> entries = entries(out.toByteArray());
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks"),
+                new ArrayList<>(entries.keySet()));
+        assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
+        assertArrayEquals(stores.trustStore(), entries.get("usr/share/aws/emr/security/conf/truststore.jks"));
+    }
+
+    @Test
+    void aQueryEnginesContainerGetsTheKeyStoreAloneWhereTheCertificatesGiveNoTrustStore() throws Exception {
+        Map<String, String> files = certificateFiles();
+        files.remove(EmrTlsCertificates.TRUSTED_CERTIFICATES);
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, ZipFixtures.zipOf(files), Map.of(),
+                Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writeOnEngine(stores, out);
+
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+                "usr/share/aws/emr/security/conf/keystore.jks"), new ArrayList<>(entries(out.toByteArray()).keySet()));
     }
 
     private static String refused(byte[] zip) {

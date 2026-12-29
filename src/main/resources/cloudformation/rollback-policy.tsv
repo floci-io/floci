@@ -3,7 +3,11 @@ AWS::Amplify::Branch	own
 AWS::Amplify::Domain	own
 AWS::Amplify::Webhook	own
 AWS::AmplifyGen3::App	own
+AWS::AmplifyGen3::DomainAssociation	own
 AWS::AmplifyGen3::Environment	own
+AWS::AmplifyGen3::IntegrationConfiguration	own
+AWS::AmplifyGen3::IntegrationConnection	own
+AWS::AmplifyGen3::NetworkConnector	own
 AWS::AmplifyUIBuilder::Component	own
 AWS::AmplifyUIBuilder::Form	own
 AWS::AmplifyUIBuilder::Theme	own
@@ -194,7 +198,7 @@ AWS::Lambda::Version	none:an update changes nothing
 AWS::Lambda::WebFunction	own
 AWS::Lambda::WebFunctionEndpoint	own
 AWS::Lambda::WebFunctionRevision	none:no property is updated in place
-AWS::Logs::LogGroup	unchecked:replaying the previous properties is not checked yet
+AWS::Logs::LogGroup	own
 AWS::Logs::LogStream	own
 AWS::Logs::MetricFilter	own
 AWS::MWAA::Environment	own
@@ -217,6 +221,7 @@ AWS::Redshift::ClusterParameterGroup	none:the update cannot clear every property
 AWS::Redshift::ClusterSecurityGroup	none:an update changes nothing
 AWS::Redshift::ClusterSubnetGroup	unchecked:replaying the previous properties is not checked yet
 AWS::Redshift::EventSubscription	own
+AWS::Redshift::Integration	own
 AWS::Redshift::ScheduledAction	own
 AWS::RedshiftServerless::Namespace	own
 AWS::RedshiftServerless::Workgroup	none:the update cannot clear every property
@@ -234,8 +239,8 @@ AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
-AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
+AWS::SNS::Subscription	own
+AWS::SNS::Topic	own
 AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::SQS::Queue	own
 AWS::SQS::QueuePolicy	own

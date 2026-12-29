@@ -88,6 +88,15 @@ class AmazonMqControllerIntegrationTest {
 
     @Test
     void describeBrokerReturnsCreateBrokerMembers() {
+        String configurationId = given()
+            .header("Authorization", auth("test", "mq"))
+            .contentType("application/json")
+            .body("{\"engineType\": \"RABBITMQ\", \"engineVersion\": \"3.13\", \"name\": \"it-members\"}")
+        .when()
+            .post("/v1/configurations")
+        .then()
+            .statusCode(200)
+            .extract().path("id");
         String brokerId = given()
             .contentType("application/json")
             .body("""
@@ -99,9 +108,9 @@ class AmazonMqControllerIntegrationTest {
                  "maintenanceWindowStartTime": {"dayOfWeek": "MONDAY", "timeOfDay": "02:00", "timeZone": "UTC"},
                  "storageType": "EBS", "authenticationStrategy": "SIMPLE",
                  "encryptionOptions": {"kmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/k1", "useAwsOwnedKey": false},
-                 "configuration": {"id": "c-123", "revision": 2},
+                 "configuration": {"id": "%s", "revision": 1},
                  "users": [{"username": "admin", "password": "AdminPass123", "consoleAccess": true}]}
-                """)
+                """.formatted(configurationId))
         .when()
             .post("/v1/brokers")
         .then()
@@ -124,8 +133,8 @@ class AmazonMqControllerIntegrationTest {
             .body("authenticationStrategy", equalTo("SIMPLE"))
             .body("encryptionOptions.kmsKeyId", equalTo("arn:aws:kms:us-east-1:000000000000:key/k1"))
             .body("encryptionOptions.useAwsOwnedKey", equalTo(false))
-            .body("configurations.current.id", equalTo("c-123"))
-            .body("configurations.current.revision", equalTo(2))
+            .body("configurations.current.id", equalTo(configurationId))
+            .body("configurations.current.revision", equalTo(1))
             .body("configuration", nullValue())
             // RabbitMQ users stay out of DescribeBroker (see createThenDescribeBroker).
             .body("users", nullValue());

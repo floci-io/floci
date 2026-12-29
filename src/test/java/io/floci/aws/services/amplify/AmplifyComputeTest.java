@@ -33,9 +33,9 @@ class AmplifyComputeTest {
 
     private final ContainerLifecycleManager containers = mock(ContainerLifecycleManager.class);
     private final ContainerBuilder builder = mock(ContainerBuilder.class);
-    private final AmplifyCompute compute = new AmplifyCompute(builder, containers, mock(ContainerLogStreamer.class),
-            mock(LaunchedContainerAwsEnv.class), mock(AmplifySiteFiles.class),
-            mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+    private final AmplifyCompute compute = new AmplifyCompute(new SiteServers(builder, containers,
+            mock(ContainerLogStreamer.class), mock(AmplifySiteFiles.class),
+            mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)), mock(LaunchedContainerAwsEnv.class));
 
     @ParameterizedTest
     @CsvSource({"nodejs20.x, node:20", "nodejs24.x, node:24"})
@@ -47,7 +47,7 @@ class AmplifyComputeTest {
     void jobThatIsGoneGetsNoServer() {
         IOException refused = assertThrows(IOException.class, () -> compute.serverOf(job(1), NODE, () -> false));
 
-        assertEquals("The job 1 is no longer deployed.", refused.getMessage());
+        assertEquals("arn is no longer deployed.", refused.getMessage());
         verify(containers, never()).create(any());
     }
 
@@ -76,7 +76,7 @@ class AmplifyComputeTest {
             return "c1";
         });
 
-        assertEquals("The job 1 is no longer deployed.", assertThrows(IOException.class,
+        assertEquals("arn is no longer deployed.", assertThrows(IOException.class,
                 () -> compute.serverOf(job(1), NODE, () -> true)).getMessage());
         verify(containers, timeout(5000)).stopAndRemove("c1", null, 1);
     }

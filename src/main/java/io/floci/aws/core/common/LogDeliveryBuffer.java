@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * The records of logs a service delivers on a schedule, such as S3 server access logs or load balancer access logs,
@@ -106,6 +107,11 @@ public final class LogDeliveryBuffer<K, R> {
     /** Drops every record waiting for a delivery. */
     public void clear() {
         pending.clear();
+    }
+
+    /** Drops the records of the {@code unwanted} logs, once a running delivery is done with those it took. */
+    public void clear(Predicate<K> unwanted) {
+        worker.betweenSweeps(() -> pending.keySet().removeIf(unwanted));
     }
 
     /** After a reset: deliveries run again. */

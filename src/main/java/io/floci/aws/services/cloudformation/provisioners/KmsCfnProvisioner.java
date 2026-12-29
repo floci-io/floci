@@ -32,6 +32,8 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     private static final String SNAPSHOT_ATTR = CfnRollback.KMS_KEY_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the template that provisioned the key set, resolved then: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociKmsTagKeys";
+    /** The PendingWindowInDays the template declares, which only the key's delete uses; absent when it has none. */
+    static final String PENDING_WINDOW_ATTR = "__FlociKmsPendingWindowInDays";
     /**
      * The properties AWS refuses to change on an existing key: the update request fails whatever
      * UpdateReplacePolicy says, so a changed one never replaces the key.
@@ -93,6 +95,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         String policy = keyPolicy(props, ctx);
         Boolean rotation = ctx.resolveOptionalBoolean(props, "EnableKeyRotation");
         Integer rotationPeriod = rotationPeriod(props, ctx);
+        String pendingWindow = pendingWindow(props, ctx);
         // Resolved with the rest, before the key is stored: an invalid value must not leave a key behind.
         Boolean enabled = ctx.resolveOptionalBoolean(props, "Enabled");
         // The shorter overload is the same call with the origin and multi-region defaults.
@@ -104,6 +107,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Arn", key.getArn());
         r.getAttributes().put("KeyId", keyId);
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ReservedTags.stripReservedTags(tags));
+        recordPendingWindow(r, pendingWindow);
         // A step that fails after the key is stored schedules it for deletion: a key cannot be removed outright.
         CfnRollback.guarded(r, ctx, true,
                 () -> kmsService.scheduleKeyDeletion(keyId, MIN_DELETION_WINDOW_DAYS, ctx.region()),
@@ -123,6 +127,20 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         Integer period = ctx.resolveOptionalInt(props, "RotationPeriodInDays");
         KmsService.requireRotationPeriodInRange(period);
         return period;
+    }
+
+    /** The template's PendingWindowInDays, or null when it has none: one KMS does not take is refused. */
+    private static String pendingWindow(JsonNode props, ProvisionContext ctx) {
+        Integer days = ctx.resolveOptionalInt(props, "PendingWindowInDays");
+        return days == null ? null : String.valueOf(KmsService.pendingWindowInDays(days));
+    }
+
+    private static void recordPendingWindow(StackResource r, String days) {
+        if (days == null) {
+            r.getAttributes().remove(PENDING_WINDOW_ATTR);
+        } else {
+            r.getAttributes().put(PENDING_WINDOW_ATTR, days);
+        }
     }
 
     /** The template's KeyPolicy as JSON, or null when it has none, which keeps the key's current policy. */
@@ -189,6 +207,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         managedTagKeys.addAll(desiredTags.keySet());
         // Resolved before the snapshot: a template that cannot be read changes nothing.
         String policy = keyPolicy(props, ctx);
+        String pendingWindow = pendingWindow(props, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
         snapshot.put("keyId", keyId);
         snapshot.put("region", region);
@@ -197,6 +216,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("enabled", key.isEnabled());
         snapshot.put("rotation", key.isKeyRotationEnabled());
         snapshot.put("rotationPeriod", kmsService.getKeyRotationStatus(keyId, region).rotationPeriodInDays());
+        snapshot.put("pendingWindow", r.getAttributes().get(PENDING_WINDOW_ATTR));
         Ec2Tags.snapshotOwned(snapshot, priorTagKeys, desiredTags, key.getTags(), r.getAttributes().get(TAG_KEYS_ATTR));
         r.setPhysicalId(keyId);
         r.getAttributes().put("Arn", key.getArn());
@@ -211,6 +231,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
                 converge(key, finalDescription, policy, finalEnabled, finalRotation, finalRotationPeriod,
                         desiredTags, managedTagKeys, region));
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desiredTags);
+        recordPendingWindow(r, pendingWindow);
     }
 
     /**
@@ -311,6 +332,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         // Spent only once the restore succeeded: one that throws leaves it for the next attempt.
         restore(snapshot);
         Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        recordPendingWindow(resource, CfnRollback.snapshotText(snapshot, "pendingWindow"));
         resource.getAttributes().remove(SNAPSHOT_ATTR);
         return true;
     }
@@ -329,10 +351,7 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteDisplaced(String resourceType, String physicalId, String region) {
         if (KEY.equals(resourceType)) {
-            // ScheduleKeyDeletion only raises KMSInvalidStateException for a key already pending deletion.
-            CfnDeletes.safeDelete("KMS key", physicalId,
-                    () -> kmsService.scheduleKeyDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region),
-                    "NotFoundException", "KMSInvalidStateException");
+            scheduleDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region);
         } else {
             delete(resourceType, physicalId, region);
         }
@@ -362,11 +381,29 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public void delete(StackResource resource, String region) {
+        if (KEY.equals(resource.getResourceType())) {
+            String declared = resource.getAttributes().get(PENDING_WINDOW_ATTR);
+            scheduleDeletion(resource.getPhysicalId(),
+                    KmsService.pendingWindowInDays(declared == null ? null : Integer.valueOf(declared)), region);
+        } else {
+            delete(resource.getResourceType(), resource.getPhysicalId(), region);
+        }
+    }
+
+    @Override
     public void delete(String resourceType, String physicalId, String region) {
-        // A KMS key cannot be deleted immediately, only scheduled, so a stack delete leaves it.
-        if (ALIAS.equals(resourceType)) {
+        if (KEY.equals(resourceType)) {
+            scheduleDeletion(physicalId, KmsService.pendingWindowInDays(null), region);
+        } else {
             kmsService.deleteAlias(physicalId, region);
         }
+    }
+
+    /** ScheduleKeyDeletion only raises KMSInvalidStateException for a key already pending deletion. */
+    private void scheduleDeletion(String keyId, int days, String region) {
+        CfnDeletes.safeDelete("KMS key", keyId, () -> kmsService.scheduleKeyDeletion(keyId, days, region),
+                "NotFoundException", "KMSInvalidStateException");
     }
 
     /**

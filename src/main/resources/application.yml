@@ -480,10 +480,13 @@ floci:
     breaker-failure-threshold: 3
     breaker-probe-interval-seconds: 5
     # FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES: most container creates and starts sent to the daemon at
-    # once; more wait up to connection-request-timeout-seconds for one to finish. 0 = twice the CPUs
+    # once; more wait up to launch-slot-timeout-seconds for one to finish. 0 = twice the CPUs
     # Floci sees, at least 4. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.maxConcurrentLaunches: a value set here WINS over the annotation.
     max-concurrent-launches: 0
+    # FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS: how long a create or start waits for one of them to
+    # finish before it fails. Unset = as long as connection-request-timeout-seconds.
+    # launch-slot-timeout-seconds:
     # FLOCI_DOCKER_EVENTS_EXIT_DETECTION: see Lambda containers exit through one Docker events
     # subscription instead of a wait stream per container. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.eventsExitDetection: a value set here WINS over the annotation.
@@ -884,6 +887,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
       max-stored-events: 20000
     cloudwatchmetrics:
       enabled: true

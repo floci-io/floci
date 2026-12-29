@@ -362,7 +362,8 @@ class NativeDynamoDbTableServiceTest {
                 null, true, "NEW_IMAGE", null, null, null);
 
         assertValidationFailure(() -> tableService.updateTable(
-                updateRequest(List.of(), List.of("eu-west-1"), update), REGION), "Replica eu-west-1 does not exist");
+                updateRequest(List.of(), List.of("eu-west-1"), update), REGION),
+                "Replica specified in the Replica Update or Replica Delete action of the request was not found.");
 
         assertUnchangedAfterRejectedUpdate();
     }

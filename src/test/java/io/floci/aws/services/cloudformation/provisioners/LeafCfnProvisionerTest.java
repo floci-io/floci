@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,6 +36,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -274,9 +276,25 @@ class LeafCfnProvisionerTest {
         }
 
         @Test
-        void deletingAKeyIsANoOpBecauseKmsOnlySchedulesDeletion() {
-            provisioner.delete("AWS::KMS::Key", "k-123", REGION);
-            verify(kms, never()).deleteAlias(anyString(), anyString());
+        void deletingAKeyAlreadyPendingDeletionIsTolerated() {
+            doThrow(new AwsException("KMSInvalidStateException", "k-123 is pending deletion.", 400))
+                    .when(kms).scheduleKeyDeletion("k-123", 30, REGION);
+
+            assertDoesNotThrow(() -> provisioner.delete("AWS::KMS::Key", "k-123", REGION));
+
+            verify(kms).scheduleKeyDeletion("k-123", 30, REGION);
+        }
+
+        @ParameterizedTest
+        @ValueSource(ints = {6, 31})
+        void aPendingWindowOutsideTheRangeIsRefusedBeforeTheKeyIsCreated(int days) {
+            JsonNode props = props("{\"PendingWindowInDays\": %d}".formatted(days));
+
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> provisioner.provision(resource("Key", "AWS::KMS::Key"), props, ctx));
+
+            assertEquals("PendingWindowInDays must be between 7 and 30", refused.getMessage());
+            verifyNoInteractions(kms);
         }
 
         @Test

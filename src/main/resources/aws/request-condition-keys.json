@@ -2,10 +2,13 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "botocore": "botocore 1.45.9 (installed package)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
+    "account:PutMpaConfiguration": [
+      "account:MpaApprovalTeamArn"
+    ],
     "acm-pca:BatchCreateCertificateAuthorityReplica": [
       "acm-pca:ReplicaRegion"
     ],
@@ -714,6 +717,12 @@
     "connect:SearchAgentStatuses": [
       "connect:InstanceId"
     ],
+    "connect:SearchAnalyticsDashboards": [
+      "connect:InstanceId"
+    ],
+    "connect:SearchAnalyticsWidgets": [
+      "connect:InstanceId"
+    ],
     "connect:SearchContactEvaluations": [
       "connect:InstanceId"
     ],
@@ -953,8 +962,2013 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "ec2:AcceptAddressTransfer": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptCapacityReservationBillingOwnership": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptReservedInstancesExchangeQuote": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptTransitGatewayClientVpnAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptTransitGatewayMulticastDomainAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptTransitGatewayPeeringAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptTransitGatewaySseConnectAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptTransitGatewayVpcAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptVpcEndpointConnections": [
+      "ec2:Region"
+    ],
+    "ec2:AcceptVpcPeeringConnection": [
+      "ec2:Region"
+    ],
+    "ec2:AdvertiseByoipCidr": [
+      "ec2:Region"
+    ],
+    "ec2:AllocateAddress": [
+      "ec2:Region"
+    ],
+    "ec2:AllocateHosts": [
+      "ec2:Region"
+    ],
+    "ec2:AllocateIpamPoolCidr": [
+      "ec2:Region"
+    ],
+    "ec2:ApplySecurityGroupsToClientVpnTargetNetwork": [
+      "ec2:Region"
+    ],
+    "ec2:AssignIpv6Addresses": [
+      "ec2:Region"
+    ],
+    "ec2:AssignPrivateIpAddresses": [
+      "ec2:Region"
+    ],
+    "ec2:AssignPrivateNatGatewayAddress": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateAddress": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateApplicationStatusCheck": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateCapacityReservationBillingOwner": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateClientVpnTargetNetwork": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateDhcpOptions": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateEnclaveCertificateIamRole": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateIamInstanceProfile": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateInstanceEventWindow": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateIpamByoasn": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateIpamResourceDiscovery": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateNatGatewayAddress": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateRouteServer": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateSecurityGroupVpc": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateSubnetCidrBlock": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateTransitGatewayMulticastDomain": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateTransitGatewayPolicyTable": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateTransitGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateTrunkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateVerifiedAccessInstanceWebAcl": [
+      "ec2:Region"
+    ],
+    "ec2:AssociateVpcCidrBlock": [
+      "ec2:Region"
+    ],
+    "ec2:AttachApplianceToNatGateway": [
+      "ec2:Region"
+    ],
+    "ec2:AttachClassicLinkVpc": [
+      "ec2:Region"
+    ],
+    "ec2:AttachImageWatermark": [
+      "ec2:Region"
+    ],
+    "ec2:AttachInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:AttachNetworkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:AttachResourcesToPlacementGroup": [
+      "ec2:Region"
+    ],
+    "ec2:AttachVerifiedAccessTrustProvider": [
+      "ec2:Region"
+    ],
+    "ec2:AttachVolume": [
+      "ec2:Region"
+    ],
+    "ec2:AttachVpnGateway": [
+      "ec2:Region"
+    ],
+    "ec2:AuthorizeClientVpnIngress": [
+      "ec2:Region"
+    ],
+    "ec2:AuthorizeSecurityGroupEgress": [
+      "ec2:Region"
+    ],
+    "ec2:AuthorizeSecurityGroupIngress": [
+      "ec2:Region"
+    ],
+    "ec2:BatchModifyIpamRoutingPolicyRegistrations": [
+      "ec2:Region"
+    ],
+    "ec2:BundleInstance": [
+      "ec2:Region"
+    ],
+    "ec2:CancelBundleTask": [
+      "ec2:Region"
+    ],
+    "ec2:CancelCapacityReservation": [
+      "ec2:Region"
+    ],
+    "ec2:CancelCapacityReservationFleets": [
+      "ec2:Region"
+    ],
+    "ec2:CancelConversionTask": [
+      "ec2:Region"
+    ],
+    "ec2:CancelDeclarativePoliciesReport": [
+      "ec2:Region"
+    ],
+    "ec2:CancelExportTask": [
+      "ec2:Region"
+    ],
+    "ec2:CancelImageLaunchPermission": [
+      "ec2:Region"
+    ],
+    "ec2:CancelImportTask": [
+      "ec2:Region"
+    ],
+    "ec2:CancelReservedInstancesListing": [
+      "ec2:Region"
+    ],
+    "ec2:CancelSpotFleetRequests": [
+      "ec2:Region"
+    ],
+    "ec2:CancelSpotInstanceRequests": [
+      "ec2:Region"
+    ],
+    "ec2:ConfirmProductInstance": [
+      "ec2:Region"
+    ],
+    "ec2:CopyFpgaImage": [
+      "ec2:Region"
+    ],
+    "ec2:CopyImage": [
+      "ec2:Region"
+    ],
+    "ec2:CopySnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:CopyVolumes": [
+      "ec2:Region"
+    ],
+    "ec2:CreateApplicationStatusCheck": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityManagerDataExport": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityReservation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityReservationBySplitting": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityReservationCancellationQuote": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityReservationDateChangeQuote": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCapacityReservationFleet": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCarrierGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateClientVpnEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:CreateClientVpnRoute": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCoipCidr": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCoipPool": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCoipPoolPermission": [
+      "ec2:Region"
+    ],
+    "ec2:CreateCustomerGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateDefaultSubnet": [
+      "ec2:Region"
+    ],
+    "ec2:CreateDefaultVpc": [
+      "ec2:Region"
+    ],
+    "ec2:CreateDelegateMacVolumeOwnershipTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateDhcpOptions": [
+      "ec2:Region"
+    ],
+    "ec2:CreateEgressOnlyInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateFleet": [
+      "ec2:Region"
+    ],
+    "ec2:CreateFlowLogs": [
+      "ec2:Region"
+    ],
+    "ec2:CreateFpgaImage": [
+      "ec2:Region"
+    ],
+    "ec2:CreateImage": [
+      "ec2:Region"
+    ],
+    "ec2:CreateImageUsageReport": [
+      "ec2:Region"
+    ],
+    "ec2:CreateInstanceConnectEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:CreateInstanceEventWindow": [
+      "ec2:Region"
+    ],
+    "ec2:CreateInstanceExportTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateInterruptibleCapacityReservationAllocation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpam": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamExternalResourceVerificationToken": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamInternetRegistryAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamPool": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamPrefixListResolver": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamPrefixListResolverTarget": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamResourceDiscovery": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamRoutingPolicyRegistration": [
+      "ec2:Region"
+    ],
+    "ec2:CreateIpamScope": [
+      "ec2:Region"
+    ],
+    "ec2:CreateKeyPair": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLaunchTemplate": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLaunchTemplateVersion": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayRoute": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayRouteTablePermission": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayRouteTableVirtualInterfaceGroupAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayRouteTableVpcAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayVirtualInterface": [
+      "ec2:Region"
+    ],
+    "ec2:CreateLocalGatewayVirtualInterfaceGroup": [
+      "ec2:Region"
+    ],
+    "ec2:CreateMacSystemIntegrityProtectionModificationTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateManagedPrefixList": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNatGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkAcl": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkAclEntry": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkInsightsAccessScope": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkInsightsPath": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:CreateNetworkInterfacePermission": [
+      "ec2:Region"
+    ],
+    "ec2:CreateOdbNetworkPeering": [
+      "ec2:Region"
+    ],
+    "ec2:CreatePlacementGroup": [
+      "ec2:Region"
+    ],
+    "ec2:CreatePublicIpv4Pool": [
+      "ec2:Region"
+    ],
+    "ec2:CreateReplaceRootVolumeTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateReservedInstancesListing": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRestoreImageTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRoute": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRouteServer": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRouteServerEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRouteServerPeer": [
+      "ec2:Region"
+    ],
+    "ec2:CreateRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSecondaryNetwork": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSecondarySubnet": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSecurityGroup": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSnapshots": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSpotDatafeedSubscription": [
+      "ec2:Region"
+    ],
+    "ec2:CreateStoreImageTask": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSubnet": [
+      "ec2:Region"
+    ],
+    "ec2:CreateSubnetCidrReservation": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTags": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTrafficMirrorFilter": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTrafficMirrorFilterRule": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTrafficMirrorSession": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTrafficMirrorTarget": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGateway": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayConnect": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayConnectPeer": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayMeteringPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayMeteringPolicyEntry": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayMulticastDomain": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayNetworkFunctionAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayPeeringAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayPolicyTable": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayPolicyTableEntry": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayPrefixListReference": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayRoute": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayRouteTableAnnouncement": [
+      "ec2:Region"
+    ],
+    "ec2:CreateTransitGatewayVpcAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVerifiedAccessEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVerifiedAccessGroup": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVerifiedAccessInstance": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVerifiedAccessTrustProvider": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVolume": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpc": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcBlockPublicAccessExclusion": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcEncryptionControl": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcEndpointConnectionNotification": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcEndpointServiceConfiguration": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpcPeeringConnection": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpnConcentrator": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpnConnection": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpnConnectionRoute": [
+      "ec2:Region"
+    ],
+    "ec2:CreateVpnGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteApplicationStatusCheck": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCapacityManagerDataExport": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCarrierGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteClientVpnEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteClientVpnEndpointAuthorizationPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteClientVpnRoute": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCoipCidr": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCoipPool": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCoipPoolPermission": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteCustomerGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteDhcpOptions": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteEgressOnlyInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteFleets": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteFlowLogs": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteFpgaImage": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteImageUsageReport": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteInstanceConnectEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteInstanceEventWindow": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpam": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamExternalResourceVerificationToken": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamInternetRegistryAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamPool": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamPrefixListResolver": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamPrefixListResolverTarget": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamResourceDiscovery": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamRoutingPolicyRegistration": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteIpamScope": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteKeyPair": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLaunchTemplate": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLaunchTemplateVersions": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayRoute": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayRouteTablePermission": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayRouteTableVirtualInterfaceGroupAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayRouteTableVpcAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayVirtualInterface": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteLocalGatewayVirtualInterfaceGroup": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteManagedPrefixList": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNatGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkAcl": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkAclEntry": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInsightsAccessScope": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInsightsAccessScopeAnalysis": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInsightsAnalysis": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInsightsPath": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteNetworkInterfacePermission": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteOdbNetworkPeering": [
+      "ec2:Region"
+    ],
+    "ec2:DeletePlacementGroup": [
+      "ec2:Region"
+    ],
+    "ec2:DeletePublicIpv4Pool": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteQueuedReservedInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteResourcePolicy": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteRoute": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteRouteServer": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteRouteServerEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteRouteServerPeer": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSecondaryNetwork": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSecondarySubnet": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSecurityGroup": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSpotDatafeedSubscription": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSubnet": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteSubnetCidrReservation": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTags": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTrafficMirrorFilter": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTrafficMirrorFilterRule": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTrafficMirrorSession": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTrafficMirrorTarget": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayClientVpnAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayConnect": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayConnectPeer": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayMeteringPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayMeteringPolicyEntry": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayMulticastDomain": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayNetworkFunctionAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayPeeringAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayPolicyTable": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayPolicyTableEntry": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayPrefixListReference": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayRoute": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayRouteTableAnnouncement": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteTransitGatewayVpcAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVerifiedAccessEndpoint": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVerifiedAccessGroup": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVerifiedAccessInstance": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVerifiedAccessTrustProvider": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVolume": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpc": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcBlockPublicAccessExclusion": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcEncryptionControl": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcEndpointConnectionNotifications": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcEndpointServiceConfigurations": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpcPeeringConnection": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpnConcentrator": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpnConnection": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpnConnectionRoute": [
+      "ec2:Region"
+    ],
+    "ec2:DeleteVpnGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DeprovisionByoipCidr": [
+      "ec2:Region"
+    ],
+    "ec2:DeprovisionIpamByoasn": [
+      "ec2:Region"
+    ],
+    "ec2:DeprovisionIpamPoolCidr": [
+      "ec2:Region"
+    ],
+    "ec2:DeprovisionPublicIpv4PoolCidr": [
+      "ec2:Region"
+    ],
+    "ec2:DeregisterImage": [
+      "ec2:Region"
+    ],
+    "ec2:DeregisterInstanceEventNotificationAttributes": [
+      "ec2:Region"
+    ],
+    "ec2:DeregisterTransitGatewayMulticastGroupMembers": [
+      "ec2:Region"
+    ],
+    "ec2:DeregisterTransitGatewayMulticastGroupSources": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAccountAttributes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAccountVpcEncryptionControl": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAddressTransfers": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAddresses": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAddressesAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAggregateIdFormat": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeApplicationStatus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeApplicationStatusCheckAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeApplicationStatusChecks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAvailabilityZones": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeAwsNetworkPerformanceMetricSubscriptions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeBundleTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeByoipCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityBlockExtensionHistory": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityBlockExtensionOfferings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityBlockOfferings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityBlockStatus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityBlocks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityManagerDataExports": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservationBillingRequests": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservationCancellationQuotes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservationDateChangeQuotes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservationFleets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservationTopology": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCapacityReservations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCarrierGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClassicLinkInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClientVpnAuthorizationRules": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClientVpnConnections": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClientVpnEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClientVpnRoutes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeClientVpnTargetNetworks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCoipPools": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeConversionTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeCustomerGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeDeclarativePoliciesReports": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeDhcpOptions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeEgressOnlyInternetGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeElasticGpus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeExportImageTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeExportTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFastLaunchImages": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFastSnapshotRestores": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFleetHistory": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFleetInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFleets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFlowLogs": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFpgaImageAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeFpgaImages": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeHostReservationOfferings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeHostReservations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeHosts": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIamInstanceProfileAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIdFormat": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIdentityIdFormat": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImageAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImageReferences": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImageUsageReportEntries": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImageUsageReports": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImages": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImportImageTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeImportSnapshotTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceConnectEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceCreditSpecifications": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceEventNotificationAttributes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceEventWindows": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceImageMetadata": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceSqlHaHistoryStates": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceSqlHaStates": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceStatus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceTopology": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceTypeOfferings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstanceTypes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeInternetGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamByoasn": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamExternalResourceVerificationTokens": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamInternetRegistryAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamPolicies": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamPoolAllocations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamPools": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamPrefixListResolverTargets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamPrefixListResolvers": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamResourceDiscoveries": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamResourceDiscoveryAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpamScopes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpams": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeIpv6Pools": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeKeyPairs": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLaunchTemplateVersions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLaunchTemplates": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayRouteTablePermissions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayRouteTableVirtualInterfaceGroupAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayRouteTableVpcAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayRouteTables": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayVirtualInterfaceGroups": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGatewayVirtualInterfaces": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLocalGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeLockedSnapshots": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeMacHosts": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeMacModificationTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeManagedPrefixLists": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeMovingAddresses": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNatGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkAcls": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInsightsAccessScopeAnalyses": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInsightsAccessScopes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInsightsAnalyses": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInsightsPaths": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInterfaceAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInterfacePermissions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeNetworkInterfaces": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeOutpostLags": [
+      "ec2:Region"
+    ],
+    "ec2:DescribePlacementGroups": [
+      "ec2:Region"
+    ],
+    "ec2:DescribePrefixLists": [
+      "ec2:Region"
+    ],
+    "ec2:DescribePrincipalIdFormat": [
+      "ec2:Region"
+    ],
+    "ec2:DescribePublicIpv4Pools": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeRegions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeReplaceRootVolumeTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeReservedInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeReservedInstancesListings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeReservedInstancesModifications": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeReservedInstancesOfferings": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeRouteServerEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeRouteServerPeers": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeRouteServers": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeRouteTables": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeScheduledInstanceAvailability": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeScheduledInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecondaryInterfaces": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecondaryNetworks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecondarySubnets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecurityGroupReferences": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecurityGroupRules": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecurityGroupVpcAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSecurityGroups": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeServiceLinkVirtualInterfaces": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSnapshotAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSnapshotTierStatus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSnapshots": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotDatafeedSubscription": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotFleetInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotFleetRequestHistory": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotFleetRequests": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotInstanceRequests": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSpotPriceHistory": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeStaleSecurityGroups": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeStoreImageTasks": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeSubnets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTags": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTrafficMirrorFilterRules": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTrafficMirrorFilters": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTrafficMirrorSessions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTrafficMirrorTargets": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayAttachments": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayConnectPeers": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayConnects": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayMeteringPolicies": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayMulticastDomains": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayNetworkFunctionAttachments": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayPeeringAttachments": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayPolicyTables": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayRouteTableAnnouncements": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayRouteTables": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGatewayVpcAttachments": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTransitGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeTrunkInterfaceAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessGroups": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessInstanceLoggingConfigurations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessInstanceWebAclAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessInstances": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVerifiedAccessTrustProviders": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVolumeAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVolumeStatus": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVolumes": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVolumesModifications": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcBlockPublicAccessExclusions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcBlockPublicAccessOptions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcClassicLink": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcClassicLinkDnsSupport": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEncryptionControls": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointConnectionNotifications": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointConnections": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointServiceConfigurations": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointServicePermissions": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpointServices": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcEndpoints": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcPeeringConnections": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpcs": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpnConcentrators": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpnConnections": [
+      "ec2:Region"
+    ],
+    "ec2:DescribeVpnGateways": [
+      "ec2:Region"
+    ],
+    "ec2:DetachApplianceFromNatGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DetachClassicLinkVpc": [
+      "ec2:Region"
+    ],
+    "ec2:DetachImageWatermark": [
+      "ec2:Region"
+    ],
+    "ec2:DetachInternetGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DetachNetworkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:DetachResourcesFromPlacementGroup": [
+      "ec2:Region"
+    ],
+    "ec2:DetachVerifiedAccessTrustProvider": [
+      "ec2:Region"
+    ],
+    "ec2:DetachVolume": [
+      "ec2:Region"
+    ],
+    "ec2:DetachVpnGateway": [
+      "ec2:Region"
+    ],
+    "ec2:DisableAddressTransfer": [
+      "ec2:Region"
+    ],
+    "ec2:DisableAllowedImagesSettings": [
+      "ec2:Region"
+    ],
+    "ec2:DisableApplicationStatusCheckSuppression": [
+      "ec2:Region"
+    ],
+    "ec2:DisableAwsNetworkPerformanceMetricSubscription": [
+      "ec2:Region"
+    ],
+    "ec2:DisableCapacityManager": [
+      "ec2:Region"
+    ],
+    "ec2:DisableEbsEncryptionByDefault": [
+      "ec2:Region"
+    ],
+    "ec2:DisableFastLaunch": [
+      "ec2:Region"
+    ],
+    "ec2:DisableFastSnapshotRestores": [
+      "ec2:Region"
+    ],
+    "ec2:DisableImage": [
+      "ec2:Region"
+    ],
+    "ec2:DisableImageBlockPublicAccess": [
+      "ec2:Region"
+    ],
+    "ec2:DisableImageDeprecation": [
+      "ec2:Region"
+    ],
+    "ec2:DisableImageDeregistrationProtection": [
+      "ec2:Region"
+    ],
+    "ec2:DisableInstanceSqlHaStandbyDetections": [
+      "ec2:Region"
+    ],
+    "ec2:DisableIpamOrganizationAdminAccount": [
+      "ec2:Region"
+    ],
+    "ec2:DisableIpamPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:DisableRouteServerPropagation": [
+      "ec2:Region"
+    ],
+    "ec2:DisableSerialConsoleAccess": [
+      "ec2:Region"
+    ],
+    "ec2:DisableSnapshotBlockPublicAccess": [
+      "ec2:Region"
+    ],
+    "ec2:DisableTransitGatewayRouteTablePropagation": [
+      "ec2:Region"
+    ],
+    "ec2:DisableVgwRoutePropagation": [
+      "ec2:Region"
+    ],
+    "ec2:DisableVpcClassicLink": [
+      "ec2:Region"
+    ],
+    "ec2:DisableVpcClassicLinkDnsSupport": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateAddress": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateApplicationStatusCheck": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateCapacityReservationBillingOwner": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateClientVpnTargetNetwork": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateEnclaveCertificateIamRole": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateIamInstanceProfile": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateInstanceEventWindow": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateIpamByoasn": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateIpamResourceDiscovery": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateNatGatewayAddress": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateRouteServer": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateSecurityGroupVpc": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateSubnetCidrBlock": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateTransitGatewayMulticastDomain": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateTransitGatewayPolicyTable": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateTransitGatewayRouteTable": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateTrunkInterface": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateVerifiedAccessInstanceWebAcl": [
+      "ec2:Region"
+    ],
+    "ec2:DisassociateVpcCidrBlock": [
+      "ec2:Region"
+    ],
+    "ec2:EnableAddressTransfer": [
+      "ec2:Region"
+    ],
+    "ec2:EnableAllowedImagesSettings": [
+      "ec2:Region"
+    ],
+    "ec2:EnableApplicationStatusCheckSuppression": [
+      "ec2:Region"
+    ],
+    "ec2:EnableAwsNetworkPerformanceMetricSubscription": [
+      "ec2:Region"
+    ],
+    "ec2:EnableCapacityManager": [
+      "ec2:Region"
+    ],
+    "ec2:EnableEbsEncryptionByDefault": [
+      "ec2:Region"
+    ],
+    "ec2:EnableFastLaunch": [
+      "ec2:Region"
+    ],
+    "ec2:EnableFastSnapshotRestores": [
+      "ec2:Region"
+    ],
+    "ec2:EnableImage": [
+      "ec2:Region"
+    ],
+    "ec2:EnableImageBlockPublicAccess": [
+      "ec2:Region"
+    ],
+    "ec2:EnableImageDeprecation": [
+      "ec2:Region"
+    ],
+    "ec2:EnableImageDeregistrationProtection": [
+      "ec2:Region"
+    ],
+    "ec2:EnableInstanceSqlHaStandbyDetections": [
+      "ec2:Region"
+    ],
+    "ec2:EnableIpamInternetRegistryAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:EnableIpamOrganizationAdminAccount": [
+      "ec2:Region"
+    ],
+    "ec2:EnableIpamPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:EnableReachabilityAnalyzerOrganizationSharing": [
+      "ec2:Region"
+    ],
+    "ec2:EnableRouteServerPropagation": [
+      "ec2:Region"
+    ],
+    "ec2:EnableSerialConsoleAccess": [
+      "ec2:Region"
+    ],
+    "ec2:EnableSnapshotBlockPublicAccess": [
+      "ec2:Region"
+    ],
+    "ec2:EnableTransitGatewayRouteTablePropagation": [
+      "ec2:Region"
+    ],
+    "ec2:EnableVgwRoutePropagation": [
+      "ec2:Region"
+    ],
+    "ec2:EnableVolumeIO": [
+      "ec2:Region"
+    ],
+    "ec2:EnableVpcClassicLink": [
+      "ec2:Region"
+    ],
+    "ec2:EnableVpcClassicLinkDnsSupport": [
+      "ec2:Region"
+    ],
+    "ec2:ExportClientVpnClientCertificateRevocationList": [
+      "ec2:Region"
+    ],
+    "ec2:ExportClientVpnClientConfiguration": [
+      "ec2:Region"
+    ],
+    "ec2:ExportImage": [
+      "ec2:Region"
+    ],
+    "ec2:ExportTransitGatewayRoutes": [
+      "ec2:Region"
+    ],
+    "ec2:ExportVerifiedAccessInstanceClientConfiguration": [
+      "ec2:Region"
+    ],
+    "ec2:FailoverVolumes": [
+      "ec2:Region"
+    ],
+    "ec2:GetActiveVpnTunnelStatus": [
+      "ec2:Region"
+    ],
+    "ec2:GetAllowedImagesSettings": [
+      "ec2:Region"
+    ],
+    "ec2:GetAssociatedEnclaveCertificateIamRoles": [
+      "ec2:Region"
+    ],
+    "ec2:GetAssociatedIpv6PoolCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:GetAwsNetworkPerformanceData": [
+      "ec2:Region"
+    ],
+    "ec2:GetCapacityManagerAttributes": [
+      "ec2:Region"
+    ],
+    "ec2:GetCapacityManagerMetricData": [
+      "ec2:Region"
+    ],
+    "ec2:GetCapacityManagerMetricDimensions": [
+      "ec2:Region"
+    ],
+    "ec2:GetCapacityManagerMonitoredTagKeys": [
+      "ec2:Region"
+    ],
+    "ec2:GetCapacityReservationUsage": [
+      "ec2:Region"
+    ],
+    "ec2:GetClientVpnEndpointAuthorizationPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:GetCoipPoolUsage": [
+      "ec2:Region"
+    ],
+    "ec2:GetConsoleOutput": [
+      "ec2:Region"
+    ],
+    "ec2:GetConsoleScreenshot": [
+      "ec2:Region"
+    ],
+    "ec2:GetDeclarativePoliciesReportSummary": [
+      "ec2:Region"
+    ],
+    "ec2:GetDefaultCreditSpecification": [
+      "ec2:Region"
+    ],
+    "ec2:GetEbsDefaultKmsKeyId": [
+      "ec2:Region"
+    ],
+    "ec2:GetEbsEncryptionByDefault": [
+      "ec2:Region"
+    ],
+    "ec2:GetEnabledIpamPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:GetFlowLogsIntegrationTemplate": [
+      "ec2:Region"
+    ],
+    "ec2:GetGroupsForCapacityReservation": [
+      "ec2:Region"
+    ],
+    "ec2:GetHostReservationPurchasePreview": [
+      "ec2:Region"
+    ],
+    "ec2:GetImageAncestry": [
+      "ec2:Region"
+    ],
+    "ec2:GetImageBlockPublicAccessState": [
+      "ec2:Region"
+    ],
+    "ec2:GetImageFindings": [
+      "ec2:Region"
+    ],
+    "ec2:GetInstanceMetadataDefaults": [
+      "ec2:Region"
+    ],
+    "ec2:GetInstanceTpmEkPub": [
+      "ec2:Region"
+    ],
+    "ec2:GetInstanceTypesFromInstanceRequirements": [
+      "ec2:Region"
+    ],
+    "ec2:GetInstanceUefiData": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamAddressHistory": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamDiscoveredAccounts": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamDiscoveredPublicAddresses": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamDiscoveredResourceCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamDiscoveredRoutes": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamInternetRegistryAssociationAsns": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamInternetRegistryAssociationCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPolicyAllocationRules": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPolicyOrganizationTargets": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPoolAllocations": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPoolCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPrefixListResolverRules": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPrefixListResolverVersionEntries": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamPrefixListResolverVersions": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamResourceCidrs": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamRouteOriginAuthorizations": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamRouteProtectionFindings": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamRoutingPolicyRegistrationDeltas": [
+      "ec2:Region"
+    ],
+    "ec2:GetIpamRoutingPolicyRegistrations": [
+      "ec2:Region"
+    ],
+    "ec2:GetLaunchTemplateData": [
+      "ec2:Region"
+    ],
+    "ec2:GetManagedPrefixListAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:GetManagedPrefixListEntries": [
+      "ec2:Region"
+    ],
+    "ec2:GetManagedResourceVisibility": [
+      "ec2:Region"
+    ],
+    "ec2:GetNetworkInsightsAccessScopeAnalysisFindings": [
+      "ec2:Region"
+    ],
+    "ec2:GetNetworkInsightsAccessScopeContent": [
+      "ec2:Region"
+    ],
+    "ec2:GetPasswordData": [
+      "ec2:Region"
+    ],
+    "ec2:GetReservedInstancesExchangeQuote": [
+      "ec2:Region"
+    ],
+    "ec2:GetResourcePolicy": [
+      "ec2:Region"
+    ],
+    "ec2:GetRouteServerAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:GetRouteServerPropagations": [
+      "ec2:Region"
+    ],
+    "ec2:GetRouteServerRoutingDatabase": [
+      "ec2:Region"
+    ],
+    "ec2:GetSecurityGroupsForVpc": [
+      "ec2:Region"
+    ],
+    "ec2:GetSerialConsoleAccessStatus": [
+      "ec2:Region"
+    ],
+    "ec2:GetSnapshotBlockPublicAccessState": [
+      "ec2:Region"
+    ],
+    "ec2:GetSpotPlacementScores": [
+      "ec2:Region"
+    ],
+    "ec2:GetSubnetCidrReservations": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayAttachmentNatConfiguration": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayAttachmentPropagations": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayMeteringPolicyEntries": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayMulticastDomainAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayPolicyTableAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayPolicyTableEntries": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayPrefixListReferences": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayRouteTableAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:GetTransitGatewayRouteTablePropagations": [
+      "ec2:Region"
+    ],
+    "ec2:GetVerifiedAccessEndpointPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:GetVerifiedAccessEndpointTargets": [
+      "ec2:Region"
+    ],
+    "ec2:GetVerifiedAccessGroupPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:GetVerifiedAccessInstanceWebAcl": [
+      "ec2:Region"
+    ],
+    "ec2:GetVpcResourcesBlockingEncryptionEnforcement": [
+      "ec2:Region"
+    ],
+    "ec2:GetVpnConnectionDeviceSampleConfiguration": [
+      "ec2:Region"
+    ],
+    "ec2:GetVpnConnectionDeviceTypes": [
+      "ec2:Region"
+    ],
+    "ec2:GetVpnTunnelReplacementStatus": [
+      "ec2:Region"
+    ],
+    "ec2:ImportByoipCidrToIpam": [
+      "ec2:Region"
+    ],
+    "ec2:ImportClientVpnClientCertificateRevocationList": [
+      "ec2:Region"
+    ],
+    "ec2:ImportImage": [
+      "ec2:Region"
+    ],
+    "ec2:ImportInstance": [
+      "ec2:Region"
+    ],
+    "ec2:ImportKeyPair": [
+      "ec2:Region"
+    ],
+    "ec2:ImportSnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:ImportVolume": [
+      "ec2:Region"
+    ],
+    "ec2:InjectApiError": [
+      "ec2:Region"
+    ],
+    "ec2:InjectVolumeIOLatency": [
+      "ec2:Region"
+    ],
+    "ec2:ListImagesInRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:ListSnapshotsInRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:ListVolumesInRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:LockSnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyAccountVpcEncryptionControl": [
+      "ec2:Region"
+    ],
     "ec2:ModifyAddressAttribute": [
-      "ec2:Attribute/DomainName"
+      "ec2:Attribute/DomainName",
+      "ec2:Region"
     ],
     "ec2:ModifyApplicationStatusCheck": [
       "ec2:Attribute/Aggregation",
@@ -969,7 +2983,11 @@
       "ec2:Attribute/Protocol",
       "ec2:Attribute/StatusCodeMatcher",
       "ec2:Attribute/SuccessThreshold",
-      "ec2:Attribute/Timeout"
+      "ec2:Attribute/Timeout",
+      "ec2:Region"
+    ],
+    "ec2:ModifyAvailabilityZoneGroup": [
+      "ec2:Region"
     ],
     "ec2:ModifyCapacityReservation": [
       "ec2:Attribute/Accept",
@@ -978,11 +2996,13 @@
       "ec2:Attribute/EndDateType",
       "ec2:Attribute/InstanceCount",
       "ec2:Attribute/InstanceMatchCriteria",
-      "ec2:Attribute/QuoteId"
+      "ec2:Attribute/QuoteId",
+      "ec2:Region"
     ],
     "ec2:ModifyCapacityReservationFleet": [
       "ec2:Attribute/RemoveEndDate",
-      "ec2:Attribute/TotalTargetCapacity"
+      "ec2:Attribute/TotalTargetCapacity",
+      "ec2:Region"
     ],
     "ec2:ModifyClientVpnEndpoint": [
       "ec2:Attribute/Description",
@@ -992,36 +3012,54 @@
       "ec2:Attribute/SessionTimeoutHours",
       "ec2:Attribute/SplitTunnel",
       "ec2:Attribute/VpcId",
-      "ec2:Attribute/VpnPort"
+      "ec2:Attribute/VpnPort",
+      "ec2:Region"
     ],
     "ec2:ModifyClientVpnEndpointAuthorizationPolicy": [
       "ec2:Attribute/Description",
       "ec2:Attribute/PolicyDocument",
-      "ec2:Attribute/ShadowMode"
+      "ec2:Attribute/ShadowMode",
+      "ec2:Region"
+    ],
+    "ec2:ModifyDefaultCreditSpecification": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyEbsDefaultKmsKeyId": [
+      "ec2:Region"
     ],
     "ec2:ModifyFleet": [
       "ec2:Attribute/Context",
-      "ec2:Attribute/ExcessCapacityTerminationPolicy"
+      "ec2:Attribute/ExcessCapacityTerminationPolicy",
+      "ec2:Region"
     ],
     "ec2:ModifyFpgaImageAttribute": [
       "ec2:Attribute",
       "ec2:Attribute/Description",
       "ec2:Attribute/Name",
-      "ec2:Attribute/OperationType"
+      "ec2:Attribute/OperationType",
+      "ec2:Region"
     ],
     "ec2:ModifyHosts": [
       "ec2:Attribute/AutoPlacement",
       "ec2:Attribute/HostMaintenance",
       "ec2:Attribute/HostRecovery",
       "ec2:Attribute/InstanceFamily",
-      "ec2:Attribute/InstanceType"
+      "ec2:Attribute/InstanceType",
+      "ec2:Region"
+    ],
+    "ec2:ModifyIdFormat": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyIdentityIdFormat": [
+      "ec2:Region"
     ],
     "ec2:ModifyImageAttribute": [
       "ec2:Attribute",
       "ec2:Attribute/Description",
       "ec2:Attribute/ImdsSupport",
       "ec2:Attribute/OperationType",
-      "ec2:Attribute/Value"
+      "ec2:Attribute/Value",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceAttribute": [
       "ec2:Attribute",
@@ -1035,40 +3073,55 @@
       "ec2:Attribute/Ramdisk",
       "ec2:Attribute/SourceDestCheck",
       "ec2:Attribute/SriovNetSupport",
-      "ec2:Attribute/Value"
+      "ec2:Attribute/Value",
+      "ec2:Region"
+    ],
+    "ec2:ModifyInstanceCapacityReservationAttributes": [
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceConnectEndpoint": [
       "ec2:Attribute/IpAddressType",
-      "ec2:Attribute/PreserveClientIp"
+      "ec2:Attribute/PreserveClientIp",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceCpuOptions": [
       "ec2:Attribute/CoreCount",
       "ec2:Attribute/NestedVirtualization",
-      "ec2:Attribute/ThreadsPerCore"
+      "ec2:Attribute/ThreadsPerCore",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceCreditSpecification": [
-      "ec2:Attribute/ClientToken"
+      "ec2:Attribute/ClientToken",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceEventStartTime": [
-      "ec2:Attribute/InstanceEventId"
+      "ec2:Attribute/InstanceEventId",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceEventWindow": [
       "ec2:Attribute/CronExpression",
-      "ec2:Attribute/Name"
+      "ec2:Attribute/Name",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceMaintenanceOptions": [
       "ec2:Attribute/AutoRecovery",
-      "ec2:Attribute/RebootMigration"
+      "ec2:Attribute/RebootMigration",
+      "ec2:Region"
+    ],
+    "ec2:ModifyInstanceMetadataDefaults": [
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceMetadataOptions": [
       "ec2:Attribute/HttpEndpoint",
       "ec2:Attribute/HttpProtocolIpv6",
       "ec2:Attribute/HttpPutResponseHopLimit",
       "ec2:Attribute/HttpTokens",
-      "ec2:Attribute/InstanceMetadataTags"
+      "ec2:Attribute/InstanceMetadataTags",
+      "ec2:Region"
     ],
     "ec2:ModifyInstanceNetworkPerformanceOptions": [
-      "ec2:Attribute/BandwidthWeighting"
+      "ec2:Attribute/BandwidthWeighting",
+      "ec2:Region"
     ],
     "ec2:ModifyInstancePlacement": [
       "ec2:Attribute/Affinity",
@@ -1077,13 +3130,18 @@
       "ec2:Attribute/HostId",
       "ec2:Attribute/HostResourceGroupArn",
       "ec2:Attribute/PartitionNumber",
-      "ec2:Attribute/Tenancy"
+      "ec2:Attribute/Tenancy",
+      "ec2:Region"
     ],
     "ec2:ModifyIpam": [
       "ec2:Attribute/Description",
       "ec2:Attribute/EnablePrivateGua",
       "ec2:Attribute/MeteredAccount",
-      "ec2:Attribute/Tier"
+      "ec2:Attribute/Tier",
+      "ec2:Region"
+    ],
+    "ec2:ModifyIpamPolicyAllocationRules": [
+      "ec2:Region"
     ],
     "ec2:ModifyIpamPool": [
       "ec2:Attribute/AllocationDefaultNetmaskLength",
@@ -1091,78 +3149,110 @@
       "ec2:Attribute/AllocationMinNetmaskLength",
       "ec2:Attribute/AutoImport",
       "ec2:Attribute/ClearAllocationDefaultNetmaskLength",
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
     ],
     "ec2:ModifyIpamPoolAllocation": [
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
     ],
     "ec2:ModifyIpamPrefixListResolver": [
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
+    ],
+    "ec2:ModifyIpamPrefixListResolverTarget": [
+      "ec2:Region"
     ],
     "ec2:ModifyIpamResourceCidr": [
       "ec2:Attribute/Monitored",
       "ec2:Attribute/ResourceCidr",
       "ec2:Attribute/ResourceId",
-      "ec2:Attribute/ResourceRegion"
+      "ec2:Attribute/ResourceRegion",
+      "ec2:Region"
     ],
     "ec2:ModifyIpamResourceDiscovery": [
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
     ],
     "ec2:ModifyIpamRoutingPolicyRegistration": [
       "ec2:Attribute/Cidr",
       "ec2:Attribute/Description",
       "ec2:Attribute/Force",
       "ec2:Attribute/MaxLength",
-      "ec2:Attribute/PermitMoreSpecificAnnouncements"
+      "ec2:Attribute/PermitMoreSpecificAnnouncements",
+      "ec2:Region"
     ],
     "ec2:ModifyIpamScope": [
       "ec2:Attribute/Description",
-      "ec2:Attribute/RemoveExternalAuthorityConfiguration"
+      "ec2:Attribute/RemoveExternalAuthorityConfiguration",
+      "ec2:Region"
     ],
     "ec2:ModifyLaunchTemplate": [
-      "ec2:Attribute/SetDefaultVersion"
+      "ec2:Attribute/SetDefaultVersion",
+      "ec2:Region"
     ],
     "ec2:ModifyLocalGatewayRoute": [
       "ec2:Attribute/DestinationCidrBlock",
       "ec2:Attribute/DestinationPrefixListId",
       "ec2:Attribute/LocalGatewayVirtualInterfaceGroupId",
-      "ec2:Attribute/NetworkInterfaceId"
+      "ec2:Attribute/NetworkInterfaceId",
+      "ec2:Region"
     ],
     "ec2:ModifyManagedPrefixList": [
       "ec2:Attribute/CurrentVersion",
       "ec2:Attribute/IpamPrefixListResolverSyncEnabled",
       "ec2:Attribute/MaxEntries",
-      "ec2:Attribute/PrefixListName"
+      "ec2:Attribute/PrefixListName",
+      "ec2:Region"
+    ],
+    "ec2:ModifyManagedResourceVisibility": [
+      "ec2:Region"
     ],
     "ec2:ModifyNetworkInterfaceAttribute": [
       "ec2:Attribute/AssociatePublicIpAddress",
       "ec2:Attribute/Description",
       "ec2:Attribute/EnablePrimaryIpv6",
-      "ec2:Attribute/SourceDestCheck"
+      "ec2:Attribute/SourceDestCheck",
+      "ec2:Region"
+    ],
+    "ec2:ModifyOdbNetworkPeering": [
+      "ec2:Region"
     ],
     "ec2:ModifyPrivateDnsNameOptions": [
       "ec2:Attribute/EnableResourceNameDnsAAAARecord",
       "ec2:Attribute/EnableResourceNameDnsARecord",
-      "ec2:Attribute/PrivateDnsHostnameType"
+      "ec2:Attribute/PrivateDnsHostnameType",
+      "ec2:Region"
     ],
     "ec2:ModifyPublicIpDnsNameOptions": [
-      "ec2:Attribute/HostnameType"
+      "ec2:Attribute/HostnameType",
+      "ec2:Region"
     ],
     "ec2:ModifyReservedInstances": [
-      "ec2:Attribute/ClientToken"
+      "ec2:Attribute/ClientToken",
+      "ec2:Region"
+    ],
+    "ec2:ModifyRouteServer": [
+      "ec2:Region"
+    ],
+    "ec2:ModifySecurityGroupRules": [
+      "ec2:Region"
     ],
     "ec2:ModifySnapshotAttribute": [
       "ec2:Attribute",
-      "ec2:Attribute/OperationType"
+      "ec2:Attribute/OperationType",
+      "ec2:Region"
     ],
     "ec2:ModifySnapshotTier": [
-      "ec2:Attribute/StorageTier"
+      "ec2:Attribute/StorageTier",
+      "ec2:Region"
     ],
     "ec2:ModifySpotFleetRequest": [
       "ec2:Attribute/Context",
       "ec2:Attribute/ExcessCapacityTerminationPolicy",
       "ec2:Attribute/OnDemandTargetCapacity",
-      "ec2:Attribute/TargetCapacity"
+      "ec2:Attribute/TargetCapacity",
+      "ec2:Region"
     ],
     "ec2:ModifySubnetAttribute": [
       "ec2:Attribute/AssignIpv6AddressOnCreation",
@@ -1174,7 +3264,11 @@
       "ec2:Attribute/EnableResourceNameDnsARecordOnLaunch",
       "ec2:Attribute/MapCustomerOwnedIpOnLaunch",
       "ec2:Attribute/MapPublicIpOnLaunch",
-      "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch"
+      "ec2:Attribute/PrivateDnsHostnameTypeOnLaunch",
+      "ec2:Region"
+    ],
+    "ec2:ModifyTrafficMirrorFilterNetworkServices": [
+      "ec2:Region"
     ],
     "ec2:ModifyTrafficMirrorFilterRule": [
       "ec2:Attribute/Description",
@@ -1183,7 +3277,8 @@
       "ec2:Attribute/RuleAction",
       "ec2:Attribute/RuleNumber",
       "ec2:Attribute/SourceCidrBlock",
-      "ec2:Attribute/TrafficDirection"
+      "ec2:Attribute/TrafficDirection",
+      "ec2:Region"
     ],
     "ec2:ModifyTrafficMirrorSession": [
       "ec2:Attribute/Description",
@@ -1191,42 +3286,67 @@
       "ec2:Attribute/SessionNumber",
       "ec2:Attribute/TrafficMirrorFilterId",
       "ec2:Attribute/TrafficMirrorTargetId",
-      "ec2:Attribute/VirtualNetworkId"
+      "ec2:Attribute/VirtualNetworkId",
+      "ec2:Region"
     ],
     "ec2:ModifyTransitGateway": [
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
     ],
     "ec2:ModifyTransitGatewayAttachmentNatConfiguration": [
       "ec2:Attribute/NatGatewaySupport",
       "ec2:Attribute/NatSystemRouteSupport",
-      "ec2:Attribute/ResetNatGatewayRules"
+      "ec2:Attribute/ResetNatGatewayRules",
+      "ec2:Region"
+    ],
+    "ec2:ModifyTransitGatewayMeteringPolicy": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyTransitGatewayNetworkFunctionAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyTransitGatewayPolicyTableEntry": [
+      "ec2:Region"
     ],
     "ec2:ModifyTransitGatewayPrefixListReference": [
       "ec2:Attribute/Blackhole",
-      "ec2:Attribute/TransitGatewayAttachmentId"
+      "ec2:Attribute/TransitGatewayAttachmentId",
+      "ec2:Region"
+    ],
+    "ec2:ModifyTransitGatewayVpcAttachment": [
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessEndpoint": [
       "ec2:Attribute/Description",
-      "ec2:Attribute/VerifiedAccessGroupId"
+      "ec2:Attribute/VerifiedAccessGroupId",
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessEndpointPolicy": [
       "ec2:Attribute/PolicyDocument",
-      "ec2:Attribute/PolicyEnabled"
+      "ec2:Attribute/PolicyEnabled",
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessGroup": [
       "ec2:Attribute/Description",
-      "ec2:Attribute/VerifiedAccessInstanceId"
+      "ec2:Attribute/VerifiedAccessInstanceId",
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessGroupPolicy": [
       "ec2:Attribute/PolicyDocument",
-      "ec2:Attribute/PolicyEnabled"
+      "ec2:Attribute/PolicyEnabled",
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessInstance": [
       "ec2:Attribute/CidrEndpointsCustomSubDomain",
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
+    ],
+    "ec2:ModifyVerifiedAccessInstanceLoggingConfiguration": [
+      "ec2:Region"
     ],
     "ec2:ModifyVerifiedAccessTrustProvider": [
-      "ec2:Attribute/Description"
+      "ec2:Attribute/Description",
+      "ec2:Region"
     ],
     "ec2:ModifyVolume": [
       "ec2:Attribute/Iops",
@@ -1234,18 +3354,25 @@
       "ec2:Attribute/Size",
       "ec2:Attribute/Throughput",
       "ec2:Attribute/TrimOnAttach",
-      "ec2:Attribute/VolumeType"
+      "ec2:Attribute/VolumeType",
+      "ec2:Region"
     ],
     "ec2:ModifyVolumeAttribute": [
-      "ec2:Attribute/AutoEnableIO"
+      "ec2:Attribute/AutoEnableIO",
+      "ec2:Region"
     ],
     "ec2:ModifyVpcAttribute": [
       "ec2:Attribute/EnableDnsHostnames",
       "ec2:Attribute/EnableDnsSupport",
-      "ec2:Attribute/EnableNetworkAddressUsageMetrics"
+      "ec2:Attribute/EnableNetworkAddressUsageMetrics",
+      "ec2:Region"
     ],
     "ec2:ModifyVpcBlockPublicAccessExclusion": [
-      "ec2:Attribute/InternetGatewayExclusionMode"
+      "ec2:Attribute/InternetGatewayExclusionMode",
+      "ec2:Region"
+    ],
+    "ec2:ModifyVpcBlockPublicAccessOptions": [
+      "ec2:Region"
     ],
     "ec2:ModifyVpcEncryptionControl": [
       "ec2:Attribute/ApiGatewayV2Exclusion",
@@ -1258,59 +3385,328 @@
       "ec2:Attribute/NatGatewayExclusion",
       "ec2:Attribute/VirtualPrivateGatewayExclusion",
       "ec2:Attribute/VpcLatticeExclusion",
-      "ec2:Attribute/VpcPeeringExclusion"
+      "ec2:Attribute/VpcPeeringExclusion",
+      "ec2:Region"
     ],
     "ec2:ModifyVpcEndpoint": [
       "ec2:Attribute/IpAddressType",
       "ec2:Attribute/PolicyDocument",
       "ec2:Attribute/PrivateDnsEnabled",
-      "ec2:Attribute/ResetPolicy"
+      "ec2:Attribute/ResetPolicy",
+      "ec2:Region"
+    ],
+    "ec2:ModifyVpcEndpointConnectionNotification": [
+      "ec2:Region"
+    ],
+    "ec2:ModifyVpcEndpointPayerResponsibility": [
+      "ec2:Region"
     ],
     "ec2:ModifyVpcEndpointServiceConfiguration": [
       "ec2:Attribute/AcceptanceRequired",
       "ec2:Attribute/PrivateDnsName",
-      "ec2:Attribute/RemovePrivateDnsName"
+      "ec2:Attribute/RemovePrivateDnsName",
+      "ec2:Region"
     ],
     "ec2:ModifyVpcEndpointServicePayerResponsibility": [
-      "ec2:Attribute/PayerResponsibility"
+      "ec2:Attribute/PayerResponsibility",
+      "ec2:Region"
     ],
     "ec2:ModifyVpcEndpointServicePermissions": [
-      "ec2:Attribute/PermissionType"
+      "ec2:Attribute/PermissionType",
+      "ec2:Region"
+    ],
+    "ec2:ModifyVpcPeeringConnectionOptions": [
+      "ec2:Region"
     ],
     "ec2:ModifyVpcTenancy": [
-      "ec2:Attribute/InstanceTenancy"
+      "ec2:Attribute/InstanceTenancy",
+      "ec2:Region"
     ],
     "ec2:ModifyVpnConnection": [
       "ec2:Attribute/CustomerGatewayId",
       "ec2:Attribute/TransitGatewayId",
-      "ec2:Attribute/VpnGatewayId"
+      "ec2:Attribute/VpnGatewayId",
+      "ec2:Region"
     ],
     "ec2:ModifyVpnConnectionOptions": [
       "ec2:Attribute/LocalIpv4NetworkCidr",
       "ec2:Attribute/LocalIpv6NetworkCidr",
       "ec2:Attribute/RemoteIpv4NetworkCidr",
       "ec2:Attribute/RemoteIpv6NetworkCidr",
-      "ec2:Attribute/TunnelBandwidth"
+      "ec2:Attribute/TunnelBandwidth",
+      "ec2:Region"
     ],
     "ec2:ModifyVpnTunnelCertificate": [
-      "ec2:Attribute/VpnTunnelOutsideIpAddress"
+      "ec2:Attribute/VpnTunnelOutsideIpAddress",
+      "ec2:Region"
     ],
     "ec2:ModifyVpnTunnelOptions": [
       "ec2:Attribute/PreSharedKeyStorage",
       "ec2:Attribute/SkipTunnelReplacement",
-      "ec2:Attribute/VpnTunnelOutsideIpAddress"
+      "ec2:Attribute/VpnTunnelOutsideIpAddress",
+      "ec2:Region"
+    ],
+    "ec2:MonitorInstances": [
+      "ec2:Region"
+    ],
+    "ec2:MoveAddressToVpc": [
+      "ec2:Region"
+    ],
+    "ec2:MoveByoipCidrToIpam": [
+      "ec2:Region"
+    ],
+    "ec2:MoveCapacityReservationInstances": [
+      "ec2:Region"
+    ],
+    "ec2:PauseVolumeIO": [
+      "ec2:Region"
+    ],
+    "ec2:ProvisionByoipCidr": [
+      "ec2:Region"
+    ],
+    "ec2:ProvisionIpamByoasn": [
+      "ec2:Region"
+    ],
+    "ec2:ProvisionIpamPoolCidr": [
+      "ec2:Region"
+    ],
+    "ec2:ProvisionPublicIpv4PoolCidr": [
+      "ec2:Region"
+    ],
+    "ec2:PurchaseCapacityBlock": [
+      "ec2:Region"
+    ],
+    "ec2:PurchaseCapacityBlockExtension": [
+      "ec2:Region"
+    ],
+    "ec2:PurchaseHostReservation": [
+      "ec2:Region"
+    ],
+    "ec2:PurchaseReservedInstancesOffering": [
+      "ec2:Region"
+    ],
+    "ec2:PurchaseScheduledInstances": [
+      "ec2:Region"
+    ],
+    "ec2:PutResourcePolicy": [
+      "ec2:Region"
+    ],
+    "ec2:RebootInstances": [
+      "ec2:Region"
+    ],
+    "ec2:RegisterImage": [
+      "ec2:Region"
+    ],
+    "ec2:RegisterInstanceEventNotificationAttributes": [
+      "ec2:Region"
+    ],
+    "ec2:RegisterTransitGatewayMulticastGroupMembers": [
+      "ec2:Region"
+    ],
+    "ec2:RegisterTransitGatewayMulticastGroupSources": [
+      "ec2:Region"
+    ],
+    "ec2:RejectCapacityReservationBillingOwnership": [
+      "ec2:Region"
+    ],
+    "ec2:RejectTransitGatewayClientVpnAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:RejectTransitGatewayMulticastDomainAssociations": [
+      "ec2:Region"
+    ],
+    "ec2:RejectTransitGatewayPeeringAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:RejectTransitGatewaySseConnectAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:RejectTransitGatewayVpcAttachment": [
+      "ec2:Region"
+    ],
+    "ec2:RejectVpcEndpointConnections": [
+      "ec2:Region"
+    ],
+    "ec2:RejectVpcPeeringConnection": [
+      "ec2:Region"
+    ],
+    "ec2:ReleaseAddress": [
+      "ec2:Region"
+    ],
+    "ec2:ReleaseHosts": [
+      "ec2:Region"
+    ],
+    "ec2:ReleaseIpamPoolAllocation": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceIamInstanceProfileAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceImageCriteriaInAllowedImagesSettings": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceImageInstanceTypeSpecification": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceNetworkAclAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceNetworkAclEntry": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceRoute": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceRouteTableAssociation": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceTransitGatewayRoute": [
+      "ec2:Region"
+    ],
+    "ec2:ReplaceVpnTunnel": [
+      "ec2:Region"
+    ],
+    "ec2:ReportInstanceStatus": [
+      "ec2:Region"
+    ],
+    "ec2:RequestSpotFleet": [
+      "ec2:Region"
+    ],
+    "ec2:RequestSpotInstances": [
+      "ec2:Region"
     ],
     "ec2:ResetAddressAttribute": [
-      "ec2:Attribute"
+      "ec2:Attribute",
+      "ec2:Region"
+    ],
+    "ec2:ResetEbsDefaultKmsKeyId": [
+      "ec2:Region"
     ],
     "ec2:ResetFpgaImageAttribute": [
-      "ec2:Attribute"
+      "ec2:Attribute",
+      "ec2:Region"
     ],
     "ec2:ResetImageAttribute": [
-      "ec2:Attribute"
+      "ec2:Attribute",
+      "ec2:Region"
+    ],
+    "ec2:ResetInstanceAttribute": [
+      "ec2:Region"
+    ],
+    "ec2:ResetNetworkInterfaceAttribute": [
+      "ec2:Region"
     ],
     "ec2:ResetSnapshotAttribute": [
-      "ec2:Attribute"
+      "ec2:Attribute",
+      "ec2:Region"
+    ],
+    "ec2:RestoreAddressToClassic": [
+      "ec2:Region"
+    ],
+    "ec2:RestoreImageFromRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:RestoreManagedPrefixListVersion": [
+      "ec2:Region"
+    ],
+    "ec2:RestoreSnapshotFromRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:RestoreSnapshotTier": [
+      "ec2:Region"
+    ],
+    "ec2:RestoreVolumeFromRecycleBin": [
+      "ec2:Region"
+    ],
+    "ec2:RevokeClientVpnIngress": [
+      "ec2:Region"
+    ],
+    "ec2:RevokeSecurityGroupEgress": [
+      "ec2:Region"
+    ],
+    "ec2:RevokeSecurityGroupIngress": [
+      "ec2:Region"
+    ],
+    "ec2:RunInstances": [
+      "ec2:Region"
+    ],
+    "ec2:RunScheduledInstances": [
+      "ec2:Region"
+    ],
+    "ec2:SearchLocalGatewayRoutes": [
+      "ec2:Region"
+    ],
+    "ec2:SearchTransitGatewayMulticastGroups": [
+      "ec2:Region"
+    ],
+    "ec2:SearchTransitGatewayRoutes": [
+      "ec2:Region"
+    ],
+    "ec2:SendDiagnosticInterrupt": [
+      "ec2:Region"
+    ],
+    "ec2:SendSpotInstanceInterruptions": [
+      "ec2:Region"
+    ],
+    "ec2:StartDeclarativePoliciesReport": [
+      "ec2:Region"
+    ],
+    "ec2:StartInstances": [
+      "ec2:Region"
+    ],
+    "ec2:StartNetworkInsightsAccessScopeAnalysis": [
+      "ec2:Region"
+    ],
+    "ec2:StartNetworkInsightsAnalysis": [
+      "ec2:Region"
+    ],
+    "ec2:StartVpcEndpointServicePrivateDnsVerification": [
+      "ec2:Region"
+    ],
+    "ec2:StopInstances": [
+      "ec2:Region"
+    ],
+    "ec2:TerminateClientVpnConnections": [
+      "ec2:Region"
+    ],
+    "ec2:TerminateInstances": [
+      "ec2:Region"
+    ],
+    "ec2:UnassignIpv6Addresses": [
+      "ec2:Region"
+    ],
+    "ec2:UnassignPrivateIpAddresses": [
+      "ec2:Region"
+    ],
+    "ec2:UnassignPrivateNatGatewayAddress": [
+      "ec2:Region"
+    ],
+    "ec2:UnlockSnapshot": [
+      "ec2:Region"
+    ],
+    "ec2:UnmonitorInstances": [
+      "ec2:Region"
+    ],
+    "ec2:UpdateCapacityManagerMonitoredTagKeys": [
+      "ec2:Region"
+    ],
+    "ec2:UpdateCapacityManagerOrganizationsAccess": [
+      "ec2:Region"
+    ],
+    "ec2:UpdateInterruptibleCapacityReservationAllocation": [
+      "ec2:Region"
+    ],
+    "ec2:UpdateSecurityGroupRuleDescriptionsEgress": [
+      "ec2:Region"
+    ],
+    "ec2:UpdateSecurityGroupRuleDescriptionsIngress": [
+      "ec2:Region"
+    ],
+    "ec2:ValidateSecurityGroupQuotasForInterface": [
+      "ec2:Region"
+    ],
+    "ec2:WithdrawByoipCidr": [
+      "ec2:Region"
     ],
     "ecs:CreateCluster": [
       "ecs:fargate-ephemeral-storage-kms-key"
@@ -4625,6 +7021,9 @@
     ]
   },
   "keyTypes": {
+    "account:MpaApprovalTeamArn": [
+      "ARN"
+    ],
     "acm-pca:ReplicaRegion": [
       "String"
     ],
@@ -5754,6 +8153,9 @@
       "String"
     ],
     "ec2:Attribute/VpnTunnelOutsideIpAddress": [
+      "String"
+    ],
+    "ec2:Region": [
       "String"
     ],
     "ecs:cluster": [
@@ -7839,6 +10241,11 @@
     ]
   },
   "members": {
+    "account:PutMpaConfiguration": {
+      "account:MpaApprovalTeamArn": [
+        "MpaApprovalTeamArn"
+      ]
+    },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "acm-pca:ReplicaRegion": [
         "Replicas.*.ReplicaRegion"
@@ -9320,6 +11727,16 @@
       ]
     },
     "connect:SearchAgentStatuses": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "connect:InstanceId": [
+        "InstanceId"
+      ]
+    },
+    "connect:SearchAnalyticsWidgets": {
       "connect:InstanceId": [
         "InstanceId"
       ]
@@ -15393,6 +17810,9 @@
     }
   },
   "memberShapes": {
+    "account:PutMpaConfiguration": {
+      "MpaApprovalTeamArn": "MpaApprovalTeamArn"
+    },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "Replicas.*.ReplicaRegion": "AwsRegion"
     },
@@ -16083,6 +18503,12 @@
       "InstanceId": "InstanceId"
     },
     "connect:SearchAgentStatuses": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "InstanceId": "InstanceId"
+    },
+    "connect:SearchAnalyticsWidgets": {
       "InstanceId": "InstanceId"
     },
     "connect:SearchContactEvaluations": {
@@ -19024,6 +21450,9 @@
     }
   },
   "memberTypes": {
+    "account:PutMpaConfiguration": {
+      "MpaApprovalTeamArn": "string"
+    },
     "acm-pca:BatchCreateCertificateAuthorityReplica": {
       "Replicas.*.ReplicaRegion": "string"
     },
@@ -19714,6 +22143,12 @@
       "InstanceId": "string"
     },
     "connect:SearchAgentStatuses": {
+      "InstanceId": "string"
+    },
+    "connect:SearchAnalyticsDashboards": {
+      "InstanceId": "string"
+    },
+    "connect:SearchAnalyticsWidgets": {
       "InstanceId": "string"
     },
     "connect:SearchContactEvaluations": {
@@ -22763,6 +25198,7 @@
     }
   },
   "protocols": {
+    "account:PutMpaConfiguration": "rest-json",
     "acm-pca:BatchCreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:CreateCertificateAuthorityReplica": "smithy-rpc-v2-cbor",
     "acm-pca:IssueCertificate": "smithy-rpc-v2-cbor",
@@ -22918,6 +25354,8 @@
     "connect:PauseContact": "rest-json",
     "connect:ResumeContact": "rest-json",
     "connect:SearchAgentStatuses": "rest-json",
+    "connect:SearchAnalyticsDashboards": "rest-json",
+    "connect:SearchAnalyticsWidgets": "rest-json",
     "connect:SearchContactEvaluations": "rest-json",
     "connect:SearchContactFlowModules": "rest-json",
     "connect:SearchContactFlows": "rest-json",
@@ -23634,6 +26072,9 @@
   "callerAccountKeys": [
     "kms:CallerAccount"
   ],
+  "equatedKeys": {
+    "ec2:Region": "aws:RequestedRegion"
+  },
   "memberDefaults": {
     "ecs:CreateService": {
       "ecs:enable-execute-command": "false"

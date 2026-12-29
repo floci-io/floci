@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_cognito_shapes.py",
-    "botocore": "botocore 1.45.5 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "CreateTerms": "CreateTermsRequest",
@@ -109,14 +109,13 @@
       "type": "structure",
       "required": [
         "UserPoolId",
-        "ClientId",
         "TermsName",
         "TermsSource",
         "Enforcement"
       ],
       "members": {
         "UserPoolId": "UserPoolIdType",
-        "ClientId": "ClientIdType",
+        "ClientId": "OptionalClientIdType",
         "TermsName": "TermsNameType",
         "TermsSource": "TermsSourceType",
         "Enforcement": "TermsEnforcementType",
@@ -260,6 +259,12 @@
         "HtmlBody": "EmailNotificationBodyType",
         "TextBody": "EmailNotificationBodyType"
       }
+    },
+    "OptionalClientIdType": {
+      "type": "string",
+      "min": 0,
+      "max": 128,
+      "pattern": "[\\w+-]*"
     },
     "RiskExceptionConfigurationType": {
       "type": "structure",

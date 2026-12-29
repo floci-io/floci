@@ -170,7 +170,7 @@ class TranscribeIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     // ── ListTranscriptionJobs ────────────────────────────────────────────────
@@ -299,7 +299,7 @@ class TranscribeIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     @Test
@@ -320,27 +320,27 @@ class TranscribeIntegrationTest {
     // ── CreateVocabulary ─────────────────────────────────────────────────────
 
     @Test
-    void createVocabulary_returnsReadyVocabulary() {
+    void createVocabulary_returnsPendingVocabulary() {
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "Transcribe.CreateVocabulary")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"VocabularyName":"test-vocab-create","LanguageCode":"en-US"}""")
+                {"VocabularyName":"test-vocab-create","LanguageCode":"en-US","Phrases":["Los-Angeles"]}""")
         .when()
             .post("/")
         .then()
             .statusCode(200)
             .body("VocabularyName", equalTo("test-vocab-create"))
             .body("LanguageCode", equalTo("en-US"))
-            .body("VocabularyState", equalTo("READY"))
-            .body("LastModifiedTime", notNullValue());
+            .body("VocabularyState", equalTo("PENDING"))
+            .body("$", not(hasKey("LastModifiedTime")));
     }
 
     @Test
     void createVocabulary_duplicateName_returnsConflict() {
         String body = """
-            {"VocabularyName":"test-vocab-dup","LanguageCode":"en-US"}""";
+            {"VocabularyName":"test-vocab-dup","LanguageCode":"en-US","Phrases":["Los-Angeles"]}""";
 
         given()
             .contentType(CONTENT_TYPE)
@@ -373,7 +373,7 @@ class TranscribeIntegrationTest {
             .header("X-Amz-Target", "Transcribe.CreateVocabulary")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"VocabularyName":"test-vocab-get","LanguageCode":"de-DE"}""")
+                {"VocabularyName":"test-vocab-get","LanguageCode":"de-DE","Phrases":["Los-Angeles"]}""")
         .when()
             .post("/")
         .then()
@@ -406,7 +406,7 @@ class TranscribeIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     // ── ListVocabularies ─────────────────────────────────────────────────────
@@ -418,7 +418,7 @@ class TranscribeIntegrationTest {
                 .contentType(CONTENT_TYPE)
                 .header("X-Amz-Target", "Transcribe.CreateVocabulary")
                 .header("Authorization", AUTH_HEADER)
-                .body("{\"VocabularyName\":\"" + name + "\",\"LanguageCode\":\"en-US\"}")
+                .body("{\"VocabularyName\":\"" + name + "\",\"LanguageCode\":\"en-US\",\"Phrases\":[\"Los-Angeles\"]}")
             .when()
                 .post("/")
             .then()
@@ -446,7 +446,7 @@ class TranscribeIntegrationTest {
                 .contentType(CONTENT_TYPE)
                 .header("X-Amz-Target", "Transcribe.CreateVocabulary")
                 .header("Authorization", AUTH_HEADER)
-                .body("{\"VocabularyName\":\"" + name + "\",\"LanguageCode\":\"en-US\"}")
+                .body("{\"VocabularyName\":\"" + name + "\",\"LanguageCode\":\"en-US\",\"Phrases\":[\"Los-Angeles\"]}")
             .when()
                 .post("/")
             .then()
@@ -466,7 +466,7 @@ class TranscribeIntegrationTest {
             .statusCode(200)
             .body("Vocabularies", hasSize(1))
             .body("Vocabularies[0].VocabularyName", equalTo("paged-vocab-a"))
-            .body("NextToken", equalTo("paged-vocab-a"));
+            .body("NextToken", notNullValue());
 
         given()
             .contentType(CONTENT_TYPE)
@@ -504,7 +504,7 @@ class TranscribeIntegrationTest {
             .header("X-Amz-Target", "Transcribe.CreateVocabulary")
             .header("Authorization", AUTH_HEADER)
             .body("""
-                {"VocabularyName":"test-vocab-delete","LanguageCode":"en-US"}""")
+                {"VocabularyName":"test-vocab-delete","LanguageCode":"en-US","Phrases":["Los-Angeles"]}""")
         .when()
             .post("/")
         .then()
@@ -531,11 +531,11 @@ class TranscribeIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     @Test
-    void deleteVocabulary_notFound_returns400() {
+    void deleteVocabulary_notFound_succeeds() {
         given()
             .contentType(CONTENT_TYPE)
             .header("X-Amz-Target", "Transcribe.DeleteVocabulary")
@@ -545,8 +545,7 @@ class TranscribeIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .statusCode(200);
     }
 
     // ── Unknown operation ────────────────────────────────────────────────────
@@ -597,18 +596,19 @@ class TranscribeIntegrationTest {
     }
 
     @Test
-    void listTagsForResource_unknownResource_returnsNotFound() {
+    void listTagsForResource_unknownResource_returnsBadRequest() {
         call("ListTagsForResource",
                 "{\"ResourceArn\":\"arn:aws:transcribe:us-east-1:000000000000:vocabulary/no-such-vocab\"}")
             .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     @Test
     void tagWithoutKey_returnsBadRequest() {
         call("CreateVocabulary", """
-                {"VocabularyName":"tag-vocab-no-key","LanguageCode":"en-US","Tags":[{"Value":"red"}]}""")
+                {"VocabularyName":"tag-vocab-no-key","LanguageCode":"en-US","Phrases":["a"],
+                 "Tags":[{"Value":"red"}]}""")
             .then()
             .statusCode(400)
             .body("__type", equalTo("BadRequestException"));
@@ -616,7 +616,7 @@ class TranscribeIntegrationTest {
         call("GetVocabulary", "{\"VocabularyName\":\"tag-vocab-no-key\"}")
             .then()
             .statusCode(400)
-            .body("__type", equalTo("NotFoundException"));
+            .body("__type", equalTo("BadRequestException"));
     }
 
     @Test
@@ -624,7 +624,7 @@ class TranscribeIntegrationTest {
         String vocabularyArn = "arn:aws:transcribe:us-east-1:000000000000:vocabulary/tag-vocab-null-key";
 
         call("CreateVocabulary", """
-                {"VocabularyName":"tag-vocab-null-key","LanguageCode":"en-US",
+                {"VocabularyName":"tag-vocab-null-key","LanguageCode":"en-US","Phrases":["a"],
                  "Tags":[{"Key":"null","Value":"kept"}]}""")
             .then()
             .statusCode(200);

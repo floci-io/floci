@@ -2570,7 +2570,9 @@ class ResourceArnBuilderTest {
                 "ListDurableExecutionsByFunction",
                 new String[] {"GET", "/2025-12-01/functions/my-function/durable-executions"},
                 "StopDurableExecutionsByFunction",
-                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"});
+                new String[] {"POST", "/2025-12-01/functions/my-function/durable-executions/stop"},
+                "ListDurableExecutionJobs",
+                new String[] {"GET", "/2025-12-01/functions/my-function/durable-execution-jobs"});
         operations.forEach((operation, route) -> {
             queryParams.remove("Qualifier");
             assertEquals(List.of(FUNCTION), lambda(route[0], route[1], operation), operation + " without Qualifier");

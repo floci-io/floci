@@ -29,14 +29,17 @@ public class ResourceGroupsTaggingJsonHandler {
 
     private final ResourceGroupsTaggingService service;
     private final TagPolicyService tagPolicies;
+    private final TagComplianceReportService reports;
     private final ResourceGroupsTaggingAuthorizer authorizer;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ResourceGroupsTaggingJsonHandler(ResourceGroupsTaggingService service, TagPolicyService tagPolicies,
+                                            TagComplianceReportService reports,
                                             ResourceGroupsTaggingAuthorizer authorizer, ObjectMapper objectMapper) {
         this.service = service;
         this.tagPolicies = tagPolicies;
+        this.reports = reports;
         this.authorizer = authorizer;
         this.objectMapper = objectMapper;
     }
@@ -56,6 +59,8 @@ public class ResourceGroupsTaggingJsonHandler {
             case "GetTagValues"   -> handleGetTagValues(request, region);
             case "ListRequiredTags" -> handleListRequiredTags(request);
             case "GetComplianceSummary" -> handleGetComplianceSummary(request, region);
+            case "StartReportCreation" -> handleStartReportCreation(request, region);
+            case "DescribeReportCreation" -> handleDescribeReportCreation(region);
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnsupportedOperation",
                             "Operation " + action + " is not supported."))
@@ -206,6 +211,25 @@ public class ResourceGroupsTaggingJsonHandler {
             item.put("NonCompliantResources", summary.nonCompliantResources());
         }
         putGiven(response, "PaginationToken", page.nextToken());
+        return Response.ok(response).build();
+    }
+
+    // ─── Compliance reports ────────────────────────────────────────────────────
+
+    private Response handleStartReportCreation(JsonNode request, String region) {
+        reports.start(request, region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDescribeReportCreation(String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        reports.last(region).ifPresentOrElse(report -> {
+            if (report.errorMessage() == null) {
+                response.put("Status", "SUCCEEDED").put("S3Location", report.s3Location());
+            } else {
+                response.put("Status", "FAILED").put("ErrorMessage", report.errorMessage());
+            }
+        }, () -> response.put("Status", "NO REPORT"));
         return Response.ok(response).build();
     }
 

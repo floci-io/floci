@@ -2168,6 +2168,38 @@ public class IamConditionContextResolver {
         // Enforcement evaluates signed IAM credentials, not direct AWS service principals.
         IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         putRequestTime(conditions);
+        if (action != null) {
+            putEquatedGlobalKeys(conditions, action);
+        }
+        return conditions;
+    }
+
+    /**
+     * Adds the value of each global key {@code conditions} hold under each key {@code action} takes that a service's
+     * guide equates with it ({@link RequestConditionKeys#equatedKeys}), in place of any the context holds: "All Amazon
+     * EC2 actions support the aws:RequestedRegion and ec2:Region condition keys". None for a global key the context
+     * holds no value of.
+     */
+    private static void putEquatedGlobalKeys(Map<String, List<String>> conditions, String action) {
+        RequestConditionKeys.equatedKeys(action).forEach((key, equals) -> conditions.entrySet().stream()
+                .filter(entry -> entry.getKey().equalsIgnoreCase(equals) && entry.getValue() != null)
+                .findFirst()
+                .map(Map.Entry::getValue)
+                .ifPresent(value -> conditions.put(key, List.copyOf(value))));
+    }
+
+    /**
+     * The global keys of an AssumeRoleWithSAML or an AssumeRoleWithWebIdentity, which no AWS credentials sign: those
+     * {@link #withGlobalContext} gives a request, without the ones that describe its signer. The IAM user guide has
+     * {@code aws:PrincipalIsAWSService} "present in the request context for all signed API requests that use AWS
+     * credentials" alone, and does not say which account {@code aws:PrincipalAccount} names for an identity an
+     * assertion or a token authenticates, so that key is left out too.
+     */
+    public static Map<String, List<String>> federatedRequestContext(String resourceArn, String region,
+                                                                    String resourceOwnerAccountId, String action) {
+        Map<String, List<String>> conditions = withGlobalContext(null, resourceArn, region, null,
+                resourceOwnerAccountId, action);
+        IamGlobalConditionKeys.keys(ValueSource.SERVICE_PRINCIPAL).forEach(conditions::remove);
         return conditions;
     }
 

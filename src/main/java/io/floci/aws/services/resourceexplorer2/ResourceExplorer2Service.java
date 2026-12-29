@@ -261,24 +261,37 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                         "No index found for region: " + region, 404));
     }
 
-    public Index deleteIndex(String indexArn) {
+    /**
+     * Synchronized with {@link #createIndex}, {@link #deleteView} and {@link #tearDownRegion}, so the next index of the
+     * Region is created only once the views of this one are gone.
+     */
+    public synchronized Index deleteIndex(String indexArn) {
         Index index = indexStore.get(indexArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
+        if (index.state() == IndexState.DELETED) {
+            throw new AwsException("ValidationException",
+                    "The index " + indexArn + " is in the DELETED state.", 400);
+        }
         Index deleted = index.withState(IndexState.DELETED).withLastUpdatedAt(Instant.now());
         indexStore.put(indexArn, deleted);
-
-        boolean hasOtherIndexes = indexStore.scan(_ -> true).stream()
-                .anyMatch(i -> !indexArn.equals(i.arn()) && i.state() != IndexState.DELETED);
-        if (!hasOtherIndexes) {
-            viewStore.scan(_ -> true).forEach(v -> viewStore.delete(v.viewArn()));
-            // Not clear(), which would take those of every account.
-            Set.copyOf(defaultViewStore.keys()).forEach(defaultViewStore::delete);
-        }
+        deleteViewsOf(index.region());
         return deleted;
     }
 
-    public Index updateIndexType(String indexArn, IndexType type) {
+    private void deleteViewsOf(String region) {
+        for (View view : viewStore.scan(_ -> true)) {
+            if (region.equals(regionOf(view))) {
+                deleteView(view.viewArn());
+            }
+        }
+    }
+
+    /**
+     * Synchronized with {@link #deleteIndex}, so a deleted index doesn't come back, and with itself, so two calls never
+     * make two aggregators.
+     */
+    public synchronized Index updateIndexType(String indexArn, IndexType type) {
         Index index = indexStore.get(indexArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "Index not found: " + indexArn, 404));
@@ -340,8 +353,9 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         return node;
     }
 
-    public View createView(String region, String viewName, String scope, SearchFilter filters,
-                           List<IncludedProperty> includedProperties, Map<String, String> tags) {
+    /** Synchronized, so two views of a Region never get one name. */
+    public synchronized View createView(String region, String viewName, String scope, SearchFilter filters,
+                                        List<IncludedProperty> includedProperties, Map<String, String> tags) {
         if (viewName == null || !VIEW_NAME_PATTERN.matcher(viewName).matches()) {
             throw new AwsException("ValidationException",
                     "View name must match [a-zA-Z0-9-] and be 1-64 characters: " + viewName, 400);
@@ -384,7 +398,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                         "View not found: " + viewArn, 404));
     }
 
-    public void deleteView(String viewArn) {
+    public synchronized void deleteView(String viewArn) {
         viewStore.get(viewArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "View not found: " + viewArn, 404));
@@ -397,8 +411,9 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         }
     }
 
-    public View updateView(String viewArn, SearchFilter filters,
-                           List<IncludedProperty> includedProperties) {
+    /** Synchronized with {@link #deleteView}, so a deleted view doesn't come back, and with a change of its tags. */
+    public synchronized View updateView(String viewArn, SearchFilter filters,
+                                        List<IncludedProperty> includedProperties) {
         validateIncludedProperties(includedProperties);
         View view = viewStore.get(viewArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
@@ -477,7 +492,8 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         return node;
     }
 
-    public void associateDefaultView(String region, String viewArn) {
+    /** Synchronized with {@link #deleteView}, so a Region's default is never a view that is gone. */
+    public synchronized void associateDefaultView(String region, String viewArn) {
         View view = viewStore.get(viewArn)
                 .orElseThrow(() -> new AwsException("ResourceNotFoundException",
                         "View not found: " + viewArn, 404));
@@ -959,7 +975,8 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         return recordTask(outcomes);
     }
 
-    private SetupTask.RegionOutcome setUpRegion(String region, String viewName, boolean aggregator) {
+    /** Synchronized as {@link #tearDownRegion}, so a Region is set up whole before or after it is deleted. */
+    private synchronized SetupTask.RegionOutcome setUpRegion(String region, String viewName, boolean aggregator) {
         SetupOutcome indexOutcome;
         Index index;
         try {
@@ -1020,13 +1037,9 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         return recordTask(outcomes);
     }
 
-    private SetupTask.RegionOutcome tearDownRegion(String region) {
+    private synchronized SetupTask.RegionOutcome tearDownRegion(String region) {
         SetupOutcome viewOutcome = SetupOutcome.succeeded(null);
-        for (View view : viewStore.scan(_ -> true)) {
-            if (region.equals(regionOf(view))) {
-                deleteView(view.viewArn());
-            }
-        }
+        deleteViewsOf(region);
         Optional<Index> index = activeIndex(region);
         if (index.isEmpty()) {
             return new SetupTask.RegionOutcome(region,

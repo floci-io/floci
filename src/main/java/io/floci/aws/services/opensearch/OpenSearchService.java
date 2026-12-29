@@ -14,13 +14,17 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection.Peer;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
 import io.floci.aws.services.opensearch.model.EbsOptions;
 import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
 import io.floci.aws.services.opensearch.model.NodeToNodeEncryptionOptions;
 import io.floci.aws.services.opensearch.model.OffPeakWindowOptions;
+import io.floci.aws.services.opensearch.model.OpenSearchPackage;
 import io.floci.aws.services.opensearch.model.SoftwareUpdateOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.services.opensearch.model.VpcOptions;
@@ -46,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 /**
  * Domain metadata, scoped to an account and a region the way AWS scopes it: a domain name is
@@ -72,6 +77,8 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    private final OpenSearchConnectionStore connections;
+    private final OpenSearchPackageStore packages;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -100,7 +107,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
-                             RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                             OpenSearchConnectionStore connections, OpenSearchPackageStore packages) {
+        this.connections = connections;
+        this.packages = packages;
         this.domainStore = storageFactory.create("opensearch", "opensearch-domains.json",
                 new TypeReference<Map<String, Domain>>() {});
         this.config = config;
@@ -109,7 +119,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
-                      RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                      RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                      OpenSearchConnectionStore connections, OpenSearchPackageStore packages) {
+        this.connections = connections;
+        this.packages = packages;
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -658,6 +671,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
     }
 
+    /**
+     * Changes who can create VPC endpoints for a domain of the caller. False, and nothing changed, when there is no
+     * such domain or it is being deleted.
+     */
+    boolean changeAuthorizedPrincipals(String domainName, String region,
+                                       UnaryOperator<List<AuthorizedPrincipal>> change) {
+        String accountId = regionResolver.getAccountId();
+        String key = storageKey(region, domainName);
+        synchronized (storedDomainLock(accountId, key)) {
+            Optional<Domain> domain = findDomain(accountId, region, domainName).filter(found -> !found.isDeleted());
+            domain.ifPresent(found -> {
+                found.setAuthorizedPrincipals(change.apply(found.getAuthorizedPrincipals()));
+                domainStore.putForAccount(accountId, key, found);
+            });
+            return domain.isPresent();
+        }
+    }
+
     public List<Domain> describeDomains(List<String> domainNames, String region) {
         return domainNames.stream()
                 .map(name -> describeDomain(name, region))
@@ -697,24 +728,30 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
-        if (dryRun) {
-            return domain;
-        }
+        String version = engineVersion == null || engineVersion.isBlank() ? domain.getEngineVersion() : engineVersion;
+        // A connection is created, and a package associated, under the same monitors, so each sees the domain before
+        // the update or after it.
+        synchronized (connections) {
+            synchronized (packages.lock(regionResolver.getAccountId(), region)) {
+                requireConnectionsHold(domain, version, options);
+                requirePluginsHold(domain, version, options);
+                if (dryRun) {
+                    return domain;
+                }
+                setEngineVersion(domain, version);
+                applyDomainOptions(domain, options);
+                if (accessPolicies != null) {
+                    domain.setAccessPolicies(accessPolicies);
+                }
+                applyClusterConfig(domain.getClusterConfig(), clusterConfig);
+                applyEbsOptions(domain.getEbsOptions(), ebsOptions);
+                // The Security plugin's user database was written at the domain's first start; an update's password
+                // is dropped unused, like every password.
+                takeMasterUserPassword(domain);
 
-        if (engineVersion != null && !engineVersion.isBlank()) {
-            domain.setEngineVersion(engineVersion);
+                putDomain(domain);
+            }
         }
-        if (accessPolicies != null) {
-            domain.setAccessPolicies(accessPolicies);
-        }
-        applyClusterConfig(domain.getClusterConfig(), clusterConfig);
-        applyEbsOptions(domain.getEbsOptions(), ebsOptions);
-        applyDomainOptions(domain, options);
-        // The Security plugin's user database was written at the domain's first start; an update's password is
-        // dropped unused, like every password.
-        takeMasterUserPassword(domain);
-
-        putDomain(domain);
         return domain;
     }
 
@@ -776,7 +813,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         boolean deletedBefore;
         synchronized (storedDomainLock(accountId, key)) {
             deletedBefore = domain.isDeleted();
-            domain.setDeleted(true);
+            if (!connections.unlessConnected(new Peer(accountId, domainName, region),
+                    () -> domain.setDeleted(true))) {
+                throw new AwsException("ValidationException", "Domain " + domainName
+                        + " has cross-cluster connections. Delete them before the domain.", 400);
+            }
             restoring = restoringDomains.contains(accountId + "/" + key);
             if (restoring) {
                 // The startup restore is starting its container, and finishes the delete once that start is through.
@@ -785,10 +826,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             }
         }
         if (restoring) {
+            packages.releaseDomain(accountId, region, domainName);
             LOG.infov("Deleting OpenSearch domain {0} once its restore is through", domainName);
             return domain;
         }
         if (deletedBefore && !config.services().opensearch().mock()) {
+            packages.releaseDomain(accountId, region, domainName);
             return retryDelete(accountId, key, domain);
         }
         if (!config.services().opensearch().mock()) {
@@ -796,6 +839,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domainManager.removeDomainStorage(domain);
         }
         domainStore.deleteForAccount(accountId, key);
+        packages.releaseDomain(accountId, region, domainName);
         LOG.infov("Deleted OpenSearch domain: {0}", domainName);
         return domain;
     }
@@ -888,9 +932,14 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
-        Domain domain = requireUpgradable(domainName, targetVersion, region);
-        domain.setEngineVersion(targetVersion);
-        putDomain(domain);
+        Domain domain;
+        synchronized (connections) {
+            synchronized (packages.lock(regionResolver.getAccountId(), region)) {
+                domain = requireUpgradable(domainName, targetVersion, region);
+                setEngineVersion(domain, targetVersion);
+                putDomain(domain);
+            }
+        }
         return domain;
     }
 
@@ -902,7 +951,70 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
+        requireConnectionsHold(domain, targetVersion, DomainOptions.EMPTY);
+        requirePluginsHold(domain, targetVersion, DomainOptions.EMPTY);
         return domain;
+    }
+
+    private void setEngineVersion(Domain domain, String version) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        packages.upgradePlugins(arn.accountId(), arn.region(), domain.getDomainName(), version,
+                Instant.now().toEpochMilli());
+        domain.setEngineVersion(version);
+    }
+
+    /**
+     * Refuses a change that the domain's custom plugins do not allow. AWS replaces each on an upgrade with the package
+     * of the same name for the new version, without which the upgrade fails, and needs both encryptions and HTTPS for
+     * them.
+     */
+    private void requirePluginsHold(Domain domain, String version, DomainOptions options) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        List<OpenSearchPackage> plugins = packages.plugins(arn.accountId(), arn.region(), domain.getDomainName());
+        if (!plugins.isEmpty() && (options.nodeToNodeEncryptionOptions() != null
+                && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.encryptionAtRestOptions() != null && !options.encryptionAtRestOptions().isEnabled()
+                || options.domainEndpointOptions() != null && !options.domainEndpointOptions().isEnforceHttps())) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has custom plugins,"
+                    + " which need node-to-node encryption, encryption at rest and EnforceHTTPS.", 400);
+        }
+        for (OpenSearchPackage plugin : plugins) {
+            if (!version.equals(plugin.engineVersion()) && packages.successor(plugin, version).isEmpty()) {
+                throw new AwsException("ValidationException", "Plugin " + plugin.name() + " has no package for "
+                        + version + ". Create one with the same name before the upgrade.", 400);
+            }
+        }
+    }
+
+    /**
+     * Refuses a change after which the domain's cross-cluster connections would no longer be allowed: AWS upgrades a
+     * domain only when it stays compatible with the domains it is connected to, and does not turn node-to-node
+     * encryption off again.
+     */
+    private void requireConnectionsHold(Domain domain, String version, DomainOptions options) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        Peer self = new Peer(arn.accountId(), domain.getDomainName(), arn.region());
+        List<CrossClusterConnection> live = connections.live(self);
+        if (live.isEmpty()) {
+            return;
+        }
+        if (options.nodeToNodeEncryptionOptions() != null && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.advancedSecurityOptions() != null && !options.advancedSecurityOptions().isEnabled()) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has cross-cluster"
+                    + " connections, which need node-to-node encryption and fine-grained access control.", 400);
+        }
+        for (CrossClusterConnection connection : live) {
+            boolean outbound = self.equals(connection.local());
+            Peer other = outbound ? connection.remote() : connection.local();
+            String otherVersion = findDomainForAccount(other.ownerId(), regionResolver.buildArn("es", other.region(),
+                    other.ownerId(), "domain/" + other.domainName())).map(Domain::getEngineVersion).orElse(version);
+            Optional<String> problem = OpenSearchVersions.connectionProblem(outbound ? version : otherVersion,
+                    outbound ? otherVersion : version, !self.region().equals(other.region()));
+            if (problem.isPresent()) {
+                throw new AwsException("ValidationException", "Connection " + connection.id()
+                        + " would be incompatible after the upgrade. " + problem.get(), 400);
+            }
+        }
     }
 
     /**

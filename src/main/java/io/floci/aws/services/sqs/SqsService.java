@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MessagingIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1222,21 +1223,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         // FIFO queue validation
         if (queue.isFifo()) {
-            if (messageGroupId == null || messageGroupId.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter MessageGroupId.", 400);
-            }
-            // Resolve deduplication ID
-            String dedupId = messageDeduplicationId;
-            if (dedupId == null || dedupId.isEmpty()) {
-                if ("true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-                    dedupId = Digests.sha256Hex(body);
-                } else {
-                    throw new AwsException("InvalidParameterValue",
-                            "The queue should either have ContentBasedDeduplication enabled or " +
-                                    "MessageDeduplicationId provided.", 400);
-                }
-            }
+            checkFifoIds(queue, new FifoIds(messageGroupId, messageDeduplicationId), false);
+            String dedupId = messageDeduplicationId != null ? messageDeduplicationId : Digests.sha256Hex(body);
 
             // Check deduplication window — atomic putIfAbsent to avoid race condition.
             // When DeduplicationScope=messageGroup, dedup is scoped per MessageGroupId,
@@ -1344,6 +1332,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                         message.getMessageId(), queueUrl, body, message.getMessageAttributes());
                 return message;
             }
+        }
+
+        if (messageDeduplicationId != null) {
+            throw new StandardQueueDeduplicationIdException(messageDeduplicationId);
         }
 
         // Standard queue. MessageGroupId is retained for ReceiveMessage to
@@ -1676,6 +1668,60 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The MessageGroupId and MessageDeduplicationId a send names, null for one it leaves out. */
+    public record FifoIds(String groupId, String deduplicationId) {
+    }
+
+    /**
+     * Refuses a whole {@code SendMessageBatch} to a FIFO queue when an entry's MessageGroupId or MessageDeduplicationId
+     * is missing or invalid. Runs before the first entry is sent, so that a refused batch stores no message and uses
+     * no deduplication ID. A standard queue checks each entry when it is sent.
+     */
+    public void validateBatchFifoIds(String queueUrl, String region, List<FifoIds> entryIds) {
+        Queue queue = getQueueByUrl(regionKey(region, queueUrl), queueUrl).orElseThrow(SqsService::nonExistentQueue);
+        if (queue.isFifo()) {
+            for (FifoIds ids : entryIds) {
+                checkFifoIds(queue, ids, true);
+            }
+        }
+    }
+
+    /**
+     * An empty MessageGroupId counts as missing. An empty MessageDeduplicationId is invalid, also on a queue with
+     * ContentBasedDeduplication, which hashes the body only when the ID is left out.
+     */
+    private static void checkFifoIds(Queue queue, FifoIds ids, boolean inBatch) {
+        if (ids.groupId() == null || ids.groupId().isEmpty()) {
+            throw new AwsException(inBatch ? "InvalidParameterValue" : "MissingParameter",
+                    "The request must contain the parameter MessageGroupId.", 400);
+        }
+        checkFifoId("MessageGroupId", ids.groupId(), inBatch);
+        if (ids.deduplicationId() != null) {
+            checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
+        } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "The queue should either have ContentBasedDeduplication enabled or "
+                            + "MessageDeduplicationId provided explicitly", 400);
+        }
+    }
+
+    /**
+     * A batch is refused with the bare reason, a single send with the value and parameter in front of it. For a batch
+     * AWS was recorded doing so with an empty MessageDeduplicationId; for the other invalid IDs it is inferred.
+     */
+    private static void checkFifoId(String parameter, String value, boolean inBatch) {
+        if (MessagingIds.isValid(value)) {
+            return;
+        }
+        String reason = parameter + " " + MessagingIds.RULE;
+        throw new AwsException("InvalidParameterValue", inBatch ? reason
+                : invalidSendParameter(parameter, value, reason), 400);
+    }
+
+    private static String invalidSendParameter(String parameter, String value, String reason) {
+        return "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".";
+    }
+
     static void checkBodyCharacters(String body) {
         if (body == null) {
             return;
@@ -1688,11 +1734,27 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    private static final String WRONG_QUEUE_TYPE = "The request include parameter that is not valid for this queue type";
+
+    private static final class StandardQueueDeduplicationIdException extends AwsException {
+        private StandardQueueDeduplicationIdException(String id) {
+            super("InvalidParameterValue", invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE), 400);
+        }
+
+        @Override
+        public String jsonType() {
+            return "com.amazon.coral.service#InvalidParameterValueException";
+        }
+    }
+
+    static String batchFailureMessage(AwsException failure) {
+        return failure instanceof StandardQueueDeduplicationIdException ? WRONG_QUEUE_TYPE : failure.getMessage();
+    }
+
     private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
         if (queue.isFifo() && delaySeconds != null && delaySeconds != 0) {
             throw new AwsException("InvalidParameterValue",
-                    "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
-                            + "Reason: The request include parameter that is not valid for this queue type.", 400);
+                    invalidSendParameter("DelaySeconds", delaySeconds.toString(), WRONG_QUEUE_TYPE), 400);
         }
     }
 

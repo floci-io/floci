@@ -24,6 +24,15 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `PutEnvironmentVariables` | Sets environment variables. |
 | `ListEnvironmentVariables` | Lists environment variables, in pages. |
 | `DeleteEnvironmentVariables` | Deletes environment variables. |
+| `PutIdentityProviderConfig` | Sets the identity provider of an app. |
+| `GetIdentityProviderConfig` | Returns the identity provider of an app, without its client secret. |
+| `DeleteIdentityProviderConfig` | Deletes the identity provider of an app that no environment uses. |
+| `RotateIdentityProviderSecret` | Replaces the client secret of the identity provider. |
+| `EnableAccessControl` | Has the visitors of an environment sign in. |
+| `UpdateAccessControl` | Changes which deployments need a sign-in and who is let in. |
+| `DisableAccessControl` | Makes an environment public again. |
+| `GetAccessControl` | Returns the access control of an environment. |
+| `ListAccessControls` | Lists the access control of an app's environments, in pages. |
 | `ListPlanViolations` | Lists what of the account does not fit a plan. |
 | `CreateSourceUpload` | Creates an upload and the URL to put its zip to. |
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
@@ -34,16 +43,47 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
 | `GetDeployment` | Returns a deployment. |
 | `DeleteDeployment` | Deletes a deployment and its site. |
-| `ListAliases` | Lists the alias of an environment. |
-| `GetAlias` | Returns the alias of an environment, with its last rollout. |
+| `AcceptForkPullRequestDeployment` | Accepts a commit of a pull request from a fork, and deploys it. |
+| `ListAliases` | Lists the aliases of an environment and of its branches and pull requests, in pages. |
+| `GetAlias` | Returns an alias, with its last rollout. |
 | `UpdateAliasRouting` | Routes an alias to another deployment, at once or gradually. |
 | `DeleteAlias` | Deletes an alias. The next deployment that succeeds gets a new one. |
 | `CancelGradualRollout` | Returns all traffic to the deployment before a rollout. |
+| `CreateDomainAssociation` | Connects a custom domain to an environment or a redirect. |
+| `ListDomainAssociationsForApp` | Lists the domains of an app, in pages. |
+| `ListDomainAssociationsForAccount` | Lists the domains of the Region, in pages. |
+| `GetDomainAssociation` | Returns a domain with its status and the DNS records it needs. |
+| `UpdateDomainAssociation` | Changes where a domain leads, and starts one that failed again. |
+| `DeleteDomainAssociation` | Deletes a domain and its routing record. |
+| `GetDomainConnectUrl` | Answers that no registrar is supported. |
 | `ResetCache` | Checks the request. Floci caches no site, so nothing is left to remove. |
 | `StartCacheRevalidation` | Checks the request. Floci caches no site, so nothing is left to revalidate. |
+| `CreateNetworkConnector` | Creates a network connector to a VPC. |
+| `ListNetworkConnectors` | Lists the network connectors of the Region, in pages. |
+| `GetNetworkConnector` | Returns a network connector. |
+| `UpdateNetworkConnector` | Changes the subnets, security groups or role of a network connector. |
+| `DeleteNetworkConnector` | Deletes a network connector that no environment has. |
+| `GetEnvironmentsForNetworkConnector` | Lists the environments that have a network connector, in pages. |
+| `ListIntegrationTypes` | Lists the types of integrations with their variables. |
+| `CreateIntegrationConfiguration` | Creates an integration. |
+| `ListIntegrationConfigurations` | Lists the integrations of the Region, in pages. |
+| `GetIntegrationConfiguration` | Returns an integration, without the values of its secrets. |
+| `UpdateIntegrationConfiguration` | Changes the variables of an integration, or its Bedrock model. |
+| `DeleteIntegrationConfiguration` | Deletes an integration that no environment is connected to. |
+| `CreateIntegrationConnection` | Connects an integration to an environment. |
+| `ListIntegrationConnections` | Lists the connections of the Region, in pages. |
+| `GetIntegrationConnection` | Returns a connection. |
+| `DeleteIntegrationConnection` | Disconnects an integration from an environment. |
+| `StartAuthorizationFlow` | Returns the link that connects a GitHub or GitLab account. |
+| `ListGitConnections` | Lists the connected accounts of the Region, in pages. |
+| `DeleteGitConnection` | Forgets a connected account and its token. |
+| `ListRepositories` | Lists the repositories a connection can access, in pages. |
+| `ListGitBranches` | Lists the branches of a repository, in pages. |
+| `GetFile` | Returns a file of up to 1 MiB from a branch. |
+| `GetFolder` | Lists what is directly inside a folder of a branch. |
 <!-- floci:actions:end -->
 
-`TagResource`, `UntagResource` and `ListTagsForResource` work on apps and environments.
+`TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
 
 ## Usage
 
@@ -60,9 +100,9 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 ## Behavior
 
 - `production` and `preview` cannot be deleted. Every other environment is a custom one.
-- With a repository, `production` tracks the production branch and `preview` every other one. The settings are stored;
-  Floci does not deploy a push to them. Disconnecting the repository stops every environment from tracking
-  branches.
+- With a repository, `production` tracks the production branch and `preview` every other one. Pushes and pull requests
+  are deployed once the provider [delivers them](#pushes-and-pull-requests). Disconnecting the repository stops every
+  environment from tracking branches.
 - The name of an app or environment has only letters, digits, hyphens and underscores.
 - `production` delivers 5 percent of its access logs to CloudWatch Logs, and other environments none until they are set
   to. The log group `/aws/amplifygen3/<app>/<environment>/access-logs` keeps them for 7 days, and stays when the app is
@@ -73,16 +113,23 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
-  be deleted. A site can have 10,000 files of 100 MB each. A `GitSource` is refused.
+  be deleted. An upload can have 10,000 files of 100 MB each.
+- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container.
+  A private one needs its account [connected](#git-connections). A request without a `SourceConfig` is
+  refused, since AWS does not document what it deploys.
 - The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
   `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
   `node:24` container for up to an hour, and the files of `output_directory` are deployed.
-  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash.
+  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash, and Git for a repository.
 - A build has the environment's variables with the scope `BUILD` or `ALL`. Its log is written when it ends, to the
   stream of the deployment's ID in the log group `/aws/amplifygen3/<app>/build`.
-- An app whose build makes a server (`deployment-manifest.json`) fails, since Floci does not run it yet.
-- The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
-  end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
+- An output with a `deployment-manifest.json`, as the adapters of AWS write it, is an app with a server. One that
+  cannot be applied fails the deployment with the reason, and so does a server of more than 512 MB.
+- The uploads to one environment are deployed one at a time, and so are the deployments of each branch and each
+  pull request.
+  Of those that wait only the newest runs, and the older ones end as `CANCELLED`. The last 50 that succeeded are kept,
+  and older ones become `EXPIRED`.
+- A build that ends after a newer deployment has succeeded gets no traffic.
 - An environment gets its alias with its first deployment that succeeds: `preview`, `production` or `env-<name>`. With
   `AUTO_ROUTE_TO_LATEST` the alias follows the latest one, and with `MANUAL` it stays on the first until
   `UpdateAliasRouting`.
@@ -112,22 +159,164 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - With skew protection a page sets a cookie that names its deployment, and what the page asks for next comes from that
   one, until it expires. AWS does not document the cookie's name. Floci's is `amplify-deployment`.
 - During a gradual rollout each page load is drawn by the weight of the current stage.
-- Sites are static. Floci does not run the server of a server-side rendered app yet.
+- The `routes` of a `deployment-manifest.json` choose between the files of the app and its server, after those of
+  `amplify.jsonc`. Its middleware runs before them.
+- A server needs Docker. It runs in a container of the build image, which its first visitor starts, with the
+  environment's variables of the scope `RUNTIME` or `ALL`. It stops when nothing routes to its deployment any more, and
+  its next visitor starts it again. A server that sends nothing for 60 seconds, or a middleware for 10, is given up, and
+  the answer is a 500 with an empty body. An answer that has begun is cut off.
+- A server's output goes to the log group `/aws/amplifygen3/<app>/<environment>/runtime-logs.local`. AWS does not
+  document its streams. Floci's are `<deployment ID>/<server>`.
+- Images are served as they are, without the size and format a visitor asks for. For one of another host that the
+  manifest allows, the visitor is redirected to it. Floci caches no page.
 - The sample of visits that `SamplingRate` sets goes to the environment's log group as JSON lines, with the fields AWS
   documents. Those only a CDN has a value for, such as `edge_location`, are left out. The stream is the day of the
-  visit, which is Floci's own choice. Delivery to S3 is stored as a setting and writes nothing.
+  visit, which is Floci's own choice.
+- The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
+  files of the same lines, one for each hour of visits:
+  `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
+  document the names of the files, so they are Floci's own. Floci does not check that the bucket's policy lets
+  `delivery.logs.amazonaws.com` write to it.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
+
+### Custom domains
+
+A domain serves an environment or redirects. Without a real DNS name, name it in the `Host` header:
+
+```bash
+aws amplifygen3 create-domain-association --app-name shop --domain-name www.shop.test \
+  --dns-management-type MANUAL --routing "alias={AliasArn=$ALIAS_ARN}"
+curl -H "Host: www.shop.test" http://localhost:4566/
+```
+
+- Floci looks for the domain's records in the public hosted zones of its Route 53. Where it has none for the name, the
+  records count as added after `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS`, which is at once by default. A domain that
+  waits for more than 72 hours fails, and an update starts it again.
+- With `ROUTE_53` the records are written to the closest public hosted zone of the account. A record the zone already
+  has for the domain is not replaced, and fails it. `DeleteDomainAssociation` removes only the routing record.
+- With `NS_DELEGATION` the domain gets a hosted zone of its own. It stays when the domain is deleted, which is Floci's
+  own choice, and serves the domain again when it is added again.
+- A host name is of one domain of the account, also across [AWS Amplify](amplify.md). One that another account or Region
+  has needs the TXT record `_amplify-challenge.<domain>`. AWS does not document its value. Floci only accepts the record
+  in a public hosted zone of its Route 53, since a wait proves nothing.
+- A domain that is active stays so when its alias is deleted, and answers with a 404 until an update routes it to
+  another alias. AWS does not document that.
+- CAA records have to allow Amazon. `example.com` and its subdomains fail, as ACM holds them back for a review.
+- A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.
+- `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
+- With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
+
+### Access control
+
+Visitors of an environment with access control sign in first, with the identity provider of the app:
+
+```bash
+aws amplifygen3 put-identity-provider-config --app-name shop --identity-provider-name pool \
+  --identity-provider-config "Oidc={IssuerUrl=https://cognito-idp.us-east-1.amazonaws.com/$POOL,ClientId=$ID,ClientSecret=$SECRET}"
+aws amplifygen3 enable-access-control --app-name shop --environment-name preview
+```
+
+- The issuer of a user pool on AWS names Floci's pool with that ID. Another provider needs an `https` issuer that
+  answers within 3 seconds, with its endpoints at `https` URLs too.
+- The callback URL is `https://auth.amplify.app/callback`. For a site opened by its local name it has that name's
+  scheme, suffix and port, such as `http://auth.amplify.localhost.floci.io:4566/callback`. Add the one you use to the
+  client of the provider.
+- Floci asks the provider for the scope `openid`. For another, such as `openid email` for a rule on `email`, set `scope`
+  in `AuthorizeRequestParams`. AWS does not document the scope it asks for.
+- With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
+  checks none. The session lasts 8 hours, which is Floci's own choice.
+- With `NON_ACTIVE_DEPLOYMENTS` a page that skew protection keeps on an older deployment needs a sign-in for its files.
+- A change is in effect at once. `EnableAccessControl` answers `ENABLING`, a new rule `UPDATING`, and after
+  `DisableAccessControl` nothing of the settings is left.
+- Sessions are kept in memory, so after a restart visitors sign in again. AWS does not document the names of its
+  cookies. Floci's are `amplify-session` and `amplify-visitor`.
+- The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.
+
+### Network connectors and integrations
+
+An integration gives the environments connected to it the details of an AWS resource as variables:
+
+```bash
+aws amplifygen3 create-integration-configuration --integration-name files --integration-type-id aws:s3:bucket \
+  --resource-configuration "S3={BucketArn=arn:aws:s3:::my-files}"
+aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN --environment-arn $ENVIRONMENT_ARN
+```
+
+- The types are `aws:s3:bucket`, `aws:dsql:cluster`, `aws:bedrock:model` and `custom`. The resource of the first three
+  has to exist in Floci, and Amplify sets their variables, which can only be renamed.
+- A deployment gets the variables of its integrations when it is created. One of an integration goes before one of the
+  environment with the same name, which is Floci's own choice.
+- `custom` can only be connected to an environment with the role permission mode `FULL`. It stays connected when the
+  mode is changed later, since AWS documents no refusal of that.
+- An integration that is connected and a connector that is attached cannot be deleted. A deleted app or environment
+  lets go of both.
+- A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
+  of an environment still run in Floci's own network, so its connector has no effect on what they reach.
+- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account.
+
+## Git connections
+
+A connection lets Amplify list and clone the private repositories of a GitHub or GitLab account. AWS has you approve its
+app at the provider. Floci is no such app, so the link of `StartAuthorizationFlow` leads to a page of Floci's that takes
+an access token, which can also be sent without a browser:
+
+```bash
+URL=$(aws amplifygen3 start-authorization-flow --provider GITHUB \
+  --redirect-url https://us-east-1.console.aws.amazon.com/amplify/home \
+  --query GitProviderAuthorizationUrl --output text)
+curl --data-urlencode "token=$TOKEN" "$URL"
+aws amplifygen3 list-repositories --provider GITHUB --owner my-user
+```
+
+- A GitHub token needs to read the contents and metadata of the repositories, and a GitLab one the scopes `read_api` and
+  `read_repository`. For a GitHub organization, send its name as `organization` too.
+- The link works once, for 10 minutes. The page then shows the webhook of the connection and links to the `RedirectUrl`,
+  which has to be a page of the AWS console.
+- Floci keeps the token in its own data and returns it nowhere. It only sends it to the provider, over HTTPS.
+- Repositories, branches, files and folders are read from the provider each time. An access it refuses is a
+  `GitConnectionDisconnectedException`.
+- `CreateApp` and `UpdateApp` refuse a repository the connected account cannot read, and fail when its provider cannot
+  be asked. Without a connection they accept any repository, where AWS asks for one, so that a public repository needs
+  no token.
+
+### Pushes and pull requests
+
+Floci is no app at the provider, so it is told of pushes and pull requests by a webhook that you add to the repository.
+The page that connects an account shows its URL, under `/_floci/amplifygen3/git-webhooks`, and its secret. A connection
+that is made again keeps both. The provider has to reach Floci at that address, which can need a tunnel and
+`FLOCI_BASE_URL`.
+
+- On GitHub choose the content type `application/json` and the events for pushes and pull requests, and on GitLab push
+  events and merge request events.
+- A push is deployed to the environments that track its branch and have `PUSH`, and a pull request to those that track
+  the branch it merges from and have `PULL_REQUEST`. `*` in a pattern stands for any text, and a branch that a pattern
+  with `!` matches is left out.
+- `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip amplify]` or `[amplify skip]` in the commit message skips both, but no
+  pull request from a fork. When the provider does not give the message, the delivery fails and can be sent again.
+- A pull request from a fork needs `PULL_REQUEST` and `FORK_PULL_REQUEST`, whatever its branch. Each commit waits until
+  `AcceptForkPullRequestDeployment` accepts it, and exactly that commit is built. An app with a backend deploys none.
+- Each branch and each pull request gets an alias with a URL that follows its newest deployment. The alias of the
+  environment follows the newest deployment of all, pull requests included, unless its routing mode is `MANUAL`.
+  Names such as `branch-dev` and `pr-7` are Floci's own, since AWS does not document them.
+- The URL of a pull request stops serving when it is closed or merged. That of a branch stays when the branch is
+  deleted, until `DeleteAlias`.
+- Floci writes nothing to the provider, so a pull request gets no comment and no check.
 
 ## CloudFormation
 
 `AWS::AmplifyGen3::App` holds the settings and variables of its production and preview environments, and
-`AWS::AmplifyGen3::Environment` is a custom one. `Ref` returns the ARN of each.
+`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain.
+`AWS::AmplifyGen3::NetworkConnector` and `AWS::AmplifyGen3::IntegrationConfiguration` are of the account, and
+`AWS::AmplifyGen3::IntegrationConnection` connects an integration to an environment. `Ref` returns the ARN of each, and
+the ID of a connection.
 
 - `Fn::GetAtt` returns the attributes of the two environments by path, such as
   `ProductionEnvironment.EnvironmentArn`. The log group of the access logs is there while they are delivered.
 - A new `AppName` or `EnvironmentName` replaces the resource. A changed `ProductionBranch`, or an app's `SourceConfig`
   that is added or dropped, needs a new `AppName` in the same update: a stack cannot replace an app that keeps its name.
+- A stack does not wait until a domain is active. Another `AppName` or `DnsManagementType` needs a new `DomainName` in
+  the same update.
 - An update that drops the `Backend` of an app, the `SourceConfig` of an `Environment` or the environment variables
   removes them. Another setting that is dropped keeps its value.
 
@@ -136,3 +325,4 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
+| `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |

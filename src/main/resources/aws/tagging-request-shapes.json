@@ -1,11 +1,12 @@
 {
   "_source": {
     "generator": "tools/aws/regen_tagging_shapes.py",
-    "botocore": "botocore 1.45.5 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "GetComplianceSummary": "GetComplianceSummaryInput",
-    "ListRequiredTags": "ListRequiredTagsInput"
+    "ListRequiredTags": "ListRequiredTagsInput",
+    "StartReportCreation": "StartReportCreationInput"
   },
   "shapes": {
     "AmazonResourceType": {
@@ -76,6 +77,21 @@
     "ResourceTypeFilterList": {
       "type": "list",
       "member": "AmazonResourceType"
+    },
+    "S3Bucket": {
+      "type": "string",
+      "min": 3,
+      "max": 63,
+      "pattern": "[a-z0-9.-]*"
+    },
+    "StartReportCreationInput": {
+      "type": "structure",
+      "required": [
+        "S3Bucket"
+      ],
+      "members": {
+        "S3Bucket": "S3Bucket"
+      }
     },
     "TagKey": {
       "type": "string",

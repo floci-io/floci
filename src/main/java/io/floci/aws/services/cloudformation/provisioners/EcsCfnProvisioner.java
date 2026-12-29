@@ -70,6 +70,9 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     static final String TASK_DEFINITION_TAG_KEYS_ATTR = "__FlociEcsTaskDefinitionTagKeys";
     /** The task definition tags an update changed in place, for its rollback. */
     static final String TASK_DEFINITION_TAGS_SNAPSHOT_ATTR = "__FlociEcsTaskDefinitionTagsSnapshot";
+    /** The two records above, for a cluster. */
+    static final String CLUSTER_TAG_KEYS_ATTR = "__FlociEcsClusterTagKeys";
+    static final String CLUSTER_TAGS_SNAPSHOT_ATTR = "__FlociEcsClusterTagsSnapshot";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<List<ClusterSetting>> SETTINGS = new TypeReference<>() { };
     private static final ApiShapeConverter.Rules API_SHAPE = new ApiShapeConverter.Rules(
@@ -136,12 +139,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
         resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CLUSTER_TAGS_SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, this::delete);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(CLUSTER_TAGS_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
@@ -157,13 +162,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot != null) {
             previous.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot);
         }
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, TASK_DEFINITION_TAGS_SNAPSHOT_ATTR,
+                CLUSTER_TAGS_SNAPSHOT_ATTR);
     }
 
     /**
      * A replacement is undone through the cleanup record. Without one, a cluster puts back the
-     * settings snapshot its update took; with no snapshot the update changed no settings, and the
-     * name is create-only, so the idempotent create changed nothing. A task definition without a
+     * settings and tags snapshots its update took; with no snapshot the update changed neither, and
+     * the name is create-only, so the idempotent create changed nothing. A task definition without a
      * record kept its revision, and gets back the tags the update changed. A service without one was
      * updated in place, and putting that back needs a snapshot this provisioner does not keep, so the
      * engine reports it as not rolled back, as it did for the switch.
@@ -174,10 +180,16 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
             return true;
         }
         if (TASK_DEFINITION.equals(resource.getResourceType())) {
-            return restoreTaskDefinitionTags(resource);
+            return restoreTags(resource, resource.getPhysicalId(), TASK_DEFINITION_TAG_KEYS_ATTR,
+                    TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
         }
-        restoreSettingsSnapshot(resource);
+        restoreCluster(resource);
         return CLUSTER.equals(resource.getResourceType());
+    }
+
+    private void restoreCluster(StackResource resource) {
+        restoreTags(resource, resource.getAttributes().get("Arn"), CLUSTER_TAG_KEYS_ATTR, CLUSTER_TAGS_SNAPSHOT_ATTR);
+        restoreSettingsSnapshot(resource);
     }
 
     private void restoreSettingsSnapshot(StackResource resource) {
@@ -201,12 +213,14 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
      * The cluster name is create-only and the physical id, so a cluster that stays unnamed keeps
      * the name its first execution generated. Removing an explicit name replaces the cluster under
      * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
-     * a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an existing
-     * one has them applied when they differ, and an in-place update snapshots the prior ones for
-     * its rollback.
+     * a no-op here, and why a create checks first that the name is free. A new cluster is created with
+     * its declared {@code ClusterSettings} and {@code Tags}; an in-place update applies the ones that
+     * differ and snapshots the prior ones for its rollback.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
+        r.getAttributes().remove(CLUSTER_TAGS_SNAPSHOT_ATTR);
+        Map<String, String> tags = EcsJsonHandler.requireTags(ctx.resolveTags(props, "Tags"));
         NamedChange change = ctx.changes(CLUSTER, props, ctx.resolveOptional(props, "ClusterName"),
                 r.getLogicalId(), 255, false, UnaryOperator.identity());
         String clusterName = change.name();
@@ -222,20 +236,17 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
         }
+        if (!inPlace && !ecsService.describeClusters(List.of(clusterName), ctx.region()).isEmpty()) {
+            throw CfnExceptions.alreadyExists(CLUSTER, clusterName);
+        }
         // A new cluster takes its settings at creation, so no later call can fail and leave it
-        // behind; an existing one (this resource's own on an update, or one the idempotent create
-        // returned) has them applied below.
-        EcsCluster cluster = ecsService.createCluster(clusterName, null, settings, ctx.region());
-        if (!settings.isEmpty() && !settings.equals(cluster.getSettings())) {
+        // behind; an in-place update has them applied below.
+        EcsCluster cluster = ecsService.createCluster(clusterName, tags, settings, ctx.region());
+        if (inPlace && !settings.isEmpty() && !settings.equals(cluster.getSettings())) {
             List<ClusterSetting> prior = cluster.getSettings() == null ? null : List.copyOf(cluster.getSettings());
-            if (inPlace) {
-                ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
-                snapshot.set("settings", MAPPER.valueToTree(prior));
-                r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot.toString());
-            }
-            // Before the id is set: a cluster the idempotent create returned for a resource this
-            // update adds was not created by the stack, and a failed update deletes an added
-            // resource that carries an id. An update of this resource's own cluster keeps its id.
+            ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
+            snapshot.set("settings", MAPPER.valueToTree(prior));
+            r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot.toString());
             try {
                 ecsService.updateClusterSettings(clusterName, settings, ctx.region());
             } catch (RuntimeException failure) {
@@ -243,19 +254,23 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 throw failure;
             }
         }
+        if (inPlace) {
+            updateTags(r, cluster.getClusterArn(), cluster.getTags(), tags, CLUSTER_TAG_KEYS_ATTR,
+                    CLUSTER_TAGS_SNAPSHOT_ATTR, ctx, () -> restoreCluster(r));
+        }
         r.setPhysicalId(cluster.getClusterName());
         r.getAttributes().put("Arn", cluster.getClusterArn());
+        Ec2Tags.recordKeys(r, CLUSTER_TAG_KEYS_ATTR, tags);
     }
 
     /**
-     * Puts back the settings an existing cluster had before a settings call that failed, which may
-     * have changed them before failing. For this resource's own cluster the engine restores the
-     * resource it held before the attempt, which never carried the snapshot, so the rollback walker
-     * would skip {@link #rollbackUpdate}; a cluster the stack found rather than created is not
-     * restored by anything else. A restore that fails too is recorded as a rollback failure, which
-     * ends an update in UPDATE_ROLLBACK_FAILED for the resource's own cluster, and is attached to
-     * the original failure. The restore repeats the call that just failed, so it can come back
-     * with that very exception, which cannot be suppressed under itself.
+     * Puts back the settings the cluster had before a settings call that failed, which may have
+     * changed them before failing. The engine restores the resource it held before the attempt,
+     * which never carried the snapshot, so the rollback walker would skip {@link #rollbackUpdate}.
+     * A restore that fails too is recorded as a rollback failure, which ends the update in
+     * UPDATE_ROLLBACK_FAILED, and is attached to the original failure. The restore repeats the call
+     * that just failed, so it can come back with that very exception, which cannot be suppressed
+     * under itself.
      */
     private void unwindSettings(StackResource r, String clusterName, List<ClusterSetting> prior, String region,
                                 RuntimeException failure) {
@@ -265,8 +280,6 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         } catch (RuntimeException unwindFailure) {
             String reason = "Could not restore the settings of ECS cluster " + clusterName + ": "
                     + unwindFailure.getMessage();
-            // ponytail: a cluster the stack found has no id here, so the engine drops the resource
-            // and nothing retries this; carrying it would need engine-side tracking for added resources.
             LOG.warnv("{0}", reason);
             r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, reason);
             if (unwindFailure != failure) {
@@ -291,7 +304,10 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
                 ? null : priorTaskDefinition(ctx);
         if (prior != null) {
             r.setPhysicalId(prior.getTaskDefinitionArn());
-            updateTaskDefinitionTags(r, prior, tags, ctx);
+            updateTags(r, r.getPhysicalId(), prior.getTags(), tags, TASK_DEFINITION_TAG_KEYS_ATTR,
+                    TASK_DEFINITION_TAGS_SNAPSHOT_ATTR, ctx,
+                    () -> restoreTags(r, r.getPhysicalId(), TASK_DEFINITION_TAG_KEYS_ATTR,
+                            TASK_DEFINITION_TAGS_SNAPSHOT_ATTR));
         } else {
             registerTaskDefinition(r, props, tags, ctx);
         }
@@ -316,25 +332,24 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Snapshots the tags it changes first, so its own failure or a later resource's puts them back. */
-    private void updateTaskDefinitionTags(StackResource r, TaskDefinition prior, Map<String, String> tags,
-                                          ProvisionContext ctx) {
-        Set<String> owned = Ec2Tags.ownedKeys(r, TASK_DEFINITION_TAG_KEYS_ATTR, ctx);
+    private void updateTags(StackResource r, String arn, Map<String, String> current, Map<String, String> tags,
+                            String keysAttr, String snapshotAttr, ProvisionContext ctx, Runnable undo) {
+        Set<String> owned = Ec2Tags.ownedKeys(r, keysAttr, ctx);
         ObjectNode snapshot = MAPPER.createObjectNode();
-        Ec2Tags.snapshotOwned(snapshot, owned, tags, Objects.requireNonNullElse(prior.getTags(), Map.of()),
-                r.getAttributes().get(TASK_DEFINITION_TAG_KEYS_ATTR));
-        r.getAttributes().put(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR, snapshot.toString());
-        CfnRollback.guarded(r, ctx, false, () -> { }, () -> restoreTaskDefinitionTags(r),
-                () -> reconcileTags(prior.getTaskDefinitionArn(), owned, tags));
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, Objects.requireNonNullElse(current, Map.of()),
+                r.getAttributes().get(keysAttr));
+        r.getAttributes().put(snapshotAttr, snapshot.toString());
+        CfnRollback.guarded(r, ctx, false, () -> { }, undo, () -> reconcileTags(arn, owned, tags));
     }
 
-    private boolean restoreTaskDefinitionTags(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+    private boolean restoreTags(StackResource resource, String arn, String keysAttr, String snapshotAttr) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, snapshotAttr);
         if (snapshot == null) {
             return false;
         }
-        reconcileTags(resource.getPhysicalId(), Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
-        Ec2Tags.restoreRecord(resource, TASK_DEFINITION_TAG_KEYS_ATTR, snapshot);
-        resource.getAttributes().remove(TASK_DEFINITION_TAGS_SNAPSHOT_ATTR);
+        reconcileTags(arn, Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        Ec2Tags.restoreRecord(resource, keysAttr, snapshot);
+        resource.getAttributes().remove(snapshotAttr);
         return true;
     }
 

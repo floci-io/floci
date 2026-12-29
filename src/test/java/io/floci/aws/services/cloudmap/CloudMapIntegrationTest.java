@@ -19,6 +19,8 @@ import static io.floci.aws.testing.CloudMapRequests.call;
 import static io.floci.aws.testing.CloudMapRequests.callIn;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
@@ -212,8 +214,37 @@ class CloudMapIntegrationTest {
     }
 
     @Test
+    void discoverInstancesPrefersTheInstancesMatchingOptionalParameters() {
+        String nsId = createNamespace("CreateHttpNamespace", "{\"Name\":\"cm-optional-ns\"}");
+        String svcId = call("CreateService", "{\"Name\":\"cm-optional-svc\",\"NamespaceId\":\"" + nsId + "\"}")
+                .then().statusCode(200).extract().jsonPath().getString("Service.Id");
+        Map<String, String> instances = Map.of(
+                "blue-a", "{\"color\":\"blue\",\"az\":\"a\"}",
+                "blue-b", "{\"color\":\"blue\",\"az\":\"b\"}",
+                "green-c", "{\"color\":\"green\",\"az\":\"c\"}");
+        instances.forEach((id, attributes) -> call("RegisterInstance", "{\"ServiceId\":\"" + svcId
+                + "\",\"InstanceId\":\"" + id + "\",\"Attributes\":" + attributes + "}").then().statusCode(200));
+
+        try {
+            discoverOptional("{}", "{\"az\":\"a\"}").then().statusCode(200)
+                    .body("Instances.InstanceId", containsInAnyOrder("blue-a"));
+            discoverOptional("{\"color\":\"blue\"}", "{\"az\":\"b\"}").then().statusCode(200)
+                    .body("Instances.InstanceId", containsInAnyOrder("blue-b"));
+            discoverOptional("{\"color\":\"blue\"}", "{\"az\":\"c\"}").then().statusCode(200)
+                    .body("Instances.InstanceId", containsInAnyOrder("blue-a", "blue-b"));
+            discoverOptional("{\"color\":\"red\"}", "{\"az\":\"a\"}").then().statusCode(200)
+                    .body("Instances", empty());
+        } finally {
+            instances.keySet().forEach(id -> call("DeregisterInstance",
+                    "{\"ServiceId\":\"" + svcId + "\",\"InstanceId\":\"" + id + "\"}").then().statusCode(200));
+            call("DeleteService", "{\"Id\":\"" + svcId + "\"}").then().statusCode(200);
+            call("DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
+        }
+    }
+
+    @Test
     void privateDnsNamespaceBacksARealPrivateHostedZone() {
-        String nsId = createDnsNamespace("CreatePrivateDnsNamespace",
+        String nsId = createNamespace("CreatePrivateDnsNamespace",
                 "{\"Name\":\"cm-private.example.com\",\"Vpc\":\"vpc-cm123456\"}");
         String zoneId = hostedZoneId(nsId);
 
@@ -229,7 +260,7 @@ class CloudMapIntegrationTest {
 
     @Test
     void publicDnsNamespaceBacksARealPublicHostedZone() {
-        String nsId = createDnsNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-public.example.com\"}");
+        String nsId = createNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-public.example.com\"}");
         String zoneId = hostedZoneId(nsId);
 
         given().get("/2013-04-01/hostedzone/" + zoneId).then().statusCode(200)
@@ -242,7 +273,7 @@ class CloudMapIntegrationTest {
 
     @Test
     void deleteNamespaceWithServicesKeepsNamespaceAndZone() {
-        String nsId = createDnsNamespace("CreatePrivateDnsNamespace",
+        String nsId = createNamespace("CreatePrivateDnsNamespace",
                 "{\"Name\":\"cm-inuse.example.com\",\"Vpc\":\"vpc-cm123456\"}");
         String zoneId = hostedZoneId(nsId);
         call("CreateService", "{\"Name\":\"s\",\"NamespaceId\":\"" + nsId + "\"}").then().statusCode(200);
@@ -256,7 +287,7 @@ class CloudMapIntegrationTest {
 
     @Test
     void deleteNamespaceToleratesAZoneThatIsAlreadyGone() {
-        String nsId = createDnsNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-nozone.example.com\"}");
+        String nsId = createNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-nozone.example.com\"}");
         given().delete("/2013-04-01/hostedzone/" + hostedZoneId(nsId)).then().statusCode(200);
 
         call("DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
@@ -266,7 +297,7 @@ class CloudMapIntegrationTest {
 
     @Test
     void deleteNamespaceWithUserRecordsInTheZoneKeepsTheNamespace() {
-        String nsId = createDnsNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-records.example.com\"}");
+        String nsId = createNamespace("CreatePublicDnsNamespace", "{\"Name\":\"cm-records.example.com\"}");
         String zoneId = hostedZoneId(nsId);
         given().contentType("application/xml").body("""
                 <ChangeResourceRecordSetsRequest xmlns="https://route53.amazonaws.com/doc/2013-04-01/">
@@ -311,7 +342,12 @@ class CloudMapIntegrationTest {
         callIn("us-east-1", "DeleteNamespace", "{\"Id\":\"" + nsId + "\"}").then().statusCode(200);
     }
 
-    private static String createDnsNamespace(String action, String body) {
+    private static Response discoverOptional(String queryParameters, String optionalParameters) {
+        return call("DiscoverInstances", "{\"NamespaceName\":\"cm-optional-ns\",\"ServiceName\":\"cm-optional-svc\","
+                + "\"QueryParameters\":" + queryParameters + ",\"OptionalParameters\":" + optionalParameters + "}");
+    }
+
+    private static String createNamespace(String action, String body) {
         String operationId = call(action, body).then().statusCode(200)
                 .extract().jsonPath().getString("OperationId");
         return call("GetOperation", "{\"OperationId\":\"" + operationId + "\"}")

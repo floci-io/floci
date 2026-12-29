@@ -13,9 +13,10 @@ import java.util.regex.Pattern;
 
 /**
  * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it, reads of
- * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), and Redshift date
+ * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift date
  * syntax ({@code DATEADD}, {@code DATEDIFF} bare datepart keywords and bare {@code SYSDATE}) via
- * {@link RedshiftDateSqlRewriter}.
+ * {@link RedshiftDateSqlRewriter}, and Redshift conditional expressions ({@code NVL}, {@code NVL2},
+ * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}.
  *
  * <p>The rewrite is deliberately narrow so the "fail-open" contract stays honest:
  * we must never silently drop a column or clause from a statement we do not
@@ -155,7 +156,7 @@ public final class RedshiftSqlInterceptor {
         String result = anyRewritten
                 ? unmaskStringLiterals(String.join(";", statements), literals).trim()
                 : sql;
-        return RedshiftDateSqlRewriter.rewrite(result);
+        return RedshiftConditionalSqlRewriter.rewrite(RedshiftDateSqlRewriter.rewrite(result));
     }
 
     private static String rewriteTableDdl(String maskedDdl) {

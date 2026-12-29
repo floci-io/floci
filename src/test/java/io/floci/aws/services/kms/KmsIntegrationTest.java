@@ -74,7 +74,8 @@ class KmsIntegrationTest {
     /** As above, for a KeyPairSpec. */
     private static final String KEY_PAIR_SPEC_REFUSED = "' at 'keyPairSpec' failed to satisfy constraint: "
             + "Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, "
-            + "ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519, ML_KEM_512, ML_KEM_768, ML_KEM_1024]";
+            + "ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519, ML_KEM_512, ML_KEM_768, ML_KEM_1024, "
+            + "ML_DSA_44, ML_DSA_65, ML_DSA_87]";
     /** Reads JSON numbers as exact decimals rather than floats. */
     private static final JsonPathConfig EXACT_NUMBERS = new JsonPathConfig(JsonPathConfig.NumberReturnType.BIG_DECIMAL);
 
@@ -786,6 +787,25 @@ class KmsIntegrationTest {
                     .body("PendingWindowInDays", equalTo(days == null ? 30 : days))
                     .body("DeletionDate", notNullValue());
         }
+    }
+
+    @Test
+    void aPrimaryKeyWithAReplicaAnswersNoDeletionDate() {
+        String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\":true}")
+                .statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("us-east-1", "ReplicateKey", "{\"KeyId\":\"" + keyId + "\",\"ReplicaRegion\":\"us-west-2\"}")
+                .statusCode(200);
+
+        kms("us-east-1", "ScheduleKeyDeletion", "{\"KeyId\":\"" + keyId + "\",\"PendingWindowInDays\":7}")
+                .statusCode(200)
+                .body("KeyState", equalTo("PendingReplicaDeletion"))
+                .body("PendingWindowInDays", equalTo(7))
+                .body("$", not(hasKey("DeletionDate")));
+        kms("us-east-1", "DescribeKey", "{\"KeyId\":\"" + keyId + "\"}")
+                .statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("PendingReplicaDeletion"))
+                .body("KeyMetadata.PendingDeletionWindowInDays", equalTo(7))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
     }
 
     @Test

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_route53_shapes.py",
-    "botocore": "botocore 1.45.5 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "ChangeCidrCollection": "ChangeCidrCollectionRequest",

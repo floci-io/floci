@@ -139,9 +139,11 @@ public interface ClusterStorage {
      * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
      * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
      * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
-     * metastore without it.
+     * metastore without it. {@code tls}, where not null, are the certificates of the cluster's in-transit encryption
+     * for a primary node that runs no YARN, as on that cluster, whose YARN would carry them otherwise ({@link
+     * Yarn#tls}): EMR distributes them to every node, YARN or not.
      */
-    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs, Tls tls) {
 
         /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
@@ -152,6 +154,11 @@ public interface ClusterStorage {
         HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
             this(role, settings, queryEngine, true);
         }
+
+        /** The metastore and {@code queryEngine}, with the cluster's HDFS unless {@code hdfs} is false. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+            this(role, settings, queryEngine, hdfs, null);
+        }
     }
 
     /**
@@ -159,7 +166,10 @@ public interface ClusterStorage {
      * core and task nodes, no more than {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The
      * {@code image} they run from, the memory the coordinator's container gets, the cluster's {@code
      * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
-     * EmrQueryEngine#catalogs}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * EmrQueryEngine#catalogs}), whether the cluster's metastore serves TLS ({@code metastoreTls}), which those on it
+     * reach it over, trusting the certificate chain of the cluster's certificates, whether its nodes serve HTTPS alone
+     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link
+     * EmrQueryEngine#tls}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
      * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
      * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
      * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
@@ -175,10 +185,28 @@ public interface ClusterStorage {
      * its own on the cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
      */
     record QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
-                       Map<String, String> config, Map<String, String> node, Map<String, String> log,
-                       Map<String, String> environment, Map<String, String> exchangeManager,
+                       boolean metastoreTls, boolean serverTls, Map<String, String> config, Map<String, String> node,
+                       Map<String, String> log, Map<String, String> environment, Map<String, String> exchangeManager,
                        Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
                        int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+
+        /** The same, its catalogs on a metastore that serves no TLS, its nodes serving HTTP. */
+        QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
+                    Map<String, String> config, Map<String, String> node, Map<String, String> log,
+                    Map<String, String> environment, Map<String, String> exchangeManager,
+                    Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
+                    int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+            this(engine, image, memoryMb, connectors, false, false, config, node, log, environment, exchangeManager,
+                    passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, ownNodes);
+        }
+
+        /**
+         * The port its coordinator serves clients on, and its nodes each other ({@link EmrQueryEngine#port(Map,
+         * boolean)}).
+         */
+        int port() {
+            return EmrQueryEngine.port(config, serverTls);
+        }
 
         /**
          * The nodes that run its workers: {@code yarn}'s, else its own, read now, else none
@@ -199,8 +227,9 @@ public interface ClusterStorage {
         }
 
         private QueryEngine withOwnNodes(Supplier<List<Node>> nodes) {
-            return new QueryEngine(engine, image, memoryMb, connectors, config, node, log, environment,
-                    exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, nodes);
+            return new QueryEngine(engine, image, memoryMb, connectors, metastoreTls, serverTls, config, node, log,
+                    environment, exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb,
+                    nodes);
         }
     }
 
@@ -394,11 +423,12 @@ public interface ClusterStorage {
      * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), that {@code hue-ini}
      * as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of the cluster's
      * Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and Hive editor
-     * reach, 0 where it runs none, and the role of the cluster's EC2 instance profile, whose session its S3 browser
-     * reaches Floci's S3 with, null where IAM holds none.
+     * reach, 0 where it runs none, whether that HiveServer2 serves TLS, the folder Hue reads the {@code hive-site.xml}
+     * that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2 instance profile, whose session
+     * its S3 browser reaches Floci's S3 with, null where IAM holds none.
      */
     record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, int ooziePort,
-               int hiveServerPort, String role) implements Sidecar {
+               int hiveServerPort, boolean hiveServerTls, String hiveConf, String role) implements Sidecar {
 
         @Override
         public EmrSidecar kind() {
@@ -417,8 +447,12 @@ public interface ClusterStorage {
             env.put(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(start.host(), start.yarn().sparkHistory(),
                     start.yarn().sparkHistoryHttps(), EmrClusterStorage.yarnHttps(start.yarn()),
                     EmrClusterStorage.jobHistoryHttps(start.yarn()), livyPort, ooziePort, hiveServerPort,
-                    new EmrHue.S3(start.region(), start.endpoint(), start.credentials())));
+                    hiveServerTls, new EmrHue.S3(start.region(), start.endpoint(), start.credentials())));
             env.put(EmrHue.CLUSTER_INI_VARIABLE, clusterIni);
+            if (hiveServerTls) {
+                env.put(EmrHue.HIVE_SITE_VARIABLE, EmrHue.hiveSite());
+                env.put(EmrHue.HIVE_CONF_VARIABLE, hiveConf);
+            }
             return env;
         }
     }

@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.model.SessionCreds;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -59,6 +60,21 @@ final class EmrHue {
     /** The variable holding the cluster's {@code hue-ini} as an {@code .ini} file ({@link #clusterIni}). */
     static final String CLUSTER_INI_VARIABLE = "FLOCI_HUE_CLUSTER_INI";
     /**
+     * The variable holding the {@code hive-site.xml} Hue reads whether the cluster's HiveServer2 serves TLS from
+     * ({@link #hiveSite}), set where it does.
+     */
+    static final String HIVE_SITE_VARIABLE = "FLOCI_HUE_HIVE_SITE";
+    /** The variable holding the folder Hue reads that {@code hive-site.xml} from ({@link #hiveConf}). */
+    static final String HIVE_CONF_VARIABLE = "FLOCI_HUE_HIVE_CONF";
+    /** The section of {@code hue.ini} that holds the Hive editor's settings, and its folder of Hive's in it. */
+    static final String BEESWAX = "beeswax";
+    static final String HIVE_CONF_DIR = "hive_conf_dir";
+    /**
+     * Where Hue reads {@code hive-site.xml} unless the cluster's {@code hue-ini} moves it, its {@link #HIVE_CONF_DIR}'s
+     * default, which the image does not have, as on the primary node of EMR, where Hive's configuration is.
+     */
+    static final String HIVE_CONF = "/etc/hive/conf";
+    /**
      * Hue's configuration folder in its image, whose {@code hue.ini} and {@code z-hue-overrides.ini} come before the
      * files Floci writes there.
      */
@@ -80,17 +96,20 @@ final class EmrHue {
     /**
      * What the container runs, as root, in the image's folder: the session signing key made where the volume has none,
      * readable by the image's user alone, everything on the volume given to that user, whatever user an earlier image
-     * wrote it as, the two files written, then the image's own start, as that user, which migrates Hue's database and
-     * runs its server. {@code runuser}, of util-linux, is in the images of Hue 4.10.0 and 4.11.0, where {@code setpriv}
-     * is only in the later.
+     * wrote it as, the two files written, and the {@code hive-site.xml} Hue reads where it is given one, in the folder
+     * it reads it from, then the image's own start, as that user, which migrates Hue's database and runs its server.
+     * {@code runuser}, of util-linux, is in the images of Hue 4.10.0 and 4.11.0, where {@code setpriv} is only in the
+     * later.
      */
     static final String ENTRYPOINT = String.format("""
             [ -s %8$s ] || (umask 077 && head -c 48 /dev/urandom | base64 -w 0 > %8$s.new && mv %8$s.new %8$s) || exit
             chown -R %6$s:%6$s %7$s || exit
             printf '%%s\\n' "$%1$s" > %3$s/%4$s || exit
             printf '%%s\\n' "$%2$s" > %3$s/%5$s || exit
+            [ -z "${%9$s:-}" ] || { mkdir -p "$%10$s" && printf '%%s' "$%9$s" > "$%10$s/hive-site.xml"; } || exit
             exec runuser -u %6$s -- ./startup.sh
-            """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI, USER, DATA, SECRET_KEY);
+            """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI, USER, DATA, SECRET_KEY,
+            HIVE_SITE_VARIABLE, HIVE_CONF_VARIABLE);
     /**
      * Why the host of a cluster's Hue refuses with IAM enforcement on: the cluster's id. Floci's: no AWS API serves
      * Hue.
@@ -117,15 +136,17 @@ final class EmrHue {
      * its Spark History Server where {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server,
      * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
      * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
-     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark"; and its S3 browser on Floci's S3 where
-     * {@code s3} is not null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps}, its
-     * JobHistory server on its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own where
-     * {@code sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps}, {@link
-     * ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of Hue's
-     * for them, and the cluster's certificates need not name the primary node.
+     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the last over TLS where {@code
+     * hiveServerTls} ({@link #hiveSite}), its certificate taken as it is, as those below; and its S3 browser on Floci's
+     * S3 where {@code s3} is not null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps},
+     * its JobHistory server on its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own
+     * where {@code sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps},
+     * {@link ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of
+     * Hue's for them, and the cluster's certificates need not name the primary node.
      */
     static String flociIni(String host, boolean sparkHistory, boolean sparkHistoryHttps, boolean yarnHttps,
-                           boolean jobHistoryHttps, int livyPort, int ooziePort, int hiveServerPort, S3 s3) {
+                           boolean jobHistoryHttps, int livyPort, int ooziePort, int hiveServerPort,
+                           boolean hiveServerTls, S3 s3) {
         String yarn = (yarnHttps ? "https://" : "http://") + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         // The image's key emptied, as Hue reads the script's only where no key is set.
         StringBuilder ini = new StringBuilder()
@@ -166,6 +187,9 @@ final class EmrHue {
         if (hiveServerPort > 0) {
             ini.append("[beeswax]\nhive_server_host=").append(host).append("\nhive_server_port=").append(hiveServerPort)
                     .append('\n');
+            if (hiveServerTls) {
+                ini.append("[[ssl]]\nvalidate=false\n");
+            }
         }
         if (s3 != null) {
             URI floci = URI.create(s3.flociEndpoint());
@@ -181,6 +205,16 @@ final class EmrHue {
                     .append("security_token=").append(value(credentials.sessionToken())).append('\n');
         }
         return ini.toString();
+    }
+
+    /**
+     * The {@code hive-site.xml} Hue reads, as it reads the primary node's on EMR, whether the cluster's HiveServer2
+     * serves TLS from (its {@code beeswax.hive_site.hiveserver2_use_ssl}): the {@code hive.server2.use.SSL} of the
+     * cluster's {@code hive-site}, on.
+     */
+    static String hiveSite() {
+        return new String(EmrTlsCertificates.siteFile(Map.of(EmrService.HIVE_SERVER2_SSL, "true")),
+                StandardCharsets.UTF_8);
     }
 
     /**
@@ -215,6 +249,17 @@ final class EmrHue {
     static int port(Section root) {
         Section desktop = root.sections().get(DESKTOP);
         return EmrSparkSteps.port(desktop == null ? null : desktop.properties().get(HTTP_PORT), DEFAULT_PORT);
+    }
+
+    /**
+     * The folder the cluster's Hue reads {@code hive-site.xml} from ({@link #hiveSite}): its {@code hue-ini}'s
+     * {@code beeswax} {@code hive_conf_dir}, else {@link #HIVE_CONF}; an empty one, naming no folder, gives way to the
+     * default.
+     */
+    static String hiveConf(Section root) {
+        Section beeswax = root.sections().get(BEESWAX);
+        String folder = beeswax == null ? null : beeswax.properties().get(HIVE_CONF_DIR);
+        return folder == null || folder.isEmpty() ? HIVE_CONF : folder;
     }
 
     /**

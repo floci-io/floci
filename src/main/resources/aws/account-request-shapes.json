@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_account_shapes.py",
-    "botocore": "botocore 1.45.5 (installed package)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "AcceptPrimaryEmailUpdate": "AcceptPrimaryEmailUpdateRequest",
@@ -27,14 +27,14 @@
     "AcceptPrimaryEmailUpdateRequest": {
       "type": "structure",
       "required": [
-        "AccountId",
         "PrimaryEmail",
         "Otp"
       ],
       "members": {
         "AccountId": "AccountId",
         "PrimaryEmail": "PrimaryEmailAddress",
-        "Otp": "Otp"
+        "Otp": "Otp",
+        "RequesterComment": "RequesterComment"
       }
     },
     "AccountId": {
@@ -182,9 +182,6 @@
     },
     "GetPrimaryEmailRequest": {
       "type": "structure",
-      "required": [
-        "AccountId"
-      ],
       "members": {
         "AccountId": "AccountId"
       }
@@ -306,6 +303,11 @@
       "type": "list",
       "member": "RegionOptStatus"
     },
+    "RequesterComment": {
+      "type": "string",
+      "min": 0,
+      "max": 200
+    },
     "SendPhoneNumberVerificationRequest": {
       "type": "structure",
       "members": {
@@ -315,7 +317,6 @@
     "StartPrimaryEmailUpdateRequest": {
       "type": "structure",
       "required": [
-        "AccountId",
         "PrimaryEmail"
       ],
       "members": {

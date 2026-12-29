@@ -15,7 +15,9 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -113,6 +115,22 @@ class EmrTrinoRoutesTest {
         routes.route(HOST, "http");
         verify(clusters, times(3)).queryEngineInterface(CLUSTER, 8890);
         verify(clusters, never()).startPrimaryNode(anyString());
+        // Over plain HTTP, as it serves it.
+        assertFalse(route.tls());
+    }
+
+    @Test
+    void aTrinoServingHttpsIsReachedOverItOnItsPortTakingTheClustersCertificateAsItIs() {
+        when(clusters.queryEngineCluster(CLUSTER)).thenReturn(Optional.of(new EmrService.QueryEngineCluster(
+                "000000000000", "us-east-1", CLUSTER, "WAITING", EmrTrino.ENGINE, 8446, true, null)));
+        when(clusters.queryEngineInterface(CLUSTER, 8446)).thenReturn(Optional.of(ENDPOINT));
+
+        AppUiRoute route = routes.route(HOST, "https");
+
+        assertNull(route.refusal());
+        assertEquals(41234, route.port());
+        assertTrue(route.tls());
+        assertEquals(Map.of("X-Forwarded-Proto", "https"), route.headers());
     }
 
     private static EmrService.QueryEngineCluster cluster(String state) {

@@ -67,4 +67,19 @@ class JsonNodesTest {
             assertEquals(Map.of(), JsonNodes.asTextMap(node.path(other)));
         }
     }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"a\":null,\"b\":\"\",\"c\":0}       | {\"b\":\"\",\"c\":0}",
+        "{\"a\":{\"b\":null,\"c\":{\"d\":null}}} | {\"a\":{\"c\":{}}}",
+        "{\"a\":[null,{\"b\":null},[null]]}   | {\"a\":[null,{},[null]]}",
+        "null                              | null",
+    })
+    void aCopyWithoutNullsKeepsThoseOfAList(String json, String expected) {
+        JsonNode node = JacksonConfig.jsonMapper().readTree(json);
+        String before = node.toString();
+
+        assertEquals(expected, JsonNodes.withoutNulls(node).toString());
+        assertEquals(before, node.toString());
+    }
 }

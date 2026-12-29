@@ -16,9 +16,28 @@
     "SourceConfig/GitHubSource/ProductionBranch",
     "SourceConfig/GitLabSource/ProductionBranch"
   ],
+  "AWS::AmplifyGen3::DomainAssociation": [
+    "AppName",
+    "DomainName",
+    "DnsManagementType"
+  ],
   "AWS::AmplifyGen3::Environment": [
     "AppName",
     "EnvironmentName"
+  ],
+  "AWS::AmplifyGen3::IntegrationConfiguration": [
+    "IntegrationName",
+    "IntegrationTypeId",
+    "ResourceConfiguration/S3",
+    "ResourceConfiguration/Dsql",
+    "ResourceConfiguration/Custom"
+  ],
+  "AWS::AmplifyGen3::IntegrationConnection": [
+    "IntegrationArn",
+    "EnvironmentArn"
+  ],
+  "AWS::AmplifyGen3::NetworkConnector": [
+    "NetworkConnectorName"
   ],
   "AWS::AmplifyUIBuilder::Component": [
     "AppId",
@@ -1057,6 +1076,12 @@
   "AWS::Redshift::ClusterSubnetGroup": [],
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
+  ],
+  "AWS::Redshift::Integration": [
+    "SourceArn",
+    "TargetArn",
+    "KMSKeyId",
+    "AdditionalEncryptionContext"
   ],
   "AWS::Redshift::ScheduledAction": [
     "ScheduledActionName"

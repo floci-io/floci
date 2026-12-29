@@ -66,6 +66,7 @@ import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -509,6 +510,13 @@ public class GlueService {
     private Table getTableOrElse(String databaseName, String tableName, Supplier<AwsException> miss) {
         Table table = tableStore.get(tableKey(databaseName, tableName)).orElseThrow(miss);
         return withResolvedSchemaReference(table);
+    }
+
+    /** Refuses a GetTables AttributesToGet without {@code NAME}, for Glue and for Athena, which relays the refusal. */
+    public static void requireNameAttribute(Collection<String> attributesToGet) {
+        if (!attributesToGet.contains("NAME")) {
+            throw GlueErrors.attributesToGetWithoutName();
+        }
     }
 
     public List<Table> getTables(String databaseName) {

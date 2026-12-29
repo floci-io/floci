@@ -68,7 +68,8 @@ final class LaunchBulkheadDockerHttpClient implements DockerHttpClient {
         try {
             if (!slots.tryAcquire(acquireTimeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 throw new RuntimeException(new LaunchSlotTimeoutException("No container launch slot freed up within "
-                        + acquireTimeout.toSeconds() + " s: " + size + " container creates and starts are already"
+                        + acquireTimeout.toSeconds() + " s (floci.docker.launch-slot-timeout-seconds): " + size
+                        + " container creates and starts are already"
                         + " running (floci.docker.max-concurrent-launches); not sent: " + request.method() + " "
                         + route(request.path())));
             }

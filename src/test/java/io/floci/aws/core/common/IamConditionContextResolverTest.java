@@ -18,10 +18,12 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
 import io.floci.aws.services.ec2.model.Image;
+import io.floci.aws.services.ec2.model.KeyPair;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
@@ -2648,6 +2650,51 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
     }
 
+    /** A transit gateway attachment's {@code ec2:transitGatewayAttachmentId} is the id EC2 holds it under. */
+    @Test
+    void aTransitGatewayAttachmentsIdKeyIsItsAttachmentId() {
+        TransitGatewayVpcAttachment attachment = new TransitGatewayVpcAttachment();
+        attachment.setTransitGatewayAttachmentId("tgw-attach-0123456789abcdef0");
+        String id = attachment.getTransitGatewayAttachmentId();
+        when(ec2Service.heldResources("us-east-1", "transit-gateway-attachment", List.of(id)))
+                .thenReturn(Map.of(id, attachment));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:AcceptTransitGatewayVpcAttachment",
+                "arn:aws:ec2:us-east-1:123456789012:transit-gateway-attachment/" + id,
+                "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of(id), context.get("ec2:transitGatewayAttachmentId"));
+    }
+
+    /** A key pair's {@code ec2:KeyPairName} is the name EC2 holds it under. */
+    @Test
+    void aKeyPairsNameKeyIsItsKeyName() {
+        KeyPair keyPair = new KeyPair();
+        keyPair.setKeyName("held-key");
+        keyPair.setKeyPairId("key-0123456789abcdef0");
+        when(ec2Service.heldResources("us-east-1", "key-pair", List.of("held-key")))
+                .thenReturn(Map.of("held-key", keyPair));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1:123456789012:key-pair/held-key", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("held-key"), context.get("ec2:KeyPairName"));
+    }
+
+    /** An image's {@code ec2:ImageType} is the type DescribeImages reports for it, {@code machine}. */
+    @Test
+    void anImagesTypeKeyIsTheTypeDescribeImagesReports() {
+        Image image = new Image();
+        image.setImageId("ami-own");
+        when(ec2Service.heldResources("us-east-1", "image", List.of("ami-own")))
+                .thenReturn(Map.of("ami-own", image));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("machine"), context.get("ec2:ImageType"));
+    }
+
     @Test
     void ec2MainPortForeignArnCannotRetainCallerResourceTags() {
         Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
@@ -3889,6 +3936,37 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("eu-west-2"), conditions.get("aws:RequestedRegion"));
         assertEquals(List.of("false"), conditions.get("aws:PrincipalIsAWSService"));
         assertFalse(conditions.containsKey("s3:ResourceAccount"));
+    }
+
+    @Test
+    void anEc2ActionCarriesTheRegionItIsCalledInUnderTheKeyItsGuideEquatesWithTheGlobalOne() {
+        // "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."
+        String instance = "arn:aws:ec2:eu-central-1:000000000000:instance/i-1";
+        Map<String, List<String>> frankfurt = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-central-1", "000000000000", "000000000000", "ec2:TerminateInstances");
+        Map<String, List<String>> london = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-west-2", "000000000000", "000000000000", "ec2:TerminateInstances");
+
+        assertEquals(List.of("eu-central-1"), frankfurt.get("ec2:Region"));
+        assertEquals(List.of("eu-west-2"), london.get("ec2:Region"));
+        // The guide's example, with ec2:Region in place of aws:RequestedRegion.
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                  "Condition":{"StringNotEquals":{"ec2:Region":"eu-central-1"}}}]}""";
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, frankfurt));
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, london));
+        // An action of another service does not take it, nor does a context built for no action or no Region.
+        String function = "arn:aws:lambda:eu-west-2:000000000000:function:f";
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, function, "eu-west-2", "000000000000",
+                "000000000000", "lambda:InvokeFunction").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, "eu-west-2", "000000000000",
+                "000000000000").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, null, "000000000000",
+                "000000000000", "ec2:TerminateInstances").containsKey("ec2:Region"));
     }
 
     @Test

@@ -139,6 +139,22 @@ final class GlueErrors {
         return notFound("Connection not found");
     }
 
+    static AwsException attributesToGetEmpty() {
+        return invalidInput("If provided, attributesToGet cannot be empty.");
+    }
+
+    /**
+     * AWS was recorded only for the value {@code name}, so whether its "name" repeats the value is not known. This is
+     * the recorded sentence for every value.
+     */
+    static AwsException attributeToGetNotValid() {
+        return invalidInput("Attribute name is not a valid attribute to get.");
+    }
+
+    static AwsException attributesToGetWithoutName() {
+        return invalidInput("AttributesToGet must contain NAME.");
+    }
+
     static AwsException triggerNotFound() {
         return notFound("Trigger not found.");
     }

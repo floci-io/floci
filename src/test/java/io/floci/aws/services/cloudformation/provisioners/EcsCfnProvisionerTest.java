@@ -27,6 +27,7 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -154,19 +155,20 @@ class EcsCfnProvisionerTest {
 
     @Test
     void clusterUsesTheDeclaredNameAndExposesArn() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
 
         provisioner.provision(r, mapper.createObjectNode().put("ClusterName", "web"), ctx());
 
         assertEquals("web", r.getPhysicalId());
         assertEquals(CLUSTER_ARN, r.getAttributes().get("Arn"));
-        assertEquals(Set.of("Arn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Arn", EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR), r.getAttributes().keySet());
     }
 
     @Test
     void anUnnamedClusterGeneratesANameOnCreateAndKeepsItOnUpdate() {
-        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> cluster(inv.getArgument(0)));
+        when(ecs.createCluster(anyString(), eq(Map.of()), anyList(), eq(REGION)))
+                .thenAnswer(inv -> cluster(inv.getArgument(0)));
         StackResource created = resource("AWS::ECS::Cluster", "Cluster");
         provisioner.provision(created, mapper.createObjectNode(), ctx());
         String generated = created.getPhysicalId();
@@ -181,7 +183,7 @@ class EcsCfnProvisionerTest {
         // minting a second cluster.
         assertEquals(generated, updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated));
-        verify(ecs, times(2)).createCluster(eq(generated), isNull(), anyList(), eq(REGION));
+        verify(ecs, times(2)).createCluster(eq(generated), eq(Map.of()), anyList(), eq(REGION));
     }
 
     @Test
@@ -1207,7 +1209,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void anUnchangedClusterHasNothingToRollBack() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         r = ProvisionContexts.provisionUpdate(provisioner, r,
@@ -1222,21 +1224,21 @@ class EcsCfnProvisionerTest {
     @Test
     void clusterSettingsAreAppliedOnCreate() {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
 
         provisioner.provision(r, clusterWithInsights("enabled"), ctx());
 
         // In the create itself, so no later call can fail and leave a cluster the rollback misses.
-        verify(ecs).createCluster("web", null, enabled, REGION);
+        verify(ecs).createCluster("web", Map.of(), enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
-        assertEquals(Set.of("Arn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Arn", EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR), r.getAttributes().keySet());
     }
 
     @Test
     void aRenamedClusterTakesItsSettingsAtCreation() {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("old");
         ObjectNode previous = clusterWithInsights("disabled").put("ClusterName", "old");
@@ -1244,7 +1246,7 @@ class EcsCfnProvisionerTest {
         r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("old", previous));
 
         assertEquals("web", r.getPhysicalId());
-        verify(ecs).createCluster("web", null, enabled, REGION);
+        verify(ecs).createCluster("web", Map.of(), enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -1258,7 +1260,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void removingTheDeclaredClusterNameCreatesAReplacementThatCanBeRolledBack() {
-        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION)))
+        when(ecs.createCluster(anyString(), eq(Map.of()), anyList(), eq(REGION)))
                 .thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
@@ -1270,7 +1272,7 @@ class EcsCfnProvisionerTest {
         String generated = r.getPhysicalId();
         assertNotEquals("web", generated, "removing ClusterName replaces the cluster");
         assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
-        verify(ecs).createCluster(generated, null, List.of(), REGION);
+        verify(ecs).createCluster(generated, Map.of(), List.of(), REGION);
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals("web", provisioner.updateCleanupPhysicalId(r));
         verify(ecs, never()).deleteCluster(anyString(), anyString());
@@ -1284,28 +1286,26 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
-    void aClusterThatAlreadyExistedGetsItsSettingsBackAndIsNotDeleted() {
-        // The idempotent create hands back a cluster the stack did not create, without the settings.
-        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
-        EcsCluster existing = cluster("web");
-        existing.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
-        AwsException failure = new AwsException("ServerException", "write failed", 500);
-        when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION))
-                .thenThrow(failure);
-        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+    void aClusterThatAlreadyExistsRefusesACreateAndAReplacementAndIsLeftAlone() {
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster("web")));
+        StackResource added = resource("AWS::ECS::Cluster", "Cluster");
+        StackResource renamed = resource("AWS::ECS::Cluster", "Cluster");
+        renamed.setPhysicalId("old");
+        ObjectNode props = clusterWithInsights("enabled");
+        ObjectNode previous = clusterWithInsights("enabled").put("ClusterName", "old");
 
-        AwsException thrown = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, clusterWithInsights("enabled"), ctx()));
+        for (Executable provision : List.<Executable>of(
+                () -> provisioner.provision(added, props, ctx()),
+                () -> provisioner.provision(renamed, props, ctx("old", previous)))) {
+            assertEquals("AlreadyExists", assertThrows(AwsException.class, provision).getErrorCode());
+        }
 
-        assertSame(failure, thrown);
-        // The failed call may have changed them, and nothing else puts back a cluster the stack found.
-        verify(ecs).updateClusterSettings("web", priorSettings, REGION);
         // Without an id, neither a create rollback nor an update that added this resource deletes it.
-        assertNull(r.getPhysicalId());
-        verify(ecs, never()).deleteCluster(anyString(), anyString());
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+        assertNull(added.getPhysicalId());
+        assertEquals("old", renamed.getPhysicalId());
+        verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
     }
 
     private EcsCluster created(InvocationOnMock inv) {
@@ -1322,7 +1322,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = priorValue == null ? null : List.of(new ClusterSetting("containerInsights", priorValue));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         ObjectNode previous = priorValue == null ? mapper.createObjectNode().put("ClusterName", "web")
@@ -1346,7 +1346,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         AwsException failure = new AwsException("ServerException", "write failed", 500);
         when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION))
                 .thenThrow(failure);
@@ -1369,7 +1369,7 @@ class EcsCfnProvisionerTest {
     void aSettingsRestoreThatAlsoFailsIsRecordedAsARollbackFailure() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         AwsException failure = new AwsException("ServerException", "write failed", 500);
         AwsException restoreFailure = new AwsException("ServerException", "still failing", 500);
         when(ecs.updateClusterSettings(eq("web"), any(), eq(REGION))).thenThrow(failure, restoreFailure);
@@ -1391,7 +1391,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         when(ecs.updateClusterSettings(eq("web"), any(), eq(REGION)))
                 .thenThrow(new AwsException("ServerException", "write failed", 500))
                 .thenThrow(new AwsException("ServerException", "still failing", 500))
@@ -1462,10 +1462,35 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aFailedClusterTagUpdatePutsBackTheTagsAndTheSettings() {
+        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
+        EcsCluster prior = cluster("web");
+        prior.setSettings(priorSettings);
+        prior.setTags(Map.of("team", "core"));
+        when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(prior);
+        doThrow(new AwsException("ServerException", "write failed", 500))
+                .when(ecs).tagResource(prior.getClusterArn(), Map.of("env", "prod"));
+        StackResource attempted = resource("AWS::ECS::Cluster", "Cluster");
+        attempted.setPhysicalId("web");
+        attempted.getAttributes().put("Arn", prior.getClusterArn());
+        attempted.getAttributes().put(EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR, "[\"team\"]");
+        ObjectNode props = clusterWithInsights("enhanced");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props, ctx("web")));
+
+        InOrder calls = inOrder(ecs);
+        calls.verify(ecs).untagResource(prior.getClusterArn(), List.of("team"));
+        calls.verify(ecs).tagResource(prior.getClusterArn(), Map.of("team", "core"));
+        calls.verify(ecs).updateClusterSettings("web", priorSettings, REGION);
+        assertFalse(attempted.getAttributes().containsKey(EcsCfnProvisioner.CLUSTER_TAGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void aRestoreThatSucceededLeavesNothingToCarryOver() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION))
                 .thenThrow(new AwsException("ServerException", "write failed", 500));
         StackResource previous = resource("AWS::ECS::Cluster", "Cluster");
@@ -1482,7 +1507,7 @@ class EcsCfnProvisionerTest {
     void aCommittedSettingsUpdateDropsItsSnapshot() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("web"));
@@ -1496,7 +1521,7 @@ class EcsCfnProvisionerTest {
     void anUnchangedSettingIsNotReappliedAndDropsAnEarlierSnapshot() {
         EcsCluster current = cluster("web");
         current.setSettings(List.of(new ClusterSetting("containerInsights", "enabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(current);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(current);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR,
                 "{\"region\":\"us-east-1\",\"settings\":null}");
@@ -1509,7 +1534,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void conditionalClusterSettingsAreResolvedBeforeTheyAreRead() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         ObjectNode props = clusterWithInsights("enabled");
         JsonNode resolved = props.get("ClusterSettings");
@@ -1521,7 +1546,8 @@ class EcsCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx);
 
-        verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
+        verify(ecs).createCluster("web", Map.of(),
+                List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
     }
 
     @Test
@@ -1538,13 +1564,14 @@ class EcsCfnProvisionerTest {
 
     @Test
     void aClusterSettingResolvedToNoValueIsDropped() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         ObjectNode props = clusterWithInsights("enabled");
         ((ArrayNode) props.get("ClusterSettings")).add("");
 
         provisioner.provision(resource("AWS::ECS::Cluster", "Cluster"), props, ctx());
 
-        verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
+        verify(ecs).createCluster("web", Map.of(),
+                List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
     }
 
     private ObjectNode clusterWithInsights(String value) {

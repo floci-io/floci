@@ -7,10 +7,12 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
+import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Stage;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.s3.S3Service;
@@ -32,6 +34,7 @@ import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -41,12 +44,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -66,15 +73,21 @@ class Gen3DeploymentsTest {
     private final AmplifyJobStore buckets = mock(AmplifyJobStore.class);
     private final Gen3Builder builder = mock(Gen3Builder.class);
     private final BuildContainers containers = mock(BuildContainers.class);
+    private final Gen3Servers servers = mock(Gen3Servers.class);
     private final AccountAwareStorageBackend<Gen3Deployment> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(stored,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers);
+            AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers,
+            servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
+            mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
+                    AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                    AccountAwareStorageBackend.inMemory(ACCOUNT)), mock(Gen3GitConnections.class),
             mock(CloudWatchLogsService.class), regions, clock);
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final AtomicInteger drawn = new AtomicInteger();
-    private final Gen3Site site = new Gen3Site(gen3, aliases, store, siteFiles, drawn::get);
+    private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
+            drawn::get);
     private final Gen3Deployments deployments = deployments();
 
     @BeforeEach
@@ -105,7 +118,7 @@ class Gen3DeploymentsTest {
         verify(s3).copyObject(BUCKET, "gen3/source-uploads/up.zip", BUCKET, zip);
         verify(s3).deleteObjectsWithPrefix(eq(BUCKET), eq(zip), any());
         verify(siteFiles).deployZip(eq(BUCKET), eq(zip),
-                eq("gen3/sites/shop/preview/" + created.id() + "/"), eq(10_000), eq(104_857_600L), any());
+                eq("gen3/sites/shop/preview/" + created.id() + "/"), eq(10_000), eq(104_857_600L), any(), any());
     }
 
     @Test
@@ -138,7 +151,7 @@ class Gen3DeploymentsTest {
 
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
         doThrow(new IOException("not a zip")).when(siteFiles)
-                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any());
+                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         Gen3Deployment broken = create("preview");
         workers.remove().run();
         assertEquals("not a zip", current(broken).reason());
@@ -192,12 +205,96 @@ class Gen3DeploymentsTest {
         assertTrue(store.ofApp(REGION, "shop").isEmpty());
     }
 
+    @Test
+    void aBranchOfTheConnectedRepositoryIsBuilt() throws IOException {
+        buildsRun();
+        connect("https://git.example.com/shop.git");
+        when(builder.buildRepository(any(), any(), any(), any())).thenAnswer(call -> {
+            Consumer<Commit> cloned = call.getArgument(3);
+            cloned.accept(new Commit("c1", 5, "Ann", "Add the page"));
+            return Path.of("built");
+        });
+        Gen3Deployment created = createFromGit("main");
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null), created.git());
+        workers.remove().run();
+
+        assertEquals("SUCCEEDED", status(created));
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null).at("c1", "Add the page", "Ann"),
+                current(created).git());
+        verify(s3, never()).copyObject(any(), any(), any(), any());
+    }
+
+    @Test
+    void eachBranchIsASourceOfItsOwn() {
+        connect("https://git.example.com/shop.git");
+        Gen3Deployment main = createFromGit("main");
+        Gen3Deployment dev = createFromGit("dev");
+        Gen3Deployment upload = create("preview");
+        Gen3Deployment older = createFromGit("main");
+        Gen3Deployment newer = createFromGit("main");
+
+        assertEquals(List.of("IN_PROGRESS", "IN_PROGRESS", "IN_PROGRESS", "CANCELLED", "QUEUED"),
+                List.of(status(main), status(dev), status(upload), status(older), status(newer)));
+        workers.remove().run();
+        assertEquals(List.of("SUCCEEDED", "IN_PROGRESS", "IN_PROGRESS", "SUCCEEDED"),
+                List.of(status(main), status(dev), status(upload), status(newer)));
+    }
+
+    @Test
+    void aBranchOfAnotherRepositoryIsAnotherSource() {
+        connect("https://git.example.com/shop.git");
+        createFromGit("main");
+        Gen3Deployment waiting = createFromGit("main");
+        connect("https://git.example.com/other.git");
+        Gen3Deployment other = createFromGit("main");
+
+        assertEquals(List.of("QUEUED", "IN_PROGRESS"), List.of(status(waiting), status(other)));
+    }
+
+    @Test
+    void anOlderDeploymentThatEndsLaterGetsNoTraffic() {
+        succeeded("preview");
+        connect("https://git.example.com/shop.git");
+        Gen3Deployment slow = createFromGit("main");
+        Gen3Deployment upload = create("preview");
+        Runnable slowWorker = workers.remove();
+        workers.remove().run();
+        slowWorker.run();
+
+        assertEquals("SUCCEEDED", status(slow));
+        assertEquals(upload.id(), aliases.current(REGION, "shop", "preview").orElseThrow().deploymentId());
+        Gen3Deployment next = createFromGit("main");
+        workers.remove().run();
+        assertEquals(next.id(), aliases.current(REGION, "shop", "preview").orElseThrow().deploymentId());
+    }
+
+    @Test
+    void aGitLabRepositoryIsReadByItsConnectedAccount() {
+        String url = "https://gitlab.com/group/shop";
+        gen3.updateApp("shop", json("{\"SourceConfig\":{\"GitLabSource\":{\"RepositoryUrl\":\"" + url
+                + "\",\"Owner\":\"ann\"}}}"), REGION);
+
+        assertEquals(new GitSource("main", url, "ann"), createFromGit("main").git());
+    }
+
+    private void connect(String repository) {
+        gen3.updateApp("shop", json("{\"SourceConfig\":{\"GitHubSource\":{\"RepositoryUrl\":\"" + repository
+                + "\"}}}"), REGION);
+    }
+
+    private Gen3Deployment createFromGit(String branch) {
+        return deployments.create("shop", "preview", json("{\"SourceConfig\":{\"GitSource\":{\"GitRef\":\"" + branch
+                + "\"}}}"), REGION);
+    }
+
     /** Lets the mocked files give a build its source. */
     private void buildsRun() throws IOException {
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
         doAnswer(call -> call.getArgument(6, AmplifySiteFiles.Preparation.class)
                 .siteOf(Path.of("source"), Path.of("work"))).when(siteFiles)
                 .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
+        doAnswer(call -> call.getArgument(3, AmplifySiteFiles.Making.class).siteIn(Path.of("work"))).when(siteFiles)
+                .deployMade(anyString(), anyString(), any(), any());
     }
 
     private Gen3Deployment createFromSource() {
@@ -263,7 +360,7 @@ class Gen3DeploymentsTest {
     void filesThatCannotBeDeletedStopNothing() throws IOException {
         when(s3.deleteObjectsWithPrefix(anyString(), anyString(), any())).thenThrow(new IllegalStateException("disk"));
         doThrow(new IOException("not a zip")).when(siteFiles)
-                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any());
+                .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         Gen3Deployment broken = create("preview");
         Gen3Deployment waiting = create("preview");
         workers.remove().run();
@@ -290,6 +387,10 @@ class Gen3DeploymentsTest {
         refused("ValidationException", () -> deployments.create("shop", "preview", json("{}"), REGION));
         refused("ValidationException", () -> deployments.create("shop", "preview",
                 json("{\"SourceConfig\":{\"GitSource\":{\"GitRef\":\"main\"}}}"), REGION));
+        connect("https://git.example.com/shop.git");
+        refused("ValidationException", () -> deployments.create("shop", "preview",
+                json("{\"SourceConfig\":{\"GitSource\":{\"GitRef\":\"main\"},\"ManualUploadSource\":{"
+                        + "\"SourceUploadId\":\"up\",\"SourceType\":\"SOURCE_CODE\"}}}"), REGION));
         for (String type : List.of("", ",\"SourceType\":\"source_code\"")) {
             refused("ValidationException", () -> deployments.create("shop", "preview", json(
                     "{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\"up\"" + type + "}}}"), REGION));
@@ -311,6 +412,34 @@ class Gen3DeploymentsTest {
     }
 
     // --------------------------------------------------------------- aliases
+
+    @Test
+    void theServersOfADeploymentNothingRoutesToAreStopped() {
+        Gen3Deployment first = create("preview");
+        workers.remove().run();
+        verify(servers, never()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        create("preview");
+        workers.remove().run();
+        verify(servers, atLeastOnce()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        deployments.beforeReset();
+        verify(servers).stopAll();
+    }
+
+    @Test
+    void theServersOfADeploymentAnAliasLeavesAreStopped() {
+        Gen3Deployment first = succeeded("production");
+        Gen3Deployment second = succeeded("production");
+        clearInvocations(servers);
+
+        route(first.id(), 100);
+        verify(servers).stop(argThat(stopped -> stopped.id().equals(second.id())));
+        verify(servers, never()).stop(argThat(stopped -> stopped.id().equals(first.id())));
+
+        aliases.delete("shop", "production", "production", REGION);
+        verify(servers).stop(argThat(stopped -> stopped.id().equals(first.id())));
+    }
 
     @Test
     void theAliasFollowsTheLatestDeployment() {
@@ -605,7 +734,7 @@ class Gen3DeploymentsTest {
 
     private Gen3Deployments deployments() {
         return new Gen3Deployments(gen3, store, aliases, site, mock(TlsCertificateManager.class), uploads,
-                builder, containers, buckets, siteFiles, regions, clock, workers::add);
+                builder, containers, servers, buckets, siteFiles, regions, clock, workers::add);
     }
 
     private void createApp(String name) {
