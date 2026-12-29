@@ -13,6 +13,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Stage;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
@@ -45,6 +46,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -74,6 +76,8 @@ class Gen3DeploymentsTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/site";
+    private static final String PREVIEW_BRANCH =
+            "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/";
     private static final String BUCKET = AmplifyJobStore.bucket(ACCOUNT, REGION);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -102,6 +106,7 @@ class Gen3DeploymentsTest {
             mock(CloudWatchLogsService.class), regions, clock);
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final Gen3Branches branches = new Gen3Branches(gen3, branchStore, databases, clock);
+    private final Gen3ApiKeys keys = new Gen3ApiKeys(gen3, branchStore, clock);
     private final Gen3Migrations migrations = mock(Gen3Migrations.class);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
@@ -1002,6 +1007,102 @@ class Gen3DeploymentsTest {
         assertFalse(steps.has("Migration"));
     }
 
+    @Test
+    void theFirstDeploymentMakesAKeyThatLaterOnesUse() {
+        addBackend();
+        Gen3Deployment first = finished(create("preview"));
+        String branch = PREVIEW_BRANCH + "source-upload";
+        Key key = keys.get(branch, first.backend().keyId(), REGION);
+
+        assertTrue(key.value().startsWith("hpk_v1."), key.value());
+        assertEquals("ACTIVE", key.status());
+        assertEquals(Map.of("AMPLIFY_BACKEND_PUBLISHABLE_KEY", key.value(), "AMPLIFY_BACKEND_BRANCH_ARN", branch),
+                Map.of("AMPLIFY_BACKEND_PUBLISHABLE_KEY", value(first, "AMPLIFY_BACKEND_PUBLISHABLE_KEY"),
+                        "AMPLIFY_BACKEND_BRANCH_ARN", value(first, "AMPLIFY_BACKEND_BRANCH_ARN")));
+        assertEquals(key.id(), finished(create("preview")).backend().keyId());
+
+        Gen3Deployment other = finished(push("dev"));
+        assertNotEquals(key.value(), value(other, "AMPLIFY_BACKEND_PUBLISHABLE_KEY"));
+        refused("ResourceNotFoundException", () -> keys.get(branch, other.backend().keyId(), REGION));
+    }
+
+    @Test
+    void aNewKeyIsThatOfLaterDeploymentsUntilItIsRevoked() {
+        addBackend();
+        String branch = PREVIEW_BRANCH + "source-upload";
+        String first = finished(create("preview")).backend().keyId();
+        String second = finished(createWithNewKey()).backend().keyId();
+        assertNotEquals(first, second);
+        assertEquals(second, finished(create("preview")).backend().keyId());
+        assertEquals(List.of(first, second), ids(branch, "ACTIVE"));
+
+        clock.advance(Duration.ofSeconds(1));
+        Key revoked = keys.revoke(branch, second, REGION);
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals(revoked, keys.revoke(branch, second, REGION));
+        assertTrue(revoked.updatedAt() > revoked.createdAt());
+        assertEquals(List.of(second), ids(branch, "INACTIVE"));
+
+        String third = finished(create("preview")).backend().keyId();
+        assertEquals(List.of(first, third), ids(branch, "ACTIVE"));
+        assertEquals(List.of(first, second, third), ids(branch, null));
+    }
+
+    @Test
+    void aBranchHasUpToFiveActiveKeys() {
+        addBackend();
+        String branch = PREVIEW_BRANCH + "source-upload";
+        for (int made = 0; made < 5; made++) {
+            assertEquals("SUCCEEDED", finished(createWithNewKey()).status());
+        }
+        assertEquals("PUBLISHABLE_KEY_LIMIT_EXCEEDED", finished(createWithNewKey()).reasonCode());
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+
+        keys.revoke(branch, ids(branch, "ACTIVE").getFirst(), REGION);
+        assertEquals("SUCCEEDED", finished(createWithNewKey()).status());
+    }
+
+    @Test
+    void aVariableCannotHaveTheNameOfOneOfTheBackend() {
+        addBackend();
+        String variable = "{\"EnvironmentVariables\":[{\"Key\":\"AMPLIFY_BACKEND_BRANCH_ARN\",\"Value\":\"mine\","
+                + "\"Type\":\"PLAINTEXT\",\"Scope\":\"%s\"}]}";
+        gen3.putVariables("shop", "preview", json(variable.formatted("RUNTIME")), REGION);
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("BINDING_RESOLUTION_FAILED", failed.reasonCode());
+        assertEquals("Customer env vars conflict with binding env vars: AMPLIFY_BACKEND_BRANCH_ARN.",
+                failed.reason());
+
+        gen3.putVariables("shop", "preview", json(variable.formatted("BACKEND")), REGION);
+        assertEquals(PREVIEW_BRANCH + "source-upload",
+                value(finished(create("preview")), "AMPLIFY_BACKEND_BRANCH_ARN"));
+    }
+
+    @Test
+    void theBuildGetsTheVariablesOfTheBackend() throws IOException {
+        buildsRun();
+        addBackend();
+        when(builder.build(any(), any(), any(), any(), any())).thenReturn(Path.of("built"));
+
+        finished(createFromSource());
+
+        verify(builder).build(argThat(built -> built.variables().containsKey("AMPLIFY_BACKEND_PUBLISHABLE_KEY")),
+                any(), any(), any(), any());
+    }
+
+    private List<String> ids(String branch, String status) {
+        return keys.list(branch, status, null, null, REGION).items().stream().map(Key::id).toList();
+    }
+
+    private static String value(Gen3Deployment deployment, String variable) {
+        return deployment.variables().get(variable).value();
+    }
+
+    private Gen3Deployment createWithNewKey() {
+        clock.advance(Duration.ofSeconds(1));
+        return deployments.create("shop", "preview", request(",\"PublishableKeyAction\":\"CREATE_NEW\""), REGION);
+    }
+
     private void addBackend() {
         gen3.updateApp("shop", json("{\"Backend\":{}}"), REGION);
     }
@@ -1031,7 +1132,7 @@ class Gen3DeploymentsTest {
     }
 
     private Gen3Deployments deployments() {
-        return new Gen3Deployments(gen3, store, aliases, branches, migrations, site,
+        return new Gen3Deployments(gen3, store, aliases, branches, keys, migrations, site,
                 mock(TlsCertificateManager.class), uploads, builder, containers, servers, buckets, siteFiles,
                 regions, clock, workers::add);
     }

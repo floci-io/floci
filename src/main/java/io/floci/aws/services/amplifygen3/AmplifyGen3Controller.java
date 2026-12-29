@@ -14,6 +14,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Backend;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
@@ -65,6 +66,7 @@ public class AmplifyGen3Controller {
     private final Gen3Deployments deployments;
     private final Gen3Aliases aliases;
     private final Gen3Branches branches;
+    private final Gen3ApiKeys apiKeys;
     private final Gen3Domains domains;
     private final Gen3Access access;
     private final Gen3NetworkConnectors connectors;
@@ -77,7 +79,7 @@ public class AmplifyGen3Controller {
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Branches branches,
-                                 Gen3Domains domains,
+                                 Gen3ApiKeys apiKeys, Gen3Domains domains,
                                  Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
                                  Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
@@ -86,6 +88,7 @@ public class AmplifyGen3Controller {
         this.deployments = deployments;
         this.aliases = aliases;
         this.branches = branches;
+        this.apiKeys = apiKeys;
         this.domains = domains;
         this.access = access;
         this.connectors = connectors;
@@ -364,6 +367,30 @@ public class AmplifyGen3Controller {
     public Response deleteSourceUpload(@Context HttpHeaders headers, @PathParam("sourceUploadId") String id) {
         uploads.delete(id, region(headers));
         return Response.noContent().build();
+    }
+
+    @GET
+    @Path("/branches/api-keys")
+    public Response listApiKeys(@Context HttpHeaders headers, @QueryParam("branchArn") String branchArn,
+                                @QueryParam("status") String status, @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        return page("ApiKeys", apiKeys.list(branchArn, status, size(maxResults), nextToken, region(headers)),
+                AmplifyGen3Controller::keyNode);
+    }
+
+    @GET
+    @Path("/branches/api-keys/{apiKeyId}")
+    public Response getApiKey(@Context HttpHeaders headers, @PathParam("apiKeyId") String id,
+                              @QueryParam("branchArn") String branchArn) {
+        Key key = apiKeys.get(branchArn, id, region(headers));
+        return ok(keyNode(key).put("ApiKey", key.value()));
+    }
+
+    @POST
+    @Path("/branches/api-keys/{apiKeyId}/revoke")
+    public Response revokeApiKey(@Context HttpHeaders headers, @PathParam("apiKeyId") String id, String body) {
+        Key key = apiKeys.revoke(members(body).path("BranchArn").stringValue(null), id, region(headers));
+        return ok(object().put("ApiKeyId", key.id()).put("Status", key.status()));
     }
 
     @POST
@@ -901,7 +928,15 @@ public class AmplifyGen3Controller {
         if (backend.branchName() != null) {
             node.putObject("Branch").put("BranchName", backend.branchName())
                     .put("BranchArn", Gen3Branches.arn(deployment, backend.branchName()));
+            if (backend.keyId() != null) {
+                node.withObjectProperty("Branch").putObject("Backend").put("PublishableKeyId", backend.keyId());
+            }
         }
+    }
+
+    private static ObjectNode keyNode(Key key) {
+        return AmplifyGen3Service.object().put("ApiKeyId", key.id()).put("Status", key.status())
+                .put("CreatedAt", key.createdAt()).put("UpdatedAt", key.updatedAt());
     }
 
     private static ObjectNode branchNode(Gen3Branch branch) {

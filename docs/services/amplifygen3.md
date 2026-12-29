@@ -43,6 +43,9 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
 | `GetSourceUpload` | Returns an upload, with the size of its zip. |
 | `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `ListApiKeys` | Lists the publishable keys of a branch without their values, in pages. |
+| `GetApiKey` | Returns a publishable key with its value. |
+| `RevokeApiKey` | Revokes a publishable key for good. |
 | `CreateDeployment` | Deploys an uploaded prebuilt app to an environment. |
 | `ListDeploymentsForEnvironment` | Lists the deployments of an environment, the newest first. |
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
@@ -345,7 +348,7 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
   port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
   that the code you build must not see.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
-  start. API keys, the Data API and sign-in do not run yet, and deployments get no variables for them.
+  start. The Data API and sign-in do not run yet.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
   unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
@@ -356,6 +359,24 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
+### Publishable keys
+
+The first deployment to a branch makes its publishable key, and later ones use the same. A deployment with
+`"PublishableKeyAction": "CREATE_NEW"`, or the next one after the newest key was revoked, makes another.
+
+```bash
+aws amplifygen3 list-api-keys \
+  --branch-arn arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload
+```
+
+- `GetDeployment` returns the ID of the key it was built with, and `GetApiKey` the key.
+- The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY` and the ARN of the branch as
+  `AMPLIFY_BACKEND_BRANCH_ARN`. The other backend variables of AWS, such as `AMPLIFY_BACKEND_URL`, are not set yet.
+- A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
+  scope is `BACKEND`.
+- A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.
+- Nothing checks the key until the Data API runs.
 
 ### Migrations
 
