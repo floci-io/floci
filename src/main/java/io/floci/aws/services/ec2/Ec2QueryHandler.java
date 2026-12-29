@@ -443,6 +443,7 @@ public class Ec2QueryHandler {
                 // Capacity Reservations
                 case "CreateCapacityReservation" -> handleCreateCapacityReservation(params, region);
                 case "DescribeCapacityReservations" -> handleDescribeCapacityReservations(params, region);
+                case "GetCapacityReservationUsage" -> handleGetCapacityReservationUsage(params, region);
                 case "ModifyCapacityReservation" -> handleModifyCapacityReservation(params, region);
                 case "CancelCapacityReservation" -> handleCancelCapacityReservation(params, region);
                 // Dedicated Hosts
@@ -5435,6 +5436,27 @@ public class Ec2QueryHandler {
             xml.start("item").raw(capacityReservationXml(reservation)).end("item");
         }
         xml.end("capacityReservationSet").end("DescribeCapacityReservationsResponse");
+        return xmlResponse(xml.build());
+    }
+
+    private Response handleGetCapacityReservationUsage(MultivaluedMap<String, String> p, String region) {
+        String id = requiredParam(p, "CapacityReservationId");
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        CapacityReservation reservation = service.getCapacityReservationUsage(region, id, maxResults,
+                p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("GetCapacityReservationUsageResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .elem("capacityReservationId", reservation.getCapacityReservationId())
+                .elem("instanceType", reservation.getInstanceType())
+                .elem("state", reservation.getState())
+                .elem("totalInstanceCount", reservation.getTotalInstanceCount())
+                .elem("availableInstanceCount", reservation.getAvailableInstanceCount())
+                .start("instanceUsageSet").start("item")
+                .elem("accountId", reservation.getOwnerId())
+                .elem("usedInstanceCount", reservation.getInstanceIds().size())
+                .end("item").end("instanceUsageSet").end("GetCapacityReservationUsageResponse");
         return xmlResponse(xml.build());
     }
 
