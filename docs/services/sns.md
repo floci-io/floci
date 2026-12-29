@@ -334,6 +334,10 @@ minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the
 `PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
 bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
+A FIFO topic can deliver to both FIFO and standard SQS queues. SNS passes the deduplication ID to a FIFO queue.
+For a standard queue, SNS omits it from both raw and wrapped deliveries. A standard subscription dead-letter
+queue also receives the message without a `MessageDeduplicationId`. Topic deduplication still applies.
+
 `CreateTopic` needs `FifoTopic=true` for a name ending in `.fifo`, and refuses it for any other name. A name and
 `FifoTopic` that do not match fail with `InvalidParameter` (`Invalid parameter: Topic Name`), also when a topic of
 that name exists. A `FifoTopic` other than `true` or `false` fails with `InvalidParameter` (`Invalid parameter:

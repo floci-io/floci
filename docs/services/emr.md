@@ -276,7 +276,8 @@ connections" (Management Guide, "Understanding in-transit encryption"), so the c
 executors authenticate and encrypt what they send each other with Spark's AES-based protocol. That is as the
 configuration stood when `RunJobFlow` created the cluster, and so are its certificates. Those of the `PEM` provider, a
 `TLSCertificateConfiguration` whose `CertificateProviderType` is `PEM`, are read from the zip file its `S3Object` names
-in Floci's S3, an `s3://` path or an S3 ARN, as each node of a cluster that runs YARN (see **YARN**) starts. The zip
+in Floci's S3, an `s3://` path or an S3 ARN, as each node of a cluster that runs YARN (see **YARN**) starts, and the
+primary node of one with Trino alone from `emr-7.14.0`, which runs none, as EMR distributes them to every node. The zip
 file "must contain files named exactly privateKey.pem and certificateChain.pem", at its top, and may hold a
 `trustedCertificates.pem` ("Create a security configuration"). A node holds them as JKS key stores in
 `/usr/share/aws/emr/security/conf`, the folder of EMR's own, each with a random password of its own: `keystore.jks`, the
@@ -342,8 +343,7 @@ Spark, whose steps, sessions and notebook executions get `spark.hadoop.hive.meta
 Guide's notes for that release alone have a cluster set them itself ("If you don't use Kerberos authentication, you must
 configure Spark to use SSL"), which its `spark-defaults` can do. The catalogs of the cluster's Trino on the metastore
 reach it over TLS, each Trino container trusting the zip file's `certificateChain.pem`. PrestoDB has no TLS client for a
-metastore, so on a cluster whose Presto Floci runs the metastore serves plain Thrift, as it does on a cluster with
-Trino alone from `emr-7.14.0`, whose nodes get no certificates, as it runs no YARN. The cluster's Trino or PrestoDB
+metastore, so on a cluster whose Presto Floci runs the metastore serves plain Thrift. The cluster's Trino or PrestoDB
 serves HTTPS alone, on `http-server.https.port` 8446, as the Management Guide's table lists Presto's coordinator and
 workers from `emr-5.6.0` and Trino's from `emr-6.1.0`, earlier than any release Floci runs either on, and the Release
 Guide has EMR set `http-server.http.enabled` to `false` on all nodes ("Using SSL/TLS and configuring LDAPS with
@@ -361,11 +361,10 @@ on that port over HTTPS, taking the certificate as it is, and a step's `trino-cl
 `https://<primary node>:8446`, trusting the trust store the node's `ssl-server.xml` names, read with the Release Guide's
 commands for HiveServer2, unless the step names a trust store of its own, as the Management Guide's LDAP examples run
 `trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**),
-and PrestoDB still takes none (see **Presto**). Trino alone from `emr-7.14.0` serves plain HTTP. Certificates that EMR
-makes itself
-(`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES
-and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among them, is
-not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
+and PrestoDB still takes none (see **Presto**). Certificates that EMR makes itself (`EMR`) or that a Java class of the
+customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other
+endpoints certificates are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also
+need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1222,13 +1221,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
   one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
   446). It listens on 8889, or on 8446 over HTTPS alone with a security configuration's `PEM` certificates on a
-  cluster with YARN (see [Cluster lifecycle](#cluster-lifecycle)): "By default, Amazon EMR configures the Presto web
-  interface on the Presto coordinator to use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of
-  the cluster's `trino-config` (a value that
-  is not a port from 1 to 65535 still goes to Trino, which refuses it and does not start; only Floci's routes and the
-  workers' discovery URI use 8889 then), which changes "Trino's config.properties file": its properties go there after
-  Floci's, on the coordinator and on each worker, as "configuration properties must be set on the coordinator and all
-  worker nodes". A worker finds the
+  cluster with YARN or with Trino alone (see [Cluster lifecycle](#cluster-lifecycle)): "By default, Amazon EMR
+  configures the Presto web interface on the Presto coordinator to use port 8889 (for PrestoDB and Trino)", or on the
+  `http-server.http.port` of the cluster's `trino-config` (a value that is not a port from 1 to 65535 still goes to
+  Trino, which refuses it and does not start; only Floci's routes and the workers' discovery URI use 8889 then), which
+  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
+  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
   coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
   node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
   exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
@@ -1930,9 +1928,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   a client meanwhile gets a `503`. Its `trino-connector-*`, `trino-config`, `trino-node`, `trino-log`, `trino-env`,
   `trino-exchange-manager` and `trino-password-authenticator` classifications apply. EMR serves Trino over HTTPS on
   port 8446 with a security configuration's in-transit encryption, which its LDAP guide has password authentication
-  need; Floci does so with `PEM` certificates on a cluster with YARN (see **Trino**), so on Trino alone from
-  `emr-7.14.0`, or without certificates, Trino takes a password only through Floci with its TLS on, and a step's
-  `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
+  need; Floci does so with `PEM` certificates (see **Trino**), so without them Trino takes a password only through
+  Floci with its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
   `docker-network` set to `host`, `container:<id>` or `none` it does not run, as the metastore service does not.
 - **Presto is the Presto project's PrestoDB, only with `presto.enabled`, and takes no password.** As for Trino, EMR
   ships its own `-amzn` builds and Floci runs the project's image of the same version, started in the background as the
