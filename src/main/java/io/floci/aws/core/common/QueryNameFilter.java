@@ -2,7 +2,6 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
-import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.QueryParamDecoderConfig;
@@ -34,8 +33,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * Lets a request's operation and the filters before it read the same query parameters, by their exact names. The names
@@ -46,15 +43,11 @@ import java.util.stream.Stream;
  * with more parameters than the server decodes is refused where access is checked and gets them all where it isn't.
  */
 @Provider
-@Priority(1) // ahead of every other filter that reads the query of a matched request
+@Priority(2) // after RequestLogBodyFilter (1), ahead of every filter that reads the query of a matched request
 public class QueryNameFilter implements ContainerRequestFilter {
 
     /** The server decodes no more parameters of a request and leaves out the others. */
     private static final int DECODED_PARAMETERS = QueryParamDecoderConfig.DEFAULT_MAX_SIZE;
-
-    /** The parameters of a presigned URL, which every operation takes and {@link RequestSigning} reads. */
-    private static final Set<String> SIGNING_NAMES = Stream.concat(SigV4SignedRequest.PRESIGN_PARAMETERS.stream(),
-            Stream.of(SigV4aSignature.REGION_SET)).collect(Collectors.toUnmodifiableSet());
 
     @Context
     ResourceInfo resourceInfo;
@@ -92,7 +85,7 @@ public class QueryNameFilter implements ContainerRequestFilter {
             return;
         }
         Method operation = resourceInfo.getResourceMethod();
-        Set<String> declared = operation == null ? SIGNING_NAMES
+        Set<String> declared = operation == null ? SigV4SignedRequest.SIGNING_PARAMETERS
                 : declaredNames.computeIfAbsent(operation, QueryNameFilter::declaredBy);
         dropOtherSpellings(routing.queryParams(), declared);
         dropOtherSpellings(routing.request().params(), declared);
@@ -160,8 +153,9 @@ public class QueryNameFilter implements ContainerRequestFilter {
         }
     }
 
+    /** The query parameters an operation takes, with those of a presigned URL, which {@link RequestSigning} reads. */
     private static Set<String> declaredBy(Method operation) {
-        Set<String> names = new HashSet<>(SIGNING_NAMES);
+        Set<String> names = new HashSet<>(SigV4SignedRequest.SIGNING_PARAMETERS);
         for (Parameter parameter : operation.getParameters()) {
             QueryParam query = parameter.getAnnotation(QueryParam.class);
             if (query != null) {
