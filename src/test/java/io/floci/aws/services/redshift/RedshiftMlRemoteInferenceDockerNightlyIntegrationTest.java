@@ -336,14 +336,15 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
                 statement.execute("GRANT ml_team TO ml_alice");
                 statement.execute("GRANT USAGE, CREATE ON SCHEMA ml TO ml_team");
 
+                String visibleModels = "SELECT trim(model_name) FROM svv_ml_model_info ORDER BY model_name";
                 alice.execute("SET ROLE ml_team");
                 try {
                     alice.execute(createModel("ml.team_model", "predict_team(INT) RETURNS INT", ""));
-                    assertEquals(List.of("team_model"), visibleModelNames(alice));
+                    assertEquals(List.of("team_model"), names(alice, visibleModels, row -> row.getString(1)));
                 } finally {
                     alice.execute("RESET ROLE");
                 }
-                assertEquals(List.of("churn"), visibleModelNames(alice));
+                assertEquals(List.of("churn"), names(alice, visibleModels, row -> row.getString(1)));
                 assertEquals(List.of(0), integers(bob, "SELECT count(*)::int FROM svv_ml_model_info"));
                 assertEquals(List.of(2), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
 
@@ -365,24 +366,23 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
         }
     }
 
-    private static List<String> visibleModelNames(Statement statement) throws SQLException {
+    private static List<String> modelNames(Statement statement) throws SQLException {
+        return names(statement, "SHOW MODEL ALL",
+                row -> row.getString("Schema Name") + "." + row.getString("Model Name"));
+    }
+
+    private static List<String> names(Statement statement, String sql, RowReader reader) throws SQLException {
         List<String> names = new ArrayList<>();
-        try (ResultSet rows = statement.executeQuery(
-                "SELECT trim(model_name) FROM svv_ml_model_info ORDER BY model_name")) {
+        try (ResultSet rows = statement.executeQuery(sql)) {
             while (rows.next()) {
-                names.add(rows.getString(1));
+                names.add(reader.read(rows));
             }
         }
         return names;
     }
 
-    private static List<String> modelNames(Statement statement) throws SQLException {
-        List<String> names = new ArrayList<>();
-        try (ResultSet rows = statement.executeQuery("SHOW MODEL ALL")) {
-            while (rows.next()) {
-                names.add(rows.getString("Schema Name") + "." + rows.getString("Model Name"));
-            }
-        }
-        return names;
+    @FunctionalInterface
+    private interface RowReader {
+        String read(ResultSet row) throws SQLException;
     }
 }
