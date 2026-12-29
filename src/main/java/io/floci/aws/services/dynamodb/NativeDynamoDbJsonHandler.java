@@ -1163,7 +1163,9 @@ public class NativeDynamoDbJsonHandler {
         }
         DynamoDbAttributeValueValidator.requireAttributesInReadOrder(key);
         DynamoDbReadMembers.requireAttributeNames(request.path("AttributesToGet"));
-        rejectMixedParameters(request, nonExpression, expression);
+        if (!older) {
+            rejectMixedParameters(request, nonExpression, expression);
+        }
         requireValidPlaceholders(exprAttrNames, null, projectionExpression);
 
         // Validate ProjectionExpression syntax and reserved words before item lookup
@@ -3366,7 +3368,8 @@ public class NativeDynamoDbJsonHandler {
         }
         String value = "Value '" + JsonNodes.asText(indexName) + "'" + constraint;
         List<String> violations = new ArrayList<>();
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, JsonNodes.asText(indexName), 3, 255);
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, JsonNodes.asText(indexName),
+                DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH);
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }

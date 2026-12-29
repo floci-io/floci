@@ -23,6 +23,9 @@ public final class DynamoDbTableNames {
             + "Resource name must have length greater than or equal to 3, "
             + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
 
+    static final int MIN_NAME_LENGTH = 3;
+    static final int MAX_NAME_LENGTH = 255;
+
     private DynamoDbTableNames() {}
 
     public record ResolvedTableRef(String name, String region) {}
@@ -345,7 +348,8 @@ public final class DynamoDbTableNames {
         if (!TABLE_NAME_CHARS.matcher(name).matches()) {
             violations.add(SmithyValidationErrors.pattern(memberPath, name, "[a-zA-Z0-9_.-]+"));
         }
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, 3, 255);
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, MIN_NAME_LENGTH,
+                MAX_NAME_LENGTH);
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
