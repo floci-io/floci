@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -1309,13 +1310,18 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
-        response.statusCode(403).body(containsString("not authorized to perform: " + action));
+        response.statusCode(403).body(containsString("not authorized to perform: " + written(action)));
     }
 
-    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400. */
+    /** SQS writes the action in lower case and SNS its namespace in upper case. */
+    private static String written(String action) {
+        return action.startsWith("sqs:") ? action.toLowerCase(Locale.ROOT) : action.replace("sns:", "SNS:");
+    }
+
+    /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400, and SQS as a 403. */
     private static void refusedJson(ValidatableResponse response, String action) {
-        response.statusCode(400).body(containsString("AccessDeniedException"))
-                .body(containsString("not authorized to perform: " + action));
+        response.statusCode(action.startsWith("sqs:") ? 403 : 400).body(containsString("AccessDeniedException"))
+                .body(containsString("not authorized to perform: " + written(action)));
     }
 
     private static void refusedRest(ValidatableResponse response, String action) {

@@ -21214,7 +21214,7 @@
   "snowdevicemanagement": {"code": "AccessDeniedException", "status": 403},
   "sns": {"code": "AuthorizationError", "spelling": "upper-namespace", "status": 403},
   "socialmessaging": {"code": "AccessDeniedException", "status": 403},
-  "sqs": {"code": "AccessDenied", "spelling": "lower", "status": 400},
+  "sqs": {"code": "AccessDenied", "spelling": "lower", "status": 403},
   "ssm": {"code": "AccessDeniedException", "status": 400},
   "ssmcontacts": {"code": "AccessDeniedException", "status": 400},
   "ssmguiconnect": {"code": "AccessDeniedException", "status": 403},

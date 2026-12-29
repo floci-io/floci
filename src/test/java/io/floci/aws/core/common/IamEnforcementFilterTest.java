@@ -3364,6 +3364,14 @@ class IamEnforcementFilterTest {
     }
 
     @Test
+    void onlySqsAnswersADeniedJsonRequestWith403() {
+        assertEquals(403, IamEnforcementFilter.accessDeniedResponse("sqs:SendMessage", "sqs",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+        assertEquals(400, IamEnforcementFilter.accessDeniedResponse("dynamodb:PutItem", "dynamodb",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+    }
+
+    @Test
     void s3GetsS3FlavoredXmlError() {
         // S3 — credential-scope is "s3"; S3 errors are <Error>... at the root, no <ErrorResponse> wrapper.
         Response r = IamEnforcementFilter.accessDeniedResponse(
