@@ -73,6 +73,11 @@ public class Gen3BranchStore implements AccountPurgeable {
                 .filter(branch -> branch.arn().equals(arn)).findFirst();
     }
 
+    /** The branch whose backend has a host name. */
+    Optional<Gen3Branch> inAnyAccount(String id) {
+        return all(branches).stream().filter(branch -> branch.id().equals(id)).findFirst();
+    }
+
     /** {@code branch} as it is stored now, or empty when it was deleted, even if another has its name. */
     Optional<Gen3Branch> current(Gen3Branch branch) {
         return find(branch.region(), branch.appName(), branch.environmentName(), branch.name())

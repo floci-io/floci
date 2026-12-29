@@ -1459,6 +1459,7 @@ floci:
       enabled: true
       build-image: "node:24"                   # FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE
       database-image: "postgres:17-alpine"     # FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE
+      data-api-image: "postgrest/postgrest:v14.18" # FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE
     amplifyuibuilder:
       enabled: true
       # docker-network: floci-network
