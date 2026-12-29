@@ -31,11 +31,15 @@ class CloudFormationAmplifyGen3IntegrationTest {
               "Qa":{"Type":"AWS::AmplifyGen3::Environment","DependsOn":"App","Properties":{"AppName":"%1$s",
                 "EnvironmentName":"qa","EnvironmentRoleArn":"arn:aws:iam::000000000000:role/site",
                 "GradualRolloutConfig":{"PresetConfig":{"Preset":"%2$s"}},
-                "EnvironmentVariables":[{"Key":"%3$s","Value":"1","Type":"PLAINTEXT"}]}}},
+                "EnvironmentVariables":[{"Key":"%3$s","Value":"1","Type":"PLAINTEXT"}]}},
+              "Domain":{"Type":"AWS::AmplifyGen3::DomainAssociation","DependsOn":"App","Properties":{
+                "AppName":"%1$s","DomainName":"www.%1$s.test","DnsManagementType":"MANUAL",
+                "Routing":{"Redirect":{"TargetUrl":"https://%1$s.test","StatusCode":"HTTP_301"}}}}},
              "Outputs":{
               "AppRef":{"Value":{"Ref":"App"}},"AppArn":{"Value":{"Fn::GetAtt":["App","AppArn"]}},
               "ProductionArn":{"Value":{"Fn::GetAtt":["App","ProductionEnvironment.EnvironmentArn"]}},
               "QaRef":{"Value":{"Ref":"Qa"}},"QaArn":{"Value":{"Fn::GetAtt":["Qa","EnvironmentArn"]}},
+              "DomainRef":{"Value":{"Ref":"Domain"}},
               "QaType":{"Value":{"Fn::GetAtt":["Qa","Type"]}}}}""";
 
     @BeforeAll
@@ -53,7 +57,10 @@ class CloudFormationAmplifyGen3IntegrationTest {
             Map<String, String> outputs = outputs(name);
             String arn = gen3().get("/apps/" + name).then().statusCode(200).extract().path("AppArn");
             assertEquals(Map.of("AppRef", arn, "AppArn", arn, "ProductionArn", arn + "/environment/production",
-                    "QaRef", arn + "/environment/qa", "QaArn", arn + "/environment/qa", "QaType", "CUSTOM"), outputs);
+                    "QaRef", arn + "/environment/qa", "QaArn", arn + "/environment/qa", "QaType", "CUSTOM",
+                    "DomainRef", arn + "/domain/www." + name + ".test"), outputs);
+            gen3().get("/apps/" + name + "/domains/www." + name + ".test").then().statusCode(200)
+                    .body("Routing.redirect.StatusCode", equalTo("HTTP_301"));
 
             deploy("UpdateStack", name, TEMPLATE.formatted(name, "CANARY_10_PERCENT_5_MINUTES", "B"),
                     "UPDATE_COMPLETE");

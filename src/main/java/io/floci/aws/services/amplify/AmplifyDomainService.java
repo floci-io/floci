@@ -77,11 +77,13 @@ public class AmplifyDomainService {
             }
             requireOwnDomain(region, name, body.path("subDomainSettings"));
             String arn = app.getAppArn() + "/domains/" + name;
-            created = changed(new DomainAssociation(regionResolver.getAccountId(), region, appId,
-                    arn, name, false, null, null, null, null, null,
-                    CloudFrontEdgeDomain.create(regionResolver.partitionForRegion(region), cloudFrontSuffix)
-                            .domainName(), List.of(), List.of(), domains.now(), false, null), body);
-            domains.put(created);
+            synchronized (DomainDns.HOST_NAMES) {
+                created = changed(new DomainAssociation(regionResolver.getAccountId(), region, appId,
+                        arn, name, false, null, null, null, null, null,
+                        CloudFrontEdgeDomain.create(regionResolver.partitionForRegion(region), cloudFrontSuffix)
+                                .domainName(), List.of(), List.of(), domains.now(), false, null), body);
+                domains.put(created);
+            }
         }
         amplify.certify(hostsOf(created));
         return describe(created, "CREATING", true).putNull("updateStatus");
@@ -121,8 +123,10 @@ public class AmplifyDomainService {
         DomainAssociation updated;
         ObjectNode node;
         synchronized (amplify.lock(region)) {
-            updated = changed(require(appId, name, region), body);
-            domains.put(updated);
+            synchronized (DomainDns.HOST_NAMES) {
+                updated = changed(require(appId, name, region), body);
+                domains.put(updated);
+            }
             node = describe(updated, "UPDATING", false).put("updateStatus", "PENDING_DEPLOYMENT");
         }
         amplify.certify(hostsOf(updated));
@@ -162,9 +166,9 @@ public class AmplifyDomainService {
         String issuance = current.issuance();
         if (!sameCertificate) {
             // ACM fails a name it wants to review at once, with no record to verify it by.
-            boolean review = !CUSTOM.equals(certificate) && AmplifyDomainStore.needsReview(current.domainName());
+            boolean review = !CUSTOM.equals(certificate) && DomainDns.needsReview(current.domainName());
             verification = review || CUSTOM.equals(certificate) ? null : verification(current.domainName());
-            issuance = review ? AmplifyDomainStore.REVIEW_FAILURE : null;
+            issuance = review ? DomainDns.REVIEW_FAILURE : null;
         }
         JsonNode patterns = body.path("autoSubDomainCreationPatterns");
         return new DomainAssociation(current.accountId(), current.region(), current.appId(), current.arn(),

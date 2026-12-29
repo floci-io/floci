@@ -24,25 +24,37 @@ import static org.mockito.Mockito.when;
 /** Amplify's own services on in-memory storage, for the tests of other packages. */
 public record AmplifyTestServices(AmplifyService amplify, AmplifyDomainService domains) {
 
-    /** @param validationWait the seconds ACM takes to validate a certificate, negative for never */
-    public static AmplifyTestServices create(String account, String region, int validationWait) {
+    /** ACM with a record to validate each name by. */
+    public static AcmService acm() {
+        AcmService acm = mock(AcmService.class);
+        when(acm.dnsValidationRecord(anyString())).thenAnswer(call ->
+                new ResourceRecord("_abc." + call.getArgument(0) + ".", "CNAME", "_def.acm-validations.aws."));
+        return acm;
+    }
+
+    /** Route 53 on in-memory storage. */
+    public static Route53Service route53(String account, RegionResolver regions) {
         StorageFactory storage = mock(StorageFactory.class);
         when(storage.create(anyString(), anyString(), any()))
                 .thenAnswer(call -> AccountAwareStorageBackend.inMemory(account));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().cloudfront().domainSuffix()).thenReturn(Optional.empty());
         when(config.defaultAccountId()).thenReturn(account);
         when(config.services().route53().defaultNameserver1()).thenReturn(Optional.empty());
         when(config.services().route53().defaultNameserver2()).thenReturn(Optional.empty());
         when(config.services().route53().defaultNameserver3()).thenReturn(Optional.empty());
         when(config.services().route53().defaultNameserver4()).thenReturn(Optional.empty());
-        AcmService acm = mock(AcmService.class);
-        when(acm.dnsValidationRecord(anyString())).thenAnswer(call ->
-                new ResourceRecord("_abc." + call.getArgument(0) + ".", "CNAME", "_def.acm-validations.aws."));
+        return new Route53Service(storage, config, regions, mock(Ec2Service.class));
+    }
+
+    /** @param validationWait the seconds ACM takes to validate a certificate, negative for never */
+    public static AmplifyTestServices create(String account, String region, int validationWait) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().cloudfront().domainSuffix()).thenReturn(Optional.empty());
+        AcmService acm = acm();
         RegionResolver regions = new RegionResolver(region, account);
-        Route53Service route53 = new Route53Service(storage, config, regions, mock(Ec2Service.class));
-        AmplifyDomainStore store = new AmplifyDomainStore(AccountAwareStorageBackend.inMemory(account), route53,
-                validationWait, new MutableClock());
+        Route53Service route53 = route53(account, regions);
+        AmplifyDomainStore store = new AmplifyDomainStore(AccountAwareStorageBackend.inMemory(account),
+                host -> false, route53, validationWait, new MutableClock());
         AmplifyService amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(account),
                 AccountAwareStorageBackend.inMemory(account), AccountAwareStorageBackend.inMemory(account),
                 AccountAwareStorageBackend.inMemory(account),

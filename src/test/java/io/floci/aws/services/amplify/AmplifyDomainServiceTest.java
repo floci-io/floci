@@ -31,6 +31,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -65,6 +66,7 @@ class AmplifyDomainServiceTest {
 
     private final MutableClock clock = new MutableClock();
     private final AccountAwareStorageBackend<DomainAssociation> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final Set<String> gen3Hosts = new HashSet<>();
     private final AcmService acm = mock(AcmService.class);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -95,7 +97,7 @@ class AmplifyDomainServiceTest {
 
     /** Starts over with ACM's validation wait at {@code seconds}. */
     private void waiting(int seconds) {
-        domains = new AmplifyDomainStore(stored, route53, seconds, clock);
+        domains = new AmplifyDomainStore(stored, gen3Hosts::contains, route53, seconds, clock);
         amplify = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
@@ -354,9 +356,18 @@ class AmplifyDomainServiceTest {
     }
 
     @Test
+    void hostNameOfAGen3AppIsRefused() {
+        gen3Hosts.add("www.site.test");
+
+        assertEquals("BadRequestException", refused(() -> create("""
+                {"domainName":"site.test","subDomainSettings":[{"prefix":"www","branchName":"main"}]}"""))
+                .getErrorCode());
+    }
+
+    @Test
     void customCertificateIsInUseWhileADomainNamesIt() {
         AmplifyAcmCertificateReferences references = new AmplifyAcmCertificateReferences(
-                new AmplifyDomainStore(stored, route53, NEVER, clock));
+                new AmplifyDomainStore(stored, gen3Hosts::contains, route53, NEVER, clock));
         String arn = "arn:aws:acm:us-east-1:000000000000:certificate/a";
         certificate(CertificateStatus.ISSUED, "*.site.test");
         JsonNode created = create("""

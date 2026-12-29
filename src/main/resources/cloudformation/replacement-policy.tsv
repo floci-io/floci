@@ -3,6 +3,7 @@ AWS::Amplify::Branch	engine
 AWS::Amplify::Domain	engine
 AWS::Amplify::Webhook	engine
 AWS::AmplifyGen3::App	engine
+AWS::AmplifyGen3::DomainAssociation	engine
 AWS::AmplifyGen3::Environment	engine
 AWS::AmplifyUIBuilder::Component	engine
 AWS::AmplifyUIBuilder::Form	engine
