@@ -6,7 +6,6 @@ import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
-import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
@@ -18,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -296,28 +296,20 @@ class ElastiCacheAuthTokenTest {
 
     /** What the group's first member cluster answers. */
     private String memberDescribed() {
-        return done(handler.handle("DescribeCacheClusters", parameters("CacheClusterId", "sessions-001"), "us-east-1"));
+        return done(handler.handle("DescribeCacheClusters", params("CacheClusterId", "sessions-001"), "us-east-1"));
     }
 
     /** The user group {@code app} with a {@code default} user of the password. */
     private void user(String password) {
-        done(handler.handle("CreateUser", parameters("UserId", "app-default", "UserName", "default", "Engine", "redis",
+        done(handler.handle("CreateUser", params("UserId", "app-default", "UserName", "default", "Engine", "redis",
                 "AccessString", "on ~* +@all", "Passwords.member.1", password), "us-east-1"));
-        done(handler.handle("CreateUserGroup", parameters("UserGroupId", "app", "Engine", "redis",
+        done(handler.handle("CreateUserGroup", params("UserGroupId", "app", "Engine", "redis",
                 "UserIds.member.1", "app-default"), "us-east-1"));
     }
 
     private static MultivaluedMap<String, String> group(String... parameters) {
-        MultivaluedMap<String, String> request = parameters(parameters);
+        MultivaluedMap<String, String> request = params(parameters);
         request.add("ReplicationGroupId", "sessions");
-        return request;
-    }
-
-    private static MultivaluedMap<String, String> parameters(String... parameters) {
-        MultivaluedMap<String, String> request = new MultivaluedHashMap<>();
-        for (int i = 0; i < parameters.length; i += 2) {
-            request.add(parameters[i], parameters[i + 1]);
-        }
         return request;
     }
 
