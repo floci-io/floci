@@ -10,6 +10,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.XmlTestBodies.cutOff;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -165,9 +166,5 @@ class CloudFrontCutOffXmlBodyIntegrationTest {
     private static void assertRefused(Response response) {
         response.then().statusCode(400).body(containsString("<Code>InvalidArgument</Code>"))
                 .body(containsString("The request XML is malformed"));
-    }
-
-    private static String cutOff(String xml) {
-        return xml.substring(0, xml.lastIndexOf("</"));
     }
 }

@@ -1684,6 +1684,29 @@ class S3MultipartIntegrationTest {
     }
 
     @Test
+    @Order(41)
+    void completeMultipartUploadRejectsABodyOfOnlyWhitespace() {
+        String key = "blank-complete.bin";
+        String newUploadId = given()
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploads")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+
+        given()
+            .contentType("application/xml")
+            .body(" \n")
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId)
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>MalformedXML</Code>"));
+
+        given().when().delete("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId).then().statusCode(204);
+    }
+
+    @Test
     @Order(42)
     void cleanUp() {
         given().when().delete("/" + BUCKET + "/copy-of-multipart.bin").then().statusCode(204);
