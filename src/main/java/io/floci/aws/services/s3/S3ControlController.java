@@ -569,6 +569,10 @@ public class S3ControlController {
         try {
             Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
+            // The tags read before a parse error would be added, so a cut-off body is refused here.
+            if (!xml.isBlank() && XmlParser.parseDocumentElementTree(xml) == null) {
+                throw malformedXml();
+            }
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
             Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
             if (accessPoint.isPresent()) {
