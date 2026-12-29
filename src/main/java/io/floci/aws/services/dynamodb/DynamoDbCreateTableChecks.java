@@ -115,21 +115,21 @@ final class DynamoDbCreateTableChecks {
 
     private static int requireValidProjection(JsonNode projection) {
         String type = JsonNodes.asText(projection.path("ProjectionType"), null);
-        boolean attributesGiven = projection.hasNonNull("NonKeyAttributes");
         if (type == null) {
             throw invalidParameter("Unknown ProjectionType: null");
         }
-        if ("INCLUDE".equals(type) != attributesGiven) {
-            throw invalidParameter("ProjectionType is " + type + ", but NonKeyAttributes is "
-                    + (attributesGiven ? "" : "not ") + "specified");
-        }
-        Set<String> names = new HashSet<>();
+        List<String> attributes = new ArrayList<>();
         for (JsonNode attribute : projection.path("NonKeyAttributes")) {
-            if (attribute.isNull()) {
+            attributes.add(JsonNodes.asText(attribute, null));
+        }
+        NativeDynamoDbJsonHandler.validateProjectionSpec(type, attributes);
+        Set<String> names = new HashSet<>();
+        for (String attribute : attributes) {
+            if (attribute == null) {
                 throw invalidParameter("One element in NonKeyAttributes is null");
             }
-            if (!names.add(JsonNodes.asText(attribute))) {
-                throw invalidParameter("Duplicate element in NonKeyAttributes: " + JsonNodes.asText(attribute));
+            if (!names.add(attribute)) {
+                throw invalidParameter("Duplicate element in NonKeyAttributes: " + attribute);
             }
         }
         return names.size();

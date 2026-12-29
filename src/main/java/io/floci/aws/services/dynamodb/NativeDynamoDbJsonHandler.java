@@ -504,7 +504,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
-    private static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
+    static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes.isEmpty()) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: "
