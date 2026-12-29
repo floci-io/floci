@@ -372,7 +372,12 @@ documents no setting of Hue's or Sparkmagic's for it: Hue's `[spark]` gets `ssl_
 `emr-7.4.0` the cluster's Hue serves HTTPS on its port too (see **Hue**), as the Management Guide's table lists Hue's
 `http_port` 8888 from that release and "By default, Hue supports TLS when in-transit encryption is enabled": the
 cluster's `hue-ini` gets `desktop` `ssl_certificate` and `ssl_private_key`, the primary node's PEM files, under its own
-`hue-ini`, and Floci's route to it reaches it over HTTPS, taking its certificate as it is. Certificates
+`hue-ini`, and Floci's route to it reaches it over HTTPS, taking its certificate as it is. From `emr-7.3.0` the
+cluster's Zeppelin serves HTTPS alone (see **Zeppelin**), as the Management Guide's table lists
+`zeppelin.server.ssl.port` 8890 from that release and "By default, Zeppelin supports TLS when you enable in-transit
+encryption in your EMR cluster": its `zeppelin-site.xml` gets `zeppelin.ssl` `true` and the key store, its type and
+its passwords, that the primary node's `ssl-server.xml` names, read as for Livy, before the cluster's `zeppelin-site`,
+and Floci's route to it reaches it over HTTPS, taking its certificate as it is. Certificates
 that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
 them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
 them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
@@ -1516,7 +1521,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   later", unless the cluster's `spark-env` exports another `PYSPARK_PYTHON`, then the cluster's `zeppelin-env`, then the
   address and port it listens on. It listens on 8890, or the `ZEPPELIN_PORT` the cluster's `zeppelin-env` exports, else
   the `zeppelin.server.port` its `zeppelin-site` names; a value that is not a port from 1 to 65535 gives way to the
-  next. Clients outside the cluster reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
+  next. From `emr-7.3.0`, with a security configuration's in-transit encryption whose certificates are `PEM`, it serves
+  HTTPS alone, as on EMR, on 8890, or the `ZEPPELIN_SSL_PORT` the cluster's `zeppelin-env` exports, else the
+  `zeppelin.server.ssl.port` its `zeppelin-site` names, and Floci reaches it over HTTPS, taking its certificate as it
+  is; a `ZEPPELIN_SSL` the cluster's `zeppelin-env` exports, else a `zeppelin.ssl` its `zeppelin-site` sets, turns
+  HTTPS on or off over that, as Zeppelin reads them (measured on Zeppelin 0.11.1). Clients outside the cluster
+  reach the server at `http://<cluster-id>.emr-zeppelin.<floci-host>:<port>`, its web
   UI, whose WebSocket Floci carries too, and its REST API, which Floci's certificate covers with
   `*.emr-zeppelin.localhost` and `*.emr-zeppelin.localhost.floci.io`, as for HBase; until the server answers, the host
   answers with a `503`. A server that ends while its cluster runs does not start again until a reconfiguration of its
@@ -1980,8 +1990,9 @@ holding the driver and its executors, or a command or a script. The cluster itse
   Floci step runs in a container of its own rather than on the node. Its interpreters are those of Apache's build with
   the Spark interpreter, without R, Flink and InfluxDB, so there is no `%sh`, `%jdbc`, `%livy` or `%flink`. Its
   notebooks and interpreter settings are kept in the server's container, and go when it stops, with its cluster's end or
-  Floci's. The server serves plain HTTP, so a client reaches it over HTTPS only through Floci with its TLS on. An
-  `emr-5.36.2` cluster runs none, its Spark 2.4.8 being older than Zeppelin 0.11.1 takes. Floci gives up a request the
+  Floci's. Without in-transit encryption from `emr-7.3.0` the server serves plain HTTP, as EMR's does, so a client
+  reaches it over HTTPS only through Floci with its TLS on. An `emr-5.36.2` cluster runs none, its Spark 2.4.8 being
+  older than Zeppelin 0.11.1 takes. Floci gives up a request the
   server sends nothing back to for a minute with a `502`, as for the other application interfaces it carries, so a
   paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers once the paragraph has ended, is cut off
   when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it without waiting.

@@ -12,23 +12,23 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class SdkRestJsonRequestTest {
+class SdkRestRequestTest {
 
     private static JsonNode json(String text) {
         return JacksonConfig.jsonMapper().readTree(text);
     }
 
-    private static SdkRestJsonRequest request(String service, String action, String input) {
-        return SdkRestJsonRequest.of(SdkModels.service(service).orElseThrow(), action, json(input));
+    private static SdkRestRequest request(String service, String action, String input) {
+        return SdkRestRequest.of(SdkModels.service(service).orElseThrow(), action, json(input));
     }
 
-    private static String text(SdkRestJsonRequest request) {
+    private static String text(SdkRestRequest request) {
         return new String(request.body(), StandardCharsets.UTF_8);
     }
 
     @Test
     void aBlobPayloadIsSentAsItsTextWithTheLabelsHeadersAndQueryOfTheOtherMembers() {
-        SdkRestJsonRequest request = request("lambda", "invoke", """
+        SdkRestRequest request = request("lambda", "invoke", """
                 {"FunctionName":"my fn","InvocationType":"Event","Qualifier":"1","Payload":"{\\"a\\":1}"}""");
 
         assertEquals("POST", request.method());
@@ -64,9 +64,9 @@ class SdkRestJsonRequestTest {
 
     @Test
     void theBodyHoldsTheMembersWithNoPlaceOfTheirOwnUnderTheirWireNames() {
-        SdkRestJsonRequest tagged = request("scheduler", "createScheduleGroup",
+        SdkRestRequest tagged = request("scheduler", "createScheduleGroup",
                 "{\"Name\":\"g\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}],\"Extra\":1}");
-        SdkRestJsonRequest named = request("apigateway", "createRestApi",
+        SdkRestRequest named = request("apigateway", "createRestApi",
                 "{\"Name\":\"api\",\"BinaryMediaTypes\":[\"a/b\"],\"Tags\":{\"Key\":\"v\"}}");
 
         assertEquals("/schedule-groups/g", tagged.target());
@@ -78,8 +78,8 @@ class SdkRestJsonRequestTest {
 
     @Test
     void aRequestWhoseShapeHasBodyMembersSendsAnObjectAndAnotherSendsNothing() {
-        SdkRestJsonRequest empty = request("scheduler", "createScheduleGroup", "{\"Name\":\"g\"}");
-        SdkRestJsonRequest none = request("scheduler", "getSchedule", "{\"Name\":\"s\",\"GroupName\":\"g\"}");
+        SdkRestRequest empty = request("scheduler", "createScheduleGroup", "{\"Name\":\"g\"}");
+        SdkRestRequest none = request("scheduler", "getSchedule", "{\"Name\":\"s\",\"GroupName\":\"g\"}");
 
         assertEquals("{}", text(empty));
         assertEquals("GET", none.method());
@@ -109,9 +109,9 @@ class SdkRestJsonRequestTest {
 
     @Test
     void aStructurePayloadIsTheBodyAndAJsonValueHeaderIsBase64() {
-        SdkRestJsonRequest rule = request("iot", "createTopicRule", """
+        SdkRestRequest rule = request("iot", "createTopicRule", """
                 {"RuleName":"r","Tags":"a=b","TopicRulePayload":{"Sql":"SELECT 1","RuleDisabled":true}}""");
-        SdkRestJsonRequest published = request("iotdataplane", "publish",
+        SdkRestRequest published = request("iotdataplane", "publish",
                 "{\"Topic\":\"a/b\",\"Qos\":1,\"UserProperties\":\"[{\\\"k\\\":\\\"v\\\"}]\",\"Payload\":\"hi\"}");
 
         assertEquals("/rules/r", rule.target());
@@ -132,7 +132,7 @@ class SdkRestJsonRequestTest {
                    "Meta":{"shape":"Map","location":"headers","locationName":"x-amz-meta-"}}},
                    "Map":{"type":"map","value":"string"}}}""");
 
-        SdkRestJsonRequest request = SdkRestJsonRequest.of(model, "put", json("{\"Meta\":{\"A\":\"1\",\"b\":\"2\"}}"));
+        SdkRestRequest request = SdkRestRequest.of(model, "put", json("{\"Meta\":{\"A\":\"1\",\"b\":\"2\"}}"));
 
         assertEquals(Map.of("x-amz-meta-a", List.of("1"), "x-amz-meta-b", List.of("2")), request.headers());
         assertEquals(0, request.body().length);
@@ -140,8 +140,76 @@ class SdkRestJsonRequestTest {
 
     @Test
     void onlyAnActionOfARestJsonModelIsWritten() {
-        assertTrue(SdkRestJsonRequest.writes(SdkModels.service("lambda").orElseThrow(), "invoke"));
-        assertFalse(SdkRestJsonRequest.writes(SdkModels.service("lambda").orElseThrow(), "noSuchAction"));
-        assertFalse(SdkRestJsonRequest.writes(SdkModels.service("sqs").orElseThrow(), "sendMessage"));
+        assertTrue(SdkRestRequest.writes(SdkModels.service("lambda").orElseThrow(), "invoke"));
+        assertFalse(SdkRestRequest.writes(SdkModels.service("lambda").orElseThrow(), "noSuchAction"));
+        assertFalse(SdkRestRequest.writes(SdkModels.service("sqs").orElseThrow(), "sendMessage"));
+    }
+
+    private static void assertXml(String expected, String service, String action, String input) {
+        SdkRestRequest request = request(service, action, input);
+        assertEquals(expected, new String(request.body(), StandardCharsets.UTF_8));
+        assertEquals(expected.isEmpty() ? null : List.of("application/xml"), request.headers().get("content-type"));
+    }
+
+    @Test
+    void aRestXmlPayloadIsTheElementOfItsMember() {
+        assertXml("<OriginAccessControlConfig xmlns=\"http://cloudfront.amazonaws.com/doc/2020-05-31/\"><Name>a &amp; b"
+                        + "</Name></OriginAccessControlConfig>",
+                "cloudfront", "createOriginAccessControl",
+                "{\"OriginAccessControlConfig\":{\"Name\":\"a & b\",\"Description\":null,\"Nope\":1}}");
+    }
+
+    @Test
+    void theBodyMembersOfARestXmlRequestGoInTheElementOfTheOperation() {
+        assertXml("<CreateAccessPointRequest xmlns=\"http://awss3control.amazonaws.com/doc/2018-08-20/\"><Bucket>b"
+                        + "</Bucket></CreateAccessPointRequest>",
+                "s3control", "createAccessPoint", "{\"AccountId\":\"1\",\"Name\":\"n\",\"Bucket\":\"b\",\"Nope\":1}");
+        assertXml("", "s3control", "deleteAccessPoint", "{\"AccountId\":\"1\",\"Name\":\"n\"}");
+    }
+
+    @Test
+    void anXmlListHoldsItsItemsUnlessItIsFlattened() {
+        assertXml("<ChangeTagsForResourceRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><AddTags><Tag>"
+                        + "<Key>k</Key></Tag></AddTags><RemoveTagKeys><Key>a</Key><Key>b</Key></RemoveTagKeys>"
+                        + "</ChangeTagsForResourceRequest>",
+                "route53", "changeTagsForResource", """
+                        {"ResourceType":"hostedzone","ResourceId":"z","AddTags":[{"Key":"k"}],
+                         "RemoveTagKeys":["a","b"]}""");
+        assertXml("<Delete xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Object><Key>a</Key></Object><Object><Key>b"
+                        + "</Key></Object><Quiet>true</Quiet></Delete>",
+                "s3", "deleteObjects",
+                "{\"Bucket\":\"b\",\"Delete\":{\"Objects\":[{\"Key\":\"a\"},{\"Key\":\"b\"}],\"Quiet\":true}}");
+    }
+
+    @Test
+    void anXmlMapHoldsAnEntryOfEachKeyUnderTheNamesOfTheModel() {
+        JsonNode shapes = JacksonConfig.jsonMapper().readTree("""
+                {"Plain":{"type":"map","value":"string"},
+                 "Named":{"type":"map","value":"string","keyName":"Name","valueName":"Content"}}""");
+        JsonNode value = JacksonConfig.jsonMapper().readTree("{\"a\":\"1\",\"b\":\"2\"}");
+
+        assertEquals("<M><entry><key>a</key><value>1</value></entry><entry><key>b</key><value>2</value></entry></M>",
+                SdkXmlBody.of(shapes, "M", shapes.path("none"), "Plain", value));
+        assertEquals("<M><entry><Name>a</Name><Content>1</Content></entry>"
+                        + "<entry><Name>b</Name><Content>2</Content></entry></M>",
+                SdkXmlBody.of(shapes, "M", shapes.path("none"), "Named", value));
+    }
+
+    @Test
+    void anXmlAttributeGoesInTheTagOfItsStructure() {
+        assertXml("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><AccessControlList><Grant>"
+                        + "<Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\">"
+                        + "<URI>u</URI></Grantee></Grant></AccessControlList></AccessControlPolicy>",
+                "s3", "putBucketAcl", """
+                        {"Bucket":"b","AccessControlPolicy":{"Grants":[{"Grantee":{"Type":"Group","Uri":"u"}}]}}""");
+    }
+
+    @Test
+    void anS3RequestGivesTheHashOfItsBody() {
+        SdkRestRequest request = request("s3", "deleteObject", "{\"Bucket\":\"b\",\"Key\":\"a b/c\"}");
+
+        assertEquals("/b/a%20b/c", request.target());
+        assertEquals(List.of("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+                request.headers().get("x-amz-content-sha256"));
     }
 }

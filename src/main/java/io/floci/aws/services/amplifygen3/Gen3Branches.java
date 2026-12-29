@@ -36,18 +36,29 @@ public class Gen3Branches {
     private final AmplifyGen3Service gen3;
     private final Gen3BranchStore store;
     private final Gen3Databases databases;
+    private final Gen3BackendHost host;
     private final Clock clock;
 
     @Inject
-    public Gen3Branches(AmplifyGen3Service gen3, Gen3BranchStore store, Gen3Databases databases, Clock clock) {
+    public Gen3Branches(AmplifyGen3Service gen3, Gen3BranchStore store, Gen3Databases databases, Gen3BackendHost host,
+                        Clock clock) {
         this.gen3 = gen3;
         this.store = store;
         this.databases = databases;
+        this.host = host;
         this.clock = clock;
     }
 
-    /** @param endpoint where the database answers, or null when the branch has none yet */
-    public record Described(Gen3Branch branch, EndpointInfo endpoint) {
+    /**
+     * @param url      that of the backend, or null like {@code endpoint}
+     * @param endpoint where the database answers, or null when the branch has none yet
+     */
+    public record Described(Gen3Branch branch, String url, EndpointInfo endpoint) {
+    }
+
+    /** The hosts of the backends, for the certificate of Floci. */
+    List<String> certificateHosts() {
+        return host.certificateHosts();
     }
 
     /** A branch with its database, which is started when it does not run, as AWS wakes one that sleeps. */
@@ -55,10 +66,11 @@ public class Gen3Branches {
         AmplifyGen3RequestShapes.check("GetBranch", named(appName, environmentName, name));
         Gen3Branch branch = require(appName, environmentName, name, region);
         if (!Gen3Branch.READY.equals(branch.status())) {
-            return new Described(branch, null);
+            return new Described(branch, null, null);
         }
+        host.ensureCertified();
         try {
-            return new Described(branch, wake(branch));
+            return new Described(branch, host.url(branch), wake(branch));
         } catch (SQLException | RuntimeException e) {
             if (store.current(branch).isEmpty()) {
                 throw notFound(name);

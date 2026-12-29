@@ -247,6 +247,8 @@ class RedshiftBootstrapSqlTest {
                 "pg_catalog.len(value text)",
                 "pg_catalog.len(value pg_catalog.varbyte)",
                 "pg_catalog.textlen(value pg_catalog.varbyte)",
+                "pg_catalog.char_length(value pg_catalog.varbyte)",
+                "pg_catalog.character_length(value pg_catalog.varbyte)",
                 "pg_catalog.charindex(sub text, str text)",
                 "pg_catalog.strtol(numbs text, base integer)",
                 "floci_internal.sha1_bytes(data bytea)",

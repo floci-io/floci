@@ -863,15 +863,21 @@ public class NativeDynamoDbJsonHandler {
 
     // DynamoDB's newer validator gives up on a read with an attribute value that is not one type it knows.
     private static boolean readsByOlderValidator(JsonNode request, boolean scan) {
-        return readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator);
+        return readValues(request, scan).anyMatch(DynamoDbAttributeValueValidator::needsOlderValidator)
+                || conditionMembers(scan).stream().flatMap(member -> request.path(member).valueStream())
+                        .anyMatch(DynamoDbLegacyReadConditions::needsOlderValidator);
     }
 
     private static Stream<JsonNode> readValues(JsonNode request, boolean scan) {
         return attributeValues(request, List.of("ExpressionAttributeValues", "ExclusiveStartKey"),
-                scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter"));
+                conditionMembers(scan));
     }
 
-    // The older validator lists the faults of these members in this order, then judges a table ARN alone.
+    private static List<String> conditionMembers(boolean scan) {
+        return scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter");
+    }
+
+    // The older validator lists the first 10 faults of these members in this order, then judges a table ARN alone.
     private void requireValidOlderRead(JsonNode request, String region, boolean scan) {
         String tableName = textOrNull(request, "TableName");
         dynamoDbService.requireTableCallAccount(tableName);
@@ -881,11 +887,24 @@ public class NativeDynamoDbJsonHandler {
             addOlderRangeError(request, "TotalSegments", "totalSegments", 1, MAX_TOTAL_SEGMENTS, validationErrors);
         }
         addReturnConsumedCapacityError(request, validationErrors);
+        if (!scan) {
+            DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("QueryFilter"), "queryFilter",
+                    validationErrors);
+        }
+        if (tableName == null) {
+            validationErrors.add(SmithyValidationErrors.notNull("tableName"));
+        }
+        addOlderEnumError(request, "ConditionalOperator", "conditionalOperator", OLDER_CONDITIONAL_OPERATORS,
+                validationErrors);
         if (scan) {
+            DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("ScanFilter"), "scanFilter",
+                    validationErrors);
             addOlderRangeError(request, "Segment", "segment", 0, MAX_TOTAL_SEGMENTS - 1, validationErrors);
         }
         addOlderRangeError(request, "Limit", "limit", 1, Integer.MAX_VALUE, validationErrors);
-        throwValidationErrors(validationErrors);
+        DynamoDbLegacyReadConditions.addOlderOperatorErrors(request.path("KeyConditions"), "keyConditions",
+                validationErrors);
+        throwValidationErrors(validationErrors.subList(0, Math.min(validationErrors.size(), 10)));
         if (AwsArnUtils.looksLikeArn(tableName)) {
             throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region,
                     dynamoDbService.partitionOf(region), "tableName"));
@@ -1081,6 +1100,20 @@ public class NativeDynamoDbJsonHandler {
         } catch (AwsException e) {
             throw SmithyValidationErrors.inEnvelope(e);
         }
+    }
+
+    // The older validator reads the filter and the start key before it looks into the placeholders.
+    private void requireValidOlderFilter(JsonNode request, String member, String nullExpressions, String projection,
+            String... conditions) {
+        boolean hasCondition = Arrays.stream(conditions).anyMatch(Objects::nonNull);
+        if (!hasCondition && projection == null) {
+            requireAbsentWithoutExpression(request.get("ExpressionAttributeNames"), "ExpressionAttributeNames");
+        }
+        rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), hasCondition, nullExpressions);
+        DynamoDbLegacyReadConditions.requireValid(request.get(member), decapitalize(member), true);
+        requireValidConditionalOperator(request, member);
+        requireReadableStartKey(request.hasNonNull("ExclusiveStartKey") ? request.get("ExclusiveStartKey") : null,
+                true);
     }
 
     // A projection can hold a name but no value.
@@ -1462,25 +1495,6 @@ public class NativeDynamoDbJsonHandler {
 
     private static final int MAX_TOTAL_SEGMENTS = 1_000_000;
 
-    // The AttributeValues inside a legacy container. AttributeUpdates, Expected,
-    // KeyConditions and QueryFilter carry them under Value or AttributeValueList.
-    private ObjectNode legacyValues(JsonNode container) {
-        ObjectNode values = objectMapper.createObjectNode();
-        if (container == null || !container.isObject()) {
-            return values;
-        }
-        int i = 0;
-        for (JsonNode spec : container) {
-            if (spec.has("Value")) {
-                values.set("v" + i++, spec.get("Value"));
-            }
-            for (JsonNode value : spec.path("AttributeValueList")) {
-                values.set("v" + i++, value);
-            }
-        }
-        return values;
-    }
-
     private static final String VALIDATION_ENVELOPE = "1 validation error detected: ";
 
     // DynamoDB reads the values of each request member at its own stage.
@@ -1488,12 +1502,6 @@ public class NativeDynamoDbJsonHandler {
         if (values != null) {
             DynamoDbAttributeValueValidator.requireStorable(values, prefix);
         }
-    }
-
-    private void requireReadableFilterValues(JsonNode filter) {
-        ObjectNode values = legacyValues(filter);
-        values.forEach(DynamoDbAttributeValueValidator::requireBase64);
-        requireReadableExpressionValues(values);
     }
 
     private static void requireReadableStartKey(JsonNode startKey, boolean older) {
@@ -1509,32 +1517,6 @@ public class NativeDynamoDbJsonHandler {
             }
             throw e;
         }
-    }
-
-    // Unlike Expected, DynamoDB refuses a filter condition without the "1 validation error detected" prefix.
-    private void requireValidFilterConditions(JsonNode filter, String member) {
-        if (filter == null) {
-            return;
-        }
-        // Every operator is checked against the enum before any operand count.
-        filter.properties().forEach(entry -> {
-            String operator = textOrNull(entry.getValue(), "ComparisonOperator");
-            if (operator != null && !DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS.contains(operator)) {
-                throw new AwsException("ValidationException", SmithyValidationErrors.notInEnum(operator,
-                        member + "." + entry.getKey() + ".member.comparisonOperator",
-                        DynamoDbLegacyWriteEntries.COMPARISON_OPERATORS), 400);
-            }
-        });
-        filter.properties().forEach(entry -> {
-            if (entry.getValue().has("ComparisonOperator")) {
-                // Filters have no Value member, so only AttributeValueList counts.
-                String operator = JsonNodes.asText(entry.getValue().get("ComparisonOperator"));
-                DynamoDbLegacyWriteEntries.requireOperands(entry.getKey(), operator,
-                        entry.getValue().has("AttributeValueList"));
-                DynamoDbLegacyWriteEntries.requireOperandCount(operator,
-                        entry.getValue().path("AttributeValueList").size());
-            }
-        });
     }
 
     private static final List<String> CONDITIONAL_OPERATORS = List.of("AND", "OR");
@@ -1572,6 +1554,7 @@ public class NativeDynamoDbJsonHandler {
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
     private Response handleQuery(JsonNode request, String region) {
+        readLegacyEntries(request, conditionMembers(false));
         boolean older = readsByOlderValidator(request, false);
         if (older) {
             readValues(request, false).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
@@ -1616,19 +1599,15 @@ public class NativeDynamoDbJsonHandler {
                         ? List.of("AttributesToGet", "QueryFilter", "ConditionalOperator")
                         : List.of("AttributesToGet", "QueryFilter", "ConditionalOperator", "KeyConditions"),
                 List.of("ProjectionExpression", "FilterExpression", "KeyConditionExpression"));
-        requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpression, keyConditionExpr, filterExpr);
-        requireValidConditionalOperator(request, "QueryFilter");
-        requireReadableFilterValues(queryFilter);
-        requireValidFilterConditions(queryFilter, "queryFilter");
         if (older) {
-            requireReadableStartKey(exclusiveStartKey, true);
+            requireValidOlderFilter(request, "QueryFilter",
+                    "FilterExpression and KeyConditionExpression are null", projectionExpression, keyConditionExpr,
+                    filterExpr);
         }
-        requireReadableExpressionValues(legacyValues(keyConditions));
-
-        if (keyConditionExpr == null && keyConditions == null) {
-            throw new AwsException("ValidationException",
-                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
-                    400);
+        requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpression, keyConditionExpr, filterExpr);
+        if (!older) {
+            requireValidConditionalOperator(request, "QueryFilter");
+            DynamoDbLegacyReadConditions.requireValid(queryFilter, "queryFilter", false);
         }
 
         // Validate empty KCE
@@ -1649,10 +1628,26 @@ public class NativeDynamoDbJsonHandler {
         // through to "Query condition missed key schema element" instead of the real cause.
         ExpressionEvaluator.validateSemantics(keyConditionExpr, "KeyConditionExpression", exprAttrNames, exprAttrValues);
         DynamoDbAccessPathValidator.validateKeyConditionAttributes(keyConditionExpr, exprAttrNames);
+        if (!older && keyConditions != null) {
+            DynamoDbLegacyReadConditions.requireValid(keyConditions, "keyConditions", false);
+            DynamoDbLegacyReadConditions.requireIndexable(keyConditions);
+        }
         requireNonEmptyExpression(projectionExpression, "ProjectionExpression");
         ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         checkUnusedEan(exprAttrNames, extractHashTokens(keyConditionExpr, filterExpr, projectionExpression));
         checkUnusedEav(exprAttrValues, extractColonTokens(keyConditionExpr, filterExpr));
+
+        if (keyConditionExpr == null && keyConditions == null) {
+            throw new AwsException("ValidationException",
+                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
+                    400);
+        }
+        if (older) {
+            DynamoDbLegacyReadConditions.requireValid(keyConditions, "keyConditions", true);
+        }
+        if (keyConditions != null && keyConditions.isEmpty()) {
+            throw new AwsException("ValidationException", "Conditions must be at least length 1", 400);
+        }
 
         throwIfPresent(selectError(select));
 
@@ -1747,6 +1742,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleScan(JsonNode request, String region) {
+        readLegacyEntries(request, conditionMembers(true));
         boolean older = readsByOlderValidator(request, true);
         if (older) {
             readValues(request, true).forEach(DynamoDbAttributeValueValidator::dropUnknownMembers);
@@ -1797,12 +1793,14 @@ public class NativeDynamoDbJsonHandler {
                 List.of("AttributesToGet", "ScanFilter", "ConditionalOperator"),
                 List.of("ProjectionExpression", "FilterExpression"));
         DynamoDbTableNames.requireItemCallName(tableName);
-        requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpressionScan, filterExpr);
-        requireValidConditionalOperator(request, "ScanFilter");
-        requireReadableFilterValues(scanFilter);
-        requireValidFilterConditions(scanFilter, "scanFilter");
         if (older) {
-            requireReadableStartKey(exclusiveStartKey, true);
+            requireValidOlderFilter(request, "ScanFilter", "FilterExpression is null", projectionExpressionScan,
+                    filterExpr);
+        }
+        requireValidPlaceholders(exprAttrNames, exprAttrValues, projectionExpressionScan, filterExpr);
+        if (!older) {
+            requireValidConditionalOperator(request, "ScanFilter");
+            DynamoDbLegacyReadConditions.requireValid(scanFilter, "scanFilter", false);
         }
 
         requireNonEmptyExpression(filterExpr, "FilterExpression");

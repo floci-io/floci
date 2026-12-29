@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -9,6 +8,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.QueryRequests.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -92,14 +92,6 @@ class QueryConstraintCheckTest {
 
     private static QueryConstraintCheck maps() throws Exception {
         return QueryConstraintCheck.of(MAPPER.readTree(MAP_MODEL));
-    }
-
-    private static MultivaluedMap<String, String> params(String... pairs) {
-        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
-        for (int pair = 0; pair < pairs.length; pair += 2) {
-            params.putSingle(pairs[pair], pairs[pair + 1]);
-        }
-        return params;
     }
 
     /** Every required member the request leaves out, in the order the model lists the members. */

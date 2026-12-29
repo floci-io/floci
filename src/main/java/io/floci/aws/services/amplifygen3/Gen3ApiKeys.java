@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -35,16 +36,25 @@ public class Gen3ApiKeys {
     private static final int MAX_ACTIVE = 5;
     private static final String KEY_VARIABLE = "AMPLIFY_BACKEND_PUBLISHABLE_KEY";
     private static final String BRANCH_VARIABLE = "AMPLIFY_BACKEND_BRANCH_ARN";
+    private static final String URL_VARIABLE = "AMPLIFY_BACKEND_URL";
+    private static final String PUBLIC_URL_VARIABLE = "AMPLIFY_BACKEND_PUBLIC_URL";
+    /** Where the environment's site is served. No deployment to {@code preview} has it. */
+    static final String APP_VARIABLE = "AMPLIFY_APP_URL";
 
     private final AmplifyGen3Service gen3;
     private final Gen3BranchStore store;
+    private final Gen3Aliases aliases;
+    private final Gen3BackendHost host;
     private final Clock clock;
     private final SecureRandom random = new SecureRandom();
 
     @Inject
-    public Gen3ApiKeys(AmplifyGen3Service gen3, Gen3BranchStore store, Clock clock) {
+    public Gen3ApiKeys(AmplifyGen3Service gen3, Gen3BranchStore store, Gen3Aliases aliases, Gen3BackendHost host,
+                       Clock clock) {
         this.gen3 = gen3;
         this.store = store;
+        this.aliases = aliases;
+        this.host = host;
         this.clock = clock;
     }
 
@@ -91,7 +101,14 @@ public class Gen3ApiKeys {
     Gen3Deployment bound(Gen3Deployment deployment, Gen3Branch used) throws Gen3Builder.BuildException {
         Gen3Branch branch = store.current(used).orElseThrow(() ->
                 new IllegalStateException("The branch " + used.name() + " was deleted."));
-        Set<String> conflicting = new TreeSet<>(Set.of(KEY_VARIABLE, BRANCH_VARIABLE));
+        Gen3Environment environment = gen3.requireEnvironment(deployment.appName(), deployment.environmentName(),
+                deployment.region());
+        boolean named = !Gen3Settings.PREVIEW.equals(environment.type());
+        Set<String> conflicting = new TreeSet<>(Set.of(KEY_VARIABLE, BRANCH_VARIABLE, URL_VARIABLE,
+                PUBLIC_URL_VARIABLE));
+        if (named) {
+            conflicting.add(APP_VARIABLE);
+        }
         conflicting.removeIf(name -> !deployment.variables().containsKey(name)
                 || "BACKEND".equals(deployment.variables().get(name).scope()));
         if (!conflicting.isEmpty()) {
@@ -103,9 +120,18 @@ public class Gen3ApiKeys {
             key = make(branch);
         }
         Map<String, Variable> variables = new TreeMap<>(deployment.variables());
-        variables.put(KEY_VARIABLE, new Variable(key.value(), "PLAINTEXT", "ALL", null));
-        variables.put(BRANCH_VARIABLE, new Variable(branch.arn(), "PLAINTEXT", "ALL", null));
+        variables.put(KEY_VARIABLE, plain(key.value()));
+        variables.put(BRANCH_VARIABLE, plain(branch.arn()));
+        variables.put(URL_VARIABLE, plain(host.url(branch)));
+        variables.put(PUBLIC_URL_VARIABLE, plain(host.url(branch)));
+        if (named) {
+            variables.put(APP_VARIABLE, plain("https://" + aliases.hostOf(deployment, environment)));
+        }
         return deployment.withKey(key.id(), variables);
+    }
+
+    private static Variable plain(String value) {
+        return new Variable(value, "PLAINTEXT", "ALL", null);
     }
 
     private Key make(Gen3Branch branch) throws Gen3Builder.BuildException {

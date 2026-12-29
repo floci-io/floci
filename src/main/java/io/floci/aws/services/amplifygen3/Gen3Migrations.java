@@ -165,6 +165,10 @@ public class Gen3Migrations {
             record.setString(3, migration.sql());
             record.executeUpdate();
         }
+        try (Statement reload = connection.createStatement()) {
+            // The Data API reads the schema anew once this is committed.
+            reload.execute("NOTIFY pgrst, 'reload schema'");
+        }
         connection.commit();
     }
 

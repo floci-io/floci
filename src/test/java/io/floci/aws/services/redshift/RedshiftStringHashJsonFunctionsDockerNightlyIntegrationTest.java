@@ -145,6 +145,21 @@ class RedshiftStringHashJsonFunctionsDockerNightlyIntegrationTest extends Redshi
     }
 
     @Test
+    void charLengthAndCharacterLengthAreSynonymsOfLen() throws Exception {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            for (String name : new String[] {"CHAR_LENGTH", "CHARACTER_LENGTH"}) {
+                assertEquals("6", text(statement, name + "('cat   ')"), name);
+                assertEquals("6", text(statement, name + "('cat   '::varchar(6))"), name);
+                assertEquals("3", text(statement, name + "('cat   '::char(6))"), name);
+                assertEquals("8", text(statement, name + "('français')"), name);
+                assertEquals("9", text(statement, name + "(TO_VARBYTE('français', 'utf8'))"), name);
+                assertNull(text(statement, name + "(NULL::text)"), name);
+                assertNull(text(statement, name + "(NULL::pg_catalog.varbyte)"), name);
+            }
+        }
+    }
+
+    @Test
     void fnvHashKeepsTrailingSpacesOfChar() throws Exception {
         try (Connection connection = connect(); Statement statement = connection.createStatement()) {
             String padded = text(statement, "FNV_HASH('café  '::varchar)");
