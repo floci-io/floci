@@ -143,7 +143,9 @@ the ordinary rules, its EC2 Query wire names (`ec2Query`) from botocore, step by
 structures (`NetworkInterfaces[].Groups[]` is sent as `NetworkInterface.N.SecurityGroupId.N`). A Query request's lists
 whose members botocore names (`locationName`) are sent under that name, not `member`, and `queryLists` gives it for
 each list the rules read through (GetClusterCredentials' `DbGroups[]` is sent as `DbGroups.DbGroup.N`, so
-`{"DbGroups": "DbGroup"}`). `resourceTagKeys` gives every type of the
+`{"DbGroups": "DbGroup"}`). `separated` gives each string member a resource fills from that botocore documents as
+holding several values separated by commas (`SEPARATED_RE`), with that separator: a fleet override's `SubnetId`,
+"Separate multiple subnet IDs using commas", names each subnet it lists. `resourceTagKeys` gives every type of the
 namespaces read its Service Reference resource-tag condition keys (`aws:ResourceTag/`, `secretsmanager:ResourceTag/`),
 the prefix of those naming a tag its service applies itself (`SUPPLIED_TAG_SOURCES`: `ssm:resourceTag/` on a session),
 and those of the format a vendored page gives a key for a resource's own tag (`TAG_KEY_FORMAT_SOURCES`: DMS's
@@ -6105,23 +6107,59 @@ def _ec2_wire_name(name: str, member: dict) -> str:
 def _ec2_wire_path(model: dict, shape: dict, path: str) -> str | None:
     """The wire names of the steps of a path into a structure or a list of them, ending at a string or a list of
     strings, joined by `.`; None for a path that is not one of the request's."""
+    walked = _walked(model, shape, path)
+    if walked is None:
+        return None
+    name, _, held = walked[-1]
+    return ".".join(_ec2_wire_name(step, member) for step, member, _ in walked) \
+        if _strings(model, held) == path.split(".")[-1][len(name):] else None
+
+
+def _walked(model: dict, shape: dict, path: str) -> list[tuple[str, dict, dict]] | None:
+    """Each step of a path into a structure or a list of them, its name, botocore member and the shape it holds, each
+    step but the last holding a structure, or a list of them where the step ends in `[]`; None for a path that is not
+    one of the request's."""
     steps = path.split(".")
-    wires = []
+    walked = []
     for index, step in enumerate(steps):
         name = step.removesuffix("[]")
         member = shape.get("members", {}).get(name)
         if member is None:
             return None
         held = model["shapes"][member["shape"]]
-        wires.append(_ec2_wire_name(name, member))
+        walked.append((name, member, held))
         if index == len(steps) - 1:
-            return ".".join(wires) if _strings(model, held) == step[len(name):] else None
+            return walked
         if step.endswith("[]") != (held["type"] == "list"):
             return None
         shape = model["shapes"][held["member"]["shape"]] if held["type"] == "list" else held
         if shape["type"] != "structure":
             return None
     return None
+
+
+# A string member's documentation saying the request gives several values in it separated by commas: a spot fleet's
+# `SubnetId`, "To specify multiple subnets, separate them using commas", and a fleet override's, "Separate multiple
+# subnet IDs using commas".
+SEPARATED_RE = re.compile(r"\bseparate (?:them|multiple [a-z ]+?) using commas\b")
+
+
+def separated_members(operation: str, models: dict[str, dict], resources: list[dict]) -> dict[str, str]:
+    """The members filling a variable of the operation's resources that hold a string botocore documents as giving
+    several values separated by commas (`SEPARATED_RE`), by their path, each with that separator: RequestSpotFleet's
+    `SpotFleetRequestConfig.LaunchSpecifications[].SubnetId`, each of whose subnets the request launches into."""
+    paths = {path for resource in resources for path in (resource.get("fill") or {}).values()}
+    found: dict[str, str] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation.split(":", 1)[1], {})
+        if "input" not in spec:
+            continue
+        for path in sorted(paths):
+            walked = _walked(model, model["shapes"][spec["input"]["shape"]], path)
+            if walked is not None and not path.endswith("[]") and walked[-1][2]["type"] == "string" \
+                    and SEPARATED_RE.search(_lead_text(walked[-1][1].get("documentation"))):
+                found[path] = ","
+    return found
 
 
 def _put_wire(result: dict[str, str], operation: str, path: str, wire: str) -> None:
@@ -6375,6 +6413,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     query_members = ec2_query_members(operation, models, named, _paths(resources) | _paths(creates) | _paths(makes))
     if query_members:
         entry["ec2Query"] = query_members
+    separated = separated_members(operation, models, resources)
+    if separated:
+        entry["separated"] = separated
     query_lists = query_list_members(operation, models, _list_paths(resources) | _list_paths(creates)
                                      | _list_paths(makes))
     if query_lists:
@@ -12082,7 +12123,7 @@ def validate(document: dict) -> list[str]:
             continue
         if not isinstance(entry, dict) or not {"action", "types", "resources"} <= set(entry) <= {
                 "action", "types", "actions", "resources", "creates", "makes", "located", "locatedApart", "targets",
-                "forwarded", "ec2Query", "queryLists", "unread", "inherits"}:
+                "forwarded", "ec2Query", "queryLists", "unread", "inherits", "separated"}:
             problems.append(f"{operation} is not an action, its types and its resources")
             continue
         if not isinstance(entry["action"], str) or not OPERATION_RE.match(entry["action"]) \
@@ -12173,6 +12214,13 @@ def validate(document: dict) -> list[str]:
                     and wire.count(".") == member.count(".")
                     for member, wire in query_members.items())):
             problems.append(f"{operation} has invalid EC2 Query member names")
+        separated = entry.get("separated")
+        rows = entry["resources"] if isinstance(entry["resources"], list) else []
+        filled = {path for resource in rows if isinstance(resource, dict) and isinstance(resource.get("fill"), dict)
+                  for path in resource["fill"].values() if isinstance(path, str)}
+        if separated is not None and (not isinstance(separated, dict) or not separated or not all(
+                path in filled and separator == "," for path, separator in separated.items())):
+            problems.append(f"{operation} has invalid separated members")
         query_lists = entry.get("queryLists")
         if query_lists is not None and (namespace == "ec2" or not isinstance(query_lists, dict) or not query_lists
                                         or not all(isinstance(path, str) and isinstance(name, str)
