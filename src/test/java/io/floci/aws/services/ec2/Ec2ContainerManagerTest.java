@@ -505,6 +505,30 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void queuedRebootDoesNotRestartTheGuestAfterTerminationBegins() {
+        ExecutorService executor = mock(ExecutorService.class);
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient().restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        Instance instance = instanceToRestart(null);
+        instance.setState(InstanceState.running());
+        try {
+            harness.manager().reboot(instance);
+            ArgumentCaptor<Runnable> queuedReboot = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).submit(queuedReboot.capture());
+
+            harness.manager().terminate(instance);
+            queuedReboot.getValue().run();
+
+            verify(restart, never()).exec();
+            verify(harness.streamingDockerClient(), never()).waitContainerCmd(TEST_CONTAINER_ID);
+            assertEquals("shutting-down", instance.getState().getName());
+        } finally {
+            harness.manager().stop();
+        }
+    }
+
+    @Test
     void startRegistersTheNewBridgeAddressDockerHandsOutOnRestart() throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
