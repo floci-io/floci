@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,7 +48,7 @@ class EmrTrinoTest {
 
     @Test
     void theHiveCatalogIsTheClustersMetastoreOnFlocisS3() {
-        Map<String, String> catalog = EmrTrino.catalog("hive", Map.of(), "localhost", ENDPOINT, "us-east-1");
+        Map<String, String> catalog = EmrTrino.catalog("hive", Map.of(), "localhost", false, ENDPOINT, "us-east-1");
 
         assertEquals(List.of("connector.name=hive", "hive.metastore.uri=thrift://localhost:9083",
                 "fs.native-s3.enabled=true", "fs.hadoop.enabled=true", "s3.endpoint=" + ENDPOINT,
@@ -62,7 +63,8 @@ class EmrTrinoTest {
         classification.put("hive.metastore.glue.catalogid", "111122223333");
         classification.put("s3.path-style-access", "false");
 
-        Map<String, String> catalog = EmrTrino.catalog("hive", classification, "localhost", ENDPOINT, "eu-west-1");
+        Map<String, String> catalog = EmrTrino.catalog("hive", classification, "localhost", false, ENDPOINT,
+                "eu-west-1");
 
         assertEquals(List.of("connector.name=hive", "hive.metastore=glue", "hive.metastore.glue.region=eu-west-1",
                 "hive.metastore.glue.endpoint-url=" + ENDPOINT, "fs.native-s3.enabled=true",
@@ -75,7 +77,7 @@ class EmrTrinoTest {
     void deltaIsTrinosDeltaLakeConnectorOnTheClustersMetastoreAsTheGuidesTutorialHasIt() {
         // "trino-connector-delta" with "hive.metastore.uri":"thrift://localhost:9083" and no connector of its own.
         Map<String, String> catalog = EmrTrino.catalog("delta", Map.of("hive.metastore.uri",
-                "thrift://localhost:9083"), "localhost", ENDPOINT, "us-east-1");
+                "thrift://localhost:9083"), "localhost", false, ENDPOINT, "us-east-1");
 
         assertEquals("delta_lake", catalog.get("connector.name"));
         assertEquals("thrift://localhost:9083", catalog.get("hive.metastore.uri"));
@@ -83,17 +85,17 @@ class EmrTrinoTest {
         // Its INSERT INTO a table in S3, which Trino makes only so; the classification may say otherwise.
         assertEquals("true", catalog.get("delta.enable-non-concurrent-writes"));
         assertEquals("false", EmrTrino.catalog("delta", Map.of("delta.enable-non-concurrent-writes", "false"),
-                "localhost", ENDPOINT, "us-east-1").get("delta.enable-non-concurrent-writes"));
+                "localhost", false, ENDPOINT, "us-east-1").get("delta.enable-non-concurrent-writes"));
     }
 
     @Test
     void icebergIsOnFlocisGlueWithItsCatalogTypeGlueElseOnTheClustersMetastore() {
         Map<String, String> glue = EmrTrino.catalog("iceberg", Map.of("connector.name", "iceberg",
-                "iceberg.catalog.type", "glue"), "localhost", ENDPOINT, "us-east-1");
+                "iceberg.catalog.type", "glue"), "localhost", false, ENDPOINT, "us-east-1");
         Map<String, String> metastore = EmrTrino.catalog("iceberg", Map.of("connector.name", "iceberg"), "localhost",
-                ENDPOINT, "us-east-1");
+                false, ENDPOINT, "us-east-1");
         Map<String, String> rest = EmrTrino.catalog("iceberg", Map.of("iceberg.catalog.type", "rest"), "localhost",
-                ENDPOINT, "us-east-1");
+                false, ENDPOINT, "us-east-1");
 
         assertEquals("glue", glue.get("iceberg.catalog.type"));
         assertEquals(ENDPOINT, glue.get("hive.metastore.glue.endpoint-url"));
@@ -111,12 +113,12 @@ class EmrTrinoTest {
     @Test
     void aCatalogNotInS3IsItsConnectorAndTheClassificationsPropertiesAlone() {
         assertEquals(Map.of("connector.name", "tpch"),
-                EmrTrino.catalog("tpch", Map.of(), "localhost", ENDPOINT, "us-east-1"));
-        assertEquals(Map.of("connector.name", "raptor_legacy"), EmrTrino.catalog("raptor", Map.of(), "localhost",
+                EmrTrino.catalog("tpch", Map.of(), "localhost", false, ENDPOINT, "us-east-1"));
+        assertEquals(Map.of("connector.name", "raptor_legacy"), EmrTrino.catalog("raptor", Map.of(), "localhost", false,
                 ENDPOINT, "us-east-1"));
         assertEquals(Map.of("connector.name", "postgresql", "connection-url", "jdbc:postgresql://db:5432/app"),
                 EmrTrino.catalog("postgresql", Map.of("connection-url", "jdbc:postgresql://db:5432/app"), "localhost",
-                        ENDPOINT, "us-east-1"));
+                        false, ENDPOINT, "us-east-1"));
     }
 
     @Test
@@ -125,12 +127,13 @@ class EmrTrinoTest {
         connectors.put("tpch", Map.of());
         connectors.put("hive", Map.of("hive.metastore", "glue"));
 
-        Map<String, Map<String, String>> catalogs = TRINO.catalogs(connectors, "localhost", ENDPOINT, "us-east-1");
+        Map<String, Map<String, String>> catalogs = TRINO.catalogs(connectors, "localhost", false, ENDPOINT,
+                "us-east-1");
 
         assertEquals(List.of("hive", "tpch"), List.copyOf(catalogs.keySet()));
         assertEquals("glue", catalogs.get("hive").get("hive.metastore"));
         assertEquals(List.of("hive"),
-                List.copyOf(TRINO.catalogs(Map.of(), "localhost", ENDPOINT, "us-east-1").keySet()));
+                List.copyOf(TRINO.catalogs(Map.of(), "localhost", false, ENDPOINT, "us-east-1").keySet()));
     }
 
     @Test
@@ -200,6 +203,55 @@ class EmrTrinoTest {
     }
 
     @Test
+    void withInTransitEncryptionEveryNodeServesHttpsAloneAndReachesTheOthersWithItsStoresAtThePrimaryNodesName() {
+        EmrTlsCertificates.Stores stores = new EmrTlsCertificates.Stores(new byte[0], new byte[0], Map.of(), Map.of(),
+                "", "", "key-password", "trust-password");
+
+        assertEquals(List.of("http-server.http.enabled=false", "http-server.https.enabled=true",
+                "http-server.https.port=8446",
+                "http-server.https.keystore.path=/usr/share/aws/emr/security/conf/keystore.jks",
+                "http-server.https.keystore.key=key-password", "internal-communication.https.required=true",
+                "internal-communication.https.keystore.path=/usr/share/aws/emr/security/conf/keystore.jks",
+                "internal-communication.https.keystore.key=key-password",
+                "internal-communication.https.truststore.path=/usr/share/aws/emr/security/conf/truststore.jks",
+                "internal-communication.https.truststore.key=trust-password",
+                "discovery.uri=https://ip-10-0-0-1.ec2.internal:8446"),
+                List.of(EmrQueryEngine.properties(EmrTrino.tls(PRIMARY, 8446, stores)).split("\n")));
+    }
+
+    @Test
+    void withoutATrustStoreTrinosNodesTrustJavasOwnAuthoritiesInEachOther() {
+        EmrTlsCertificates.Stores stores = new EmrTlsCertificates.Stores(new byte[0], null, Map.of(), Map.of(), "",
+                "", "key-password", null);
+
+        Map<String, String> tls = EmrTrino.tls(PRIMARY, 9443, stores);
+
+        assertTrue(tls.keySet().stream().noneMatch(name -> name.contains("truststore")), tls::toString);
+        assertEquals("key-password", tls.get("internal-communication.https.keystore.key"));
+        assertEquals("9443", tls.get("http-server.https.port"));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:9443", tls.get("discovery.uri"));
+    }
+
+    @Test
+    void theCoordinatorWithInTransitEncryptionIsReachedAtThePrimaryNodesNameKeepingTheIdTheClusterGivesIt() {
+        assertEquals(List.of("node.internal-address=ip-10-0-0-1.ec2.internal", "node.id=mine"),
+                List.of(EmrQueryEngine.properties(EmrTrino.addressedNode(Map.of("node.id", "mine"), PRIMARY))
+                        .split("\n")));
+    }
+
+    @Test
+    void overHttpsTrinoListensOnEmrsPortForItElseTheOneTrinoConfigNames() {
+        Map<String, String> config = Map.of("http-server.http.port", "8890", "http-server.https.port", "9443");
+
+        assertEquals(8446, EmrQueryEngine.port(Map.of(), true));
+        assertEquals(9443, EmrQueryEngine.port(config, true));
+        assertEquals(8889, EmrQueryEngine.port(Map.of(), false));
+        assertEquals(8890, EmrQueryEngine.port(config, false));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8446", EmrQueryEngine.server(PRIMARY, 8446, true));
+        assertEquals("http://ip-10-0-0-1.ec2.internal:8889", EmrQueryEngine.server(PRIMARY, 8889, false));
+    }
+
+    @Test
     void aWorkerIsReachedAtItsNodesHostTheClustersTrinoNodeAfter() {
         // Not at whichever of the node's addresses Trino would pick, a link-local one among them.
         assertEquals(List.of("node.internal-address=ip-10-0-0-2.ec2.internal", "node.environment=production"),
@@ -222,7 +274,7 @@ class EmrTrinoTest {
     @Test
     void aWorkersCatalogsReachTheMetastoreOnThePrimaryNode() {
         assertEquals("thrift://ip-10-0-0-1.ec2.internal:9083",
-                TRINO.catalogs(Map.of(), PRIMARY, ENDPOINT, "us-east-1").get("hive").get("hive.metastore.uri"));
+                TRINO.catalogs(Map.of(), PRIMARY, false, ENDPOINT, "us-east-1").get("hive").get("hive.metastore.uri"));
     }
 
     @Test
@@ -318,15 +370,54 @@ class EmrTrinoTest {
     }
 
     @Test
+    void theCatalogsOnTheClustersMetastoreReachItOverTlsTrustingTheClustersCertificateChainWhereItServesIt() {
+        Map<String, Map<String, String>> connectors = new LinkedHashMap<>();
+        connectors.put("delta", Map.of());
+        connectors.put("hudi", Map.of());
+        connectors.put("iceberg", Map.of());
+        connectors.put("lake", Map.of("connector.name", "hive", "hive.metastore", "glue"));
+        connectors.put("tpch", Map.of());
+        connectors.put("own", Map.of("connector.name", "hive", "hive.metastore.thrift.client.ssl.enabled", "false"));
+
+        Map<String, Map<String, String>> tls = TRINO.catalogs(connectors, "localhost", true, ENDPOINT, "us-east-1");
+        Map<String, Map<String, String>> plain = TRINO.catalogs(connectors, "localhost", false, ENDPOINT,
+                "us-east-1");
+
+        for (String name : List.of("hive", "delta", "hudi", "iceberg")) {
+            assertEquals("true", tls.get(name).get("hive.metastore.thrift.client.ssl.enabled"), name);
+            assertEquals(EmrTrino.METASTORE_CA, tls.get(name).get("hive.metastore.thrift.client.ssl.trust-certificate"),
+                    name);
+            assertNull(plain.get(name).get("hive.metastore.thrift.client.ssl.enabled"), name);
+        }
+        // Nothing for a catalog on Glue, which Trino would refuse as a property it does not use, nor for one that is no
+        // lake; and the classification's own wins.
+        assertNull(tls.get("lake").get("hive.metastore.thrift.client.ssl.enabled"));
+        assertEquals(Map.of("connector.name", "tpch"), tls.get("tpch"));
+        assertEquals("false", tls.get("own").get("hive.metastore.thrift.client.ssl.enabled"));
+    }
+
+    @Test
+    void theEntrypointWritesTheCertificateChainTheCatalogsTrustInTheMetastore(@TempDir Path etc) throws Exception {
+        String chain = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+
+        runEntrypoint(etc, Map.of(EmrTrino.METASTORE_CA_VARIABLE, chain));
+
+        assertTrue(EmrTrino.METASTORE_CA.startsWith("/etc/trino/"));
+        assertEquals(chain + "\n", Files.readString(etc.resolve(EmrTrino.METASTORE_CA.substring(
+                "/etc/trino/".length()))));
+    }
+
+    @Test
     void aNodeIdTheClusterGivesIsTrinosOwn(@TempDir Path etc) throws Exception {
         runEntrypoint(etc, Map.of(EmrTrino.NODE_VARIABLE, "node.id=coordinator-1"));
 
         assertEquals("node.environment=docker\nnode.data-dir=/data/trino\n\nnode.id=coordinator-1\n",
                 Files.readString(etc.resolve("node.properties")));
         // No trino-exchange-manager, no exchange manager, and no trino-password-authenticator, no password
-        // authenticator.
+        // authenticator; and no metastore over TLS, no certificate chain.
         assertFalse(Files.exists(etc.resolve("exchange-manager.properties")));
         assertFalse(Files.exists(etc.resolve("password-authenticator.properties")));
+        assertFalse(Files.exists(etc.resolve(EmrTrino.METASTORE_CA.substring("/etc/trino/".length()))));
     }
 
     @Test
@@ -414,6 +505,47 @@ class EmrTrinoTest {
                 run(command, SERVER, "--server=http://other:8080", "--version"));
         assertEquals(List.of("-jar", EmrTrino.CLI, "--execute", "SELECT 1", "--server", "http://other:8080"),
                 run(command, SERVER, "--execute", "SELECT 1", "--server", "http://other:8080"));
+    }
+
+    @Test
+    void overHttpsTrinoCliTrustsTheTrustStoreTheNodesSslServerNamesElseJavasOwnAuthorities(@TempDir Path folder)
+            throws Exception {
+        Path java = folder.resolve("java");
+        Files.writeString(java, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path store = folder.resolve("truststore.jks");
+        Files.writeString(store, "store");
+        Path site = folder.resolve("ssl-server.xml");
+        Map<String, String> server = new LinkedHashMap<>();
+        server.put("ssl.server.keystore.location", "/usr/share/aws/emr/security/conf/keystore.jks");
+        server.put("ssl.server.keystore.password", "key-password");
+        server.put("ssl.server.truststore.location", store.toString());
+        server.put("ssl.server.truststore.password", "trust-password");
+        Files.write(site, EmrTlsCertificates.siteFile(server));
+        String sslServer = EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml";
+        assertTrue(EmrTrino.COMMAND.contains(sslServer));
+        Path command = folder.resolve("trino-cli");
+        Files.writeString(command, EmrTrino.COMMAND.replace("/usr/lib/jvm/jre-17/bin/java", java.toString())
+                .replace(sslServer, site.toString()));
+        String https = "https://ip-10-0-0-1.ec2.internal:8446";
+
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--truststore-path", store.toString(),
+                "--truststore-password", "trust-password", "--execute", "SELECT 1"),
+                run(command, https, "--execute", "SELECT 1"));
+        // Over HTTP it trusts nothing of the node's, as it needs nothing.
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", SERVER, "--execute", "SELECT 1"),
+                run(command, SERVER, "--execute", "SELECT 1"));
+        // A trust store the step names is the one it trusts, as the CLI takes each option once.
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--truststore-path", "/home/hadoop/mine.jks",
+                "--truststore-password", "mine", "--execute", "SELECT 1"),
+                run(command, https, "--truststore-path", "/home/hadoop/mine.jks", "--truststore-password", "mine",
+                        "--execute", "SELECT 1"));
+        // Where the certificates gave the node no trust store, Java's own authorities.
+        server.remove("ssl.server.truststore.location");
+        server.remove("ssl.server.truststore.password");
+        Files.write(site, EmrTlsCertificates.siteFile(server));
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--execute", "SELECT 1"),
+                run(command, https, "--execute", "SELECT 1"));
     }
 
     // What command passes its java, run with server as its FLOCI_TRINO_SERVER, unless that is null.

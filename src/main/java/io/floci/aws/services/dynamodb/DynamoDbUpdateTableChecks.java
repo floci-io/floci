@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 
@@ -32,7 +33,15 @@ final class DynamoDbUpdateTableChecks {
 
     private static final List<String> REPLICA_ACTIONS = List.of("Create", "Update", "Delete", "Disassociate");
 
+    private static final List<String> REPLICA_INDEX_SETTINGS =
+            List.of("ProvisionedThroughputOverride", "OnDemandThroughputOverride");
+
+    private static final List<String> REPLICA_SETTINGS = List.of("KMSMasterKeyId", "ProvisionedThroughputOverride",
+            "OnDemandThroughputOverride", "TableClassOverride");
+
     private static final List<String> INDEX_ACTIONS = List.of("Update", "Create", "Delete");
+
+    private static final List<String> VECTOR_INDEX_ACTIONS = List.of("Create", "Delete");
 
     private DynamoDbUpdateTableChecks() {
     }
@@ -77,20 +86,35 @@ final class DynamoDbUpdateTableChecks {
         }
     }
 
+    static void requireDistinctIndexNames(JsonNode request) {
+        Set<String> globalNames = distinctIndexNames(request.path("GlobalSecondaryIndexUpdates"), INDEX_ACTIONS,
+                "global secondary");
+        Set<String> names = distinctIndexNames(request.path("VectorIndexUpdates"), VECTOR_INDEX_ACTIONS, "vector");
+        names.retainAll(globalNames);
+        if (!names.isEmpty()) {
+            throw invalidParameter("Duplicate IndexName found across different index updates in the same request. "
+                    + "Index: " + names.iterator().next());
+        }
+    }
+
+    private static Set<String> distinctIndexNames(JsonNode updates, List<String> actions, String kind) {
+        Set<String> names = new HashSet<>();
+        for (JsonNode update : updates) {
+            for (String action : actions) {
+                String name = JsonNodes.asText(update.path(action).path("IndexName"), null);
+                if (name != null && !names.add(name)) {
+                    throw invalidParameter("Only one " + kind + " index update per index is allowed "
+                            + "simultaneously. Index: " + name);
+                }
+            }
+        }
+        return names;
+    }
+
     static void requireOneActionPerIndex(JsonNode request) {
         JsonNode updates = request.path("GlobalSecondaryIndexUpdates");
         if (updates.isArray() && updates.isEmpty()) {
             throw invalidParameter("List of GlobalSecondaryIndexUpdates is empty");
-        }
-        Set<String> names = new HashSet<>();
-        for (JsonNode update : updates) {
-            for (String action : INDEX_ACTIONS) {
-                String name = JsonNodes.asText(update.path(action).path("IndexName"), null);
-                if (name != null && !names.add(name)) {
-                    throw invalidParameter("Only one global secondary index update per index is allowed "
-                            + "simultaneously. Index: " + name);
-                }
-            }
         }
         for (JsonNode update : updates) {
             long actions = INDEX_ACTIONS.stream().filter(update::hasNonNull).count();
@@ -147,12 +171,13 @@ final class DynamoDbUpdateTableChecks {
         requireOnlyChange(request, "GlobalTableSettingsReplicationMode", "GlobalTableSettingsReplicationMode");
     }
 
-    static void requireReplicaActionsToCombine(JsonNode request, String region) {
+    static void requireReplicaActionsToCombine(JsonNode request, String region, boolean unknownRegionsAllowed) {
         if (request.path("ReplicaUpdates").isEmpty()) {
             return;
         }
         Set<String> actions = new HashSet<>();
         List<String> regions = new ArrayList<>();
+        boolean updateWithoutSetting = false;
         for (JsonNode update : request.get("ReplicaUpdates")) {
             for (String action : REPLICA_ACTIONS) {
                 if (update.hasNonNull(action)) {
@@ -160,21 +185,89 @@ final class DynamoDbUpdateTableChecks {
                     regions.add(JsonNodes.asText(update.get(action).path("RegionName"), null));
                 }
             }
+            updateWithoutSetting |= update.hasNonNull("Update") && !changesReplica(update.get("Update"));
         }
+        boolean consistency = request.hasNonNull("MultiRegionConsistency");
+        boolean create = actions.contains("Create");
         boolean disassociate = actions.contains("Disassociate");
-        if (actions.isEmpty() || disassociate && request.hasNonNull("MultiRegionConsistency")) {
+        if (actions.isEmpty() || updateWithoutSetting || disassociate && consistency) {
             throw invalidReplicaUpdate("There are no actions specified in the Replica Update Action of the request.");
         }
         if (actions.size() > 1) {
             throw invalidReplicaUpdate(
                     "Update table operation with more than one type of replica actions not allowed.");
         }
+        if (consistency && !create) {
+            throw invalidReplicaUpdate(
+                    "Only Replica Create actions are supported when MultiRegionConsistency parameter is provided.");
+        }
+        List<String> witnesses = new ArrayList<>();
+        for (JsonNode update : request.path("GlobalTableWitnessUpdates")) {
+            if (update.hasNonNull("Delete")) {
+                throw invalidReplicaUpdate(
+                        "Only Witness Create actions are supported when MultiRegionConsistency parameter is provided.");
+            }
+            if (update.hasNonNull("Create")) {
+                witnesses.add(JsonNodes.asText(update.get("Create").path("RegionName")));
+            }
+        }
         if (new HashSet<>(regions).size() < regions.size()) {
             throw invalidReplicaUpdate("Cannot add, delete, or update duplicate regions through ReplicaUpdates.");
         }
+        boolean strong = "STRONG".equals(JsonNodes.asText(request.path("MultiRegionConsistency"), null));
+        if (strong) {
+            requireStrongReplicaCount(regions, witnesses);
+        } else if (create && regions.size() > 1) {
+            throw invalidReplicaUpdate(
+                    "Update table operation with more than one create or delete replica actions not allowed");
+        }
+        if ((create || actions.contains("Delete")) && regions.contains(region)) {
+            throw invalidReplicaUpdate(DynamoDbService.LOCAL_REPLICA_UPDATE_ERROR);
+        }
+        regions.addAll(witnesses);
+        if (unknownRegionsAllowed) {
+            regions.removeIf(named -> !named.isBlank());
+        }
+        requireSupportedRegions(regions, region, strong);
         if (disassociate) {
             requireLocalDisassociation(request, region);
         }
+    }
+
+    private static boolean changesReplica(JsonNode update) {
+        for (JsonNode index : update.path("GlobalSecondaryIndexes")) {
+            if (REPLICA_INDEX_SETTINGS.stream().anyMatch(index::hasNonNull)) {
+                return true;
+            }
+        }
+        return REPLICA_SETTINGS.stream().anyMatch(update::hasNonNull);
+    }
+
+    private static void requireStrongReplicaCount(List<String> replicas, List<String> witnesses) {
+        if (replicas.size() + witnesses.size() != 2 || replicas.isEmpty()) {
+            throw invalidReplicaUpdate(
+                    "Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.");
+        }
+        if (replicas.containsAll(witnesses) && !witnesses.isEmpty()) {
+            throw invalidReplicaUpdate("Cannot target multiple regions with the same action");
+        }
+    }
+
+    // DynamoDB lists the Regions in the order of a HashSet.
+    private static void requireSupportedRegions(List<String> named, String region, boolean strong) {
+        Set<String> supported = new HashSet<>(AwsRegions.advertised(AwsRegions.partitionFor(region)));
+        Set<String> unsupported = new HashSet<>(named);
+        unsupported.removeAll(supported);
+        unsupported.remove(region);
+        if (unsupported.isEmpty()) {
+            return;
+        }
+        if (strong) {
+            throw invalidReplicaUpdate("Unsupported Region(s) specified for global tables with "
+                    + "MultiRegionConsistency set to STRONG: " + unsupported + ".");
+        }
+        throw invalidReplicaUpdate("Region " + unsupported.iterator().next() + " is not supported. The latest "
+                + "version of global tables are only supported in the following regions: " + supported + ".");
     }
 
     static boolean disassociatesReplica(JsonNode request) {

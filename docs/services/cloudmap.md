@@ -174,7 +174,8 @@ listener on `127.0.0.1` set with `FLOCI_DNS_HOST_PORT`. See
 
 `DiscoverInstances` supports the `HEALTHY`, `UNHEALTHY`, `HEALTHY_OR_ELSE_ALL`,
 and `ALL` health filters, and matches instances whose attributes contain every
-key/value pair supplied in `QueryParameters`.
+key/value pair supplied in `QueryParameters`. If any of those also match every pair in
+`OptionalParameters`, only they are returned; otherwise `OptionalParameters` is ignored.
 
 ## CloudFormation
 

@@ -64,8 +64,8 @@ class EmrPrestoTest {
 
     @Test
     void theHiveCatalogIsPrestosHiveConnectorOnTheClustersMetastoreOrFlocisGlueAndFlocisS3() {
-        Map<String, Map<String, String>> catalogs = PRESTO.catalogs(Map.of("tpch", Map.of()), "localhost", ENDPOINT,
-                "us-east-1");
+        Map<String, Map<String, String>> catalogs = PRESTO.catalogs(Map.of("tpch", Map.of()), "localhost", false,
+                ENDPOINT, "us-east-1");
 
         assertEquals(List.of("hive", "tpch"), List.copyOf(catalogs.keySet()));
         assertEquals(List.of("connector.name=hive-hadoop2", "hive.metastore.uri=thrift://localhost:9083",

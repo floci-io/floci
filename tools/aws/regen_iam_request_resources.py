@@ -7525,15 +7525,23 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     request's member documented as naming them, as an action the Service Reference gives them is (`with_qualifier`:
     Lambda's `Qualifier`, "Specify a version or alias to invoke a published version of the function"): the rules'
     function, named only when the request leaves that member out, then each type the row lists, named only when the
-    request gives it. The resources as they are for any other operation, and for a request no member of which botocore
-    documents as naming them the way `with_qualifier` reads it, its first sentence opening with the version or alias
-    (ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", against
-    ListDurableExecutionsByFunction's "The function version to filter executions by"). The members must be the two the
+    request gives it. An action the guide says Lambda authorizes "against the function ARN from the request"
+    (`requestFunctionArn`, "A policy that grants a qualified ARN matches only requests that use a qualified function
+    name") is read by the member the guide names a version or alias by (`qualifiedBy`'s `qualifier`), where its request
+    has one of that name: ListDurableExecutionJobs' `Qualifier`, whose botocore documentation, "Return only the jobs
+    that you started for this function version", opens with no version or alias. Any other action is read by the
+    member botocore documents the way `with_qualifier` reads it, its first sentence opening with the version or alias
+    (ListDurableExecutionsByFunction's "The function version to filter executions by"). The resources as they are for
+    any other operation, and for a request with no such member. The members must be the two the
     guide names a version or alias by (`qualifiedBy`), which `unqualified_types` reads. Deviation: a malformed
     `Qualifier` (`a b`) names a version or alias here too, which nothing in the table can tell from a valid one, where
     Lambda refuses it with 400 before authorizing (docs/services/lambda.md)."""
     kinds = sorted(_qualified_kinds(operation, checked_as, source))
-    qualified = with_qualifier([], kinds, formats, members, models, operation.split(":", 1)[1]) if kinds else []
+    said = source.get("qualifiedBy")
+    name = operation.split(":", 1)[1]
+    on_request = {action for statement in source.get("requestFunctionArn", []) for action in statement["actions"]}
+    named_by = said["qualifier"] if said is not None and checked_as in on_request else None
+    qualified = with_qualifier([], kinds, formats, members, models, name, named_by) if kinds else []
     if not qualified:
         return resources
     arn_of = qualified[0]["arnOf"]
@@ -7547,7 +7555,6 @@ def qualified_resources(operation: str, checked_as: str, resources: list[dict], 
     if len(qualifiers) != 1:
         raise ValueError(f"{operation}: the vendored guide restricts it to {kinds}, named by {sorted(qualifiers)}, "
                          f"not one member")
-    said = source.get("qualifiedBy")
     if said is not None and (sorted(arn_of), sorted(qualifiers)) != ([said["named"]], [said["qualifier"]]):
         raise ValueError(f"{operation}: botocore names the {kinds} by {sorted(arn_of)} or {sorted(qualifiers)}, the "
                          f"vendored guide by {said['named']} or {said['qualifier']}")
@@ -10048,10 +10055,9 @@ def qualified_kinds(formats: dict[str, str]) -> dict[str, dict[str, str]]:
     return found
 
 
-def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
-    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
-    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
-    found: list[str] = []
+def _carried_strings(models: dict[str, dict], operation: str) -> Iterator[tuple[str, dict]]:
+    """Each top-level string member of the operation's request, with its member, that a request carries in its body or
+    located, in a protocol the reader reads."""
     for model in models.values():
         spec = model["operations"].get(operation)
         if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
@@ -10059,32 +10065,50 @@ def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) 
         for name, member in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
             if member.get("location") not in BODY_LOCATIONS and _located(member) is None:
                 continue
-            if model["shapes"][member["shape"]]["type"] != "string":
-                continue
-            lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
-                            _lead(member.get("documentation")))
-            if not lead or name in found:
-                continue
-            given = {word for word in (lead.group("first"), lead.group("second")) if word}
-            # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
-            # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
-            # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
-            if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
-                found.append(name)
+            if model["shapes"][member["shape"]]["type"] == "string":
+                yield name, member
+
+
+def qualifier_members(models: dict[str, dict], operation: str, words: set[str]) -> list[str]:
+    """The top-level members of the operation's request documented as naming one of a type's qualified types, by the
+    words those add to the type's name, each of them: Lambda's `Qualifier`, "The version number or alias name"."""
+    found: list[str] = []
+    for name, member in _carried_strings(models, operation):
+        lead = re.match(DOC_QUALIFIER.format(words="|".join(sorted(map(re.escape, words)))),
+                        _lead(member.get("documentation")))
+        if not lead or name in found:
+            continue
+        given = {word for word in (lead.group("first"), lead.group("second")) if word}
+        # One naming another of those words after its own names something else of that kind: `CreateAlias`'s
+        # `FunctionVersion`, "The function version that the alias invokes", is what the alias points to, and
+        # `ListAliases`'s, "Specify a function version to only list aliases that invoke that version", filters.
+        if not any(re.search(r"\b" + re.escape(word) + r"(?:e?s)?\b", lead.group("rest")) for word in words - given):
+            found.append(name)
+    return found
+
+
+def request_string_members(models: dict[str, dict], operation: str, names: set[str]) -> list[str]:
+    """The top-level string members of the operation's request named one of `names`, that a request carries as
+    `qualifier_members` reads a member (`_carried_strings`)."""
+    found: list[str] = []
+    for name, _member in _carried_strings(models, operation):
+        if name in names and name not in found:
+            found.append(name)
     return found
 
 
 def with_qualifier(resources: list[dict], types: list[str], formats: dict[str, str], members: dict[str, str],
-                   models: dict[str, dict], operation: str) -> list[dict]:
+                   models: dict[str, dict], operation: str, named_by: str | None = None) -> list[dict]:
     """The resources, and each qualified type the action acts on (`qualified_kinds`) that no resource names, named by
     its type's variable and the request's one member documented as naming the qualified types (`qualifier_members`)
-    for its own, the type's member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the
-    function's alias or version its `Qualifier` names. An action acting on the type alone is checked on it as its
-    members name it."""
+    for its own, or the member `named_by` where a vendored source names it (`request_string_members`), the type's
+    member giving its name or its ARN: `GetProvisionedConcurrencyConfig` acts on the function's alias or version its
+    `Qualifier` names. An action acting on the type alone is checked on it as its members name it."""
     found = list(resources)
     for kind, qualified in qualified_kinds(formats).items():
         variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
-        named = qualifier_members(models, operation, set(qualified))
+        named = qualifier_members(models, operation, set(qualified)) if named_by is None \
+            else request_string_members(models, operation, {named_by})
         if len(variables) != 1 or len(named) != 1 or members.get(variables[0]) != variables[0]:
             continue
         variable, qualifier = variables[0], named[0]

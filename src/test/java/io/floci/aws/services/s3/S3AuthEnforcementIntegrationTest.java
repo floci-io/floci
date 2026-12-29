@@ -977,6 +977,16 @@ class S3AuthEnforcementIntegrationTest {
             .statusCode(403)
             .body(containsString("AccessDenied"));
 
+        // The caller's permission is checked before the body, so a cut-off one is denied too.
+        given()
+            .contentType("application/xml")
+            .body("<Retention><Mode>GOVERNANCE</Mode>")
+        .when()
+            .put("/" + WRITE_BUCKET + "/subresource.txt?retention")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
         given()
             .contentType("application/xml")
             .body("<LegalHold><Status>ON</Status></LegalHold>")

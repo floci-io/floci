@@ -5217,7 +5217,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();

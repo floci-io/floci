@@ -112,15 +112,47 @@ def service_name(service_id: str) -> str:
     return name
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The names the AWS SDK for Java gives members, which both services use. A name that is a word of Java or a method every
+# SDK class has ends in `Value`, as DefaultNamingStrategy of aws-sdk-java-v2 says. RENAMED holds the members of
+# requests that the `customization.config` of a service renames, in
+# https://github.com/aws/aws-sdk-java-v2/tree/master/services/<service>/src/main/resources/codegen-resources
+# S3 is left out. Its copy requests rename Bucket and Key to DestinationBucket and DestinationKey but keep the old names
+# as deprecated, and AWS still asks for the old ones.
+# ---------------------------------------------------------------------------------------------------------------------
+RESERVED_WORDS = frozenset(
+    "abstract assert boolean break byte case catch char class const continue default do double else enum extends false "
+    "final finally float for goto if implements import instanceof int interface long native new null package private "
+    "protected public return short static strictfp super switch synchronized this throw throws transient true try void "
+    "volatile while".split())
+RESERVED_METHODS = frozenset(
+    "equals finalize getClass hashCode notify notifyAll toString wait builder sdkFields toBuilder "
+    "overrideConfiguration sdkHttpResponse".split())
+RENAMED = {
+    ("cloudformation", "ListStacksInput", "StackStatusFilter"): "StackStatusFilters",
+    ("cloudsearchdomain", "SearchRequest", "return"): "ReturnValues",
+    ("cognitoidentityprovider", "AccountTakeoverActionType", "Notify"): "SendNotification",
+    ("dynamodb", "AttributeValue", "NULL"): "Nul",
+    ("snowball", "Notification", "NotifyAll"): "NotifyAllJobStates",
+    ("sns", "AddPermissionInput", "AWSAccountId"): "AwsAccountIds",
+    ("sns", "AddPermissionInput", "ActionName"): "ActionNames",
+}
+
+
 def action_name(operation: str) -> str:
     return operation[:1].lower() + operation[1:]
 
 
-def member_name(member: str) -> str:
-    """The name the AWS SDK for Java gives a member, which both services use: capitals that open the name are lowered
-    up to the one that starts the next word, and the first letter is raised. `AWSAccountIds` is `AwsAccountIds`."""
-    if member == "NULL":
-        return "Nul"
+def member_name(model: dict, shape: str, member: str) -> str:
+    """The name the AWS SDK for Java gives a member of a shape: capitals that open the name are lowered up to the one
+    that starts the next word, and the first letter is raised. `AWSAccountIds` is `AwsAccountIds`."""
+    renamed = RENAMED.get((service_name(model["metadata"].get("serviceId", "")), shape, member))
+    if renamed is not None:
+        return renamed
+    fluent = member[:1].lower() + member[1:]
+    if member.lower() in RESERVED_WORDS or fluent in RESERVED_METHODS \
+            or fluent == "type" and model["shapes"][shape].get("union"):
+        member += "Value"
     capitals = len(member) - len(member.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
     lowered = capitals - 1 if capitals < len(member) and member[capitals].islower() else capitals
     if lowered < 1:
@@ -129,9 +161,20 @@ def member_name(member: str) -> str:
 
 
 def required_members(model: dict, operation: dict) -> list[str]:
-    shape = operation.get("input", {}).get("shape")
-    required = model["shapes"][shape].get("required", []) if shape else []
-    return [member_name(member) for member in required]
+    """The members a request needs. AWS adds a payload the SDK streams, required or not, after the required ones."""
+    name = operation.get("input", {}).get("shape")
+    if name is None:
+        return []
+    shape = model["shapes"][name]
+    required = list(shape.get("required", []))
+    payload = shape.get("payload")
+    if payload is not None and payload not in required and streamed(model, shape["members"][payload]):
+        required.append(payload)
+    return [member_name(model, name, member) for member in required]
+
+
+def streamed(model: dict, member: dict) -> bool:
+    return bool(member.get("streaming") or model["shapes"][member["shape"]].get("streaming"))
 
 
 def load_models(data: Path) -> dict[str, dict]:

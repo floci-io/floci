@@ -10,10 +10,11 @@ import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
+import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
-import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -110,22 +111,26 @@ public class Gen3Deployments implements Resettable {
             throw AmplifyGen3Service.notFound("Branch '" + request.get("BranchArn").stringValue() + "' not found");
         }
         JsonNode source = request.path("SourceConfig").path("ManualUploadSource");
-        if (!source.isObject()) {
-            throw Gen3Settings.invalid("Floci deploys only a ManualUploadSource. It does not build an app from its "
-                    + "Git repository.");
+        JsonNode git = request.path("SourceConfig").path("GitSource");
+        if (!source.isObject() && !git.isObject()) {
+            throw Gen3Settings.invalid("SourceConfig must have a ManualUploadSource or a GitSource.");
         }
-        Gen3SourceUpload upload = uploads.require(source.get("SourceUploadId").stringValue(), region);
+        String uploadId = source.isObject()
+                ? uploads.require(source.get("SourceUploadId").stringValue(), region).id() : null;
+        GitSource repository = git.isObject() ? repository(appName, git.get("GitRef").stringValue(), region) : null;
         Map<String, String> tags = AmplifyGen3Service.tags(request);
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
-                environment.arn() + "/deployment/" + id, upload.id(),
-                source.get("SourceType").stringValue(),
-                request.path("Description").stringValue(null), tags, environment.variables(), Gen3Deployment.QUEUED,
-                null, null, now(), null, null, null, null);
+                environment.arn() + "/deployment/" + id, uploadId,
+                source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
+                request.path("Description").stringValue(null), tags, gen3.deployedVariables(environment, region),
+                Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
-        deployments.copyZip(Gen3SourceUploads.objectKey(upload.id()), created);
+        if (uploadId != null) {
+            deployments.copyZip(Gen3SourceUploads.objectKey(uploadId), created);
+        }
         try {
             return start(created);
         } catch (RuntimeException e) {
@@ -134,7 +139,15 @@ public class Gen3Deployments implements Resettable {
         }
     }
 
-    /** Puts a deployment in the place of those that wait, and runs it if the environment has none in progress. */
+    /** The {@code ref} of the repository the app is connected to. */
+    private GitSource repository(String appName, String ref, String region) {
+        for (JsonNode connected : gen3.requireApp(appName, region).settings().path("SourceConfig")) {
+            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(), null, null, null);
+        }
+        throw Gen3Settings.invalid("App '" + appName + "' is not connected to a Git repository.");
+    }
+
+    /** Puts a deployment in the place of those of its source that wait, and runs it if none of them is in progress. */
     private Gen3Deployment start(Gen3Deployment created) {
         synchronized (startLock) {
             int generation = resetFence.admit();
@@ -143,7 +156,7 @@ public class Gen3Deployments implements Resettable {
                 gen3.requireEnvironment(created.appName(), created.environmentName(), created.region());
                 List<Gen3Deployment> unfinished = deployments
                         .ofEnvironment(created.region(), created.appName(), created.environmentName()).stream()
-                        .filter(Gen3Deployment::unfinished).toList();
+                        .filter(Gen3Deployment::unfinished).filter(created::sameSource).toList();
                 double now = now();
                 for (Gen3Deployment waiting : unfinished) {
                     if (Gen3Deployment.QUEUED.equals(waiting.status())) {
@@ -241,14 +254,25 @@ public class Gen3Deployments implements Resettable {
         try {
             String bucket = buckets.ensureBucket(deployment.accountId(), deployment.region());
             String zip = Gen3DeploymentStore.zipKey(deployment);
-            if (siteFiles.exists(bucket, zip)) {
+            boolean fromGit = deployment.git() != null;
+            if (fromGit || siteFiles.exists(bucket, zip)) {
                 String folder = Gen3DeploymentStore.siteFolder(deployment);
                 BooleanSupplier wanted = () -> resetFence.isCurrent(generation);
-                siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted, (source, work) -> {
-                    Path made = deployment.fromSource() ? build(deployment, generation, source, work) : source;
-                    Gen3Manifest.check(made);
-                    return made;
-                });
+                if (fromGit) {
+                    siteFiles.deployMade(bucket, folder, wanted, work -> {
+                        Path made = build(deployment, generation, settings -> builder.buildRepository(deployment,
+                                settings, work, commit -> cloned(deployment, commit)));
+                        Gen3Manifest.check(made);
+                        return made;
+                    });
+                } else {
+                    siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted, (source, work) -> {
+                        Path made = deployment.fromSource() ? build(deployment, generation,
+                                settings -> builder.build(deployment, settings, source, work)) : source;
+                        Gen3Manifest.check(made);
+                        return made;
+                    });
+                }
                 site.rules(bucket, Gen3DeploymentStore.siteFolder(deployment), deployment.environmentName());
                 status = Gen3Deployment.SUCCEEDED;
                 reason = null;
@@ -280,20 +304,33 @@ public class Gen3Deployments implements Resettable {
      * Builds the source of a deployment, unless it was deleted or wiped by a reset before its build could be
      * stopped.
      */
-    private Path build(Gen3Deployment deployment, int generation, Path source, Path work) throws IOException {
+    private Path build(Gen3Deployment deployment, int generation, SiteBuild build) throws IOException {
         builder.accept(deployment);
         try {
             if (find(deployment).isEmpty() || !resetFence.isCurrent(generation)) {
                 throw new IOException("The deployment was deleted.");
             }
             JsonNode settings = gen3.getApp(deployment.appName(), deployment.region()).settings();
-            Path site = builder.build(deployment, settings.path("Web").path("BuildConfig"), source, work);
+            Path site = build.run(settings.path("Web").path("BuildConfig"));
             synchronized (gen3.lock()) {
                 find(deployment).ifPresent(current -> deployments.put(current.built(now())));
             }
             return site;
         } finally {
             builder.forget(deployment);
+        }
+    }
+
+    /** Builds a site with the {@code BuildConfig} of its app. */
+    @FunctionalInterface
+    private interface SiteBuild {
+        Path run(JsonNode settings) throws IOException;
+    }
+
+    private void cloned(Gen3Deployment deployment, Commit commit) {
+        synchronized (gen3.lock()) {
+            find(deployment).ifPresent(current -> deployments.put(current.cloned(new GitSource(current.git().ref(),
+                    current.git().repositoryUrl(), commit.id(), commit.message(), commit.author()))));
         }
     }
 
@@ -332,7 +369,8 @@ public class Gen3Deployments implements Resettable {
             deployments.stopUnrouted(deployment.region(), deployment.appName(), deployment.environmentName());
             Optional<Gen3Deployment> next = deployments
                     .ofEnvironment(deployment.region(), deployment.appName(), deployment.environmentName()).stream()
-                    .filter(waiting -> Gen3Deployment.QUEUED.equals(waiting.status())).findFirst();
+                    .filter(waiting -> Gen3Deployment.QUEUED.equals(waiting.status())).filter(ended::sameSource)
+                    .findFirst();
             next.ifPresent(waiting -> deployments.put(waiting.started(now())));
             return new End(true, next);
         }

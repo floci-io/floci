@@ -6,6 +6,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
@@ -644,6 +645,48 @@ public class OpenSearchController {
     public Response listVpcEndpointsForDomain(@Context HttpHeaders headers,
                                               @PathParam("domainName") String domainName) {
         return vpcEndpointSummaries(vpcEndpoints.listForDomain(domainName, regionResolver.resolveRegion(headers)));
+    }
+
+    @POST
+    @Path("/opensearch/domain/{domainName}/authorizeVpcEndpointAccess")
+    public Response authorizeVpcEndpointAccess(@Context HttpHeaders headers,
+                                               @PathParam("domainName") String domainName, String body) {
+        AuthorizedPrincipal principal = vpcEndpoints.authorize(domainName, readBody(body),
+                regionResolver.resolveRegion(headers));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("AuthorizedPrincipal", toAuthorizedPrincipalNode(principal));
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/opensearch/domain/{domainName}/revokeVpcEndpointAccess")
+    public Response revokeVpcEndpointAccess(@Context HttpHeaders headers,
+                                            @PathParam("domainName") String domainName, String body) {
+        vpcEndpoints.revoke(domainName, readBody(body), regionResolver.resolveRegion(headers));
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    /** A domain has at most ten principals, so one page holds them all. */
+    @GET
+    @Path("/opensearch/domain/{domainName}/listVpcEndpointAccess")
+    public Response listVpcEndpointAccess(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode list = response.putArray("AuthorizedPrincipalList");
+        vpcEndpoints.authorizedPrincipals(domainName, regionResolver.resolveRegion(headers))
+                .forEach(principal -> list.add(toAuthorizedPrincipalNode(principal)));
+        response.putNull("NextToken");
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode toAuthorizedPrincipalNode(AuthorizedPrincipal principal) {
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("PrincipalType", principal.type());
+        node.put("Principal", principal.principal());
+        if (principal.supportedRegions() != null) {
+            ArrayNode regions = node.putObject("ServiceOptions").putArray("SupportedRegions");
+            principal.supportedRegions().forEach(regions::add);
+        }
+        return node;
     }
 
     private Response vpcEndpointSummaries(List<OpenSearchVpcEndpoint> endpoints) {

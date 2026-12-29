@@ -32,7 +32,7 @@ import json
 import sys
 from pathlib import Path
 
-from regen_eventbridgev2_universal_targets import action_name, load_models, member_name
+from regen_eventbridgev2_universal_targets import action_name, load_models, member_name, service_name
 from regen_partitions import resolve_botocore_data
 from request_shapes import reached, referred
 from served_namespaces import CATALOG, credential_scopes
@@ -46,7 +46,7 @@ METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingNa
             "ec2": ("apiVersion", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, measured with CreateSchedule (floci-io/floci#12084).
-ALSO_NAMED = {"NULL": ["Null"]}
+ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"]}
 SCALARS = ("string", "integer", "long", "boolean", "timestamp", "blob", "double", "float")
 
 
@@ -58,6 +58,7 @@ def protocol_of(model: dict) -> str | None:
 
 def reduce(model: dict) -> dict:
     """What a request to any operation of `model` is written from."""
+    service = service_name(model["metadata"].get("serviceId", ""))
     shapes = model["shapes"]
     protocol = protocol_of(model)
     rest = protocol == "rest-json"
@@ -73,16 +74,17 @@ def reduce(model: dict) -> dict:
         name = spec.get("locationName", key)
         return spec.get("queryName", name[:1].upper() + name[1:]) if protocol == "ec2" else name
 
-    def named(key: str, spec: dict) -> dict:
+    def named(owner: str, key: str, spec: dict) -> dict:
         entry = {"shape": ref(spec["shape"])}
         if rest:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
         if query and wire_name(key, spec) != key:
             entry["locationName"] = wire_name(key, spec)
-        if member_name(key) != key:
-            entry["sdkName"] = member_name(key)
-        if key in ALSO_NAMED:
-            entry["sdkAliases"] = ALSO_NAMED[key]
+        name = member_name(model, owner, key)
+        if name != key:
+            entry["sdkName"] = name
+        if (service, owner, key) in ALSO_NAMED:
+            entry["sdkAliases"] = ALSO_NAMED[service, owner, key]
         return entry
 
     def entry(name: str) -> dict:
@@ -93,7 +95,7 @@ def reduce(model: dict) -> dict:
         if query and shape.get("flattened"):
             raise ValueError(f"the shape {name} is flattened, which SdkQueryRequest does not write")
         if shape["type"] == "structure":
-            kept["members"] = {key: named(key, spec) for key, spec in shape.get("members", {}).items()}
+            kept["members"] = {key: named(name, key, spec) for key, spec in shape.get("members", {}).items()}
             if rest and "payload" in shape:
                 kept["payload"] = shape["payload"]
         elif shape["type"] == "list":

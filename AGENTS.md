@@ -298,8 +298,9 @@ Guidelines:
   `src/main` package, a service it imports, its image setting, a `core/common/docker` class its service uses,
   or a test helper it names.
   `.github/ci/select-nightly-checks.sh` picks them and its header lists the rules; a check that exercises
-  another service without importing it goes in that script's `CONSUMERS`. Keep a fast container smoke test
-  of the same path in the shards when one exists
+  another service without importing it goes in that script's `CONSUMERS`, and one that imports a service only
+  to set itself up can go in its `SETUP_ONLY`. Keep a fast container smoke test of the same path in the shards
+  when one exists
 - Prefer package-private constructors for testability
 - Integration tests may use ordered execution when stateful behavior requires it
 

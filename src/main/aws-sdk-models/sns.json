@@ -46,7 +46,7 @@
  },
  "shapes": {
   "ActionsList": {"type": "list", "member": "string"},
-  "AddPermissionInput": {"type": "structure", "members": {"TopicArn": {"shape": "string"}, "Label": {"shape": "string"}, "AWSAccountId": {"shape": "DelegatesList", "sdkName": "AwsAccountId"}, "ActionName": {"shape": "ActionsList"}}},
+  "AddPermissionInput": {"type": "structure", "members": {"TopicArn": {"shape": "string"}, "Label": {"shape": "string"}, "AWSAccountId": {"shape": "DelegatesList", "sdkName": "AwsAccountIds"}, "ActionName": {"shape": "ActionsList", "sdkName": "ActionNames"}}},
   "CheckIfPhoneNumberIsOptedOutInput": {"type": "structure", "members": {"phoneNumber": {"shape": "string", "sdkName": "PhoneNumber"}}},
   "ConfirmSubscriptionInput": {"type": "structure", "members": {"TopicArn": {"shape": "string"}, "Token": {"shape": "string"}, "AuthenticateOnUnsubscribe": {"shape": "string"}}},
   "CreatePlatformApplicationInput": {"type": "structure", "members": {"Name": {"shape": "string"}, "Platform": {"shape": "string"}, "Attributes": {"shape": "MapStringToString"}}},

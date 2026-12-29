@@ -331,6 +331,26 @@ def test_the_templated_targets_are_rendered_one_namespace_per_line():
     ("QueueUrl", "QueueUrl"), ("taskDefinition", "TaskDefinition"), ("AWSAccountIds", "AwsAccountIds"),
     ("IPAddressVersion", "IpAddressVersion"), ("SSHPublicKey", "SshPublicKey"), ("VPCId", "VpcId"),
     ("InstanceOSUser", "InstanceOSUser"), ("SSECustomerKeyMD5", "SseCustomerKeyMD5"), ("ACL", "Acl"), ("S", "S"),
-    ("NULL", "Nul")])
+    ("package", "PackageValue"), ("Default", "DefaultValue"), ("Equals", "EqualsValue"), ("Type", "Type"),
+    ("NotifyAll", "NotifyAllValue")])
 def test_a_member_is_named_as_the_java_sdk_names_it(member, named):
-    assert r.member_name(member) == named
+    assert r.member_name(model("Svc", {}, Shape=None), "Shape", member) == named
+
+
+def test_the_type_member_of_a_union_is_a_reserved_name():
+    union = model("Svc", {}, Shape=None)
+    union["shapes"]["Shape"]["union"] = True
+    assert r.member_name(union, "Shape", "Type") == "TypeValue"
+
+
+def test_a_member_the_sdk_renames_has_that_name_in_its_own_shape_only():
+    sns = model("SNS", {}, AddPermissionInput=None, Other=None)
+    assert r.member_name(sns, "AddPermissionInput", "ActionName") == "ActionNames"
+    assert r.member_name(sns, "Other", "ActionName") == "ActionName"
+
+
+def test_a_streamed_payload_is_required_after_the_required_members():
+    s3 = model("S3", {"PutObject": "Put", "PutAcl": "Acl"}, Put=["Bucket"], Acl=["Bucket"], Blob=None, Plain=None)
+    s3["shapes"]["Put"].update(payload="Body", members={"Body": {"shape": "Blob", "streaming": True}})
+    s3["shapes"]["Acl"].update(payload="Policy", members={"Policy": {"shape": "Plain"}})
+    assert one({"s3": s3})["services"]["s3"] == {"putAcl": ["Bucket"], "putObject": ["Bucket", "Body"]}

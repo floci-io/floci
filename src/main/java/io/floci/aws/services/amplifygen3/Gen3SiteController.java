@@ -7,6 +7,8 @@ import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.SiteFileResponse;
 import io.floci.aws.services.amplifygen3.Gen3AccessLogs.Visited;
+import io.floci.aws.services.amplifygen3.Gen3SignIn.Request;
+import io.floci.aws.services.amplifygen3.Gen3SignIn.Verdict;
 import io.floci.aws.services.amplifygen3.Gen3Site.Answer;
 import io.floci.aws.services.amplifygen3.Gen3Site.Chosen;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
@@ -58,15 +60,17 @@ public class Gen3SiteController {
     private final Gen3Site site;
     private final AmplifySiteFiles files;
     private final Gen3App app;
+    private final Gen3SignIn signIn;
     private final Gen3AccessLogs accessLogs;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
-    public Gen3SiteController(Gen3Site site, AmplifySiteFiles files, Gen3App app,
+    public Gen3SiteController(Gen3Site site, AmplifySiteFiles files, Gen3App app, Gen3SignIn signIn,
                               Gen3AccessLogs accessLogs, CurrentVertxRequest currentVertxRequest) {
         this.site = site;
         this.files = files;
         this.app = app;
+        this.signIn = signIn;
         this.accessLogs = accessLogs;
         this.currentVertxRequest = currentVertxRequest;
     }
@@ -121,24 +125,45 @@ public class Gen3SiteController {
         if (visit == null) {
             return Response.status(404).build();
         }
-        logWhenAnswered(visit, currentVertxRequest.getCurrent());
+        String id = UUID.randomUUID().toString();
+        currentVertxRequest.getCurrent().response().putHeader(REQUEST_ID_HEADER, id);
+        Hosted hosted = visit.hosted();
+        if (hosted.redirect() != null) {
+            return Response.status(hosted.redirect().status()).header(HttpHeaders.LOCATION,
+                    hosted.redirect().location(visit.rawPath(), visit.rawQuery())).build();
+        }
+        if (hosted.alias() == null && hosted.deployment() == null) {
+            return Response.status(404).build();
+        }
+        logWhenAnswered(visit, id, currentVertxRequest.getCurrent());
         // Passing it on to a server closes it, after which its rest could not be read.
         InputStream body = CloseShieldInputStream.wrap(sent);
-        return RequestScopes.callAs(visit.hosted().accountId(), visit.hosted().region(), () -> {
-            Cookie cookie = headers.getCookies().get(COOKIE);
-            Optional<Chosen> chosen = site.choose(visit.hosted(), isPage(headers),
-                    cookie == null ? null : cookie.getValue());
-            Response response = chosen.map(found -> respond(found, visit, headers, body))
-                    .orElseGet(() -> Response.status(404).build());
+        return RequestScopes.callAs(hosted.accountId(), hosted.region(), () -> {
+            Optional<Chosen> chosen = site.choose(hosted, isPage(headers), cookie(headers, COOKIE));
+            Optional<Verdict> verdict = signIn.check(hosted, chosen.map(Chosen::deployment).orElse(null),
+                    request(visit, headers));
+            Response response = verdict.map(Verdict::refusal).orElseGet(() ->
+                    chosen.map(found -> respond(found, visit, headers, body))
+                            .orElseGet(() -> Response.status(404).build()));
             readRest(body);
-            return response;
+            return verdict.isPresent() ? Gen3SignIn.uncached(Response.fromResponse(response)).build() : response;
         });
     }
 
+    private Request request(Visit visit, HttpHeaders headers) {
+        String scheme = currentVertxRequest.getCurrent().request().scheme();
+        return new Request(scheme, visit.authority(), visit.rawPath(),
+                visit.rawQuery(), cookie(headers, Gen3SignIn.cookieName(Gen3SignIn.SESSION_COOKIE, scheme)),
+                cookie(headers, Gen3SignIn.cookieName(Gen3SignIn.VISITOR_COOKIE, scheme)));
+    }
+
+    private static String cookie(HttpHeaders headers, String name) {
+        Cookie cookie = headers.getCookies().get(name);
+        return cookie == null ? null : cookie.getValue();
+    }
+
     /** Logs the visit once its answer is sent, so with the time and the size of the whole of it. */
-    private void logWhenAnswered(Visit visit, RoutingContext routing) {
-        String id = UUID.randomUUID().toString();
-        routing.response().putHeader(REQUEST_ID_HEADER, id);
+    private void logWhenAnswered(Visit visit, String id, RoutingContext routing) {
         routing.addEndHandler(ended -> {
             Visited visited = visited(visit, id, routing);
             Hosted hosted = visit.hosted();

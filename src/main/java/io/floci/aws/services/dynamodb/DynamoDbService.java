@@ -110,8 +110,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
 
-    private static final String LOCAL_REPLICA_UPDATE_ERROR =
-            "Cannot add, delete, or update the local region through ReplicaUpdates. "
+    static final String LOCAL_REPLICA_UPDATE_ERROR =
+            "Cannot add or delete the local region through ReplicaUpdates. "
                     + "Use CreateTable, DeleteTable, or UpdateTable as required.";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbService.class);
@@ -157,13 +157,12 @@ public class DynamoDbService implements AccountPurgeable {
 
 
     private static final int MAX_VECTOR_INDEXES_PER_TABLE = 5;
-    private static final int MAX_VECTOR_DIMENSIONS = 4096;
     private static final int MIN_VECTOR_INDEX_NAME_LENGTH = 3;
     // The order AWS prints the enum constraint in.
     static final List<String> BILLING_MODES = List.of("PROVISIONED", "PAY_PER_REQUEST");
     // The order AWS prints the enum constraint in, which is neither alphabetical nor the order
     // the API reference lists.
-    private static final List<String> VECTOR_DISTANCE_FUNCTIONS = List.of(
+    static final List<String> VECTOR_DISTANCE_FUNCTIONS = List.of(
             DynamoDbVectorScoring.DOT_PRODUCT,
             DynamoDbVectorScoring.COSINE,
             DynamoDbVectorScoring.EUCLIDEAN);
@@ -275,6 +274,10 @@ public class DynamoDbService implements AccountPurgeable {
 
     void allowUnknownRegions(boolean allowed) {
         this.unknownRegionsAllowed = allowed;
+    }
+
+    boolean unknownRegionsAllowed() {
+        return unknownRegionsAllowed;
     }
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
@@ -954,18 +957,8 @@ public class DynamoDbService implements AccountPurgeable {
         for (VectorIndexCreate create : newIndexes) {
             VectorIndex index = create.index();
             Long dimensions = index.getDimensions();
-            if (dimensions > MAX_VECTOR_DIMENSIONS) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Number of dimensions must be "
-                        + "between 1 and " + MAX_VECTOR_DIMENSIONS + " inclusive.", 400);
-            }
-            for (String searchSchemaAttr : index.getSearchSchemaAttributeNames()) {
-                if (!definedAttrs.contains(searchSchemaAttr)) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: One element in SearchSchema "
-                            + "is not defined in attribute definitions", 400);
-                }
-            }
+            DynamoDbVectorIndexChecks.requireSupportedDimensions(dimensions);
+            DynamoDbVectorIndexChecks.requireDefinedSearchSchema(index.getSearchSchemaAttributeNames(), definedAttrs);
             String vectorAttribute = index.getVectorAttributeName();
             Long seen = dimensionsByVectorAttribute.putIfAbsent(vectorAttribute, dimensions);
             if (seen != null && !seen.equals(dimensions)) {
@@ -3967,7 +3960,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     public void validateReplicaUpdates(String tableName, List<String> addRegions,
                                        List<String> removeRegions, List<String> updateRegions, String region) {
-        validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region);
+        requireReplicas(removeRegions,
+                validateReplicaUpdatesAndGetTable(tableName, addRegions, removeRegions, updateRegions, region));
     }
 
     private TableDefinition validateReplicaUpdatesAndGetTable(
@@ -3975,20 +3969,23 @@ public class DynamoDbService implements AccountPurgeable {
             List<String> updateRegions, String region) {
         validateReplicaRegions(addRegions, region);
         validateReplicaRegions(removeRegions, region);
-        validateReplicaRegions(updateRegions, region);
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        if (updateRegions != null) {
-            for (String replicaRegion : updateRegions) {
-                if (!table.getReplicaRegions().contains(replicaRegion)) {
-                    throw new AwsException("ValidationException",
-                            "Replica " + replicaRegion + " does not exist", 400);
-                }
-            }
-        }
+        requireReplicas(updateRegions, table);
         return table;
+    }
+
+    private static void requireReplicas(List<String> regions, TableDefinition table) {
+        if (regions != null && !currentReplicaRegions(table).containsAll(regions)) {
+            throw replicaNotFound();
+        }
+    }
+
+    static AwsException replicaNotFound() {
+        return new AwsException("ValidationException", "Replica specified in the Replica Update or Replica Delete "
+                + "action of the request was not found.", 400);
     }
 
     private static void validateReplicaRegions(List<String> replicaRegions, String localRegion) {

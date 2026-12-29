@@ -3,10 +3,12 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
@@ -31,7 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * one, an update renames it and changes its tags in place and keeps a tag added outside the stack, a later
  * resource's failure puts both back, a new {@code KMSKeyId} alone cannot replace it, a new {@code SourceArn}
  * does, and deleting the stack removes it. The
- * integration joins a bucket to a Redshift Serverless namespace, so the test needs no Docker.
+ * integration joins a bucket to a Redshift Serverless namespace, so the test needs no Docker. The buckets and the
+ * namespace are removed after the test, whether it passed or failed.
  */
 @QuarkusTest
 class RedshiftIntegrationCfnIntegrationTest {
@@ -39,6 +42,12 @@ class RedshiftIntegrationCfnIntegrationTest {
     @Inject
     S3Service s3Service;
 
+    // Registered before the stack, so the buckets and the namespace are deleted after the stack that uses them.
+    @Order(1)
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @Order(2)
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("rs-integ-cfn");
 
@@ -53,10 +62,14 @@ class RedshiftIntegrationCfnIntegrationTest {
         String archive = stack.name() + "-archive";
         String name = stack.name() + "-copy";
         s3Service.createBucket(lake, "us-east-1");
+        cleanup.register(() -> s3Service.deleteBucket(lake));
         s3Service.createBucket(archive, "us-east-1");
+        cleanup.register(() -> s3Service.deleteBucket(archive));
         String namespaceArn = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateNamespace", """
                 {"namespaceName":"%s","adminUsername":"admin","adminUserPassword":"Secret123","dbName":"dev"}
                 """.formatted(stack.name())).then().statusCode(200).extract().path("namespace.namespaceArn");
+        cleanup.register(() -> RestAssuredJsonUtils.awsAction("RedshiftServerless", "DeleteNamespace",
+                "{\"namespaceName\":\"%s\"}".formatted(stack.name())).then().statusCode(200));
         RedshiftClient redshift = stack.client(RedshiftClient.builder());
 
         Stack created = stack.create(template(null, lake, namespaceArn, "dev", null, false));

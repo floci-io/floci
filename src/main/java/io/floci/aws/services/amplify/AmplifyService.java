@@ -473,18 +473,20 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private List<String> addSubDomain(String region, String appId, String branchName) {
         List<String> hosts = new ArrayList<>();
         String prefix = domainPrefix(branchName);
-        for (DomainAssociation domain : domains.ofApp(region, appId)) {
-            List<String> patterns = domain.autoSubDomainCreationPatterns();
-            boolean wanted = domain.enableAutoSubDomain() && (patterns == null || patterns.isEmpty()
-                    || patterns.stream().anyMatch(pattern -> StarWildcard.matches(pattern, branchName)));
-            SubDomain added = new SubDomain(prefix, branchName);
-            if (wanted && domain.subDomains().size() < AmplifyDomainStore.MAX_SUBDOMAINS
-                    && domain.subDomains().stream().noneMatch(used -> used.prefix().equalsIgnoreCase(prefix))
-                    && !domains.isTaken(domain, domain.hostOf(added))) {
-                List<SubDomain> subDomains = new ArrayList<>(domain.subDomains());
-                subDomains.add(added);
-                domains.put(domain.withSubDomains(List.copyOf(subDomains)));
-                hosts.add(domain.hostOf(added));
+        synchronized (DomainDns.HOST_NAMES) {
+            for (DomainAssociation domain : domains.ofApp(region, appId)) {
+                List<String> patterns = domain.autoSubDomainCreationPatterns();
+                boolean wanted = domain.enableAutoSubDomain() && (patterns == null || patterns.isEmpty()
+                        || patterns.stream().anyMatch(pattern -> StarWildcard.matches(pattern, branchName)));
+                SubDomain added = new SubDomain(prefix, branchName);
+                if (wanted && domain.subDomains().size() < AmplifyDomainStore.MAX_SUBDOMAINS
+                        && domain.subDomains().stream().noneMatch(used -> used.prefix().equalsIgnoreCase(prefix))
+                        && !domains.isTaken(domain, domain.hostOf(added))) {
+                    List<SubDomain> subDomains = new ArrayList<>(domain.subDomains());
+                    subDomains.add(added);
+                    domains.put(domain.withSubDomains(List.copyOf(subDomains)));
+                    hosts.add(domain.hostOf(added));
+                }
             }
         }
         return hosts;

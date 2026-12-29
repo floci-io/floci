@@ -4326,8 +4326,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
   and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
-  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  tagging action all the same (RDS `DeleteDBInstance` and CloudFormation `ExecuteChangeSet`, among others), and
+  one whose tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.
@@ -5226,7 +5226,8 @@ floci populates:
   `OwnerId` the one member documented as an account's ID, "The ID of the Amazon Web Services account that owns the
   image", as the row gives the key as the owner of the resource), so the EC2 User Guide's policy that "tests whether
   ec2:Owner is amazon" lets a launch of the catalog's Amazon images through and refuses one of an image the account
-  registers.
+  registers. An image's `ec2:ImageType` is `machine`, the `ImageType` `DescribeImages` reports for every image Floci
+  holds, as Floci registers, creates and copies no kernel or RAM disk image.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them: a
   resource share invitation's `ram:ResourceShareName`, its `resourceShareName`; an IAM Identity Center application's
   `sso:ApplicationAccount`, its `ApplicationAccount`. A resource share's `ram:ResourceShareName`, which the Service

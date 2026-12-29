@@ -41,6 +41,16 @@ or alias, by its ARN in one member or by a value in another, one or the other:
     When making Lambda API calls, users can specify a version or alias by passing a version ARN or alias ARN in the
     GetFunction FunctionName parameter, or by setting a value in the GetFunction Qualifier parameter.
 
+And every page its table of contents lists says, here and there, how Lambda authorizes one of its actions: the
+same policies page, under "Referencing durable executions in the Resource section of policies", names the actions it
+checks on the function a request names, with the rules a grant is matched by:
+
+    Lambda authorizes the lambda:ListDurableExecutionsByFunction, lambda:StopDurableExecutionsByFunction,
+    lambda:ListDurableExecutionJobs, lambda:GetDurableExecutionJob, and lambda:CancelDurableExecutionJob actions
+    against the function ARN from the request, not a durable execution ARN. The following rules apply to ARN matching:
+
+    A policy that grants a qualified ARN matches only requests that use a qualified function name.
+
 This script copies each as it stands, with the action it names and the resource it names it on ("the GetLayerVersion
 API on the layer version": lambda:GetLayerVersion, on the layer version; "The resource is the runtime version ARN":
 lambda:AssociateRuntimeVersion, on the runtime version). An action of the runtimes page goes with the requests it is
@@ -52,6 +62,12 @@ policies page's table is copied with the operations its first cell names, each w
 it where it names one (the page lists operations whose action is not their name), and the resources its second cell
 names, "N/A" naming none; a table whose head or rows changed shape is refused. The paragraph naming the two members
 is copied as it stands, with the member each names; a page giving it in any other wording, or not once, is refused.
+Every paragraph of every page the guide's table of contents lists that names an action of Lambda's in code is copied
+as it stands (`statements`), with its page, the section it is under, the actions it names, and the items of the list
+it leads into when it ends with a colon, so what the guide says of an action is vendored whether or not a reading
+takes it yet. Of those, each saying Lambda authorizes actions "against the function ARN from the request" is read with
+the actions it names and the rules its list gives (`requestFunctionArn`); one naming its actions in any other wording
+than a list of them, or giving no rule, is refused, and so is a guide saying it nowhere.
 Nothing in the output is written by hand, and the generators read it against the Service Reference's authorized
 actions and resource types and botocore's requests.
 
@@ -67,15 +83,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from fetch_bedrock_reranking_permissions import Pages
 from fetch_secretsmanager_required_permissions import body, fetch_url, text
+from fetch_sns_source_keys import guide_pages
 
 PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html"
 RUNTIMES_PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html"
 POLICIES_PAGE = "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html"
+GUIDE = "https://docs.aws.amazon.com/lambda/latest/dg/"
+TOC_PAGE = GUIDE + "toc-contents.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FETCHER = str(Path(__file__).resolve().relative_to(REPO_ROOT))
 OUTPUT = REPO_ROOT / "tools/aws/sources/lambda-permissions.json"
-FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy")
+FIELDS = ("apiPermissions", "qualifiedResources", "qualifiedBy", "statements", "requestFunctionArn")
 NAMESPACE = "lambda"
 
 # A sentence asking for permission to call an API, and the wording the page gives it in: the API and the resource.
@@ -112,6 +132,16 @@ QUALIFIED_BY_RE = re.compile(r"\busers can specify a version or alias by passing
                              r"(?:[A-Z][A-Za-z]+ )?(?P<named>[A-Z][A-Za-z]+) parameter, or by setting a value in the "
                              r"(?:[A-Z][A-Za-z]+ )?(?P<qualifier>[A-Z][A-Za-z]+) parameter\.")
 
+# A heading a section of a page is named by, a paragraph, an action of Lambda's in code, and the list a paragraph
+# ending with a colon leads into.
+SECTION_RE = re.compile(r'<h[1-6]\b[^>]*\bid="(?P<id>[^"]+)"[^>]*>(?P<title>.*?)</h[1-6]>', re.S)
+CODE_ACTION_RE = re.compile(rf"<code\b[^>]*>\s*(?P<action>{NAMESPACE}:[A-Z][A-Za-z]+)\s*</code>")
+LEADS_RE = re.compile(r'\s*(?:<div class="itemizedlist">\s*)?(?P<list><ul\b[^>]*>.*?</ul>)', re.S)
+# A paragraph saying Lambda authorizes actions on the function a request names, and the wording it lists them in.
+REQUEST_FUNCTION_RE = re.compile(r"^Lambda authorizes the (?P<actions>.+?) actions against the function ARN from the "
+                                 r"request\b")
+LISTED_RE = re.compile(rf"^{NAMESPACE}:[A-Z][A-Za-z]+(?:(?:, | and |, and ){NAMESPACE}:[A-Z][A-Za-z]+)*$")
+
 
 def read_permissions(page: str) -> list[dict]:
     """Each paragraph asking for permission to call an API, as it stands, with the action and the resource each such
@@ -135,11 +165,11 @@ def read_permissions(page: str) -> list[dict]:
     return found
 
 
-def _items(listed: str) -> list[str]:
-    """The items of a list as text, a list with an item it does not close refused."""
+def _items(listed: str, page: str = RUNTIMES_PAGE) -> list[str]:
+    """The items of a list of `page` as text, a list with an item it does not close refused."""
     items = [text(item.group("item")) for item in LIST_ITEM_RE.finditer(listed)]
     if len(items) != len(re.findall(r"<li\b", listed)):
-        raise ValueError(f"{RUNTIMES_PAGE} lists an item it does not close: its layout changed")
+        raise ValueError(f"{page} lists an item it does not close: its layout changed")
     return items
 
 
@@ -244,10 +274,55 @@ def read_qualified_by(page: str) -> dict:
     return {"paragraph": said, "named": matched.group("named"), "qualifier": matched.group("qualifier")}
 
 
-def build(page: str, runtimes: str, policies: str) -> dict:
+def read_statements(guide: dict[str, str]) -> list[dict]:
+    """Every paragraph of the guide's pages naming an action of Lambda's in code, as it stands, with its page, the id
+    and title of the section it is under, the actions it names in their order, each once, and the items of the list
+    it leads into when it ends with a colon."""
+    found = []
+    for url, page in guide.items():
+        content = body(page)
+        sections = list(SECTION_RE.finditer(content))
+        for paragraph in PARAGRAPH_RE.finditer(content):
+            actions = list(dict.fromkeys(code.group("action")
+                                         for code in CODE_ACTION_RE.finditer(paragraph.group("paragraph"))))
+            if not actions:
+                continue
+            said = text(paragraph.group("paragraph"))
+            under = [section for section in sections if section.start() < paragraph.start()]
+            entry = {"page": url, "section": under[-1].group("id") if under else None,
+                     "title": text(under[-1].group("title")) if under else None, "text": said, "actions": actions}
+            leads = LEADS_RE.match(content, paragraph.end()) if said.endswith(":") else None
+            if leads is not None:
+                entry["items"] = _items(leads.group("list"), url)
+            found.append(entry)
+    if not found:
+        raise ValueError(f"no page {TOC_PAGE} lists names an action of {NAMESPACE} in code: its layout changed")
+    return found
+
+
+def read_request_function_arn(statements: list[dict]) -> list[dict]:
+    """Each statement saying Lambda authorizes actions against the function ARN from the request, with its page, the
+    actions it names and the rules its list gives."""
+    found = []
+    for statement in statements:
+        matched = REQUEST_FUNCTION_RE.match(statement["text"])
+        if matched is None:
+            continue
+        if not LISTED_RE.match(matched.group("actions")) or not statement.get("items"):
+            raise ValueError(f"{statement['page']} says Lambda authorizes actions against the function ARN from the "
+                             f"request in a wording it did not use, {statement['text']!r}: its wording changed")
+        found.append({"page": statement["page"], "text": statement["text"], "actions": statement["actions"],
+                      "rules": statement["items"]})
+    if not found:
+        raise ValueError(f"no page {TOC_PAGE} lists says which actions Lambda authorizes against the function ARN from "
+                         f"the request: its wording changed")
+    return found
+
+
+def build(page: str, runtimes: str, policies: str, guide: dict[str, str]) -> dict:
     return {
         "_source": {
-            "pages": [PAGE, RUNTIMES_PAGE, POLICIES_PAGE],
+            "pages": [PAGE, RUNTIMES_PAGE, POLICIES_PAGE, TOC_PAGE],
             "fetcher": FETCHER,
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it "
@@ -257,30 +332,46 @@ def build(page: str, runtimes: str, policies: str) -> dict:
                     "it names; and each row of the policies page's table of the actions a function, version or "
                     "alias ARN restricts, copied as it stands with the operations, the permission it names for each "
                     "it names one for, and the resources it names; and the policies page's paragraph naming the "
-                    "members a request gives a version or alias in, copied as it stands with each member.",
+                    "members a request gives a version or alias in, copied as it stands with each member; and every "
+                    "paragraph of every page the guide's table of contents lists that names an action of Lambda's in "
+                    "code, copied as it stands with its page, section, actions and the items of the list it leads "
+                    "into; and each of those saying Lambda authorizes actions against the function ARN from the "
+                    "request, with the actions and the rules it gives.",
         },
         "apiPermissions": read_permissions(page) + read_runtime_permissions(runtimes),
         "qualifiedResources": read_qualified_resources(policies),
         "qualifiedBy": read_qualified_by(policies),
+        "statements": (statements := read_statements(guide)),
+        "requestFunctionArn": read_request_function_arn(statements),
     }
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:
-    """The adding-layers page, the customer-managed runtimes' permissions page and the policies page."""
-    return fetch(PAGE), fetch(RUNTIMES_PAGE), fetch(POLICIES_PAGE)
+def built_from(read) -> dict:
+    """The file made of the pages `read` gives by URL: the three pages, and every page the guide's table of contents
+    lists."""
+    return build(read(PAGE), read(RUNTIMES_PAGE), read(POLICIES_PAGE),
+                 {url: read(url) for url in guide_pages(read(TOC_PAGE), GUIDE)})
 
 
-def stale(vendored: dict, page: str, runtimes: str, policies: str) -> bool:
-    """Whether the pages now give something other than the vendored file, its date aside."""
-    return vendored_sources.stale(vendored, build(page, runtimes, policies), FIELDS)
+def fetch_all(fetch=fetch_url) -> dict[str, str]:
+    """The adding-layers page, the customer-managed runtimes' permissions page, the policies page, the guide's table
+    of contents and every page it lists, by URL."""
+    pages = Pages(fetch)
+    built_from(pages)
+    return pages.read
+
+
+def stale(vendored: dict, pages: dict[str, str]) -> bool:
+    """Whether the pages `fetch_all` gives by URL now give something other than the vendored file, its date aside."""
+    return vendored_sources.stale(vendored, built_from(pages.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
-    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, (PAGE, RUNTIMES_PAGE, POLICIES_PAGE), FIELDS, fetch,
-                                lambda read: build(read(PAGE), read(RUNTIMES_PAGE), read(POLICIES_PAGE)),
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, built_from,
                                 "the AWS Lambda Developer Guide", "iam-request-resources-sync",
                                 lambda built: f"{len(built['apiPermissions'])} permissions, "
-                                              f"{len(built['qualifiedResources'])} qualified resource rows")
+                                              f"{len(built['qualifiedResources'])} qualified resource rows, "
+                                              f"{len(built['statements'])} statements")
 
 
 if __name__ == "__main__":

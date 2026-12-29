@@ -3,11 +3,12 @@
     "pages": [
       "https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html",
       "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
-      "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html"
+      "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "https://docs.aws.amazon.com/lambda/latest/dg/toc-contents.json"
     ],
     "fetcher": "tools/aws/fetch_lambda_permissions.py",
-    "retrieved": "2026-12-22",
-    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names; and each row of the policies page's table of the actions a function, version or alias ARN restricts, copied as it stands with the operations, the permission it names for each it names one for, and the resources it names; and the policies page's paragraph naming the members a request gives a version or alias in, copied as it stands with each member."
+    "retrieved": "2026-12-29",
+    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on; and each action the customer-managed runtimes page lists, copied as its item stands, with the resource it names and each request the page checks it on, copied as its item stands with the operations it names; and each row of the policies page's table of the actions a function, version or alias ARN restricts, copied as it stands with the operations, the permission it names for each it names one for, and the resources it names; and the policies page's paragraph naming the members a request gives a version or alias in, copied as it stands with each member; and every paragraph of every page the guide's table of contents lists that names an action of Lambda's in code, copied as it stands with its page, section, actions and the items of the list it leads into; and each of those saying Lambda authorizes actions against the function ARN from the request, with the actions and the rules it gives."
   },
   "apiPermissions": [
     {
@@ -129,5 +130,1843 @@
     "paragraph": "When making Lambda API calls, users can specify a version or alias by passing a version ARN or alias ARN in the GetFunction FunctionName parameter, or by setting a value in the GetFunction Qualifier parameter. Lambda makes authorization decisions by comparing the resource element in the IAM policy with both the FunctionName and Qualifier passed in API calls. If there is a mismatch, Lambda denies the request.",
     "named": "FunctionName",
     "qualifier": "Qualifier"
-  }
+  },
+  "statements": [
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-releases.html",
+      "section": "lambda-releases",
+      "title": "Document history",
+      "text": "For an AWS resource, the lambda:SourceFunctionArn condition key filters access to the resource by the ARN of a Lambda function. For details, see Working with Lambda execution environment credentials.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/concepts-basics.html",
+      "section": "gettingstarted-concepts-permissions-resource-based",
+      "title": "Permissions for other users and resources to access your function",
+      "text": "For another AWS service to invoke your function through a trigger, your function's resource-based policy must grant that service permission to use the lambda:InvokeFunction action. If you create the trigger using the console, Lambda automatically adds this permission for you.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-networking.html",
+      "section": "web-functions-networking-vpc-prerequisites",
+      "title": "Prerequisites",
+      "text": "Make sure that the identity that creates the connector and the revision has the permissions in Permissions for configuring networking, including lambda:PassNetworkConnector on the connector and iam:PassRole on the operator role.",
+      "actions": [
+        "lambda:PassNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions",
+      "title": "Lambda Web Function permissions",
+      "text": "The following diagram shows the identities that need permissions and what each one uses. The deployer calls Lambda management actions and needs iam:PassRole on the execution role. The code uploader needs s3:PutObject on the versioned Amazon S3 bucket, and Lambda reads the code object version. Lambda can encrypt your Web Function code and environment variables with an optional customer managed AWS KMS key. Your code runs with the execution role, which grants access to Amazon CloudWatch Logs and your dependencies. An endpoint caller needs lambda:InvokeWebFunctionEndpoint for an IamAuth endpoint, or application credentials for an ApplicationManaged endpoint.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-execution-role-additional",
+      "title": "Adding permissions for other services",
+      "text": "The IAM identity that creates a Web Function or revision uses its own permissions, not the execution role. That identity needs lambda:CreateWebFunction or lambda:CreateWebFunctionRevision, iam:PassRole on the execution role, and read access to the deployment package in Amazon S3. For the Amazon S3 permissions, see Caller permissions. If you use a customer managed key to encrypt your Web Function code and environment variables, that identity also needs AWS KMS permissions. For more information, see Encryption at rest for Web Functions.",
+      "actions": [
+        "lambda:CreateWebFunction",
+        "lambda:CreateWebFunctionRevision"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-resource-policy",
+      "title": "Resource-based policies",
+      "text": "A resource-based policy is a JSON policy document that you attach to your Web Function. It can grant any Web Function action except lambda:CreateWebFunction to IAM principals or AWS services. For example, it can grant lambda:InvokeWebFunctionEndpoint for an IamAuth endpoint. It can also grant management actions such as lambda:GetWebFunction, lambda:CreateWebFunctionRevision, and lambda:UpdateWebFunctionEndpoint.",
+      "actions": [
+        "lambda:CreateWebFunction",
+        "lambda:InvokeWebFunctionEndpoint",
+        "lambda:GetWebFunction",
+        "lambda:CreateWebFunctionRevision",
+        "lambda:UpdateWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-resource-policy",
+      "title": "Resource-based policies",
+      "text": "Web Function ARN \u2013 Use this ARN with PutResourcePolicy, GetResourcePolicy, and DeleteResourcePolicy, and in the Resource element of a statement that grants an action on the Web Function itself, such as lambda:GetWebFunction, lambda:CreateWebFunctionRevision, or lambda:CreateWebFunctionEndpoint. For example, arn:aws:lambda:us-east-1:111122223333:web-function/my-function. For an action on an existing endpoint, such as lambda:UpdateWebFunctionEndpoint, use the endpoint ARN. For an action on an existing revision, such as lambda:DeleteWebFunctionRevision, use the revision ARN. To cover all endpoints of the Web Function, use arn:aws:lambda:us-east-1:111122223333:web-function/my-function/endpoint/*.",
+      "actions": [
+        "lambda:GetWebFunction",
+        "lambda:CreateWebFunctionRevision",
+        "lambda:CreateWebFunctionEndpoint",
+        "lambda:UpdateWebFunctionEndpoint",
+        "lambda:DeleteWebFunctionRevision"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-resource-policy",
+      "title": "Resource-based policies",
+      "text": "Endpoint ARN \u2013 Use this ARN in the Resource element of a policy statement that grants lambda:InvokeWebFunctionEndpoint. For example, arn:aws:lambda:us-east-1:111122223333:web-function/my-function/endpoint/prod.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-resource-policy-public-trusted-keys",
+      "title": "Use a trusted condition key",
+      "text": "lambda:SourceFunctionArn",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-resource-policy-cross-account",
+      "title": "Cross-account access",
+      "text": "The caller's identity-based policy grants lambda:InvokeWebFunctionEndpoint permission on the endpoint ARN.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:CreateNetworkConnector",
+      "actions": [
+        "lambda:CreateNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:UpdateNetworkConnector",
+      "actions": [
+        "lambda:UpdateNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:GetNetworkConnector",
+      "actions": [
+        "lambda:GetNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:CreateWebFunction",
+      "actions": [
+        "lambda:CreateWebFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:CreateWebFunctionRevision",
+      "actions": [
+        "lambda:CreateWebFunctionRevision"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:UpdateWebFunctionEndpoint",
+      "actions": [
+        "lambda:UpdateWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "lambda:PassNetworkConnector",
+      "actions": [
+        "lambda:PassNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-permissions.html",
+      "section": "web-functions-permissions-networking",
+      "title": "Permissions for configuring networking",
+      "text": "The caller must have lambda:PassNetworkConnector on the referenced connector whenever a create-web-function or create-web-function-revision call sets egressNetworkConnectorArn. Scope this permission to approved connector resources. Scope iam:PassRole to approved execution roles, which you pass when you create a Web Function or revision, and to approved operator roles, which you pass when you create or update a network connector. For the operator role permissions policy, see Operator role permissions.",
+      "actions": [
+        "lambda:PassNetworkConnector"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control",
+      "title": "Lambda Web Function endpoint access control",
+      "text": "The IAM action for invoking an endpoint is lambda:InvokeWebFunctionEndpoint.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-iam",
+      "title": "Using the IamAuth authentication type",
+      "text": "If the caller is in the same AWS account as the Web Function, they can be granted lambda:InvokeWebFunctionEndpoint through either an identity-based policy or the function's resource-based policy. If the caller is in a different account, they need both an identity-based policy granting the action and a resource-based policy on the function that allows them.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-iam-grant",
+      "title": "Granting invoke permission to a principal",
+      "text": "A caller needs lambda:InvokeWebFunctionEndpoint to invoke an endpoint. For a caller in the same account as the Web Function, granting this action in the caller's identity-based policy is sufficient. No resource-based policy is required. For a caller in a different account, this identity-based policy is required in addition to a resource-based policy on the function that allows them.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-signing",
+      "title": "Signing requests",
+      "text": "If an IamAuth request returns 403 Forbidden, check that the request is signed with SigV4 (or SigV4a), includes the X-Amz-Content-SHA256 header, and uses unexpired credentials, and that your policies allow lambda:InvokeWebFunctionEndpoint on the endpoint ARN.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-cloudfront",
+      "title": "CloudFront integration",
+      "text": "To allow CloudFront to invoke the endpoint, attach a resource-based policy to the Web Function that grants the CloudFront service principal (cloudfront.amazonaws.com) the lambda:InvokeWebFunctionEndpoint action. Use an aws:SourceArn condition to allow only your specific distribution.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:CreateWebFunction \u2013 Create a Web Function and configure its initial endpoint, including its AuthType.",
+      "actions": [
+        "lambda:CreateWebFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:CreateWebFunctionEndpoint \u2013 Create an endpoint and set its AuthType.",
+      "actions": [
+        "lambda:CreateWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:UpdateWebFunctionEndpoint \u2013 Update an endpoint, including its AuthType.",
+      "actions": [
+        "lambda:UpdateWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:GetWebFunctionEndpoint \u2013 View an endpoint's configuration.",
+      "actions": [
+        "lambda:GetWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:ListWebFunctionEndpoints \u2013 List the endpoints of a Web Function.",
+      "actions": [
+        "lambda:ListWebFunctionEndpoints"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-governance",
+      "title": "Governance and access control",
+      "text": "lambda:DeleteWebFunctionEndpoint \u2013 Delete an endpoint.",
+      "actions": [
+        "lambda:DeleteWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoint-access-control.html",
+      "section": "web-functions-endpoint-access-control-scp",
+      "title": "Restricting public endpoints in an organization",
+      "text": "The policy includes lambda:CreateWebFunction because that operation creates the initial endpoint from the request's endpointConfig. With this policy in place, aws lambda-web deploy fails with an access denied error unless the developer adds --auth-type IamAuth. By default, the command creates an ApplicationManaged endpoint.",
+      "actions": [
+        "lambda:CreateWebFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html",
+      "section": "microvms-networking-privatelink-data-policy",
+      "title": "Endpoint policy for MicroVM connectivity",
+      "text": "By default, a VPC endpoint has a full-access policy that allows all traffic. When you replace the default policy with a custom policy, Lambda MicroVMs evaluates that policy against the lambda:ConnectMicrovm action on every connection made through the endpoint. If the policy does not allow connecting to MicroVMs, the connection is rejected with an HTTP 403 Forbidden response. A policy that does not grant lambda:ConnectMicrovm denies all connections through the endpoint.",
+      "actions": [
+        "lambda:ConnectMicrovm"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/microvms-networking.html",
+      "section": "microvms-networking-privatelink-data-policy",
+      "title": "Endpoint policy for MicroVM connectivity",
+      "text": "The lambda:ConnectMicrovm action authorizes a connection to a MicroVM endpoint through the interface endpoint. It is not a Lambda API operation and cannot be used in IAM identity-based or resource-based policies \u2013 it is valid only in a VPC endpoint policy.",
+      "actions": [
+        "lambda:ConnectMicrovm"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-before",
+      "title": "Before you begin",
+      "text": "lambda:AssociateRuntimeAlias on the runtime alias ARN. You need this permission to create or update a function that uses the alias.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-before",
+      "title": "Before you begin",
+      "text": "lambda:AssociateRuntimeVersion on the runtime version ARN. You need this permission only to set your function to a specific runtime version.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-before",
+      "title": "Before you begin",
+      "text": "The usual permissions to create and update functions, such as lambda:CreateFunction, lambda:UpdateFunctionConfiguration, lambda:PutRuntimeManagementConfig, and iam:PassRole.",
+      "actions": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:PutRuntimeManagementConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-before-guidance",
+      "title": "Review the runtime publisher's guidance",
+      "text": "For a runtime in another account, the publisher must grant lambda:GetRuntime and lambda:ListRuntimeAliases in the runtime's resource-based policy. For more information, see Sharing a customer-managed runtime.",
+      "actions": [
+        "lambda:GetRuntime",
+        "lambda:ListRuntimeAliases"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-controls",
+      "title": "Controlling runtime updates",
+      "text": "The runtime version that you specify must support your function's architecture. To set a function to a specific runtime version, you need the lambda:AssociateRuntimeVersion permission on the runtime version ARN. For instructions, see Set your function to a specific runtime version.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-pin",
+      "title": "Set your function to a specific runtime version",
+      "text": "The lambda:AssociateRuntimeVersion permission on the runtime version ARN.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-pin",
+      "title": "Set your function to a specific runtime version",
+      "text": "The lambda:PutRuntimeManagementConfig permission.",
+      "actions": [
+        "lambda:PutRuntimeManagementConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-using.html",
+      "section": "cmr-using-check-lifecycle",
+      "title": "Check the lifecycle of a runtime alias",
+      "text": "For a runtime in another account, the publisher must grant you lambda:GetRuntimeAlias in the runtime's resource-based policy.",
+      "actions": [
+        "lambda:GetRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-deploy-updates.html",
+      "section": "cmr-deploy-updates-staged-rollout",
+      "title": "Deploy a runtime update in stages",
+      "text": "Permissions for lambda:CreateRuntimeVersion, lambda:GetRuntimeVersion, lambda:UpdateRuntimeAlias, lambda:GetRuntimeAlias, lambda:PutRuntimeManagementConfig, lambda:AssociateRuntimeVersion, and lambda:InvokeFunction. To create the runtime version, you also need ecr:BatchGetImage and ecr:GetDownloadUrlForLayer on the Amazon ECR repository that contains the image. For more information, see Sharing and controlling access to customer-managed runtimes.",
+      "actions": [
+        "lambda:CreateRuntimeVersion",
+        "lambda:GetRuntimeVersion",
+        "lambda:UpdateRuntimeAlias",
+        "lambda:GetRuntimeAlias",
+        "lambda:PutRuntimeManagementConfig",
+        "lambda:AssociateRuntimeVersion",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-deploy-updates.html",
+      "section": "cmr-deploy-updates-rollback",
+      "title": "Roll back a runtime update",
+      "text": "The following example rolls back the prod alias of the companyphp8 runtime from v8.3.2 to v8.3.1. Before you start, stop your pipeline so that it doesn't update more aliases. You need the lambda:UpdateRuntimeAlias and lambda:GetRuntimeAlias permissions.",
+      "actions": [
+        "lambda:UpdateRuntimeAlias",
+        "lambda:GetRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-monitoring.html",
+      "section": "cmr-monitoring-cloudtrail-functions",
+      "title": "Events when a function uses a runtime",
+      "text": "The lambda:AssociateRuntimeAlias and lambda:AssociateRuntimeVersion actions are permission checks only. CloudTrail doesn't log them as separate events. Instead, CloudTrail logs the function operation that uses the runtime:",
+      "actions": [
+        "lambda:AssociateRuntimeAlias",
+        "lambda:AssociateRuntimeVersion"
+      ],
+      "items": [
+        "CreateFunction20150331 \u2013 When you create a function that uses a runtime alias.",
+        "UpdateFunctionConfiguration20150331v2 \u2013 When you set or change the runtime alias of a function.",
+        "PutRuntimeManagementConfig \u2013 When you set a function to a specific runtime version in Manual mode."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-monitoring.html",
+      "section": "cmr-monitoring-cloudtrail-functions",
+      "title": "Events when a function uses a runtime",
+      "text": "If Lambda denies the request, CloudTrail logs the event under the function operation event name with the errorCode AccessDenied. For example, this happens when the runtime's resource-based policy doesn't allow lambda:AssociateRuntimeAlias. The errorMessage names the action that was denied. The runtime publisher's copy of a denied event doesn't include requestParameters.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-how",
+      "title": "How access to customer-managed runtimes works",
+      "text": "lambda:AssociateRuntimeAlias \u2013 Lets the caller configure a function to use a runtime alias. The resource is the alias ARN.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-how",
+      "title": "How access to customer-managed runtimes works",
+      "text": "lambda:AssociateRuntimeVersion \u2013 Lets the caller set a function to a specific runtime version by using the Manual runtime update mode. The resource is the runtime version ARN.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-how",
+      "title": "How access to customer-managed runtimes works",
+      "text": "Permission for lambda:AssociateRuntimeAlias implicitly grants access to the runtime version that the alias points to. To configure a function to use the alias, a principal doesn't need lambda:AssociateRuntimeVersion for any runtime version. The only exception is an explicit deny: if a policy denies lambda:AssociateRuntimeVersion on the version that the alias points to at the time of the request, the request fails.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias",
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-sharing",
+      "title": "Sharing a customer-managed runtime",
+      "text": "In each statement, grant the lambda:AssociateRuntimeAlias action for the aliases that you want consumers to use. To let consumers set functions to specific versions, also grant lambda:AssociateRuntimeVersion for those versions.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias",
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-sharing",
+      "title": "Sharing a customer-managed runtime",
+      "text": "You can also grant read actions so that consumers can view details about the runtime by using the AWS CLI or the Lambda API. These actions include lambda:GetRuntime, lambda:GetRuntimeAlias, lambda:ListRuntimeAliases, lambda:GetRuntimeVersion, and lambda:ListRuntimeVersions. Consumers don't need these read actions to configure a function if they know the runtime ARN and alias name. However, we recommend that you grant the read actions so that consumers can do the following:",
+      "actions": [
+        "lambda:GetRuntime",
+        "lambda:GetRuntimeAlias",
+        "lambda:ListRuntimeAliases",
+        "lambda:GetRuntimeVersion",
+        "lambda:ListRuntimeVersions"
+      ],
+      "items": [
+        "List the runtime aliases and read each alias description to choose an alias for a function.",
+        "View the release lifecycle of each runtime alias to plan for deprecation. If an alias doesn't have its own lifecycle, the alias shows the lifecycle that the publisher sets on the runtime. For more information, see How runtime consumers see the lifecycle.",
+        "Read the runtime description and license information.",
+        "List the runtime versions and read the release notes for each version."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-sharing",
+      "title": "Sharing a customer-managed runtime",
+      "text": "The GetRuntimeVersion response includes the ResolvedUri field, which contains the Amazon ECR image URI for the runtime version. Consumers that you grant lambda:GetRuntimeVersion can see the image URI, which includes your account ID and repository name. The image URI alone doesn't give consumers access to the image.",
+      "actions": [
+        "lambda:GetRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-share-aliases",
+      "title": "Share only specific aliases or versions",
+      "text": "You can also limit which versions consumers can set functions to. To do this, list the version ARNs for the lambda:AssociateRuntimeVersion action. The following policy lets accounts 111122223333 and 444455556666 use only the prod alias. It also lets them set functions to versions v8.3.0 and v8.3.1.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-manage-policy",
+      "title": "Attach, view, and remove a runtime's resource-based policy",
+      "text": "You can manage a runtime's resource-based policy by using the Lambda console or the AWS CLI. You need permission for the lambda:PutResourcePolicy, lambda:GetResourcePolicy, and lambda:DeleteResourcePolicy actions on the runtime.",
+      "actions": [
+        "lambda:PutResourcePolicy",
+        "lambda:GetResourcePolicy",
+        "lambda:DeleteResourcePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-restrict",
+      "title": "Blocking untrusted runtimes in your organization",
+      "text": "To do this, deny the lambda:AssociateRuntimeAlias and lambda:AssociateRuntimeVersion actions. You can apply the deny statements in two ways:",
+      "actions": [
+        "lambda:AssociateRuntimeAlias",
+        "lambda:AssociateRuntimeVersion"
+      ],
+      "items": [
+        "Service control policies (SCPs) \u2013 Apply the restriction to all accounts in an organization or OU. For more information, see Service control policies (SCPs) in the AWS Organizations User Guide.",
+        "Identity-based policies or permissions boundaries \u2013 Apply the restriction to specific users or roles. For more information, see Permissions boundaries for IAM entities in the IAM User Guide."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-deny-create",
+      "title": "Prevent principals from creating runtimes",
+      "text": "To stop principals from publishing their own runtimes, deny the lambda:CreateRuntime action. The following SCP denies this action for all principals except the PlatformRuntimeAdmin role.",
+      "actions": [
+        "lambda:CreateRuntime"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-permissions.html",
+      "section": "cmr-permissions-deny-share",
+      "title": "Prevent principals from sharing runtimes outside your organization",
+      "text": "To stop principals from sharing runtimes publicly or with external accounts, deny the lambda:PutResourcePolicy action on runtimes. The following SCP denies the lambda:PutResourcePolicy action on all runtimes for all principals except the PlatformRuntimeAdmin role.",
+      "actions": [
+        "lambda:PutResourcePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-lifecycle.html",
+      "section": "cmr-lifecycle-consumers",
+      "title": "How runtime consumers see the lifecycle",
+      "text": "Consumers in another account need the publisher to grant lambda:GetRuntimeAlias and lambda:ListRuntimeAliases in the runtime's resource-based policy. For more information, see Sharing a customer-managed runtime.",
+      "actions": [
+        "lambda:GetRuntimeAlias",
+        "lambda:ListRuntimeAliases"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-delete.html",
+      "section": "cmr-delete-before",
+      "title": "Before you delete",
+      "text": "lambda:DeleteRuntime, lambda:DeleteRuntimeVersion, and lambda:DeleteRuntimeAlias",
+      "actions": [
+        "lambda:DeleteRuntime",
+        "lambda:DeleteRuntimeVersion",
+        "lambda:DeleteRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-delete.html",
+      "section": "cmr-delete-before",
+      "title": "Before you delete",
+      "text": "lambda:RestoreRuntime, to restore a runtime, runtime version, or runtime alias",
+      "actions": [
+        "lambda:RestoreRuntime"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-delete.html",
+      "section": "cmr-delete-before",
+      "title": "Before you delete",
+      "text": "lambda:GetRuntime, lambda:GetRuntimeVersion, lambda:GetRuntimeAlias, lambda:ListRuntimeVersions, and lambda:ListRuntimeAliases, to view resources and their state",
+      "actions": [
+        "lambda:GetRuntime",
+        "lambda:GetRuntimeVersion",
+        "lambda:GetRuntimeAlias",
+        "lambda:ListRuntimeVersions",
+        "lambda:ListRuntimeAliases"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-tutorial.html",
+      "section": "cmr-tutorial-prereqs",
+      "title": "Prerequisites",
+      "text": "IAM permissions to use the runtime alias in a function, including lambda:AssociateRuntimeAlias. For more information, see Before you begin.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "configuration-vpc-best-practice-security",
+      "title": "Security best practices",
+      "text": "To follow the principle of least-privilege access, add a deny policy like the following example to your function's execution role. This policy prevents your function code from making calls to the Amazon EC2 APIs, while still allowing the Lambda service to manage VPC resources on your behalf. The policy uses the lambda:SourceFunctionArn condition key, which only applies to API calls made by your function code during execution. For more information, see Using source function ARN to control function access behavior.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-2",
+      "title": "Deny users access to specific VPCs, subnets, or security groups",
+      "text": "To deny users access to specific VPCs, use StringEquals to check the value of the lambda:VpcIds condition. The following example denies users access to vpc-1 and vpc-2.",
+      "actions": [
+        "lambda:VpcIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-2",
+      "title": "Deny users access to specific VPCs, subnets, or security groups",
+      "text": "To deny users access to specific subnets, use StringEquals to check the value of the lambda:SubnetIds condition. The following example denies users access to subnet-1 and subnet-2.",
+      "actions": [
+        "lambda:SubnetIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-2",
+      "title": "Deny users access to specific VPCs, subnets, or security groups",
+      "text": "To deny users access to specific security groups, use StringEquals to check the value of the lambda:SecurityGroupIds condition. The following example denies users access to sg-1 and sg-2.",
+      "actions": [
+        "lambda:SecurityGroupIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-3",
+      "title": "Allow users to create and update functions with specific VPC settings",
+      "text": "To allow users to access specific VPCs, use StringEquals to check the value of the lambda:VpcIds condition. The following example allows users to access vpc-1 and vpc-2.",
+      "actions": [
+        "lambda:VpcIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-3",
+      "title": "Allow users to create and update functions with specific VPC settings",
+      "text": "To allow users to access specific subnets, use StringEquals to check the value of the lambda:SubnetIds condition. The following example allows users to access subnet-1 and subnet-2.",
+      "actions": [
+        "lambda:SubnetIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html",
+      "section": "vpc-condition-example-3",
+      "title": "Allow users to create and update functions with specific VPC settings",
+      "text": "To allow users to access specific security groups, use StringEquals to check the value of the lambda:SecurityGroupIds condition. The following example allows users to access sg-1 and sg-2.",
+      "actions": [
+        "lambda:SecurityGroupIds"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/debugging.html",
+      "section": "debugging-security",
+      "title": "Security and remote debugging",
+      "text": "The debugging layer must be attached to the Lambda Event Function and this process requires the following permissions: lambda:UpdateFunctionConfiguration and lambda:GetLayerVersion.",
+      "actions": [
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:GetLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/debugging.html",
+      "section": "debugging-security",
+      "title": "Security and remote debugging",
+      "text": "Update the security token (generated through iot:OpenTunnel) in the Event Function environment variable before each debug session. This step also requires lambda:UpdateFunctionConfiguration.",
+      "actions": [
+        "lambda:UpdateFunctionConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/debugging.html",
+      "section": "debugging-disable",
+      "title": "Disable remote debugging",
+      "text": "Deny Function Updates: Set lambda:UpdateFunctionConfiguration to deny.",
+      "actions": [
+        "lambda:UpdateFunctionConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/debugging.html",
+      "section": "debugging-disable",
+      "title": "Disable remote debugging",
+      "text": "Block Debug Layers: Deny lambda:GetLayerVersion for the following ARNs:",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ],
+      "items": [
+        "arn:aws:lambda:*:*:layer:LDKLayerX86:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html",
+      "section": "docdb-network",
+      "title": "Configure network security",
+      "text": "When you use Amazon VPC endpoints, AWS routes your API calls to invoke your function using the endpoint's Elastic Network Interface (ENI). The Lambda service principal needs to call lambda:InvokeFunction on any roles and functions that use those ENIs.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html",
+      "section": "docdb-network",
+      "title": "Configure network security",
+      "text": "By default, Amazon VPC endpoints have open IAM policies that allow broad access to resources. Best practice is to restrict these policies to perform the needed actions using that endpoint. To ensure that your event source mapping is able to invoke your Lambda Event Function, the VPC endpoint policy must allow the Lambda service principal to call sts:AssumeRole and lambda:InvokeFunction. Restricting your VPC endpoint policies to allow only API calls originating within your organization prevents the event source mapping from functioning properly, so \"Resource\": \"*\" is required in these policies.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-getting-started.html",
+      "section": "getting-started-create-durable-function",
+      "title": "Create a Lambda durable function with the console",
+      "text": "Lambda creates your durable function with an execution role that includes permissions for checkpoint operations (lambda:CheckpointDurableExecution and lambda:GetDurableExecutionState).",
+      "actions": [
+        "lambda:CheckpointDurableExecution",
+        "lambda:GetDurableExecutionState"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-manage-permissions",
+      "title": "Permissions for managing durable executions",
+      "text": "Lambda authorizes the lambda:GetDurableExecution, lambda:GetDurableExecutionHistory, lambda:StopDurableExecution, lambda:PauseDurableExecution, lambda:ResumeDurableExecution, and lambda:DeleteDurableExecution actions against the durable execution ARN. Grant lambda:DeleteDurableExecution only to principals that are allowed to permanently remove execution data.",
+      "actions": [
+        "lambda:GetDurableExecution",
+        "lambda:GetDurableExecutionHistory",
+        "lambda:StopDurableExecution",
+        "lambda:PauseDurableExecution",
+        "lambda:ResumeDurableExecution",
+        "lambda:DeleteDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-manage-permissions",
+      "title": "Permissions for managing durable executions",
+      "text": "To list the durable executions of a function, use lambda:ListDurableExecutionsByFunction. Lambda authorizes this action against the function ARN from the request. The following rules apply to ARN matching:",
+      "actions": [
+        "lambda:ListDurableExecutionsByFunction"
+      ],
+      "items": [
+        "A policy that grants the unqualified function ARN matches only requests that use the unqualified function name.",
+        "A policy that grants a qualified ARN matches only requests that use a qualified function name."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-job-permissions",
+      "title": "Permissions for durable execution jobs",
+      "text": "Job actions are the action that starts each job type, such as lambda:StopDurableExecutionsByFunction, plus lambda:ListDurableExecutionJobs, lambda:GetDurableExecutionJob, and lambda:CancelDurableExecutionJob. Lambda authorizes them against the function ARN in the request, the same way as lambda:ListDurableExecutionsByFunction. For more information, see Durable execution jobs. The following rules apply to ARN matching:",
+      "actions": [
+        "lambda:StopDurableExecutionsByFunction",
+        "lambda:ListDurableExecutionJobs",
+        "lambda:GetDurableExecutionJob",
+        "lambda:CancelDurableExecutionJob",
+        "lambda:ListDurableExecutionsByFunction"
+      ],
+      "items": [
+        "A policy that grants the unqualified function ARN matches only requests that use the unqualified function name.",
+        "A policy that grants a qualified ARN matches only requests that use a qualified function name. To start a job for one version with such a policy, include the version in the function name, for example arn:aws:lambda:us-east-1:123456789012:function:myDurableFunction:3."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-permissions",
+      "title": "Permissions for stopping executions in bulk",
+      "text": "lambda:StopDurableExecutionsByFunction on the function",
+      "actions": [
+        "lambda:StopDurableExecutionsByFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-permissions",
+      "title": "Permissions for stopping executions in bulk",
+      "text": "lambda:StopDurableExecution on the function's durable executions",
+      "actions": [
+        "lambda:StopDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-permissions",
+      "title": "Permissions for stopping executions in bulk",
+      "text": "Lambda checks lambda:StopDurableExecutionsByFunction only when you start a job, and lambda:StopDurableExecution at each stop that the job makes:",
+      "actions": [
+        "lambda:StopDurableExecutionsByFunction",
+        "lambda:StopDurableExecution"
+      ],
+      "items": [
+        "If you remove or deny lambda:StopDurableExecutionsByFunction, a running job continues. The change only blocks new jobs.",
+        "If you remove or deny lambda:StopDurableExecution, the job's status changes to FAILED at its next denied stop, and FailureReason shows the access denied error for that stop. Permission changes are eventually consistent, so the job can keep stopping executions before the change takes effect. Executions that the job already stopped stay stopped. For more information, see Find out why a job failed."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-permissions",
+      "title": "Permissions for stopping executions in bulk",
+      "text": "If you remove or deny lambda:StopDurableExecutionsByFunction, a running job continues. The change only blocks new jobs.",
+      "actions": [
+        "lambda:StopDurableExecutionsByFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-permissions",
+      "title": "Permissions for stopping executions in bulk",
+      "text": "If you remove or deny lambda:StopDurableExecution, the job's status changes to FAILED at its next denied stop, and FailureReason shows the access denied error for that stop. Permission changes are eventually consistent, so the job can keep stopping executions before the change takes effect. Executions that the job already stopped stay stopped. For more information, see Find out why a job failed.",
+      "actions": [
+        "lambda:StopDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-bulk-stop-condition-keys",
+      "title": "Restricting stop jobs by execution status",
+      "text": "To control which executions a principal can stop in bulk, use the lambda:ExecutionStatuses condition key. Lambda evaluates it only for lambda:StopDurableExecutionsByFunction, when you start the job. Its value is the list of statuses in the request's ExecutionStatuses, so use a set operator such as ForAnyValue or ForAllValues.",
+      "actions": [
+        "lambda:ExecutionStatuses",
+        "lambda:StopDurableExecutionsByFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-callback-permissions",
+      "title": "Permissions for sending callbacks",
+      "text": "The external system that sends a callback result uses the lambda:SendDurableExecutionCallbackSuccess, lambda:SendDurableExecutionCallbackFailure, and lambda:SendDurableExecutionCallbackHeartbeat actions.",
+      "actions": [
+        "lambda:SendDurableExecutionCallbackSuccess",
+        "lambda:SendDurableExecutionCallbackFailure",
+        "lambda:SendDurableExecutionCallbackHeartbeat"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-security.html",
+      "section": "durable-cross-account-access",
+      "title": "Cross-account considerations",
+      "text": "If you invoke durable functions across AWS accounts, the calling account needs lambda:InvokeFunction permission, but checkpoint operations always use the execution role in the function's account. The calling account cannot access checkpoint data or execution state directly.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-core-concepts.html",
+      "section": "lambda-managed-instances-core-concepts",
+      "title": "Core concepts",
+      "text": "Security and permissions require careful consideration. You need operator role permissions to allow Lambda to manage EC2 resources in your capacity providers. Additionally, users need the lambda:PassCapacityProvider permission to assign functions to capacity providers, acting as a security gate to control which functions can run on specific infrastructure.",
+      "actions": [
+        "lambda:PassCapacityProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-best-practices.html",
+      "section": "lambda-managed-instances-bp-security",
+      "title": "Security",
+      "text": "Apply least privilege for PassCapacityProvider permissions. Grant lambda:PassCapacityProvider permissions only for necessary capacity providers. Use resource-level permissions to restrict which capacity providers users can assign to functions.",
+      "actions": [
+        "lambda:PassCapacityProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-troubleshooting.html",
+      "section": "lambda-managed-instances-ts-generic-errors",
+      "title": "Generic error messages during function publishing",
+      "text": "Check IAM permissions: Ensure you have the lambda:PassCapacityProvider permission for the capacity provider you're trying to use.",
+      "actions": [
+        "lambda:PassCapacityProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-resource.html",
+      "section": "layers-resource-create",
+      "title": "Create a layer",
+      "text": "To create and manage a layer, your IAM identity needs permission for the layer actions. To add tags when you create a layer, you need permission for both lambda:CreateLayer and lambda:TagResource. For a list of the IAM actions for layers, see IAM actions for layers.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-resource.html",
+      "section": "layers-resource-existing",
+      "title": "Create a layer for existing layer versions",
+      "text": "Grant lambda:CreateLayer and lambda:DeleteLayer only to principals that you trust with every layer that matches the Resource element, and limit the Resource element to the layer names that the principals need. To find layer names that have layer versions but no layer, run aws lambda list-layers --states None.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:DeleteLayer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-how",
+      "title": "How access to layers works",
+      "text": "Permission to use a layer version \u2013 To add a layer version to an Event Function, the caller needs permission for the lambda:GetLayerVersion action on the layer version ARN. Lambda checks this action for each layer version when a principal calls CreateFunction or UpdateFunctionConfiguration with layers in the Event Function configuration.",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-how",
+      "title": "How access to layers works",
+      "text": "How Lambda checks lambda:GetLayerVersion depends on whether the Event Function and the layer are in the same account:",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ],
+      "items": [
+        "Same account \u2013 If the Event Function and the layer are in the same account, an identity-based policy that allows the action is enough.",
+        "Cross-account \u2013 Both policies must allow the action. The consumer's identity-based policy must allow it, and the resource-based policy of the layer version must allow it for the consumer's account."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-publisher",
+      "title": "Permissions for layer publishers",
+      "text": "The lambda:CreateLayer, lambda:GetLayer, lambda:UpdateLayer, lambda:DeleteLayer, lambda:PublishLayerVersion, lambda:ListLayerVersions, and tagging actions act on the layer ARN.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:GetLayer",
+        "lambda:UpdateLayer",
+        "lambda:DeleteLayer",
+        "lambda:PublishLayerVersion",
+        "lambda:ListLayerVersions"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-publisher",
+      "title": "Permissions for layer publishers",
+      "text": "The lambda:GetLayerVersion, lambda:DeleteLayerVersion, lambda:AddLayerVersionPermission, lambda:RemoveLayerVersionPermission, and lambda:GetLayerVersionPolicy actions act on the layer version ARN.",
+      "actions": [
+        "lambda:GetLayerVersion",
+        "lambda:DeleteLayerVersion",
+        "lambda:AddLayerVersionPermission",
+        "lambda:RemoveLayerVersionPermission",
+        "lambda:GetLayerVersionPolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-publisher",
+      "title": "Permissions for layer publishers",
+      "text": "To add tags when you create a layer, a principal needs permission for both lambda:CreateLayer and lambda:TagResource. If a request to create a layer doesn't include tags, Lambda checks only lambda:CreateLayer.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-sharing",
+      "title": "Sharing a layer version with other accounts",
+      "text": "To let other accounts use a layer version, add a statement to the resource-based policy of that layer version with the AddLayerVersionPermission API operation. Each statement grants the lambda:GetLayerVersion action, which is the only action that a layer version policy can grant. You don't write the layer version policy as a JSON document. Each AddLayerVersionPermission request adds one statement, and Lambda builds the policy from those statements, so the examples in this section use the add-layer-version-permission command. You can share a layer version in the following ways:",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ],
+      "items": [
+        "With a specific AWS account",
+        "With all accounts in an organization in AWS Organizations",
+        "Publicly, with all AWS accounts"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-share-public",
+      "title": "Share a layer version publicly",
+      "text": "Principals that have lambda:GetLayerVersion permission can download the layer content. Make sure that the layer doesn't contain secrets, credentials, or other data that you don't want to share.",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags",
+      "title": "Using tags to control access to layers",
+      "text": "aws:RequestTag/ key \u2013 For lambda:CreateLayer and lambda:TagResource.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags",
+      "title": "Using tags to control access to layers",
+      "text": "aws:TagKeys \u2013 For lambda:CreateLayer, lambda:TagResource, and lambda:UntagResource.",
+      "actions": [
+        "lambda:CreateLayer",
+        "lambda:TagResource",
+        "lambda:UntagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags-publisher",
+      "title": "Tag-based access for layer publishers",
+      "text": "The following identity-based policy lets a principal manage a layer and its layer versions only when the layer has a project tag that matches the principal's project tag. Because lambda:PublishLayerVersion acts on the layer ARN, the first statement also controls who can publish layer versions.",
+      "actions": [
+        "lambda:PublishLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags-publisher",
+      "title": "Tag-based access for layer publishers",
+      "text": "The following identity-based policy lets a principal create a layer only if the layer name starts with the principal's project tag value and the request includes a project tag that matches the principal's project tag. Because a request to create a layer with tags also requires lambda:TagResource, the policy allows both actions with the same conditions.",
+      "actions": [
+        "lambda:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags-publisher",
+      "title": "Tag-based access for layer publishers",
+      "text": "aws:ResourceTag/project \u2013 Because the statement also allows lambda:TagResource, this condition stops the principal from retagging an existing layer that belongs to another project. When you create a layer, aws:ResourceTag uses the tags in the request, so this condition doesn't block the create request.",
+      "actions": [
+        "lambda:TagResource"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags-consumer",
+      "title": "Tag-based access for layer consumers",
+      "text": "In the account that owns a layer, you can use tags to control which layer versions principals can add to Event Functions. The following identity-based policy lets a principal use a layer version in account 123456789012 only if the layer has the tag approved with the value true. To make sure that the condition applies, verify that no other statements, including layer version policies that share a layer version with your organization or publicly, grant the principal lambda:GetLayerVersion on those layer versions. Attach the policy to the IAM users or roles that create and update Event Functions, as you would any identity-based policy. It isn't a resource-based policy, and you don't apply it to the layer.",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-tags-consumer",
+      "title": "Tag-based access for layer consumers",
+      "text": "This example applies to layers in your own account. To control which layer versions from other accounts principals can use, use the lambda:Layer condition key, as shown in Allow only layers from specific accounts.",
+      "actions": [
+        "lambda:Layer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-restrict-use",
+      "title": "Allow only layers from specific accounts",
+      "text": "To control which layer versions principals can add to Event Functions, use the lambda:Layer condition key with the lambda:CreateFunction and lambda:UpdateFunctionConfiguration actions. The condition key contains the ARNs of the layer versions in the request. The following SCP denies requests that include a layer version from any account other than 123456789012 or 999988887777.",
+      "actions": [
+        "lambda:Layer",
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-restrict-use",
+      "title": "Allow only layers from specific accounts",
+      "text": "To exempt a role, add the aws:PrincipalArn condition key with the ArnNotLike operator, as shown in the following section. For more information about using lambda:Layer in identity-based policies, see Granting users access to a Lambda layer.",
+      "actions": [
+        "lambda:Layer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-deny-share",
+      "title": "Prevent principals from sharing layer versions",
+      "text": "To stop principals from sharing layer versions publicly or with other accounts, deny the lambda:AddLayerVersionPermission action. The following SCP denies this action for all principals except the PlatformLayerAdmin role.",
+      "actions": [
+        "lambda:AddLayerVersionPermission"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-deny-share",
+      "title": "Prevent principals from sharing layer versions",
+      "text": "AddLayerVersionPermission is the only operation that adds a statement to a layer version policy. The AWS::Lambda::LayerVersionPermission resource type in CloudFormation uses the same action, and layers and layer versions don't support the PutResourcePolicy operation, so this SCP covers every way to share a layer version. The SCP doesn't remove statements that already exist. To stop existing sharing, remove those statements with RemoveLayerVersionPermission. Denying lambda:GetLayerVersion doesn't stop sharing with accounts outside your organization, because an SCP limits only principals in your organization.",
+      "actions": [
+        "lambda:GetLayerVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-permissions.html",
+      "section": "layers-permissions-actions",
+      "title": "IAM actions for layers",
+      "text": "The lambda:GetLayerVersion action also controls access to the GetLayerVersionByArn API operation. The lambda:PutResourcePolicy, lambda:GetResourcePolicy, and lambda:DeleteResourcePolicy actions don't apply to layers or layer versions.",
+      "actions": [
+        "lambda:GetLayerVersion",
+        "lambda:PutResourcePolicy",
+        "lambda:GetResourcePolicy",
+        "lambda:DeleteResourcePolicy"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/layers-cfn.html",
+      "section": "layers-cfn-layer-resource",
+      "title": "Defining a layer with CloudFormation",
+      "text": "To delete an AWS::Lambda::Layer resource, CloudFormation needs permission for the lambda:DeleteLayer, lambda:GetLayer, and cloudformation:DescribeStacks actions. For a nested stack, CloudFormation also needs permission to describe each parent stack. If you use a service role for the stack, grant these permissions to that role. If CloudFormation can't read the stack status, the delete fails.",
+      "actions": [
+        "lambda:DeleteLayer",
+        "lambda:GetLayer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-invocation.html",
+      "section": "troubleshooting-invocation-noauth",
+      "title": "IAM: lambda:InvokeFunction not authorized",
+      "text": "Your user, or the role that you assume, must have permission to invoke a function. This requirement also applies to Lambda functions and other compute resources that invoke functions. Add the AWS managed policy AWSLambdaRole to your user, or add a custom policy that allows the lambda:InvokeFunction action on the target function.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-invocation.html",
+      "section": "troubleshooting-invocation-noauth",
+      "title": "IAM: lambda:InvokeFunction not authorized",
+      "text": "The name of the IAM action (lambda:InvokeFunction) refers to the Invoke Lambda API operation.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoints.html",
+      "section": "web-functions-endpoint-auth",
+      "title": "Authentication type",
+      "text": "Lambda validates the signature of each request. Sign requests with AWS Signature Version 4 (SigV4) for HomeRegion and PerRegion domains, and with Signature Version 4a (SigV4a) for a MultiRegion global domain. Only callers with the lambda:InvokeWebFunctionEndpoint permission can invoke the endpoint.",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/web-functions-logging-cloudtrail.html",
+      "section": "web-functions-cloudtrail-data-events",
+      "title": "Web Function data events in CloudTrail",
+      "text": "IAM action \u2013 lambda:InvokeWebFunctionEndpoint",
+      "actions": [
+        "lambda:InvokeWebFunctionEndpoint"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/config-codesigning-policies.html",
+      "section": "config-codesigning-policies",
+      "title": "Configuring IAM policies for Lambda code signing configurations",
+      "text": "The following example policy statement grants permission to create a function. The policy statement includes a lambda:CodeSigningConfigArn condition to specify the allowed code signing configuration. Lambda blocks CreateFunction API requests if the CodeSigningConfigArn parameter is missing or does not match the value in the condition.",
+      "actions": [
+        "lambda:CodeSigningConfigArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/runtime-management-configure-settings.html",
+      "section": "runtime-management-rollback",
+      "title": "Rolling back a Lambda runtime version",
+      "text": "You can roll back the runtime version for functions that use Lambda-managed runtimes and for functions that use customer-managed runtimes. To set a function that uses a customer-managed runtime to an earlier runtime version, you need the lambda:AssociateRuntimeVersion permission on the runtime version ARN, in addition to lambda:PutRuntimeManagementConfig. For more information, see How access to customer-managed runtimes works and Set your function to a specific runtime version. For a customer-managed runtime, the runtime publisher can also roll back a runtime alias for all functions that use it. For more information, see Roll back a runtime update.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion",
+        "lambda:PutRuntimeManagementConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/runtime-management-configure-settings.html",
+      "section": "runtime-management-hc-applications",
+      "title": "Controlling Lambda runtime update permissions for high-compliance applications",
+      "text": "For functions that use customer-managed runtimes, setting a function to a specific runtime version also requires the lambda:AssociateRuntimeVersion permission. You can deny this action to prevent principals from setting functions to specific runtime versions. For more information, see How access to customer-managed runtimes works.",
+      "actions": [
+        "lambda:AssociateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "lambda:CreateRuntimeVersion \u2013 Create a runtime version.",
+      "actions": [
+        "lambda:CreateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "lambda:GetRuntimeVersion \u2013 View a runtime version.",
+      "actions": [
+        "lambda:GetRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "lambda:ListRuntimeVersions \u2013 List the versions of a runtime.",
+      "actions": [
+        "lambda:ListRuntimeVersions"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "lambda:UpdateRuntimeVersion \u2013 Edit the release notes of a version.",
+      "actions": [
+        "lambda:UpdateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "lambda:DeleteRuntimeVersion \u2013 Delete a runtime version.",
+      "actions": [
+        "lambda:DeleteRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-versions.html",
+      "section": "cmr-publish-versions-iam",
+      "title": "Required permissions",
+      "text": "To create a runtime version, you need both Amazon ECR actions in addition to lambda:CreateRuntimeVersion. This requirement also applies to dry runs. Your identity needs these Amazon ECR permissions even after you grant Lambda access in the repository policy. If your identity lacks either Amazon ECR action, the request fails.",
+      "actions": [
+        "lambda:CreateRuntimeVersion"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "lambda:CreateRuntimeAlias",
+      "actions": [
+        "lambda:CreateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "lambda:GetRuntimeAlias",
+      "actions": [
+        "lambda:GetRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "lambda:UpdateRuntimeAlias",
+      "actions": [
+        "lambda:UpdateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "lambda:DeleteRuntimeAlias",
+      "actions": [
+        "lambda:DeleteRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "lambda:ListRuntimeAliases",
+      "actions": [
+        "lambda:ListRuntimeAliases"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-permissions",
+      "title": "Permissions for runtime aliases",
+      "text": "To use an alias in a function, runtime consumers need the lambda:AssociateRuntimeAlias permission on the alias ARN. Lambda checks this permission when the consumer creates the function or changes its runtime configuration, not at invocation. For more information, see Sharing and controlling access to customer-managed runtimes.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-create",
+      "title": "Create a runtime alias",
+      "text": "The lambda:CreateRuntimeAlias permission.",
+      "actions": [
+        "lambda:CreateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/cmr-aliases.html",
+      "section": "cmr-aliases-update",
+      "title": "Update an alias to roll out a runtime update",
+      "text": "The lambda:UpdateRuntimeAlias permission.",
+      "actions": [
+        "lambda:UpdateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/response-streaming-tutorial.html",
+      "section": "response-streaming-tutorial-create-function-cli",
+      "title": "Create a response streaming function (AWS CLI)",
+      "text": "Add a resource-based policy to your function that grants lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions. Each statement must be added in a separate command. Replace the value of --principal with your AWS account ID.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth",
+      "title": "Control access to Lambda function URLs",
+      "text": "Starting in October 2025, new function URLs will require both lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-iam",
+      "title": "Using the AWS_IAM auth type",
+      "text": "If you choose the AWS_IAM auth type, users who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions. Depending on who makes the invocation request, you might have to grant this permission using a resource-based policy.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-iam",
+      "title": "Using the AWS_IAM auth type",
+      "text": "If the principal making the request is in the same AWS account as the function URL, then the principal must either have lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions in their identity-based policy, or have permissions granted to them in the function's resource-based policy. In other words, a resource-based policy is optional if the user already has lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions in their identity-based policy. Policy evaluation follows the rules outlined in Policy evaluation logic.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-iam",
+      "title": "Using the AWS_IAM auth type",
+      "text": "If the principal making the request is in a different account, then the principal must have both an identity-based policy that gives them lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions and permissions granted to them in a resource-based policy on the function that they are trying to invoke. Policy evaluation follows the rules outlined in Determining whether a cross-account request is allowed.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-iam",
+      "title": "Using the AWS_IAM auth type",
+      "text": "The following resource-based policy allows the example role in AWS account 444455556666 to invoke the function URL associated with function my-function. The lambda:InvokedViaFunctionUrl context key restricts the lambda:InvokeFunction action to function URL calls. This means that the principal must use the function URL to invoke the function. If you don't include lambda:InvokedViaFunctionUrl, the principal can invoke your function through other invocation methods, in addition to the function URL.",
+      "actions": [
+        "lambda:InvokeFunction",
+        "lambda:InvokedViaFunctionUrl"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-iam",
+      "title": "Using the AWS_IAM auth type",
+      "text": "Alternatively, you can create this policy using the following add-permission AWS Command Line Interface (AWS CLI) commands. When you use the AWS CLI, you must add the lambda:InvokeFunctionUrl and lambda:InvokeFunction statements separately. For example:",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "If you choose the NONE auth type, Lambda doesn't use IAM to authenticate requests to your function URL. However, your function must have a resource-based policy that allows lambda:InvokeFunctionUrl and lambda:InvokeFunction. When you create a function URL with auth type NONE using the console or AWS Serverless Application Model (AWS SAM), Lambda automatically creates the resource-based policy for you. If you're using the AWS CLI, AWS CloudFormation, or the Lambda API directly, you must add the policy yourself.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "All entities can call lambda:InvokeFunctionUrl and lambda:InvokeFunction. This means that anyone who has your function URL can invoke your function.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "The lambda:FunctionUrlAuthType condition key value is NONE. This means that the policy statement allows access only when your function URL's auth type is also NONE.",
+      "actions": [
+        "lambda:FunctionUrlAuthType"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "The lambda:InvokedViaFunctionUrl condition ensures that the function can only be invoked through the function URL and not through other invocation methods.",
+      "actions": [
+        "lambda:InvokedViaFunctionUrl"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "Unless you use the console or AWS SAM to create a function URL with auth type NONE, you must add the resource-based policy yourself. Use the following commands to create statements for the lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions. Each statement must be added in a separate command.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-auth-none",
+      "title": "Using the NONE auth type",
+      "text": "If a function's resource-based policy doesn't grant lambda:invokeFunctionUrl and lambda:InvokeFunction permissions, users get a 403 Forbidden error code when they try to invoke your function URL. This occurs even if the function URL uses the NONE auth type.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:InvokeFunctionUrl \u2013 Invoke a Lambda Event Function using the function URL.",
+      "actions": [
+        "lambda:InvokeFunctionUrl"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:CreateFunctionUrlConfig \u2013 Create a function URL and set its AuthType.",
+      "actions": [
+        "lambda:CreateFunctionUrlConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:UpdateFunctionUrlConfig \u2013 Update a function URL configuration and its AuthType.",
+      "actions": [
+        "lambda:UpdateFunctionUrlConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:GetFunctionUrlConfig \u2013 View the details of a function URL.",
+      "actions": [
+        "lambda:GetFunctionUrlConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:ListFunctionUrlConfigs \u2013 List function URL configurations.",
+      "actions": [
+        "lambda:ListFunctionUrlConfigs"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-governance",
+      "title": "Governance and access control",
+      "text": "lambda:DeleteFunctionUrlConfig \u2013 Delete a function URL.",
+      "actions": [
+        "lambda:DeleteFunctionUrlConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-condition-keys",
+      "title": "Condition keys",
+      "text": "lambda:FunctionUrlAuthType \u2013 Defines an enum value describing the auth type that your function URL uses. The value can be either AWS_IAM or NONE.",
+      "actions": [
+        "lambda:FunctionUrlAuthType"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html",
+      "section": "urls-condition-keys",
+      "title": "Condition keys",
+      "text": "lambda:InvokedViaFunctionUrl \u2013 Restricts the lambda:InvokeFunction action to calls made through the function URL. This ensures that the function can only be invoked using the function URL and not through other invocation methods. For examples of resource-based policies that use the lambda:InvokedViaFunctionUrl context key, see the examples in Using the AWS_IAM auth type and Using the NONE auth type.",
+      "actions": [
+        "lambda:InvokedViaFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html",
+      "section": "urls-invocation",
+      "title": "Invoking Lambda function URLs",
+      "text": "Function URLs are dual stack-enabled, supporting IPv4 and IPv6. After configuring your function URL, you can invoke your function through its HTTP(S) endpoint by using a web browser, curl, Postman, or any HTTP client. To invoke a function URL, you must have lambda:InvokeFunctionUrl and lambda:InvokeFunction permissions. For more information, see Access control.",
+      "actions": [
+        "lambda:InvokeFunctionUrl",
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/process-mq-messages-with-lambda.html",
+      "section": "process-mq-messages-with-lambda-networkconfiguration",
+      "title": "Configure network security",
+      "text": "When you use Amazon VPC endpoints, AWS routes your API calls to invoke your function using the endpoint's Elastic Network Interface (ENI). The Lambda service principal needs to call lambda:InvokeFunction on any roles and functions that use those ENIs.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/process-mq-messages-with-lambda.html",
+      "section": "process-mq-messages-with-lambda-networkconfiguration",
+      "title": "Configure network security",
+      "text": "By default, Amazon VPC endpoints have open IAM policies that allow broad access to resources. Best practice is to restrict these policies to perform the needed actions using that endpoint. To ensure that your event source mapping is able to invoke your Lambda Event Function, the VPC endpoint policy must allow the Lambda service principal to call sts:AssumeRole and lambda:InvokeFunction. Restricting your VPC endpoint policies to allow only API calls originating within your organization prevents the event source mapping from functioning properly, so \"Resource\": \"*\" is required in these policies.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-getting-started-cli.html",
+      "section": "durable-cli-create-role",
+      "title": "Create the execution role",
+      "text": "The AWSLambdaBasicDurableExecutionRolePolicy managed policy includes the required permissions for checkpoint operations (lambda:CheckpointDurableExecution and lambda:GetDurableExecutionState) and basic Lambda execution.",
+      "actions": [
+        "lambda:CheckpointDurableExecution",
+        "lambda:GetDurableExecutionState"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-getting-started-iac.html",
+      "section": "durable-iac-common-patterns",
+      "title": "Common configuration patterns",
+      "text": "Attach the AWSLambdaBasicDurableExecutionRolePolicy managed policy to the execution role. This policy includes the required lambda:CheckpointDurableExecution and lambda:GetDurableExecutionState permissions.",
+      "actions": [
+        "lambda:CheckpointDurableExecution",
+        "lambda:GetDurableExecutionState"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-pause-resume.html",
+      "section": "durable-pause-resume-prerequisites",
+      "title": "Prerequisites",
+      "text": "Pausing and resuming require the lambda:PauseDurableExecution and lambda:ResumeDurableExecution actions on the durable execution ARN. For more information, see Permissions for managing durable executions.",
+      "actions": [
+        "lambda:PauseDurableExecution",
+        "lambda:ResumeDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-delete.html",
+      "section": "durable-delete-prerequisites",
+      "title": "Prerequisites",
+      "text": "To delete an execution, you need the lambda:DeleteDurableExecution permission on the durable execution ARN. Grant this permission only to principals that are allowed to permanently remove execution data. For more information, see Permissions for managing durable executions.",
+      "actions": [
+        "lambda:DeleteDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-scaling.html",
+      "section": "lambda-managed-instances-scheduled-scaling",
+      "title": "Scheduled scaling",
+      "text": "Create an EventBridge Scheduler execution role, or use an existing role. The role must grant permission to call lambda:PutFunctionScalingConfig on your function.",
+      "actions": [
+        "lambda:PutFunctionScalingConfig"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-security.html",
+      "section": "lambda-managed-instances-pass-capacity-provider",
+      "title": "PassCapacityProvider Action",
+      "text": "Users need the lambda:PassCapacityProvider permission to assign functions to capacity providers. This permission acts as a security gate, ensuring only authorized users can place functions in specific capacity providers.",
+      "actions": [
+        "lambda:PassCapacityProvider"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-security.html",
+      "section": "lambda-managed-instances-pass-capacity-provider",
+      "title": "PassCapacityProvider Action",
+      "text": "Account administrators control which functions can use specific capacity providers through the lambda:PassCapacityProvider IAM action. This action is required when:",
+      "actions": [
+        "lambda:PassCapacityProvider"
+      ],
+      "items": [
+        "Creating functions that use Lambda Managed Instances",
+        "Updating function configurations to use a capacity provider",
+        "Deploying functions by using infrastructure as code"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "With the source function ARN in the credentials context, you can verify whether a call to your resource came from a specific Lambda function's code. To verify this, use the lambda:SourceFunctionArn condition key in an IAM identity-based policy or service control policy (SCP).",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "You cannot use the lambda:SourceFunctionArn condition key in resource-based policies.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "The lambda:SourceFunctionArn condition key is different from the lambda:FunctionArn and aws:SourceArn condition keys. The lambda:FunctionArn condition key applies only to event source mappings and helps define which functions your event source can invoke. The aws:SourceArn condition key applies only to policies where your Lambda function is the target resource, and helps define which other AWS services and resources can invoke that function. The lambda:SourceFunctionArn condition key can apply to any identity-based policy or SCP to define the specific Lambda functions that have permissions to make specific AWS API calls to other resources.",
+      "actions": [
+        "lambda:SourceFunctionArn",
+        "lambda:FunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "To use lambda:SourceFunctionArn in your policy, include it as a condition with any of the ARN condition operators. The value of the key must be a valid ARN.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "The lambda:SourceFunctionARN condition key doesn't support Lambda function versions or function aliases. If you use the ARN for a particular function version or alias, your function won't have permission to take the action you specify. Be sure to use the unqualified ARN for your function without a version or alias suffix.",
+      "actions": [
+        "lambda:SourceFunctionARN"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "You can also use lambda:SourceFunctionArn in SCPs. For example, suppose you want to restrict access to your bucket to either a single Lambda function's code or to calls from a specific Amazon Virtual Private Cloud (VPC). The following SCP illustrates this.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-source-function-arn.html",
+      "section": "permissions-source-function-arn",
+      "title": "Using source function ARN to control function access behavior",
+      "text": "This policy denies all S3 actions unless they come from a specific Lambda function with ARN arn:aws:lambda:*:123456789012:function:source_lambda, or unless they come from the specified VPC. The StringNotEqualsIfExists operator tells IAM to process this condition only if the aws:SourceVpc key is present in the request. Similarly, IAM considers the ArnNotEqualsIfExists operator only if the lambda:SourceFunctionArn exists.",
+      "actions": [
+        "lambda:SourceFunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "lambda-api-permissions-ref",
+      "title": "Fine-tuning the Resources and Conditions sections of policies",
+      "text": "Event source mappings\u2013Actions can be restricted to specific event source mapping resources by ARN. Event source mappings are always associated with a function. You can also use the lambda:FunctionArn condition to restrict actions by associated function.",
+      "actions": [
+        "lambda:FunctionArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "lambda-api-permissions-ref",
+      "title": "Fine-tuning the Resources and Conditions sections of policies",
+      "text": "This is a special case where the action identifier (lambda:InvokeFunction) differs from the API operation (Invoke). For other actions, the action identifier is the operation name prefixed by lambda:.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "authorization-conditions",
+      "title": "Understanding the Condition section in policies",
+      "text": "For example, the lambda:Principal condition lets you restrict the service or account that a user can grant invocation access to on a function's resource-based policy. The following policy lets a user grant permission to Amazon Simple Notification Service (Amazon SNS) topics to invoke a function named test.",
+      "actions": [
+        "lambda:Principal"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "durable-execution-resources",
+      "title": "Referencing durable executions in the Resource section of policies",
+      "text": "Lambda authorizes the lambda:ListDurableExecutionsByFunction, lambda:StopDurableExecutionsByFunction, lambda:ListDurableExecutionJobs, lambda:GetDurableExecutionJob, and lambda:CancelDurableExecutionJob actions against the function ARN from the request, not a durable execution ARN. The following rules apply to ARN matching:",
+      "actions": [
+        "lambda:ListDurableExecutionsByFunction",
+        "lambda:StopDurableExecutionsByFunction",
+        "lambda:ListDurableExecutionJobs",
+        "lambda:GetDurableExecutionJob",
+        "lambda:CancelDurableExecutionJob"
+      ],
+      "items": [
+        "A policy that grants the unqualified function ARN matches only requests that use the unqualified function name.",
+        "A policy that grants a qualified ARN matches only requests that use a qualified function name."
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "permissions-resources",
+      "title": "Supported IAM actions and function behaviors",
+      "text": "Invoke (Permission: lambda:InvokeFunction)",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "permissions-resources",
+      "title": "Supported IAM actions and function behaviors",
+      "text": "lambda:ExecutionStatuses",
+      "actions": [
+        "lambda:ExecutionStatuses"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "section": "permissions-resources",
+      "title": "Supported IAM actions and function behaviors",
+      "text": "lambda:CodeSigningConfigArn",
+      "actions": [
+        "lambda:CodeSigningConfigArn"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/runtimes-walkthrough.html",
+      "section": "runtimes-walkthrough-prereqs",
+      "title": "Prerequisites",
+      "text": "IAM permissions to use the runtime alias in a function, including lambda:AssociateRuntimeAlias. For more information, see Before you begin.",
+      "actions": [
+        "lambda:AssociateRuntimeAlias"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/services-msk-tutorial.html",
+      "section": "w2aac15c63c27c15c35c21",
+      "title": "Configure network connectivity for Lambda to communicate with Amazon MSK",
+      "text": "For Policy, provide the following policy document, which secures the endpoint for use by the Lambda service principal for the lambda:InvokeFunction action.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/with-kafka-cluster-network.html",
+      "section": "services-kafka-vpc-config",
+      "title": "Configure network security",
+      "text": "When you use Amazon VPC endpoints, AWS routes your API calls to invoke your function using the endpoint's Elastic Network Interface (ENI). The Lambda service principal needs to call lambda:InvokeFunction on any roles and functions that use those ENIs.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/with-kafka-cluster-network.html",
+      "section": "services-kafka-vpc-config",
+      "title": "Configure network security",
+      "text": "By default, Amazon VPC endpoints have open IAM policies that allow broad access to resources. Best practice is to restrict these policies to perform the needed actions using that endpoint. To ensure that your event source mapping is able to invoke your Lambda Event Function, the VPC endpoint policy must allow the Lambda service principal to call sts:AssumeRole and lambda:InvokeFunction. Restricting your VPC endpoint policies to allow only API calls originating within your organization prevents the event source mapping from functioning properly, so \"Resource\": \"*\" is required in these policies.",
+      "actions": [
+        "lambda:InvokeFunction"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-jobs-stop.html",
+      "section": "durable-execution-jobs-stop-start",
+      "title": "Start a stop job",
+      "text": "To start a stop job, the principal needs lambda:StopDurableExecutionsByFunction on the function and lambda:StopDurableExecution on the function's durable executions. For details and an example policy, see Permissions for stopping executions in bulk.",
+      "actions": [
+        "lambda:StopDurableExecutionsByFunction",
+        "lambda:StopDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-jobs-stop.html",
+      "section": "durable-execution-jobs-stop-why-failed",
+      "title": "Find out why a job failed",
+      "text": "A common reason for a failed job is that the principal that started it isn't allowed lambda:StopDurableExecution. The job fails at the first denied request, and FailureReason shows the error for that request:",
+      "actions": [
+        "lambda:StopDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-jobs-stop.html",
+      "section": "durable-execution-jobs-stop-why-failed",
+      "title": "Find out why a job failed",
+      "text": "To fix it, allow lambda:StopDurableExecution on the function's durable executions, and make sure that no policy denies it. For more information, see Permissions for stopping executions in bulk.",
+      "actions": [
+        "lambda:StopDurableExecution"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-user-layer.html",
+      "section": "permissions-user-layer",
+      "title": "Granting users access to a Lambda layer",
+      "text": "Use identity-based policies to allow users, user groups, or roles to perform operations on Lambda layers. The following policy grants a user permission to create, get, and tag layers, list layers, publish and delete layer versions, and get layer versions to add to functions. To add a layer to a function, the user also needs permission for lambda:CreateFunction or lambda:UpdateFunctionConfiguration. The resource patterns allow the user to work in any AWS Region and with any layer version, as long as the name of the layer starts with test-. The exception is lambda:ListLayers, which supports only the * resource, so the user can list all layers in the account.",
+      "actions": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:ListLayers"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-user-layer.html",
+      "section": "permissions-user-layer",
+      "title": "Granting users access to a Lambda layer",
+      "text": "You can also enforce layer use during function creation and configuration with the lambda:Layer condition. For example, you can prevent users from using layers published by other accounts. The following policy adds a condition to the CreateFunction and UpdateFunctionConfiguration actions to require that any layers specified come from account 123456789012.",
+      "actions": [
+        "lambda:Layer"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-cross-account.html",
+      "section": "permissions-function-cross-account-json",
+      "title": "Using a full JSON policy (recommended)",
+      "text": "You can grant cross-account access for most API actions that operate on an existing function. For example, you could grant access to lambda:ListAliases to let an account get a list of aliases, or lambda:GetFunction to let them download your function code.",
+      "actions": [
+        "lambda:ListAliases",
+        "lambda:GetFunction"
+      ]
+    }
+  ],
+  "requestFunctionArn": [
+    {
+      "page": "https://docs.aws.amazon.com/lambda/latest/dg/lambda-api-permissions-ref.html",
+      "text": "Lambda authorizes the lambda:ListDurableExecutionsByFunction, lambda:StopDurableExecutionsByFunction, lambda:ListDurableExecutionJobs, lambda:GetDurableExecutionJob, and lambda:CancelDurableExecutionJob actions against the function ARN from the request, not a durable execution ARN. The following rules apply to ARN matching:",
+      "actions": [
+        "lambda:ListDurableExecutionsByFunction",
+        "lambda:StopDurableExecutionsByFunction",
+        "lambda:ListDurableExecutionJobs",
+        "lambda:GetDurableExecutionJob",
+        "lambda:CancelDurableExecutionJob"
+      ],
+      "rules": [
+        "A policy that grants the unqualified function ARN matches only requests that use the unqualified function name.",
+        "A policy that grants a qualified ARN matches only requests that use a qualified function name."
+      ]
+    }
+  ]
 }

@@ -4,15 +4,57 @@
     "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
+    "GetControl": "GetControlRequest",
     "ListCommonControls": "ListCommonControlsRequest",
+    "ListControlMappings": "ListControlMappingsRequest",
+    "ListControls": "ListControlsRequest",
     "ListDomains": "ListDomainsRequest",
     "ListObjectives": "ListObjectivesRequest"
   },
   "shapes": {
+    "CommonControlArn": {
+      "type": "string",
+      "min": 41,
+      "max": 2048,
+      "pattern": "arn:(aws(?:[-a-z]*)?):controlcatalog:::common-control/[0-9a-z]+"
+    },
+    "CommonControlArnFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "CommonControlArn"
+    },
     "CommonControlFilter": {
       "type": "structure",
       "members": {
         "Objectives": "ObjectiveResourceFilterList"
+      }
+    },
+    "ControlArn": {
+      "type": "string",
+      "min": 34,
+      "max": 2048,
+      "pattern": "arn:(aws(?:[-a-z]*)?):(controlcatalog|controltower):[a-zA-Z0-9-]*::control/[0-9a-zA-Z_\\-]+"
+    },
+    "ControlArnFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "ControlArn"
+    },
+    "ControlFilter": {
+      "type": "structure",
+      "members": {
+        "Implementations": "ImplementationFilter",
+        "GovernedProviders": "GovernedProviderFilterList"
+      }
+    },
+    "ControlMappingFilter": {
+      "type": "structure",
+      "members": {
+        "ControlArns": "ControlArnFilterList",
+        "CommonControlArns": "CommonControlArnFilterList",
+        "MappingTypes": "MappingTypeFilterList"
       }
     },
     "DomainArn": {
@@ -31,12 +73,80 @@
       "type": "list",
       "member": "DomainResourceFilter"
     },
+    "GetControlRequest": {
+      "type": "structure",
+      "required": [
+        "ControlArn"
+      ],
+      "members": {
+        "ControlArn": "ControlArn"
+      }
+    },
+    "GovernedProvider": {
+      "type": "string",
+      "min": 2,
+      "max": 64,
+      "pattern": "[A-Z]{2,64}"
+    },
+    "GovernedProviderFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "GovernedProvider"
+    },
+    "ImplementationFilter": {
+      "type": "structure",
+      "members": {
+        "Types": "ImplementationTypeFilterList",
+        "Identifiers": "ImplementationIdentifierFilterList"
+      }
+    },
+    "ImplementationIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "[a-zA-Z0-9_\\.-]+"
+    },
+    "ImplementationIdentifierFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "ImplementationIdentifier"
+    },
+    "ImplementationType": {
+      "type": "string",
+      "min": 7,
+      "max": 2048,
+      "pattern": "[A-Za-z0-9]+(::[A-Za-z0-9_]+){2,3}"
+    },
+    "ImplementationTypeFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "ImplementationType"
+    },
     "ListCommonControlsRequest": {
       "type": "structure",
       "members": {
         "MaxResults": "MaxListCommonControlsResults",
         "NextToken": "PaginationToken",
         "CommonControlFilter": "CommonControlFilter"
+      }
+    },
+    "ListControlMappingsRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxListControlMappingsResults",
+        "Filter": "ControlMappingFilter"
+      }
+    },
+    "ListControlsRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "PaginationToken",
+        "MaxResults": "MaxListControlsResults",
+        "Filter": "ControlFilter"
       }
     },
     "ListDomainsRequest": {
@@ -54,7 +164,31 @@
         "ObjectiveFilter": "ObjectiveFilter"
       }
     },
+    "MappingType": {
+      "type": "string",
+      "enum": [
+        "RELATED_CONTROL",
+        "COMMON_CONTROL",
+        "FRAMEWORK"
+      ]
+    },
+    "MappingTypeFilterList": {
+      "type": "list",
+      "min": 1,
+      "max": 1,
+      "member": "MappingType"
+    },
     "MaxListCommonControlsResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "MaxListControlMappingsResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "MaxListControlsResults": {
       "type": "integer",
       "min": 1,
       "max": 100

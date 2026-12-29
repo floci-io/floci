@@ -35,8 +35,93 @@ CONTROL_2 = item("common-control", "c2", Domain=reference("domain", "d2"), Objec
 CONTROLS = recording("CommonControls", [CONTROL_1], [CONTROL_2], objectives=("o1", "o2"))
 
 
-def build(domains: str = DOMAINS, objectives: str = OBJECTIVES, controls: str = CONTROLS) -> dict:
-    return f.build(dict(zip(f.SOURCES, (domains, objectives, controls))).__getitem__)
+
+def control(name: str, identifier: str, kind: str = f.SECURITY_CONTROL, **members) -> dict:
+    return {"Arn": f"{ARN}control/{name}", "Name": name, "CreateTime": 1710288000.0,
+            "Implementation": {"Type": kind, "Identifier": identifier}, **members}
+
+
+def asked(member: str, name: str, *found: dict) -> dict:
+    return {"input": {"body": {"Filter": {"ControlArns": [f"{ARN}control/{name}"]}}},
+            "output": {"status": 200, "body": {member: list(found)}}}
+
+
+RULE = control("r1", "SOME_RULE", "AWS::Config::ConfigRule")
+FIRST = control("s1", "Cognito.1")
+SECOND = control("s2", "Cognito.2")
+MAPPED = [f.framework(f"{ARN}control/s1", "PR.AA-01.01"),
+          {"ControlArn": f"{ARN}control/s1", "MappingType": "COMMON_CONTROL",
+           "Mapping": {"CommonControl": {"CommonControlArn": f"{ARN}common-control/c1"}}}]
+PAGE = """## [Cognito.1] First
+**Related requirements:** CRI Profile v2.2/PR.AA-01.01
+
+## [Cognito.2] Second
+**Related requirements:** NIST.800-53.r5 AC-6, CRI Profile v2.2/PR.AA-05.01, CRI Profile v2.2/PR.DS-01.02
+
+## [Cognito.3] Third
+**Category:** Protect
+"""
+PAGES = {
+    f.CONTROLS[0]: recording("Controls", [RULE]),
+    f.CONTROLS[1]: recording("Controls", [FIRST], [SECOND]),
+    f.DETAILS: json.dumps({"steps": [{"input": {"body": {}}, "output": {"status": 200, "body": {
+        **FIRST, "Parameters": [], "RegionConfiguration": {"DeployableRegions": ["us-east-1", "{{region}}"]}}},
+        "region": "us-west-2"}]}),
+    f.MAPPINGS: json.dumps({"steps": [asked("ControlMappings", "s1", *MAPPED)]}),
+    f.CONTROLS_REFERENCE: "| [Cognito.1](cognito-controls.md#cognito-1) |",
+    f.GUIDE + "cognito-controls.md": PAGE,
+}
+
+
+def build(domains: str = DOMAINS, objectives: str = OBJECTIVES, controls: str = CONTROLS, **pages) -> dict:
+    ontology = dict(zip((url for url, _, _ in f.RECORDINGS.values()), (domains, objectives, controls)))
+    return f.build({**ontology, **PAGES, **pages.get("pages", {})}.__getitem__)
+
+
+def test_controls_hold_what_each_recording_says_of_them():
+    controls = build()["controls"]
+    assert [each["Name"] for each in controls] == ["r1", "s1", "s2"]
+    assert controls[1] == {**FIRST, "Parameters": [],
+                           "RegionConfiguration": {"DeployableRegions": ["us-east-1", "us-west-2"]}}
+    assert '"CreateTime": 1710288000,' in json.dumps(controls[0])
+
+
+def test_mappings_are_the_recorded_ones_or_those_of_the_guide():
+    assert build()["controlMappings"] == [
+        *MAPPED, f.framework(f"{ARN}control/s2", "PR.AA-05.01"), f.framework(f"{ARN}control/s2", "PR.DS-01.02")]
+
+
+@pytest.mark.parametrize("url, text, message", [
+    (f.GUIDE + "cognito-controls.md", PAGE.replace("v2.2/PR.AA-01.01", "v2.2/PR.AA-01.02"), "Control Catalog answers"),
+    (f.GUIDE + "cognito-controls.md", PAGE.replace("**Related requirements:**", "Requirements:"), "can't be read"),
+    (f.GUIDE + "cognito-controls.md", "Moved.", "wording changed"),
+    (f.GUIDE + "cognito-controls.md", PAGE.replace("## [Cognito.2] Second", "Second"), "can't be read|no section"),
+    (f.GUIDE + "cognito-controls.md", PAGE[:PAGE.index("## [Cognito.2]")], "no section of .'Cognito.2'"),
+    (f.CONTROLS_REFERENCE, "Moved.", "layout changed"),
+    (f.CONTROLS[0], recording("Controls", [{**RULE, "CreateTime": 1.5}]), "whole seconds"),
+    (f.CONTROLS[0], recording("Controls", [{**RULE, "LastUpdateTime": 1.5}]), "whole seconds"),
+    (f.CONTROLS[0], recording("Controls", [{**RULE, "Name": "{{region}}"}]), "placeholder"),
+    (f.MAPPINGS, json.dumps({"steps": [asked("ControlMappings", "s1", *MAPPED)] * 2}), "may give a part"),
+    (f.MAPPINGS, json.dumps({"steps": [asked("ControlMappings", "s1", *MAPPED) | {"input": {"body": {"Filter": {
+        "ControlArns": [f"{ARN}control/s1"], "MappingTypes": ["FRAMEWORK"]}}}}]}), "may give a part"),
+    (f.CONTROLS[0], recording("Controls", [RULE], NextToken="more"), "more pages"),
+    (f.CONTROLS[0], recording("Controls", [{**FIRST, "Name": "other"}]), "two ways"),
+    (f.CONTROLS[0], recording("Controls", [item("domain", "d1")]), "not the ARN of a control"),
+    (f.MAPPINGS, json.dumps({"steps": [asked("ControlMappings", "s2", *MAPPED)]}), "another control"),
+    (f.MAPPINGS, json.dumps({"steps": [asked("ControlMappings", "s9")]}), "does not hold")])
+def test_a_control_source_that_changed_is_refused(url, text, message):
+    with pytest.raises(ValueError, match=message):
+        build(pages={url: text})
+
+
+def test_a_control_the_guide_never_had_has_no_mappings():
+    unlisted = control("s3", *f.NOT_IN_GUIDE)
+    built = build(pages={f.CONTROLS[0]: recording("Controls", [RULE, unlisted])})
+    assert [each for each in built["controlMappings"] if each["ControlArn"] == unlisted["Arn"]] == []
+
+
+def test_the_guide_pages_are_read_with_the_recordings():
+    assert f.sources(lambda url: PAGES.get(url, url))[f.GUIDE + "cognito-controls.md"] == PAGE
 
 
 def test_every_item_is_copied_by_arn_with_times_in_whole_seconds():

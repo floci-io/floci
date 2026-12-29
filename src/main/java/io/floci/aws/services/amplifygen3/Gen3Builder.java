@@ -5,7 +5,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplify.BuildContainers.Build;
 import io.floci.aws.services.amplify.BuildContainers.Log;
+import io.floci.aws.services.amplify.RepositoryClone;
+import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -23,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** Builds the source of a deployment in a container on Node.js 24, and writes the output of its commands to a log. */
 @ApplicationScoped
@@ -68,6 +72,16 @@ public class Gen3Builder {
         containers.forget(deployment.arn());
     }
 
+    /** The app of a build, ready in its container. {@code folder} is that of the app, from the source on. */
+    private record Prepared(String folder, Optional<String> config, Gen3BuildSettings settings) {
+    }
+
+    /** Starts the container of a build and puts the source there. */
+    @FunctionalInterface
+    private interface Preparation {
+        Prepared prepare(Build build, Log log) throws IOException;
+    }
+
     /**
      * Builds the app in {@code source}, and returns the folder with the files to deploy.
      *
@@ -76,34 +90,82 @@ public class Gen3Builder {
      * @throws IllegalArgumentException for an {@code amplify.jsonc} that cannot be used, with the reason
      */
     Path build(Gen3Deployment deployment, JsonNode stored, Path source, Path work) throws IOException {
+        return build(deployment, work, (build, log) -> {
+            Path app = appFolder(source, root(stored));
+            Optional<String> config = text(app.resolve(Gen3SiteRules.FILE));
+            // Before the container, which a configuration that cannot be used needs none of.
+            Gen3BuildSettings settings = Gen3BuildSettings.of(config, stored);
+            start(build, deployment);
+            containers.copySource(build, source, work, log);
+            return new Prepared("./" + source.relativize(app), config, settings);
+        });
+    }
+
+    /** As above, of the deployment's Git repository. {@code cloned} hears the commit before it is built. */
+    Path buildRepository(Gen3Deployment deployment, JsonNode stored, Path work, Consumer<Commit> cloned)
+            throws IOException {
+        return build(deployment, work, (build, log) -> {
+            String folder = folderInRepository(root(stored));
+            start(build, deployment);
+            GitSource git = deployment.git();
+            log.line("Cloning " + git.repositoryUrl());
+            Commit commit;
+            try {
+                commit = RepositoryClone.run(containers, build,
+                        RepositoryClone.variables(git.repositoryUrl(), git.ref(), null), log);
+            } catch (BuildContainers.TimedOutException e) {
+                throw e;
+            } catch (IOException e) {
+                throw new BuildException("GIT_CLONE_FAILED", "Could not clone " + git.ref() + " of "
+                        + git.repositoryUrl() + ": " + e.getMessage(), e);
+            }
+            cloned.accept(commit);
+            log.line("Building commit " + commit.id());
+            Optional<String> config = containers.read(build.containerId(),
+                    BuildContainers.SOURCE + "/" + folder + "/" + Gen3SiteRules.FILE);
+            if (config.isPresent() && config.get().getBytes(StandardCharsets.UTF_8).length > Gen3SiteRules.MAX_BYTES) {
+                throw tooLarge();
+            }
+            return new Prepared(folder, config, Gen3BuildSettings.of(config, stored));
+        });
+    }
+
+    private static String folderInRepository(String root) {
+        Path folder = Path.of("./" + root).normalize();
+        if (folder.startsWith("..")) {
+            throw new IllegalArgumentException("The root directory " + root + " is outside the repository.");
+        }
+        return "./" + folder;
+    }
+
+    private static String root(JsonNode stored) {
+        return stored.path("RootDirectory").stringValue("");
+    }
+
+    private void start(Build build, Gen3Deployment deployment) throws IOException {
+        containers.start(build, config.services().amplifygen3().buildImage(),
+                deployment.appName() + "/" + deployment.environmentName() + "/" + deployment.id(),
+                deployment.region(), TIMEOUT);
+    }
+
+    private Path build(Gen3Deployment deployment, Path work, Preparation preparation) throws IOException {
         Path log = work.resolve("build.txt");
         try {
-            return build(deployment, stored, source, work, log);
+            return build(deployment, work, log, preparation);
         } finally {
             keepLog(deployment, log);
         }
     }
 
-    private Path build(Gen3Deployment deployment, JsonNode stored, Path source, Path work, Path logFile)
+    private Path build(Gen3Deployment deployment, Path work, Path logFile, Preparation preparation)
             throws IOException {
-        Path app = appFolder(source, stored.path("RootDirectory").stringValue(""));
-        Path file = app.resolve(Gen3SiteRules.FILE);
-        Gen3BuildSettings settings;
-        try {
-            settings = Gen3BuildSettings.of(text(file), stored);
-        } catch (IllegalArgumentException e) {
-            Files.writeString(logFile, e.getMessage());
-            throw e;
-        }
-        String folder = Gen3BuildSettings.quoted("./" + source.relativize(app));
         Path site = Files.createDirectories(work.resolve("built"));
         Build build = containers.of(deployment.arn());
+        Prepared app;
         try (Log log = new Log(logFile)) {
-            containers.start(build, config.services().amplifygen3().buildImage(),
-                    deployment.appName() + "/" + deployment.environmentName() + "/" + deployment.id(),
-                    deployment.region(), TIMEOUT);
-            containers.copySource(build, source, work, log);
-            String enter = "cd " + folder + "\n";
+            app = prepare(build, log, preparation);
+            Gen3BuildSettings settings = app.settings();
+            String enter = "cd " + Gen3BuildSettings.quoted(app.folder()) + "\n";
             containers.runScript(build, "build.sh", enter + settings.script(), variables(deployment), work, log);
             try {
                 containers.runScript(build, "check.sh", enter + settings.outputCheck(), Map.of(), work, log);
@@ -124,11 +186,21 @@ public class Gen3Builder {
         } finally {
             containers.remove(build);
         }
-        if (Files.exists(file) && !Files.exists(site.resolve(Gen3SiteRules.FILE))) {
+        Path rules = site.resolve(Gen3SiteRules.FILE);
+        if (app.config().isPresent() && !Files.exists(rules)) {
             // The rules of the site, which are read with its files.
-            Files.copy(file, site.resolve(Gen3SiteRules.FILE));
+            Files.writeString(rules, app.config().get());
         }
         return site;
+    }
+
+    private static Prepared prepare(Build build, Log log, Preparation preparation) throws IOException {
+        try {
+            return preparation.prepare(build, log);
+        } catch (IllegalArgumentException e) {
+            log.line(e.getMessage());
+            throw e;
+        }
     }
 
     /** The app's root folder in the upload. Someone who deploys from inside that folder uploads it without its name. */
@@ -142,9 +214,13 @@ public class Gen3Builder {
             return Optional.empty();
         }
         if (Files.size(file) > Gen3SiteRules.MAX_BYTES) {
-            throw new IllegalArgumentException(Gen3SiteRules.FILE + " is larger than 1 MB");
+            throw tooLarge();
         }
         return Optional.of(Files.readString(file));
+    }
+
+    private static IllegalArgumentException tooLarge() {
+        return new IllegalArgumentException(Gen3SiteRules.FILE + " is larger than 1 MB");
     }
 
     static Map<String, String> variables(Gen3Deployment deployment) {

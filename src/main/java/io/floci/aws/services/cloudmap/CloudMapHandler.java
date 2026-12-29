@@ -295,7 +295,7 @@ public class CloudMapHandler {
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
                 text(request, "HealthStatus"), parseAttributes(request.path("QueryParameters")),
-                maxResults, region);
+                parseAttributes(request.path("OptionalParameters")), maxResults, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Instances");
         for (Instance i : result.instances()) {

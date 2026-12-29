@@ -118,12 +118,19 @@ public final class CfnRollback {
     public static final String SNS_PRIOR_INLINE_SUBSCRIPTIONS_ATTR = "__FlociSnsPriorInlineSubscriptions";
 
     /**
-     * What an SNS topic adoption or in-place key update changed: the topic ARN and region, the
-     * attributes it wrote with their prior values (null when absent) and the ARNs of the inline
-     * subscriptions it created, so a failed stack update can put the topic back. Written and spent
-     * by {@code SnsCfnProvisioner}.
+     * What an SNS topic adoption or in-place update changed: the topic ARN and region, the
+     * attributes it wrote with their prior values (null when absent), the ARNs of the inline
+     * subscriptions it created and the protocol and endpoint of those it removed, so a failed
+     * stack update can put the topic back. Written and spent by {@code SnsCfnProvisioner}.
      */
     public static final String SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR = "__FlociSnsAdoptedTopicUpdateSnapshot";
+
+    /**
+     * The attributes an in-place update of an SNS subscription wrote, with the values they had
+     * before, so a failed stack update can put them back. Written and spent by
+     * {@code SnsCfnProvisioner}.
+     */
+    public static final String SNS_SUBSCRIPTION_UPDATE_SNAPSHOT_ATTR = "__FlociSnsSubscriptionUpdateSnapshot";
 
     /**
      * Holds the targets an EventBridge rule carried before the update in flight reconciled them,

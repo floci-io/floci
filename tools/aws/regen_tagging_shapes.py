@@ -21,6 +21,7 @@ MODEL = Path("resourcegroupstaggingapi/2017-01-26")
 OPERATIONS = (
     "GetComplianceSummary",
     "ListRequiredTags",
+    "StartReportCreation",
 )
 
 

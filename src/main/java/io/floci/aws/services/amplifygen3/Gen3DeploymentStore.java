@@ -171,6 +171,11 @@ public class Gen3DeploymentStore {
                 .filter(alias -> alias.host().equals(host)).findFirst();
     }
 
+    Optional<Gen3Alias> aliasOfArn(String arn) {
+        return aliases.scanAllAccountEntries(key -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(alias -> alias.arn().equals(arn)).findFirst();
+    }
+
     void putAlias(Gen3Alias alias) {
         aliases.put(aliasKey(alias), alias);
         stopUnrouted(alias.region(), alias.appName(), alias.environmentName());
