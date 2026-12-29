@@ -114,14 +114,6 @@ class MskTest {
         assertThat(response.bootstrapBrokerString()).isNotNull();
     }
 
-    @Test
-    @Order(4)
-    void getBootstrapBrokersForMissingCluster() {
-        String missingArn = clusterArn.replace(CLUSTER_NAME, TestFixtures.uniqueName("missing-msk"));
-        assertThatThrownBy(() -> kafka.getBootstrapBrokers(request -> request.clusterArn(missingArn)))
-                .isInstanceOfSatisfying(NotFoundException.class, error -> assertThat(error.statusCode()).isEqualTo(404));
-    }
-
     // Exercised through the real AWS SDK, which is the point: the v2 Cluster shape nests
     // everything provisioned-specific under Provisioned. If the emulator returns those members
     // flat under clusterInfo, the SDK simply does not see them and provisioned() comes back
@@ -280,5 +272,13 @@ class MskTest {
 
         assertThat(response.clusterArn()).isEqualTo(clusterArn);
         assertThat(response.state()).isEqualTo(ClusterState.DELETING);
+    }
+
+    @Test
+    @Order(11)
+    void getBootstrapBrokersForMissingCluster() {
+        String missingArn = clusterArn.replace(CLUSTER_NAME, TestFixtures.uniqueName("missing-msk"));
+        assertThatThrownBy(() -> kafka.getBootstrapBrokers(request -> request.clusterArn(missingArn)))
+                .isInstanceOfSatisfying(NotFoundException.class, error -> assertThat(error.statusCode()).isEqualTo(404));
     }
 }
