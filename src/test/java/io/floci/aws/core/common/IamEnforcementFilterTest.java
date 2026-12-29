@@ -3365,6 +3365,28 @@ class IamEnforcementFilterTest {
     }
 
     @Test
+    void onlySqsAnswersADeniedJsonRequestWith403() {
+        assertEquals(403, IamEnforcementFilter.accessDeniedResponse("sqs:SendMessage", "sqs",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+        assertEquals(400, IamEnforcementFilter.accessDeniedResponse("dynamodb:PutItem", "dynamodb",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+        assertEquals(400, IamEnforcementFilter.accessDeniedResponse("bedrock:InvokeDataAutomationAsync", "bedrock",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_1).getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sqs,sqs:SendMessage,sqs:sendmessage", "sns,sns:Publish,SNS:Publish"})
+    void anIntegrationIsAnsweredWithTheActionAsTheServiceWritesIt(String service, String action, String written) {
+        String refusal = "User: x is not authorized to perform: %s on resource: y because no identity-based policy "
+                + "allows the %s action";
+
+        String body = entityString(IamEnforcementFilter.accessDeniedAnswer(service, WireProtocol.AWS_QUERY,
+                refusal.formatted(action, action)));
+
+        assertTrue(body.contains(refusal.formatted(written, written)), body);
+    }
+
+    @Test
     void s3GetsS3FlavoredXmlError() {
         // S3 — credential-scope is "s3"; S3 errors are <Error>... at the root, no <ErrorResponse> wrapper.
         Response r = IamEnforcementFilter.accessDeniedResponse(
