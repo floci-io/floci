@@ -7,6 +7,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -139,7 +140,8 @@ final class RequestResourceMembers {
     /** The keys a resource whose one variable is a name after its path does not take: it is read no other way. */
     private static final List<String> PATHED_ONLY = List.of("find", "default", "when", "unless", "partialArn");
     /** The keys of a resource named through a member naming another of its service's own: it is read no other way. */
-    private static final Set<String> THROUGH_KEYS = Set.of("types", "through", "when", "endpoint", "described");
+    private static final Set<String> THROUGH_KEYS = Set.of("types", "through", "when", "endpoint", "described",
+            "prefixes");
     /** The keys of a resource a statement the request carries names, which its service parses. */
     private static final Set<String> STATEMENT_KEYS = Set.of("types", "statement", "verb", "names");
     /** The keys of a resource its service acts on for a request naming none of it: it is read no other way. */
@@ -405,7 +407,7 @@ final class RequestResourceMembers {
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
                     boolean accountOnly, Catalog catalog, boolean used, String described, String route,
                     Map<String, List<String>> oneOf, Member region, boolean inItsAccount,
-                    Map<String, String> separated) {
+                    Map<String, String> separated, Map<String, String> prefixes) {
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -415,7 +417,7 @@ final class RequestResourceMembers {
                  boolean accountOnly, Catalog catalog, boolean used, String described) {
             this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
                     whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
-                    apis, accountOnly, catalog, used, described, null, Map.of(), null, false, Map.of());
+                    apis, accountOnly, catalog, used, described, null, Map.of(), null, false, Map.of(), Map.of());
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -481,14 +483,15 @@ final class RequestResourceMembers {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
                     names, path, renames, signer, apis, accountOnly, catalog, used, described, route, oneOf, region,
-                    inItsAccount, separated);
+                    inItsAccount, separated, prefixes);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only, catalog, used, described, route, oneOf, region, inItsAccount, separated);
+                    signer, apis, only, catalog, used, described, route, oneOf, region, inItsAccount,
+                    separated, prefixes);
         }
 
         /** This resource, read for those APIs alone. */
@@ -496,14 +499,15 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, List.copyOf(read), accountOnly, catalog, used, described, route, oneOf, region,
-                    inItsAccount, separated);
+                    inItsAccount, separated, prefixes);
         }
 
         /** This resource, in the catalog that one names. */
         Resource withCatalog(Catalog in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, in, used, described, route, oneOf, region, inItsAccount, separated);
+                    signer, apis, accountOnly, in, used, described, route, oneOf, region, inItsAccount,
+                    separated, prefixes);
         }
 
         /** This resource, as each of its type the service uses for the request, or not. */
@@ -511,14 +515,15 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, catalog, usedByService, described, route, oneOf, region,
-                    inItsAccount, separated);
+                    inItsAccount, separated, prefixes);
         }
 
         /** This resource, read from what the thing its {@code through} member names records in that member. */
         Resource withDescribed(String member) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, member, route, oneOf, region, inItsAccount, separated);
+                    signer, apis, accountOnly, catalog, used, member, route, oneOf, region, inItsAccount,
+                    separated, prefixes);
         }
 
         /** This resource, read only for a request routed at that path. */
@@ -526,7 +531,7 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, catalog, used, described, routed, oneOf, region,
-                    inItsAccount, separated);
+                    inItsAccount, separated, prefixes);
         }
 
         /** This resource, one for each of the values a variable takes. */
@@ -534,14 +539,15 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, catalog, used, described, route, values, region,
-                    inItsAccount, separated);
+                    inItsAccount, separated, prefixes);
         }
 
         /** This resource, in the Region that member gives. */
         Resource withRegion(Member in) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, oneOf, in, inItsAccount, separated);
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, in, inItsAccount,
+                    separated, prefixes);
         }
 
         /**
@@ -553,7 +559,19 @@ final class RequestResourceMembers {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
                     signer, apis, accountOnly, catalog, used, described, route, oneOf, region, inItsAccount,
-                    Map.copyOf(separators));
+                    Map.copyOf(separators), prefixes);
+        }
+
+        /**
+         * This resource, named through a member that gives the id of one of its {@code types}, each type's ids
+         * beginning with its own of the {@code prefixes} botocore's id patterns give them: the ARN is the type's
+         * whose prefix the value begins with, by its format, and a value beginning with none names nothing.
+         */
+        Resource withPrefixes(Map<String, String> byType) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, inItsAccount, separated,
+                    Map.copyOf(byType));
         }
 
         /**
@@ -563,7 +581,8 @@ final class RequestResourceMembers {
         Resource withInItsAccount(boolean itsAccount) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, itsAccount, separated);
+                    signer, apis, accountOnly, catalog, used, described, route, oneOf, region, itsAccount,
+                    separated, prefixes);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -1424,23 +1443,10 @@ final class RequestResourceMembers {
                         || !target.path("prefixes").isObject() || target.path("prefixes").isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " has malformed id targets for " + operation.getKey());
                 }
-                Map<String, String> prefixes = new LinkedHashMap<>();
-                Set<String> allowed = names(operation.getValue().path("types"));
-                target.path("prefixes").properties().forEach(entry -> {
-                    ArnFormat format = formats.getOrDefault(namespace, Map.of()).get(entry.getKey());
-                    String prefix = JsonNodes.asText(entry.getValue(), "");
-                    if (!allowed.contains(entry.getKey()) || format == null || prefix.isEmpty()
-                            || VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
-                                    .filter(variable -> !Set.of("Partition", "Region", "Account").contains(variable))
-                                    .distinct().count() != 1
-                            || prefixes.values().stream().anyMatch(other ->
-                                    prefix.startsWith(other) || other.startsWith(prefix))) {
-                        throw new IllegalStateException(RESOURCE_NAME + " has an invalid id target for " + operation.getKey());
-                    }
-                    prefixes.put(entry.getKey(), prefix);
-                });
+                Map<String, String> prefixes = idPrefixes(operation.getKey(), target.path("prefixes"),
+                        names(operation.getValue().path("types")), formats.getOrDefault(namespace, Map.of()));
                 targets.put(operation.getKey(), new Targets(new Member(member.substring(0, member.length() - 2), true),
-                        query, Map.copyOf(prefixes)));
+                        query, prefixes));
             }
             List<Created> under = new ArrayList<>();
             for (JsonNode created : operation.getValue().path("creates")) {
@@ -2064,6 +2070,36 @@ final class RequestResourceMembers {
         return new Route(listed, from, List.copyOf(to), type, List.copyOf(keys), regionKey, regionless, action);
     }
 
+    /**
+     * The prefix botocore's id patterns give the ids of each type a resource or an operation's targets name by an id
+     * ({@code prefixes}): each of a type in {@code allowed} whose format has one variable of its own, none the start of
+     * another's, so a value begins with one type's at most. Empty where none are given.
+     */
+    private static Map<String, String> idPrefixes(String operation, JsonNode node, Collection<String> allowed,
+                                                  Map<String, ArnFormat> formats) {
+        if (node.isMissingNode()) {
+            return Map.of();
+        }
+        if (!node.isObject() || node.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has invalid id prefixes for " + operation);
+        }
+        Map<String, String> prefixes = new LinkedHashMap<>();
+        node.properties().forEach(entry -> {
+            ArnFormat format = formats.get(entry.getKey());
+            String prefix = JsonNodes.asText(entry.getValue(), "");
+            if (!allowed.contains(entry.getKey()) || format == null || prefix.isEmpty()
+                    || VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
+                            .filter(variable -> !Set.of("Partition", "Region", "Account").contains(variable))
+                            .distinct().count() != 1
+                    || prefixes.values().stream().anyMatch(other ->
+                            prefix.startsWith(other) || other.startsWith(prefix))) {
+                throw new IllegalStateException(RESOURCE_NAME + " has invalid id prefixes for " + operation);
+            }
+            prefixes.put(entry.getKey(), prefix);
+        });
+        return Map.copyOf(prefixes);
+    }
+
     /** Whether an ARN of {@code format}, each variable a value of its own, is one of the type of {@code kind}. */
     private static boolean fits(ArnFormat kind, String format) {
         return kind.pattern().matcher(VARIABLE.matcher(format).replaceAll("x")).matches();
@@ -2525,9 +2561,19 @@ final class RequestResourceMembers {
                 throw new IllegalStateException(RESOURCE_NAME + " reads a resource of " + operation + " from "
                         + described + " of what " + resource.path("through") + " names, no member");
             }
+            Map<String, String> prefixes = idPrefixes(operation, resource.path("prefixes"), types, formats);
+            if (!prefixes.isEmpty() && !prefixes.keySet().equals(Set.copyOf(types))) {
+                throw new IllegalStateException(RESOURCE_NAME + " names a resource of " + operation + " through "
+                        + resource.path("through") + " by an id, with no prefix for each of its types " + types);
+            }
+            if (described != null && !prefixes.isEmpty()) {
+                throw new IllegalStateException(RESOURCE_NAME + " names a resource of " + operation + " through "
+                        + resource.path("through") + " by both its id and a description");
+            }
             return new Resource(types, null, Map.of(),
                     values(operation, String.join(", ", types), resource.path("when"), false, false),
-                    Map.of(), Map.of(), null, Map.of(), false, List.of(), endpoint, through).withDescribed(described);
+                    Map.of(), Map.of(), null, Map.of(), false, List.of(), endpoint, through).withDescribed(described)
+                    .withPrefixes(prefixes);
         }
         if (resource.has("arn")) {
             List<String> types = resource.path("types").valueStream().map(JsonNodes::asText).toList();

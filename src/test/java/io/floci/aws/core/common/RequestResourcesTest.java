@@ -7,6 +7,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -1210,10 +1212,56 @@ class RequestResourcesTest {
         String instance = "arn:aws:ec2:us-east-1:000000000000:instance/" + target;
         String document = "arn:aws:ssm:us-east-1:000000000000:document/SSM-SessionManagerRunShell";
         StoredResourceArns stored = mock(StoredResourceArns.class);
-        when(stored.through("Target", target, "us-east-1")).thenReturn(List.of(instance));
         when(stored.findDefault("document", "us-east-1")).thenReturn(Optional.of(document));
         assertEquals(List.of(document, instance),
                 of("ssm:StartSession", json("{\"Target\":\"" + target + "\"}"), stored));
+    }
+
+    /**
+     * A node an SSM request names by its id is the EC2 instance or the managed node whose id prefix botocore's id
+     * patterns give the id, in the request's partition, Region and account.
+     */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, i-01234567, arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-01234567",
+            "ssm:StartSession, Target, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, i-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ec2:us-gov-west-1:111122223333:instance/i-0123456789abcdef0",
+            "ssm:CreateAssociation, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, mi-0123456789abcdef0,"
+                    + " arn:aws-us-gov:ssm:us-gov-west-1:111122223333:managed-instance/mi-0123456789abcdef0"})
+    void aNodeNamedByItsIdIsTheTypeItsPrefixGivesInTheRequestsPartition(String operation, String member, String id,
+                                                                        String node) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "111122223333");
+        assertTrue(arns.contains(node), arns.toString());
+    }
+
+    /** Each entry of a batch of associations is one, its node read by its {@code InstanceId}'s prefix. */
+    @Test
+    void eachEntryOfAnAssociationBatchNamesItsNodeByItsPrefix() {
+        List<String> arns = RequestResources.of("ssm:CreateAssociationBatch", json("{\"Entries\":["
+                + "{\"Name\":\"doc\",\"InstanceId\":\"mi-0123456789abcdef0\"},"
+                + "{\"Name\":\"doc\",\"InstanceId\":\"i-0123456789abcdef0\"}]}"), "aws", "us-east-1", "111122223333");
+        assertTrue(arns.containsAll(List.of(
+                "arn:aws:ssm:us-east-1:111122223333:managed-instance/mi-0123456789abcdef0",
+                "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0")), arns.toString());
+    }
+
+    /** An id beginning with neither node's prefix, a session's ECS target or an ARN among them, names no node. */
+    @ParameterizedTest
+    @CsvSource({
+            "ssm:StartSession, Target, ecs:cluster_container_runtime",
+            "ssm:StartSession, Target, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:CreateAssociation, InstanceId, ecs:cluster_container_runtime",
+            "ssm:CreateAssociation, InstanceId, arn:aws:ec2:us-east-1:111122223333:instance/i-0123",
+            "ssm:DescribeInstanceAssociationsStatus, InstanceId, x-0123456789abcdef0"})
+    void anIdOfNeitherNodesPrefixNamesNoNode(String operation, String member, String id) {
+        List<String> arns = RequestResources.of(operation, json("{\"" + member + "\":\"" + id + "\"}"),
+                "aws", "us-east-1", "111122223333");
+        assertTrue(arns.stream().noneMatch(arn -> arn.contains("instance/")), arns.toString());
     }
 
     /**

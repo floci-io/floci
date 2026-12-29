@@ -66,11 +66,21 @@ the identity on each action it sends by:
 
     https://docs.aws.amazon.com/ses/latest/dg/eb-rules-actions.html
 
-A measurement on AWS, published as the file its probe wrote (tools/aws/fetch_ses_api_versions.py reads it too), has a
-v2 SendEmail naming no identity ARN refused on the identity of its FromEmailAddress:
+The guide's page on controlling access says what a policy allowing the email-sending actions restricts by naming a
+resource:
+
+    If the Action element only permits access to email-sending APIs (that is, ses:SendEmail and/or
+    ses:SendRawEmail):
+    To restrict the identities that a user is allowed to send from, set Resource to the ARNs of the identities that
+    you are permitting the user to use.
+
+and a measurement on AWS, published with the calls it made (tools/aws/fetch_ses_api_versions.py reads it too), has
+each v2 SendEmail naming no identity ARN that it refuses refused on an identity:
 
     User '...' is not authorized to perform 'ses:SendEmail' on resource
-    'arn:aws:ses:us-east-1:<account>:identity/<FromEmailAddress>'
+    'arn:aws:ses:eu-north-1:<account>:identity/<address>'
+
+    https://github.com/ministackorg/ministack/issues/2963
 
 A capture on AWS in AWS's evaluation suite, whose captures were each made against real AWS, has a v2 SendEmail with
 raw content take what its request leaves out from its message's header lines:
@@ -90,8 +100,10 @@ holding the recipients whose sentence quotes a recipient the row names ("To", "C
 is the one bounces and complaints are sent to, where no member quotes its name, the one member that is the address
 bounce and complaint notifications are sent to. Each key is read as the emulator reads it (its form). The member the
 transactional page's send gives the address its sentence names in, and the member the data perimeter examples name,
-have to be ones read for that key; the identity a v2 send naming no identity ARN is checked on (`identity`) is the one
-the measurement refuses it on, named by the member its `ses:FromAddress` is read from. The default the transactional
+have to be ones read for that key; the identity a v2 send naming no identity ARN is checked on (`identity`) is of the
+one type the measurement refuses each such send on, on an action the access page gives as an email-sending one
+(`sending`), and is the one it sends from, as that page says, named by the member its `ses:FromAddress` is read
+from. The default the transactional
 page's send uses (`defaults`) is the one the configuration sets page says applies to every message sent from the
 identity, and Mail Manager's sentence the actions whose policy has to include it (`applied`): each has to give the
 words of a default the transactional page names. Where the capture refuses a v2 raw send leaving out a member a key is
@@ -120,7 +132,9 @@ from pathlib import Path
 
 import vendored_sources
 from fetch_eks_conditions import fetch_url
-from fetch_ses_api_versions import MEASURED, MEASURED_PAGE, SESSION_REFUSED_RE
+from fetch_ses_api_versions import CAPTURE as ISSUE
+from fetch_ses_api_versions import CAPTURE_PAGE as ISSUE_PAGE
+from fetch_ses_api_versions import SAMPLES_COMMIT, measured_calls, one
 from fetch_ses_endpoint_conditions import body, rows, text
 from regen_partitions import resolve_botocore_data
 from request_shapes import load_model
@@ -130,7 +144,6 @@ ACCESS = GUIDE + "control-user-access.html"
 TRANSACTIONAL = GUIDE + "getting-started-transactional.html"
 MANAGING = GUIDE + "managing-configuration-sets.html"
 MAIL_MANAGER = GUIDE + "eb-rules-actions.html"
-SAMPLES_COMMIT = "d37e551079736995e05252988f2e143504afc793"
 SAMPLES = (f"https://raw.githubusercontent.com/aws-samples/data-perimeter-policy-examples/{SAMPLES_COMMIT}/"
            f"service_specific_guidance/sesv2-specific-guidance.md")
 SAMPLES_PAGE = (f"https://github.com/aws-samples/data-perimeter-policy-examples/blob/{SAMPLES_COMMIT}/"
@@ -147,15 +160,22 @@ CAPTURE = ("https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/
            "send-email-raw-message-header-resolution.json")
 CAPTURE_PAGE = ("https://github.com/aws/aws-emulator-evaluation-suite/blob/main/wire/sesv2/"
                 "send-email-raw-message-header-resolution.json")
-PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, MEASURED, MANAGING, MAIL_MANAGER, CAPTURE)
+PAGES = (ACCESS, TRANSACTIONAL, SAMPLES, ISSUE, MANAGING, MAIL_MANAGER, CAPTURE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ses-address-condition-keys.json"
 # The keys AWS's emulator of SES reads from a v1 send, with the operations it reads each on and how.
 EMULATOR_SOURCE = REPO_ROOT / "tools/aws/sources/ses-sending-conditions.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("rows", "keys", "stated", "identity", "measured", "defaults", "applied", "raw")
+FIELDS = ("rows", "keys", "stated", "sending", "identity", "measured", "defaults", "applied", "raw")
 
 QUOTED_RE = re.compile(r'"(?P<name>[A-Za-z-]+)" address\b')
+# The access page's actions a policy restricts the identities sent from of by naming them as its resource.
+SENDING_RE = re.compile(r"^If the Action element only permits access to email-sending APIs \(that is, "
+                        r"(?P<actions>[a-z0-9-]+:[A-Za-z]+(?: and/or [a-z0-9-]+:[A-Za-z]+)*) ?\):$")
+SENDS_FROM_RE = re.compile(r"^To restrict the identities that a user is allowed to send from, set Resource to the ARNs "
+                           r"of the identities that you are permitting the user to use\.$")
+# A resource an access denied message names, by its type.
+REFUSED_ARN_RE = re.compile(r"arn:[a-z-]+:[a-z0-9-]+:[a-z0-9-]*:\d{12}:(?P<type>[a-z-]+)/(?P<value>.+)")
 RECIPIENTS_RE = re.compile(r"^Restricts the recipient addresses, which include the (?P<names>.+) addresses\.$")
 FEEDBACK_RE = re.compile(r"\bwhich is the address where (?P<what>[a-z]+ and [a-z]+) can be sent to you by email "
                          r"feedback forwarding\.")
@@ -423,31 +443,40 @@ def sampled(page: str) -> list[dict]:
     return found
 
 
-def refusal(capture: str, read: dict) -> dict:
-    """The identity a v2 SendEmail naming no identity ARN is refused on in the published measurement: each one refused
-    has to be refused on the identity of the address the member `ses:FromAddress` is read from carries."""
+def sending(access: str) -> dict:
+    """The access page's email-sending actions, and its sentence saying a policy on them restricts the identities a
+    user sends from by naming them as its resource."""
+    actions = one(access, ACCESS, SENDING_RE, "which actions are the email-sending APIs")
+    sends_from = one(access, ACCESS, SENDS_FROM_RE, "what restricts the identities a user sends from")
+    return {"actions": actions.group("actions").split(" and/or "),
+            "sentences": [actions.group(0), sends_from.group(0)]}
+
+
+def refusal(issue: str, read: dict, client: str, sent: dict) -> dict:
+    """The resource the published measurement refuses each send through `client` naming no identity ARN on: each one
+    it refuses has to be refused on one of the access page's email-sending actions (`sent`), on a resource of one
+    type, by one API."""
     member = read["paths"][0]
     refused = []
-    for call in json.loads(capture).get("calls", []):
-        error = (call.get("error") or {}).get("Message", "")
-        if call.get("service") != "sesv2" or call.get("operation") != "send-email" \
-                or SESSION_REFUSED_RE.match(error) is None:
+    for call in measured_calls(issue):
+        if call["client"] != client or call["passes"] or member not in call["members"] \
+                or f"{member}IdentityArn" in call["members"]:
             continue
-        parameters = call.get("parameters", {})
-        if f"{member}IdentityArn" in parameters or member not in parameters:
-            continue
-        resource = error.rsplit(" on resource '", 1)[1].rstrip("'")
-        arn = re.fullmatch(r"arn:aws:ses:[a-z0-9-]+:\d{12}:(?P<type>[a-z-]+)/(?P<value>.+)", resource)
-        if arn is None or arn.group("value") != parameters[member]:
-            raise ValueError(f"{MEASURED_PAGE} refuses {call['label']} on {resource}, not on what its {member} names: "
-                             f"its capture changed")
-        refused.append({"label": call["label"], "type": arn.group("type"),
-                        "refusal": error.replace(parameters[member], "{" + member + "}")})
-    if not refused or len({each["type"] for each in refused}) != 1:
-        raise ValueError(f"{MEASURED_PAGE} refuses no v2 SendEmail naming no identity ARN on one type: its capture "
-                         f"changed")
-    return {"page": MEASURED_PAGE, "operation": "SendEmail", "client": "sesv2", "member": member,
-            "action": "ses:SendEmail", "type": refused[0]["type"], "calls": refused}
+        arn = REFUSED_ARN_RE.fullmatch(call["refusedResource"])
+        if arn is None or call["refusedAction"] not in sent["actions"]:
+            raise ValueError(f"{ISSUE_PAGE} refuses '{call['policy']}' {call['label']} {call['refusedAction']} on "
+                             f"{call['refusedResource']}, not an email-sending action on a resource: its capture "
+                             f"changed")
+        refused.append({"policy": call["policy"], "label": call["label"], "method": call["method"],
+                        "action": call["refusedAction"], "type": arn.group("type"), "refusal": call["message"]})
+    if not refused or len({(each["method"], each["action"], each["type"]) for each in refused}) != 1:
+        raise ValueError(f"{ISSUE_PAGE} refuses no {client} send naming no identity ARN by one API, on one action and "
+                         f"one type: its capture changed")
+    first = refused[0]
+    return {"page": ISSUE_PAGE, "operation": "".join(part.title() for part in first["method"].split("_")),
+            "client": client, "member": member, "action": first["action"], "type": first["type"],
+            "calls": [{"policy": each["policy"], "label": each["label"], "type": each["type"],
+                       "refusal": each["refusal"]} for each in refused]}
 
 
 def unread(table: list[dict], models: dict[str, dict]):
@@ -635,7 +664,8 @@ def read_all(fetch) -> dict[str, str]:
 def build(fetch, models: dict[str, dict] | None = None, provenance: str | None = None) -> dict:
     if models is None:
         models, provenance = botocore_models()
-    table = rows(body(fetch(ACCESS), ACCESS))
+    access = body(fetch(ACCESS), ACCESS)
+    table = rows(access)
     keys: dict[tuple[str, str], dict] = {}
     for row, operation, client, form in unread(table, models):
         reference = REFERENCES[client][0]
@@ -666,7 +696,8 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
     from_address = keys.get(("ses:FromAddress", "sesv2"), {}).get("request", {}).get("SendEmail")
     if from_address is None:
         raise ValueError(f"{ACCESS} gives no ses:FromAddress on the SES API v2's SendEmail: its wording changed")
-    measured = refusal(fetch(MEASURED), from_address)
+    sent = sending(access)
+    measured = refusal(fetch(ISSUE), from_address, MODEL.parts[0], sent)
     defaults = defaulted(transactional)
     for default in defaults:
         model = models[default["client"]]
@@ -683,7 +714,7 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
         keys[(key, raw["client"])]["request"][raw["operation"]]["headers"] = reading
     return {
         "_source": {
-            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, MEASURED_PAGE, MANAGING, MAIL_MANAGER, CAPTURE_PAGE,
+            "pages": [ACCESS, TRANSACTIONAL, SAMPLES_PAGE, ISSUE_PAGE, MANAGING, MAIL_MANAGER, CAPTURE_PAGE,
                       "https://docs.aws.amazon.com/ses/latest/APIReference/API_<operation>.html",
                       "https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_<operation>.html"],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
@@ -695,10 +726,12 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
                     "address, with what it says of each, read in the form the emulator reads the key in; the "
                     "transactional email page's sentence naming a key a condition of its policy, with the member its "
                     "send gives the value in, and the data perimeter examples' naming the member a key restricts, "
-                    "each copied as it stands; the identity a published measurement on AWS refuses a v2 SendEmail "
-                    "naming no identity ARN on; and each member the transactional page's send leaves out, so SES "
-                    "uses the sending identity's default, which it checks permission for, with the type its policy "
-                    "lists that by; and the configuration sets page's and Mail Manager's sentences saying that default "
+                    "each copied as it stands; the access page's sentences saying a policy on the email-sending "
+                    "actions restricts the identities a user sends from, and the type of resource a published "
+                    "measurement on AWS refuses each v2 SendEmail naming no identity ARN on; and each member the "
+                    "transactional page's send leaves out, so SES uses the sending identity's default, which it "
+                    "checks permission for, with the type its policy lists that by; and the configuration sets page's "
+                    "and Mail Manager's sentences saying that default "
                     "applies to every message sent from the identity, the latter with the actions whose policy has to "
                     "include it; and, from a capture on AWS in AWS's evaluation suite, each header line of a v2 "
                     "SendEmail's raw message standing in for a member a key is read from that the request leaves out, "
@@ -708,6 +741,7 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
         "rows": table,
         "keys": sorted(keys.values(), key=lambda entry: (entry["key"], entry["client"])),
         "stated": statements,
+        "sending": sent,
         "identity": identity,
         "measured": measured,
         "defaults": defaults,
@@ -716,12 +750,12 @@ def build(fetch, models: dict[str, dict] | None = None, provenance: str | None =
     }
 
 
-def stale(vendored: dict, access: str, transactional: str, samples: str, measured: str, managing: str,
+def stale(vendored: dict, access: str, transactional: str, samples: str, issue: str, managing: str,
           mail_manager: str, capture: str, fetch=fetch_url) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside: what
     regen_request_condition_keys.py --verify asks of every condition source, which reads `PAGES`; the API reference's
     pages are read here."""
-    given = {ACCESS: access, TRANSACTIONAL: transactional, SAMPLES: samples, MEASURED: measured, MANAGING: managing,
+    given = {ACCESS: access, TRANSACTIONAL: transactional, SAMPLES: samples, ISSUE: issue, MANAGING: managing,
              MAIL_MANAGER: mail_manager, CAPTURE: capture}
     read = read_all(lambda url: given.get(url) or fetch(url))
     return vendored_sources.stale(vendored, build(read.__getitem__), FIELDS)

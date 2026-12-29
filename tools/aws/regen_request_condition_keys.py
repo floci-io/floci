@@ -402,8 +402,8 @@ EITHER_RE = re.compile(r"\bYou must specify either (?P<one>[a-z ]+?) or (?P<othe
 # value `2` in a policy allowing "the SES actions of API version 2", and names version 1 by "the aws ses CLI commands";
 # its page on configuration sets names "the Amazon SES API v2" by "the aws sesv2 create-configuration-set command";
 # a measurement on AWS, published with the calls it made, has a SendEmail through the `sesv2` client pass that policy
-# and one through `ses` refused; a second, published as the file its probe wrote, has one through `ses` pass a policy
-# on `1` and one through `sesv2` refused, and both refused where the key is absent; tools/aws/fetch_ses_api_versions.py
+# and one through `ses` refused; AWS's data perimeter examples restrict v1's sends by a statement on `1` over actions
+# all of which botocore's `ses` model has and some of which its `sesv2` model lacks; tools/aws/fetch_ses_api_versions.py
 # vendors them and `vendored_service` reads the value each version's client takes (`apiValues`). Its table of sending
 # keys gives its address keys on SendEmail and SendBounce too, which AWS's emulator reads on v1's sends alone: each
 # version's API reference gives the member of an API's request that is the address a row names, and the guide's page
