@@ -48,6 +48,14 @@ final class EmrHue {
     /** The section of {@code hue.ini} that holds the server's own settings, and the setting of its port in it. */
     static final String DESKTOP = "desktop";
     static final String HTTP_PORT = "http_port";
+    /**
+     * The settings of that section that name the PEM certificate and private key Hue serves HTTPS with, which it does
+     * where both name one (Hue 4.11.0's {@code is_https_enabled}): "By default, Hue supports TLS when in-transit
+     * encryption is enabled", {@code http_port} 8888, from emr-7.4.0 (Management Guide, the in-transit table, which
+     * points to Hue's "Configure Hue with HTTPS / SSL" for its settings).
+     */
+    static final String SSL_CERTIFICATE = "ssl_certificate";
+    static final String SSL_PRIVATE_KEY = "ssl_private_key";
     /** The user Hue's server runs as, and asks the cluster's HDFS as for the users it acts for. */
     static final String USER = "hue";
     /**
@@ -96,8 +104,10 @@ final class EmrHue {
     /**
      * What the container runs, as root, in the image's folder: the session signing key made where the volume has none,
      * readable by the image's user alone, everything on the volume given to that user, whatever user an earlier image
-     * wrote it as, the two files written, and the {@code hive-site.xml} Hue reads where it is given one, in the folder
-     * it reads it from, then the image's own start, as that user, which migrates Hue's database and runs its server.
+     * wrote it as, the two files written, the {@code hive-site.xml} Hue reads where it is given one, in the folder it
+     * reads it from, and the private key of the node's PEM certificates given to that user where the container holds
+     * it ({@link ClusterStorage.Hue#tls}), then the image's own start, as that user, which migrates Hue's database and
+     * runs its server.
      * {@code runuser}, of util-linux, is in the images of Hue 4.10.0 and 4.11.0, where {@code setpriv} is only in the
      * later.
      */
@@ -107,9 +117,10 @@ final class EmrHue {
             printf '%%s\\n' "$%1$s" > %3$s/%4$s || exit
             printf '%%s\\n' "$%2$s" > %3$s/%5$s || exit
             [ -z "${%9$s:-}" ] || { mkdir -p "$%10$s" && printf '%%s' "$%9$s" > "$%10$s/hive-site.xml"; } || exit
+            [ ! -f %11$s ] || chown %6$s:%6$s %11$s || exit
             exec runuser -u %6$s -- ./startup.sh
             """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI, USER, DATA, SECRET_KEY,
-            HIVE_SITE_VARIABLE, HIVE_CONF_VARIABLE);
+            HIVE_SITE_VARIABLE, HIVE_CONF_VARIABLE, EmrTlsCertificates.PEM_PRIVATE_KEY);
     /**
      * Why the host of a cluster's Hue refuses with IAM enforcement on: the cluster's id. Floci's: no AWS API serves
      * Hue.
@@ -254,6 +265,21 @@ final class EmrHue {
     static int port(Section root) {
         Section desktop = root.sections().get(DESKTOP);
         return EmrSparkSteps.port(desktop == null ? null : desktop.properties().get(HTTP_PORT), DEFAULT_PORT);
+    }
+
+    /**
+     * Whether the cluster's Hue serves HTTPS on its port: its {@code hue-ini}'s {@code desktop} names both a {@link
+     * #SSL_CERTIFICATE} and a {@link #SSL_PRIVATE_KEY}, as Hue reads them, an empty one naming none.
+     */
+    static boolean https(Section root) {
+        Section desktop = root.sections().get(DESKTOP);
+        return desktop != null && named(desktop.properties().get(SSL_CERTIFICATE))
+                && named(desktop.properties().get(SSL_PRIVATE_KEY));
+    }
+
+    // Whether a setting names a file: Hue's Config takes an empty value as none.
+    private static boolean named(String value) {
+        return value != null && !value.isEmpty();
     }
 
     /**

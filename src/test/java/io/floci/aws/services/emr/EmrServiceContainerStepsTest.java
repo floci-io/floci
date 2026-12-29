@@ -3873,7 +3873,7 @@ class EmrServiceContainerStepsTest {
         // The release's Hue, at the port its hue-ini names, with that hue-ini's sections, and no Livy or Oozie server
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
-        assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
+        assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889, false,
                 "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, false, 0, 0, false, EmrHue.HIVE_CONF,
                 null), hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
@@ -3988,6 +3988,47 @@ class EmrServiceContainerStepsTest {
         List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers));
         arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010"));
         assertEquals(arguments, hiveServer.application());
+    }
+
+    @Test
+    void aClustersHueServesHttpsWithItsPemCertificatesFromEmr740AndItsHostReachesItSoUnlessItsOwnHueIniSaysNot() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        createPemSecurityConfiguration(withHue);
+        Map<String, Boolean> started = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, String> ini = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.4.0", "emr-7.3.0", "no-certificates", "own-hue-ini")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications(HUE);
+            requested.setReleaseLabel(kind.startsWith("emr-") ? kind : "emr-7.5.0");
+            if (!"no-certificates".equals(kind)) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if ("own-hue-ini".equals(kind)) {
+                requested.setConfigurations("[{\"Classification\": \"hue-ini\", \"Configurations\":"
+                        + " [{\"Classification\": \"desktop\", \"Properties\": {\"ssl_certificate\": \"\"}}]}]");
+            }
+            String id = withHue.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            ClusterStorage.Hue hue = hueOf(fixture.clusterStorage.yarns.getLast());
+            started.put(kind, hue.tls());
+            hosted.put(kind, withHue.hueCluster(id).orElseThrow().tls());
+            ini.put(kind, hue.clusterIni());
+        }
+
+        // From emr-7.4.0 it serves HTTPS with the node's PEM files, which its container holds and its host reaches it
+        // over; not on an earlier release, nor on a cluster without certificates, nor where the cluster's own hue-ini
+        // names no certificate.
+        assertEquals(List.of(true, false, false, false), List.copyOf(started.values()));
+        assertEquals(List.of(true, false, false, false), List.copyOf(hosted.values()));
+        assertEquals("[desktop]\nssl_certificate=" + EmrTlsCertificates.PEM_CERTIFICATE_CHAIN + "\nssl_private_key="
+                + EmrTlsCertificates.PEM_PRIVATE_KEY + "\n", ini.get("emr-7.4.0"));
+        assertEquals("", ini.get("emr-7.3.0"));
+        assertEquals("[desktop]\nssl_certificate=\"\"\nssl_private_key=" + EmrTlsCertificates.PEM_PRIVATE_KEY
+                + "\n", ini.get("own-hue-ini"));
     }
 
     @Test
@@ -4149,8 +4190,9 @@ class EmrServiceContainerStepsTest {
         String hubId = withHub.runJobFlow(hub, REGION).getId();
         String sparkId = withHub.runJobFlow(cluster("spark", true), REGION).getId();
 
+        // Over HTTPS, as it serves, with the certificate its container makes.
         assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
-                null)), withHub.jupyterHubCluster(hubId));
+                true, null)), withHub.jupyterHubCluster(hubId));
         assertEquals(Optional.empty(), withHub.jupyterHubCluster(sparkId));
         assertEquals(Optional.empty(), withHub.jupyterHubCluster("j-NOSUCHCLUSTER"));
         // Off, there is no JupyterHub of Floci's to reach.
@@ -4158,7 +4200,7 @@ class EmrServiceContainerStepsTest {
         // Its administrator's password is every cluster's, so IAM enforcement refuses it, and none runs.
         EmrService enforced = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, true);
         assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
-                String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
+                true, String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
         // The first cluster's node starts as it became ready, with IAM enforcement off.
         while (fixture.stepThreadsWaiting() > 0) {
             fixture.runStepThread();

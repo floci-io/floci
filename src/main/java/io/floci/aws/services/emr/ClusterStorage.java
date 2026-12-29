@@ -420,19 +420,26 @@ public interface ClusterStorage {
 
     /**
      * Hue on a cluster's primary node ({@link EmrHue}): the image it runs from, the memory its container gets, the port
-     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), that {@code hue-ini}
-     * as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of the cluster's
-     * Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and Hive editor
-     * reach, 0 where it runs none, whether that Livy serves HTTPS and that HiveServer2 TLS, the folder Hue reads the
-     * {@code hive-site.xml} that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2 instance
-     * profile, whose session its S3 browser reaches Floci's S3 with, null where IAM holds none.
+     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), whether it serves
+     * HTTPS there, with the node's PEM certificate files, which its container then holds ({@link EmrHue#https}), that
+     * {@code hue-ini} as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of
+     * the cluster's Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and
+     * Hive editor reach, 0 where it runs none, whether that Livy serves HTTPS and that HiveServer2 TLS, the folder Hue
+     * reads the {@code hive-site.xml} that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2
+     * instance profile, whose session its S3 browser reaches Floci's S3 with, null where IAM holds none.
      */
-    record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, boolean livyTls, int ooziePort,
-               int hiveServerPort, boolean hiveServerTls, String hiveConf, String role) implements Sidecar {
+    record Hue(String image, int memoryMb, int port, boolean tls, String clusterIni, int livyPort, boolean livyTls,
+               int ooziePort, int hiveServerPort, boolean hiveServerTls, String hiveConf, String role)
+            implements Sidecar {
 
         @Override
         public EmrSidecar kind() {
             return EmrHue.SIDECAR;
+        }
+
+        @Override
+        public boolean certificates() {
+            return tls;
         }
 
         @Override
@@ -538,6 +545,14 @@ public interface ClusterStorage {
 
         default String install() {
             return null;
+        }
+
+        /**
+         * Whether its container holds the PEM certificate files of the primary node, which it serves HTTPS with, in
+         * the node's folder for them ({@link EmrTlsCertificates#writePem}).
+         */
+        default boolean certificates() {
+            return false;
         }
     }
 

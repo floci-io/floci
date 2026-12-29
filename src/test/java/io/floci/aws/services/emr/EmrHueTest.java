@@ -107,7 +107,7 @@ class EmrHueTest {
         ClusterStorage.SidecarStart start = new ClusterStorage.SidecarStart("ip-10-0-0-1.ec2.internal", "us-east-1",
                 "http://floci:4566", new SessionCreds("ASIAFLOCI", "secret", "token"),
                 new ClusterStorage.Yarn(4096, 4));
-        assertTrue(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, "", 8999, true, 0, 0, false,
+        assertTrue(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, false, "", 8999, true, 0, 0, false,
                 EmrHue.HIVE_CONF, null).env(start).get(EmrHue.FLOCI_INI_VARIABLE)
                 .contains("livy_server_url=https://ip-10-0-0-1.ec2.internal:8999\nssl_cert_ca_verify=false\n"));
     }
@@ -136,10 +136,10 @@ class EmrHueTest {
                 "http://floci:4566", new SessionCreds("ASIAFLOCI", "secret", "token"),
                 new ClusterStorage.Yarn(4096, 4));
 
-        Map<String, String> overTls = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, "", 0, false, 0, 10000,
-                true, "/etc/own-hive", null).env(start);
-        Map<String, String> plain = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, "", 0, false, 0, 10000,
-                false, EmrHue.HIVE_CONF, null).env(start);
+        Map<String, String> overTls = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, false, "", 0, false, 0,
+                10000, true, "/etc/own-hive", null).env(start);
+        Map<String, String> plain = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, false, "", 0, false, 0,
+                10000, false, EmrHue.HIVE_CONF, null).env(start);
 
         assertEquals(EmrHue.hiveSite(), overTls.get(EmrHue.HIVE_SITE_VARIABLE));
         assertEquals("/etc/own-hive", overTls.get(EmrHue.HIVE_CONF_VARIABLE));
@@ -285,6 +285,25 @@ class EmrHueTest {
     }
 
     @Test
+    void hueServesHttpsWhereItsHueIniDesktopNamesBothACertificateAndAPrivateKey() {
+        String desktop = """
+                [{"Classification": "hue-ini", "Configurations": [{"Classification": "desktop",
+                  "Properties": {%s}}]}]""";
+        assertTrue(EmrHue.https(hueIni(desktop.formatted(
+                "\"ssl_certificate\": \"/etc/hue/cert.pem\", \"ssl_private_key\": \"/etc/hue/key.pem\""))));
+        // Either alone, or one empty, which Hue reads as none, and it serves plain HTTP.
+        assertFalse(EmrHue.https(hueIni(desktop.formatted("\"ssl_certificate\": \"/etc/hue/cert.pem\""))));
+        assertFalse(EmrHue.https(hueIni(desktop.formatted("\"ssl_private_key\": \"/etc/hue/key.pem\""))));
+        assertFalse(EmrHue.https(hueIni(desktop.formatted(
+                "\"ssl_certificate\": \"/etc/hue/cert.pem\", \"ssl_private_key\": \"\""))));
+        assertFalse(EmrHue.https(hueIni("[]")));
+        // Outside desktop, Hue does not read them.
+        assertFalse(EmrHue.https(hueIni("""
+                [{"Classification": "hue-ini", "Properties": {"ssl_certificate": "/etc/hue/cert.pem",
+                  "ssl_private_key": "/etc/hue/key.pem"}}]""")));
+    }
+
+    @Test
     void huesImageIsTheTemplateWithTheReleasesHueVersion() {
         assertEquals("gethue/hue:4.11.0", EmrHue.image("gethue/hue:%s", "4.11.0"));
         assertEquals("mirror/hue:pinned", EmrHue.image("mirror/hue:pinned", "4.11.0"));
@@ -299,8 +318,9 @@ class EmrHueTest {
         files.sort(null);
         assertEquals(List.of("hue.ini", "z-hue-overrides.ini", EmrHue.FLOCI_INI, EmrHue.CLUSTER_INI), files);
         // As root: the key, readable by Hue's user alone, and all the volume holds given to that user, whatever user
-        // an earlier image wrote it as, the .ini files, and the hive-site.xml where there is one, in the folder Hue
-        // reads it from, then Hue's own start as that user.
+        // an earlier image wrote it as, the .ini files, the hive-site.xml where there is one, in the folder Hue reads
+        // it from, and the node's PEM private key given to that user where the container holds it, then Hue's own
+        // start as that user.
         assertEquals("""
                 [ -s /var/lib/hue/secret_key ] || (umask 077 && head -c 48 /dev/urandom | base64 -w 0 \
                 > /var/lib/hue/secret_key.new && mv /var/lib/hue/secret_key.new /var/lib/hue/secret_key) || exit
@@ -309,6 +329,8 @@ class EmrHueTest {
                 printf '%s\\n' "$FLOCI_HUE_CLUSTER_INI" > /usr/share/hue/desktop/conf/zz-cluster.ini || exit
                 [ -z "${FLOCI_HUE_HIVE_SITE:-}" ] || { mkdir -p "$FLOCI_HUE_HIVE_CONF" && printf '%s' \
                 "$FLOCI_HUE_HIVE_SITE" > "$FLOCI_HUE_HIVE_CONF/hive-site.xml"; } || exit
+                [ ! -f /emr/instance-controller/emr-encryption/privateKey.pem ] \
+                || chown hue:hue /emr/instance-controller/emr-encryption/privateKey.pem || exit
                 exec runuser -u hue -- ./startup.sh
                 """, EmrHue.ENTRYPOINT);
     }
