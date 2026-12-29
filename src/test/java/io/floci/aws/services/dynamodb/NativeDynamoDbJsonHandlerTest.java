@@ -1845,6 +1845,18 @@ class NativeDynamoDbJsonHandlerTest {
         assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
     }
 
+    @Test
+    void witnessCannotBeInTheRegionOfTheTable() throws Exception {
+        JsonNode request = json(STRONG_WITH_WITNESS.replace("us-west-2", "eu-west-1"));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "eu-west-1")).getErrorCode());
+        createOnDemandTable("Tbl");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", request).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
+    }
+
     private static final String DISASSOCIATE = """
             {"TableName":"%s","ReplicaUpdates":[{"Disassociate":{"RegionName":"eu-west-1",
                 "DisassociationMode":"WAIT_FOR_REPLICATION"}}]}""";

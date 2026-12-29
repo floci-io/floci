@@ -523,7 +523,8 @@ public class NativeDynamoDbTableService {
             dynamoDbService.validateReplicaUpdates(
                     tableName, addRegions, removeRegions, updateRegions, region);
             TableDefinition current = dynamoDbService.describeTable(tableName, region);
-            if (request.consistency().strong() && current.getGlobalTableHomeRegion() != null) {
+            if (request.consistency().strong() && (current.getGlobalTableHomeRegion() != null
+                    || region.equals(request.consistency().witnessAdd()))) {
                 throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
             }
             DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
