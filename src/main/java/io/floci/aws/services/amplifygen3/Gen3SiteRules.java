@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 
 /**
@@ -37,12 +37,7 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
 
     /** @throws IllegalArgumentException for a file Amplify cannot apply, with the reason */
     static Gen3SiteRules parse(String text, String environmentName) {
-        JsonNode config;
-        try {
-            config = JSONC.readTree(text);
-        } catch (JacksonException e) {
-            throw new IllegalArgumentException(FILE + " is not valid JSONC: " + e.getOriginalMessage());
-        }
+        JsonNode config = read(text);
         // Those of an environment replace the others, also when there are none.
         JsonNode own = config.path("env").path(environmentName).path("routes");
         String at = own.isMissingNode() ? "routes" : "env." + environmentName + ".routes";
@@ -60,6 +55,15 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
                     + MAX_FALLBACK + " characters");
         }
         return new Gen3SiteRules(List.copyOf(routes), Optional.of(page));
+    }
+
+    /** @throws IllegalArgumentException for a file that is not JSON with comments and trailing commas */
+    static JsonNode read(String text) {
+        try {
+            return JSONC.readTree(text);
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException(FILE + " is not valid JSONC: " + e.getOriginalMessage());
+        }
     }
 
     private static Route route(String name, String pattern, JsonNode rule) {
@@ -84,15 +88,18 @@ record Gen3SiteRules(List<Route> routes, Optional<String> fallback) {
     }
 
     private static Pattern compiled(String pattern) {
+        return Pattern.compile(regexOf(pattern, WILDCARD, wildcard -> wildcard.equals("*") ? ".*" : "[^/]+"),
+                Pattern.DOTALL);
+    }
+
+    /** The regular expression of a text with wildcards, each of which {@code meaning} gives one for. */
+    static String regexOf(String text, Pattern wildcards, UnaryOperator<String> meaning) {
         StringBuilder regex = new StringBuilder();
-        Matcher wildcard = WILDCARD.matcher(pattern);
-        int from = 0;
-        while (wildcard.find()) {
-            regex.append(Pattern.quote(pattern.substring(from, wildcard.start())))
-                    .append(wildcard.group().equals("*") ? ".*" : "[^/]+");
-            from = wildcard.end();
+        String[] parts = wildcards.splitWithDelimiters(text, 0);
+        for (int i = 0; i < parts.length; i++) {
+            regex.append(i % 2 == 0 ? Pattern.quote(parts[i]) : meaning.apply(parts[i]));
         }
-        return Pattern.compile(regex.append(Pattern.quote(pattern.substring(from))).toString(), Pattern.DOTALL);
+        return regex.toString();
     }
 
     /** The first route that matches the whole path. */

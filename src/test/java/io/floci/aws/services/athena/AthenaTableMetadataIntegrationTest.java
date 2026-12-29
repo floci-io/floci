@@ -12,12 +12,14 @@ import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.AthenaResponse;
+import software.amazon.awssdk.services.athena.model.Column;
 import software.amazon.awssdk.services.athena.model.Database;
 import software.amazon.awssdk.services.athena.model.DatabaseAttributes;
 import software.amazon.awssdk.services.athena.model.InvalidRequestException;
 import software.amazon.awssdk.services.athena.model.ListDatabasesResponse;
 import software.amazon.awssdk.services.athena.model.ListTableMetadataResponse;
 import software.amazon.awssdk.services.athena.model.MetadataException;
+import software.amazon.awssdk.services.athena.model.TableAttributes;
 import software.amazon.awssdk.services.athena.model.TableMetadata;
 import software.amazon.awssdk.services.glue.GlueClient;
 
@@ -36,6 +38,7 @@ import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.TOO_LONG_
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.VIEW_PATTERN;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingDatabase;
+import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingName;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedMissingTable;
 import static io.floci.aws.services.athena.AthenaTableMetadataFixtures.relayedRefusal;
 import static io.restassured.RestAssured.given;
@@ -98,6 +101,29 @@ class AthenaTableMetadataIntegrationTest {
             restRead("", Map.of("AttributesToGet", "NAME"))
                     .body(listed, equalTo(Map.of("Name", database.name())));
         });
+    }
+
+    @Test
+    void sdkListsATableWithTheAttributesAskedFor() {
+        withDescribedView((client, database) -> {
+            TableMetadata named = TableMetadata.builder().name(VIEW).parameters(Map.of()).build();
+
+            assertEquals(named, listedTable(client, database, List.of(TableAttributes.NAME)));
+            assertEquals(named.toBuilder().tableType("VIRTUAL_VIEW").build(),
+                    listedTable(client, database, List.of(TableAttributes.NAME, TableAttributes.TABLE_TYPE)));
+            assertEquals(List.of("id"),
+                    listedTable(client, database, null).columns().stream().map(Column::name).toList());
+            assertMetadataRefused(() -> listedTable(client, database, List.of(TableAttributes.TABLE_TYPE)),
+                    relayedMissingName());
+        });
+    }
+
+    @Test
+    void theRestRouteListsATableWithTheAttributesAskedFor() {
+        withDescribedView((client, database) -> restRead("/" + database + "/tables",
+                Map.of("AttributesToGet", List.of("NAME", "TABLE_TYPE")))
+                .body("TableMetadataList", equalTo(List.of(
+                        Map.of("Name", VIEW, "TableType", "VIRTUAL_VIEW", "Parameters", Map.of())))));
     }
 
     @Test
@@ -224,6 +250,12 @@ class AthenaTableMetadataIntegrationTest {
                 .filter(listed -> listed.name().equals(database)).findFirst().orElseThrow();
     }
 
+    /** The one table of the database, listed with {@code attributes}, or without the member when they are null. */
+    private static TableMetadata listedTable(AthenaClient client, String database, List<TableAttributes> attributes) {
+        return client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
+                .databaseName(database).attributesToGet(attributes)).tableMetadataList().getFirst();
+    }
+
     private static List<String> tableNames(AthenaClient client, String database, String expression) {
         return tableNames(client.listTableMetadata(request -> request.catalogName(AthenaService.DEFAULT_CATALOG)
                 .databaseName(database).expression(expression)));
@@ -255,6 +287,17 @@ class AthenaTableMetadataIntegrationTest {
             glue.updateDatabase(request -> request.name(name).databaseInput(input -> input.name(name)
                     .description(database.description()).locationUri("s3://bucket/returns/")
                     .parameters(database.parameters())));
+
+            withAthena(client -> action.accept(client, database));
+        });
+    }
+
+    /** Runs {@code action} with a database that holds {@link #VIEW} alone, with a column and a parameter. */
+    private static void withDescribedView(BiConsumer<AthenaClient, String> action) {
+        GlueCatalogFixtures.withCatalog(ACCOUNT, "described_view_", (glue, database) -> {
+            glue.createTable(request -> request.databaseName(database).tableInput(input -> input.name(VIEW)
+                    .tableType("VIRTUAL_VIEW").parameters(Map.of("comment", "Presto View"))
+                    .storageDescriptor(storage -> storage.columns(column -> column.name("id").type("bigint")))));
 
             withAthena(client -> action.accept(client, database));
         });

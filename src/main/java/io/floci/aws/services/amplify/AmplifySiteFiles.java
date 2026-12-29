@@ -179,22 +179,35 @@ public class AmplifySiteFiles {
      */
     public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
                           BooleanSupplier wanted) throws IOException {
+        deployZip(bucket, zipKey, folder, maxFiles, maxFileBytes, wanted, (unpacked, work) -> unpacked);
+    }
+
+    /** Makes the folder with the files to deploy from that of an unpacked zip, in the temporary folder {@code work}. */
+    @FunctionalInterface
+    public interface Preparation {
+        Path siteOf(Path unpacked, Path work) throws IOException;
+    }
+
+    /** As above, of what {@code preparation} makes of the zip. The limits are those of the zip. */
+    public void deployZip(String bucket, String zipKey, String folder, int maxFiles, long maxFileBytes,
+                          BooleanSupplier wanted, Preparation preparation) throws IOException {
         Path work = Files.createTempDirectory("floci-amplify-");
         try {
             Path zip = work.resolve(ARTIFACT);
-            Path site = work.resolve("site");
+            Path unpacked = work.resolve("unpacked");
             download(new Download(maxBytes), bucket, zipKey, zip);
-            unpack(zip, site);
-            List<Path> files = filesOf(site);
+            unpack(zip, unpacked);
+            List<Path> files = filesOf(unpacked);
             if (files.size() > maxFiles) {
-                throw new IOException("The zip has more than " + maxFiles + " files.");
+                throw new IOException("The upload has more than " + maxFiles + " files.");
             }
             for (Path file : files) {
                 if (Files.size(file) > maxFileBytes) {
-                    throw new IOException("The file " + nameOf(site, file) + " is larger than " + maxFileBytes
+                    throw new IOException("The file " + nameOf(unpacked, file) + " is larger than " + maxFileBytes
                             + " bytes.");
                 }
             }
+            Path site = preparation.siteOf(unpacked, work);
             if (wanted.getAsBoolean()) {
                 store(site, bucket, folder);
             }
@@ -307,7 +320,7 @@ public class AmplifySiteFiles {
         }
     }
 
-    static boolean isHttp(String scheme) {
+    public static boolean isHttp(String scheme) {
         return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
@@ -358,7 +371,7 @@ public class AmplifySiteFiles {
         }
     }
 
-    private static String nameOf(Path site, Path file) {
+    static String nameOf(Path site, Path file) {
         return site.relativize(file).toString().replace('\\', '/');
     }
 

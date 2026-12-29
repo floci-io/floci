@@ -2,6 +2,8 @@ package io.floci.aws.services.apigatewayv2.proxy;
 
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.BoundedMaps;
+import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -9,6 +11,8 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 
+import javax.net.ssl.KeyManager;
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.TrustManager;
@@ -24,6 +28,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.security.cert.CertPath;
 import java.security.cert.CertPathValidator;
@@ -76,18 +81,52 @@ public class HttpProxyInvoker {
      *                    certificate authority, for an integration configured with
      *                    {@code tlsConfig.insecureSkipVerification}. Expiration, hostname and the
      *                    presence of a root certificate authority are still checked, as in AWS.
+     * @param clientIdentity what to present to an HTTPS backend that asks for a client certificate, or null
      */
-    public record ProxyOptions(Duration timeout, boolean insecureTls) {
+    public record ProxyOptions(Duration timeout, boolean insecureTls, ClientIdentity clientIdentity) {
         /** HTTP API (v2) defaults: 30s, certificates verified. */
-        public static final ProxyOptions DEFAULTS = new ProxyOptions(Duration.ofSeconds(30), false);
+        public static final ProxyOptions DEFAULTS = new ProxyOptions(Duration.ofSeconds(30), false, null);
     }
+
+    /**
+     * A client certificate and its private key.
+     *
+     * @param certificateChainPem the certificate, followed by those that lead to its root
+     */
+    public record ClientIdentity(String certificateChainPem, String privateKeyPem) {
+        private KeyManager[] keyManagers() throws GeneralSecurityException, IOException {
+            char[] password = new char[0];
+            KeyStore keyStore = KeyStore.getInstance("PKCS12");
+            keyStore.load(null, password);
+            keyStore.setKeyEntry("client", Pem.parsePrivateKey(privateKeyPem), password,
+                    Pem.parseCertificates(certificateChainPem).toArray(new X509Certificate[0]));
+            KeyManagerFactory factory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            factory.init(keyStore, password);
+            return factory.getKeyManagers();
+        }
+    }
+
+    private static final int MAX_IDENTITY_CLIENTS = 100;
 
     private final HttpClient client;
 
     /** Built on first use: an integration opting out of TLS verification is the exception. */
     private volatile HttpClient insecureClient;
 
+    /** One client for each identity and trust a request asks for, since a client has one TLS context. */
+    private final Map<IdentityClientKey, HttpClient> identityClients =
+            BoundedMaps.leastRecentlyUsed(MAX_IDENTITY_CLIENTS);
+
+    /** What this invoker's verifying clients trust, or null for the JVM's roots. */
+    private final TrustManager[] trustManagers;
+
+    private record IdentityClientKey(ClientIdentity identity, boolean insecureTls) {}
+
     private HttpClient clientFor(ProxyOptions options) {
+        if (options.clientIdentity() != null) {
+            return identityClients.computeIfAbsent(
+                    new IdentityClientKey(options.clientIdentity(), options.insecureTls()), this::buildIdentityClient);
+        }
         if (!options.insecureTls()) return client;
         HttpClient existing = insecureClient;
         if (existing != null) return existing;
@@ -99,29 +138,47 @@ public class HttpProxyInvoker {
         }
     }
 
+    private HttpClient buildIdentityClient(IdentityClientKey key) {
+        try {
+            KeyManager[] keyManagers = key.identity().keyManagers();
+            if (key.insecureTls()) {
+                return insecureClient(keyManagers);
+            }
+            SSLContext sslContext = SSLContext.getInstance("TLS");
+            sslContext.init(keyManagers, trustManagers, null);
+            return proxyClient(sslContext);
+        } catch (GeneralSecurityException | IOException e) {
+            throw new IllegalStateException("Cannot use the stage's client certificate", e);
+        }
+    }
+
     private HttpClient buildInsecureClient() {
         try {
-            TrustManager[] trustManagers = {new CaIssuanceSkippingTrustManager()};
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, trustManagers, new SecureRandom());
-            // Hostname verification stays on. insecureSkipVerification waives only the "issued by a
-            // supported CA" check; AWS documents that it still verifies the hostname, so a
-            // certificate for the wrong host must fail here exactly as it would in AWS. Setting this
-            // explicitly matters: SSLParameters defaults the algorithm to null, so handing
-            // HttpClient a fresh instance without it would silently disable the check.
-            SSLParameters sslParameters = new SSLParameters();
-            sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
-            return HttpClient.newBuilder()
-                    .version(HttpClient.Version.HTTP_1_1)
-                    .connectTimeout(Duration.ofSeconds(10))
-                    .followRedirects(HttpClient.Redirect.NEVER)
-                    .sslContext(sslContext)
-                    .sslParameters(sslParameters)
-                    .build();
+            return insecureClient(null);
         } catch (GeneralSecurityException e) {
             LOG.warnv("Could not build insecure TLS client, falling back to verified: {0}", e.getMessage());
             return client;
         }
+    }
+
+    private static HttpClient insecureClient(KeyManager[] keyManagers) throws GeneralSecurityException {
+        TrustManager[] trustManagers = {new CaIssuanceSkippingTrustManager()};
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+        sslContext.init(keyManagers, trustManagers, new SecureRandom());
+        // Hostname verification stays on. insecureSkipVerification waives only the "issued by a
+        // supported CA" check; AWS documents that it still verifies the hostname, so a
+        // certificate for the wrong host must fail here exactly as it would in AWS. Setting this
+        // explicitly matters: SSLParameters defaults the algorithm to null, so handing
+        // HttpClient a fresh instance without it would silently disable the check.
+        SSLParameters sslParameters = new SSLParameters();
+        sslParameters.setEndpointIdentificationAlgorithm("HTTPS");
+        return HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .sslContext(sslContext)
+                .sslParameters(sslParameters)
+                .build();
     }
 
     /**
@@ -279,7 +336,7 @@ public class HttpProxyInvoker {
 
     @Inject
     public HttpProxyInvoker(EmulatorConfig config) {
-        this(InetAddress::getAllByName, ContainerCaBundle.sslContext(config).orElse(null));
+        this(InetAddress::getAllByName, ContainerCaBundle.trustManagers(config).orElse(null));
     }
 
     public HttpProxyInvoker() {
@@ -290,9 +347,10 @@ public class HttpProxyInvoker {
         this(resolver, null);
     }
 
-    private HttpProxyInvoker(HostResolver resolver, SSLContext sslContext) {
+    private HttpProxyInvoker(HostResolver resolver, TrustManager[] trustManagers) {
         this.resolver = resolver;
-        this.client = proxyClient(sslContext);
+        this.trustManagers = trustManagers;
+        this.client = proxyClient(trustManagers == null ? null : ContainerCaBundle.sslContext(trustManagers));
     }
 
     // Pin to HTTP/1.1: the default HTTP_2 setting attempts cleartext-HTTP/2 negotiation

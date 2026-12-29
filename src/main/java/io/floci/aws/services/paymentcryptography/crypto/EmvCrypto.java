@@ -65,9 +65,9 @@ public final class EmvCrypto {
         NONE,
         /**
          * Method 2: append {@code 0x80}, then zeros to the next boundary,
-         * always adding a block even when the data is already aligned. The input of
-         * an issuer authentication cryptogram is built here rather than by the
-         * caller, so it is this one that is padded.
+         * always adding a block even when the data is already aligned. The service
+         * pads the input of an issuer authentication cryptogram and the issuer
+         * script an EMV MAC covers.
          */
         METHOD2
     }

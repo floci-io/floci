@@ -441,6 +441,79 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * An EKS cluster request is checked with {@code eks:kubeApiServerConfig}, "whether the kube-api-server
+     * configuration is present in the create / update cluster request", true where it carries the
+     * {@code kubeApiServerConfig}: a deny on it refuses a cluster made with one, and serves one made without it.
+     */
+    @Test
+    void anEksClusterMadeWithAnApiServerConfigurationIsCheckedAsOne() {
+        UserCredentials user = deniedWhen("eks:CreateCluster", "{\"Bool\":{\"eks:kubeApiServerConfig\":\"true\"}}");
+        String cluster = "{\"name\":\"%s\",\"roleArn\":\"arn:aws:iam::%s:role/eks-role\",\"version\":\"1.29\"%s}";
+        rest(user.accessKeyId(), "eks").body(cluster.formatted("named-keys-" + suffix(), ACCOUNT,
+                        ",\"kubeApiServerConfig\":{\"eventTtl\":\"10m\"}"))
+                .post("/clusters").then().statusCode(403)
+                .body(containsString("eks:CreateCluster")).body(containsString("with an explicit deny"));
+        String plain = "named-keys-" + suffix();
+        cleanup.register(() -> rest(ACCOUNT, "eks").delete("/clusters/" + plain));
+        rest(user.accessKeyId(), "eks").body(cluster.formatted(plain, ACCOUNT, "")).post("/clusters").then()
+                .statusCode(200);
+    }
+
+    /**
+     * ECS's keys whose members its documentation names: a deny where {@code ecs:fargate-ephemeral-storage-kms-key} is
+     * null, the Fargate ephemeral storage page's own example, refuses a cluster made without a
+     * {@code fargateEphemeralStorageKmsKeyId} and serves one made with it; and a deny on
+     * {@code ecs:enable-execute-command} being {@code true} refuses a service made with ECS Exec turned on, and not one
+     * made without it, while the ECS Exec page's allow where the key is {@code false}, so that "users can only launch
+     * tasks when ECS Exec is turned off", serves a service leaving ECS Exec out, which has it off, and refuses one
+     * turning it on.
+     */
+    @Test
+    void anEcsRequestIsCheckedWithTheMembersItsDocumentationNames() {
+        UserCredentials clusters = deniedWhen("ecs:CreateCluster",
+                "{\"Null\":{\"ecs:fargate-ephemeral-storage-kms-key\":\"true\"}}");
+        String cluster = "{\"clusterName\":\"%s\"%s}";
+        json("ecs", ECS + "CreateCluster", clusters.accessKeyId(), cluster.formatted("named-keys-" + suffix(), ""))
+                .statusCode(400).body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+        String keyed = "named-keys-" + suffix();
+        cleanup.register(() -> json("ecs", ECS + "DeleteCluster", ACCOUNT, "{\"cluster\":\"" + keyed + "\"}"));
+        json("ecs", ECS + "CreateCluster", clusters.accessKeyId(), cluster.formatted(keyed,
+                ",\"configuration\":{\"managedStorageConfiguration\":"
+                        + "{\"fargateEphemeralStorageKmsKeyId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"}}"))
+                .statusCode(200);
+        String family = "named-keys-" + suffix();
+        json("ecs", ECS + "RegisterTaskDefinition", ACCOUNT, ("{\"family\":\"%s\",\"containerDefinitions\":"
+                + "[{\"name\":\"web\",\"image\":\"nginx\",\"memory\":128}]}").formatted(family)).statusCode(200);
+        cleanup.register(() -> json("ecs", ECS + "DeregisterTaskDefinition", ACCOUNT,
+                "{\"taskDefinition\":\"" + family + ":1\"}"));
+        String service = "{\"cluster\":\"" + keyed + "\",\"serviceName\":\"%s\",\"taskDefinition\":\"" + family
+                + "\",\"desiredCount\":0%s}";
+        UserCredentials services = deniedWhen("ecs:CreateService",
+                "{\"StringEquals\":{\"ecs:enable-execute-command\":\"true\"}}");
+        json("ecs", ECS + "CreateService", services.accessKeyId(), service.formatted("exec",
+                ",\"enableExecuteCommand\":true")).statusCode(400).body(containsString("AccessDenied"))
+                .body(containsString("with an explicit deny"));
+        createService(services, service.formatted("plain", ""), keyed, "plain");
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "named-keys-" + suffix();
+        UserCredentials execOff = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ecs:RunTask","ecs:StartTask",
+                "ecs:CreateService","ecs:UpdateService"],"Resource":"*",
+                "Condition":{"StringEquals":{"ecs:enable-execute-command":"false"}}}]}""");
+        createService(execOff, service.formatted("off", ""), keyed, "off");
+        json("ecs", ECS + "CreateService", execOff.accessKeyId(), service.formatted("on",
+                ",\"enableExecuteCommand\":true")).statusCode(400).body(containsString("AccessDenied"));
+    }
+
+    /** A service {@code user} makes in {@code cluster}, deleted after the test. */
+    private void createService(UserCredentials user, String body, String cluster, String service) {
+        cleanup.register(() -> json("ecs", ECS + "DeleteService", ACCOUNT,
+                "{\"cluster\":\"" + cluster + "\",\"service\":\"" + service + "\",\"force\":true}"));
+        json("ecs", ECS + "CreateService", user.accessKeyId(), body).statusCode(200);
+    }
+
+    /**
      * {@code ecs:namespace} of a request naming the Cloud Map namespace of its Service Connect configuration, or the
      * one whose services it lists, by its name is the ARN Cloud Map holds that namespace under, so a condition on that
      * ARN refuses a request naming the namespace either way, and serves one naming another namespace.

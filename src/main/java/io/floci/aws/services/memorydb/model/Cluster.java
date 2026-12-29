@@ -1,6 +1,7 @@
 package io.floci.aws.services.memorydb.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -21,6 +22,10 @@ public class Cluster {
     private String engine;
     private String engineVersion;
     private String aclName;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String parameterGroupName;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String subnetGroupName;
     private boolean tlsEnabled;
     private Endpoint clusterEndpoint;
     private String arn;
@@ -65,6 +70,12 @@ public class Cluster {
 
     public String getAclName() { return aclName; }
     public void setAclName(String aclName) { this.aclName = aclName; }
+
+    public String getParameterGroupName() { return parameterGroupName; }
+    public void setParameterGroupName(String parameterGroupName) { this.parameterGroupName = parameterGroupName; }
+
+    public String getSubnetGroupName() { return subnetGroupName; }
+    public void setSubnetGroupName(String subnetGroupName) { this.subnetGroupName = subnetGroupName; }
 
     public boolean isTlsEnabled() { return tlsEnabled; }
     public void setTlsEnabled(boolean tlsEnabled) { this.tlsEnabled = tlsEnabled; }

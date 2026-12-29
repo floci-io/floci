@@ -5,13 +5,13 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.amplify.AmplifyCompute.Server;
 import io.floci.aws.services.amplify.AmplifyDeployManifest.Compute;
 import io.floci.aws.services.amplify.AmplifyService.HostedApp;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySite.ServerCall;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
+import io.floci.aws.services.amplify.SiteServers.Server;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.amplify.model.Job;
@@ -82,7 +82,7 @@ class AmplifySiteControllerTest {
         when(current.getCurrent()).thenReturn(context);
         AmplifyVisits visits = new AmplifyVisits();
         AmplifySiteController controller = new AmplifySiteController(site, mock(AmplifySiteFiles.class), visits,
-                mock(AmplifyCompute.class), mock(AmplifyComputeProxy.class), mock(AmplifyService.class), current);
+                mock(AmplifyCompute.class), mock(SiteServerProxy.class), mock(AmplifyService.class), current);
 
         assertSame(failure, assertThrows(RuntimeException.class, () -> controller.get(mock(HttpHeaders.class),
                 InputStream.nullInputStream())));
@@ -236,7 +236,7 @@ class AmplifySiteControllerTest {
             CurrentVertxRequest current = mock(CurrentVertxRequest.class);
             when(current.getCurrent()).thenReturn(context);
             controller = new AmplifySiteController(site, mock(AmplifySiteFiles.class), visits, compute,
-                    new AmplifyComputeProxy(), mock(AmplifyService.class), current);
+                    new SiteServerProxy(), mock(AmplifyService.class), current);
         }
 
         private HttpHeaders headers() {

@@ -304,6 +304,9 @@ grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$
 # AmplifyBuildDockerNightlyIntegrationTest builds a repository in Amplify's default build image, pinned there too.
 AMPLIFY_BUILD_IMAGE="$(grep -oE 'default-build-image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 starts AmplifyBuildDockerNightlyIntegrationTest && [ -n "$AMPLIFY_BUILD_IMAGE" ] && pull "$AMPLIFY_BUILD_IMAGE"
+# AmplifyGen3BuildDockerNightlyIntegrationTest does so in that of Gen 3.
+AMPLIFYGEN3_BUILD_IMAGE="$(grep -oE '^ +build-image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_BUILD_IMAGE" ] && pull "$AMPLIFYGEN3_BUILD_IMAGE"
 # RdsAwsDockerNightlyIntegrationTest is the one class that starts SQL Server (about 1.5 GB); the pin lives in
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

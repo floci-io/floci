@@ -260,6 +260,10 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /** Resolves an optional property through the engine, or null when absent/explicitly null. */
     public String resolveOptional(JsonNode props, String name) {
+        return resolveOptional(props, name, engine);
+    }
+
+    private static String resolveOptional(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         if (props == null || !props.has(name) || props.get(name).isNull()) {
             return null;
         }
@@ -274,7 +278,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * value is blank cannot be told apart from {@code AWS::NoValue} here, so it is null as well.
      */
     public String resolveOptionalWritten(JsonNode props, String name) {
-        String value = resolveOptional(props, name);
+        return resolveOptionalWritten(props, name, engine);
+    }
+
+    private static String resolveOptionalWritten(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        String value = resolveOptional(props, name, engine);
         return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
     }
 
@@ -284,7 +292,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * schema type check requires.
      */
     public Integer resolveOptionalInt(JsonNode props, String name) {
-        String value = resolveOptionalWritten(props, name);
+        return resolveOptionalInt(props, name, engine);
+    }
+
+    public static Integer resolveOptionalInt(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        String value = resolveOptionalWritten(props, name, engine);
         if (value == null) {
             return null;
         }

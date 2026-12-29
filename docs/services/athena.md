@@ -43,7 +43,7 @@ Floci emulates Amazon Athena with **real SQL execution** powered by a [floci-duc
 | `UntagResource` | Removes tags from a workgroup or data catalog ARN |
 | `ListDatabases` | Lists the name, description and parameters of each Glue database, or its name alone with `AttributesToGet` |
 | `GetDatabase` | Returns the name, description and parameters of a Glue database |
-| `ListTableMetadata` | - |
+| `ListTableMetadata` | Lists the metadata of each table of a Glue database, or its name, or name and type, alone with `AttributesToGet` |
 | `GetTableMetadata` | - |
 | `ListTagsForResource` | Returns the tags on a workgroup or data catalog |
 | `DeleteWorkGroup` | Deletes a workgroup |
@@ -140,6 +140,17 @@ call, so Floci infers from that, without a measurement on Athena, that the
 pattern covers the whole name in its case, that groups are not kept together at
 a `|`, and that a malformed pattern fails with `MetadataException` and Glue's
 message.
+
+It returns all of a table's metadata, or only what `AttributesToGet` asks for:
+`["NAME"]` returns the `Name`, and `["NAME", "TABLE_TYPE"]` the `TableType` too, each
+with an empty `Parameters`. AWS answers that empty map for `["NAME"]` and a table
+without parameters; Floci infers it for a table that has some and for
+`TABLE_TYPE`. A list without `NAME` fails with `MetadataException` and Glue's
+message, `AttributesToGet must contain NAME.`; that this comes after the refusal of
+a missing database and before that of a malformed `Expression` or a token is
+inferred. An empty list or an unknown attribute fails with
+`InvalidRequestException`, by the API model. A repeated `NAME` counts once, which was
+not measured on AWS.
 
 It returns at most `MaxResults` of those tables, 1 to 50, in name order. Floci
 uses 50 when it is omitted, as for its other Athena lists; AWS's default is not
@@ -452,4 +463,4 @@ Set `FLOCI_SERVICES_ATHENA_MOCK=true` to skip DuckDB entirely for Athena. In thi
 
 `CREATE DATABASE`, the [Hive DDL](#hive-ddl) statements and an Iceberg `CREATE TABLE` still change the Glue catalog in mock mode, and `SHOW PARTITIONS` still returns its rows, since none of them needs the sidecar. Writes to an Iceberg table and `VACUUM` need it, so they succeed without effect.
 
-When mock mode is enabled the sidecar does **not** start. S3 Select will use the Java evaluator for CSV and JSON. Parquet queries will fail unless `FLOCI_SERVICES_DUCK_URL` points to an already-running floci-duck instance.
+In mock mode Athena queries do **not** start the sidecar. S3 Select then uses the Java evaluator for CSV and JSON until something else starts it, such as an S3 Select query over Parquet, which mock mode does not affect. When `FLOCI_SERVICES_DUCK_URL` points to a running floci-duck instance, S3 Select uses that one.

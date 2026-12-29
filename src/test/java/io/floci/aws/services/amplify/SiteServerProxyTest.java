@@ -1,9 +1,9 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Call;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Reply;
-import io.floci.aws.services.amplify.AmplifyComputeProxy.Unreachable;
+import io.floci.aws.services.amplify.SiteServerProxy.Call;
+import io.floci.aws.services.amplify.SiteServerProxy.Reply;
+import io.floci.aws.services.amplify.SiteServerProxy.Unreachable;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -14,7 +14,9 @@ import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -24,9 +26,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
-class AmplifyComputeProxyTest {
+class SiteServerProxyTest {
 
-    private final AmplifyComputeProxy proxy = new AmplifyComputeProxy();
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
+
+    private final SiteServerProxy proxy = new SiteServerProxy();
 
     @Test
     void pathGoesOnTheWireAsItCameEvenOneThatIsNoUri() throws Exception {
@@ -34,7 +38,7 @@ class AmplifyComputeProxyTest {
             CompletableFuture<List<String>> head = CompletableFuture.supplyAsync(() -> answer(server));
 
             try (Reply reply = proxy.send(endpoint(server), new Call("GET", "site.example:4566",
-                    "//a|b/../c?x=[1]&y=%zz", List.of(), null, -1))) {
+                    "//a|b/../c?x=[1]&y=%zz", List.of(), null, -1, TIMEOUT))) {
                 assertEquals(200, reply.status());
                 assertEquals(2, reply.length());
                 assertEquals("ok", new String(reply.body().readAllBytes(), StandardCharsets.UTF_8));
@@ -53,7 +57,15 @@ class AmplifyComputeProxyTest {
             gone = endpoint(server);
         }
         assertThrows(Unreachable.class, () -> proxy.send(gone, new Call("GET", "site.example", "/", List.of(), null,
-                -1)));
+                -1, TIMEOUT)));
+    }
+
+    @Test
+    void silentServerIsGivenUpAfterTheTimeOfTheCall() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            assertThrows(SocketTimeoutException.class, () -> proxy.send(endpoint(server), new Call("GET",
+                    "site.example", "/", List.of(), null, -1, Duration.ofMillis(200))));
+        }
     }
 
     private static EndpointInfo endpoint(ServerSocket server) {

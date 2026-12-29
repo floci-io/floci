@@ -6026,11 +6026,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String architecture = architectureFor(region, imageId, effectiveInstanceType);
         List<LaunchTemplateData.BlockDeviceMapping> launchMappings =
                 blockDeviceMappings == null ? List.of() : blockDeviceMappings;
-        // An entry with NoDevice set names no device to create, so its type is not checked.
-        launchMappings.stream()
-                .filter(m -> m.getNoDevice() == null)
-                .filter(m -> m.getEbs() != null && m.getEbs().getVolumeType() != null)
-                .forEach(m -> requireValidVolumeType(m.getEbs().getVolumeType()));
+        ebsDevices(launchMappings).map(m -> m.getEbs().getVolumeType()).filter(Objects::nonNull)
+                .forEach(Ec2Service::requireLaunchableVolumeType);
         List<Instance> launched = new ArrayList<>();
         // Resolving the AMI, building the instances that depend on it and publishing them is one
         // step. A DeregisterImage releases the captured layer only when no live instance resolves
@@ -20612,14 +20609,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses a volume type CreateVolume does not know, with its own error (measured: {@code UnknownVolumeType}, where
-     * other calls answer {@code InvalidParameterValue}). Type names are matched ignoring case, as AWS matches them.
+     * Refuses a volume type CreateVolume and ModifyVolume do not know, with {@link #unknownVolumeType} (measured).
+     * Type names are matched ignoring case, as both calls match them; a launch matches them exactly
+     * ({@link #requireLaunchableVolumeType}).
      */
     public static void requireCreatableVolumeType(String volumeType) {
         if (volumeType != null && !VOLUME_SIZE_RANGES_GIB.containsKey(volumeType.toLowerCase(Locale.ROOT))) {
-            throw new AwsException("UnknownVolumeType",
-                    "Unsupported volume type '" + volumeType + "' for volume creation.", 400);
+            throw unknownVolumeType(volumeType);
         }
+    }
+
+    /** The error CreateVolume, ModifyVolume and launches answer for a volume type they don't take (measured). */
+    private static AwsException unknownVolumeType(String volumeType) {
+        return new AwsException("UnknownVolumeType", "Unsupported volume type '" + volumeType + "' for volume creation.",
+                400);
     }
 
     /**
@@ -21035,11 +21038,50 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return false;
     }
 
-    private static void requireValidVolumeType(String volumeType) {
+    /**
+     * Refuses a launch mapping's volume type as a launch does, from the request or a launch template alike (measured
+     * with dry-run launches): one unknown or not in lower case is {@code UnknownVolumeType}, though CreateVolume takes
+     * a type in any case.
+     */
+    private static void requireLaunchableVolumeType(String volumeType) {
         if (!VOLUME_SIZE_RANGES_GIB.containsKey(volumeType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value (" + volumeType + ") for parameter volumeType is invalid. Unknown volume type.", 400);
+            throw unknownVolumeType(volumeType);
         }
+    }
+
+    /**
+     * The launch mappings that make an EBS volume: an entry with {@code NoDevice} set makes no device, and one with no
+     * {@code Ebs} block no volume, so neither is checked.
+     */
+    private static Stream<LaunchTemplateData.BlockDeviceMapping> ebsDevices(
+            List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+        return mappings == null ? Stream.empty() : mappings.stream()
+                .filter(m -> m.getNoDevice() == null && m.getEbs() != null);
+    }
+
+    /**
+     * Refuses {@code Iops} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
+     * launches, from the request and from a launch template alike): io1, io2 and io2a need it, gp2, st1, sc1 and
+     * standard refuse it, and a mapping naming no type is refused it as a {@code standard} one; gp3 and gp3a take it
+     * or not. The IOPS range is not checked, as a launch's dry run checks none (measured).
+     *
+     * <p>The caller passes the request's mappings and a template's each on their own, before the merge, with the
+     * template's as {@code templateMappings} for the request's. A request entry naming no type for an EBS device the
+     * template maps isn't checked: it takes the template's type, and what AWS answers for that merge is unmeasured. A
+     * request entry that names a type is checked on its own: one switching a template's gp3 device with {@code Iops}
+     * to gp2 launches without them, as the template's {@code Iops} aren't the entry's, and one switching it to io1
+     * without {@code Iops} of its own is refused. A type unknown or not in lower case is left to
+     * {@link #requireLaunchableVolumeType(String)}.
+     */
+    public static void requireLaunchableIops(List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                                             List<LaunchTemplateData.BlockDeviceMapping> templateMappings) {
+        ebsDevices(mappings)
+                .filter(m -> m.getEbs().getVolumeType() != null
+                        ? VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType())
+                        : ebsDevices(templateMappings)
+                                .noneMatch(t -> isSameDevice(t.getDeviceName(), m.getDeviceName())))
+                .forEach(m -> requireIopsCombination(m.getEbs().getVolumeType() != null
+                        ? m.getEbs().getVolumeType() : "standard", m.getEbs().getIops()));
     }
 
     public VolumeModification modifyVolume(String region, String volumeId, Integer size,

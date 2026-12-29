@@ -310,12 +310,8 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         IpPermission perm = new IpPermission();
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
-        if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
-        }
-        if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
-        }
+        perm.setFromPort(ProvisionContext.resolveOptionalInt(rule, "FromPort", engine));
+        perm.setToPort(ProvisionContext.resolveOptionalInt(rule, "ToPort", engine));
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);
         String cidr = resolve(rule, "CidrIp", engine);

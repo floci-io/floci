@@ -970,14 +970,20 @@ public class AthenaService {
      * A page of the tables whose name {@code expression} finds, of all of them without one. AWS relays Glue's
      * refusals on this call, from which Floci infers that the pattern is read as Glue's GetTables reads its own.
      * A database Glue does not hold is refused, except {@link #DEFAULT_DATABASE}, which lists no tables.
+     *
+     * <p>Each table has all its metadata, or only what {@code attributesToGet} asks for when it is not empty. It then
+     * has to ask for {@code NAME}. A token continues the listing whatever attributes the next request asks for.
      */
     public PaginatedResult<Map<String, Object>> listTableMetadata(String region, String catalog, String database,
-                                                                  String expression, Integer maxResults,
-                                                                  String nextToken) {
+                                                                  String expression, List<String> attributesToGet,
+                                                                  Integer maxResults, String nextToken) {
         List<Table> tables;
         try {
             if (!DEFAULT_DATABASE.equals(GlueService.normalizeName(database))) {
                 glueService.getDatabase(database);
+            }
+            if (!attributesToGet.isEmpty()) {
+                GlueService.requireNameAttribute(attributesToGet);
             }
             tables = glueService.getTables(database, expression);
         } catch (AwsException e) {
@@ -985,7 +991,8 @@ public class AthenaService {
         }
         return metadataPage(tables, Table::getName, maxResults, nextToken,
                 tableListingScope(region, catalog, database, expression),
-                table -> tableMetadata(catalog, database, table));
+                table -> attributesToGet.isEmpty() ? tableMetadata(catalog, database, table)
+                        : tableAttributes(table, attributesToGet));
     }
 
     /** A page of {@code items} in name order, each as {@code metadata} gives it. */
@@ -2005,11 +2012,30 @@ public class AthenaService {
         metadata.put("Name", table.getName());
         metadata.put("CreateTime", (table.getCreateTime() != null ? table.getCreateTime() : Instant.now()).getEpochSecond());
         metadata.put("LastAccessTime", (table.getLastAccessTime() != null ? table.getLastAccessTime() : Instant.now()).getEpochSecond());
-        metadata.put("TableType", table.getTableType() != null ? table.getTableType() : "EXTERNAL_TABLE");
+        metadata.put("TableType", tableType(table));
         metadata.put("Columns", athenaColumns(table));
         metadata.put("Parameters", table.getParameters() != null ? table.getParameters() : Map.of());
         metadata.put("PartitionKeys", athenaColumns(table.getPartitionKeys()));
         return metadata;
+    }
+
+    /**
+     * A table with its name and, when {@code attributesToGet} asks for it, its type. AWS answers {@code Parameters}
+     * as an empty map for {@code NAME} alone. That it does so with {@code TABLE_TYPE} too, and for a table that has
+     * parameters, is inferred.
+     */
+    private static Map<String, Object> tableAttributes(Table table, List<String> attributesToGet) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("Name", table.getName());
+        if (attributesToGet.contains("TABLE_TYPE")) {
+            metadata.put("TableType", tableType(table));
+        }
+        metadata.put("Parameters", Map.of());
+        return metadata;
+    }
+
+    private static String tableType(Table table) {
+        return table.getTableType() != null ? table.getTableType() : "EXTERNAL_TABLE";
     }
 
     private List<Map<String, String>> athenaColumns(Table table) {

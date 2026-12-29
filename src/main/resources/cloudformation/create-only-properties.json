@@ -45,8 +45,17 @@
     "DomainName",
     "BasePath"
   ],
+  "AWS::ApiGateway::ClientCertificate": [],
   "AWS::ApiGateway::Deployment": [
     "DeploymentCanarySettings",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationPart": [
+    "Location",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationVersion": [
+    "DocumentationVersion",
     "RestApiId"
   ],
   "AWS::ApiGateway::DomainName": [

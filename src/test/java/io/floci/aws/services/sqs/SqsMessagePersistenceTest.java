@@ -134,12 +134,15 @@ class SqsMessagePersistenceTest {
             message.setReceiveCount(2);
             message.setReceiveCountOnArrival(2);
             message.setDeadLetterQueueSourceArn("arn:aws:sqs:us-east-1:000000000000:origin");
+            // An earlier version left the producer's ID on a dead-lettered message
+            message.setMessageDeduplicationId("sent-by-the-producer");
             source.queue().addMessage(message);
 
             try (Store restored = restore(mode, source)) {
                 Message reloaded = restored.queue().peekAll().getFirst();
                 assertEquals(2, reloaded.getReceiveCountOnArrival());
                 assertEquals(message.getDeadLetterQueueSourceArn(), reloaded.getDeadLetterQueueSourceArn());
+                assertEquals("sent-by-the-producer", reloaded.getMessageDeduplicationId());
             }
         }
     }

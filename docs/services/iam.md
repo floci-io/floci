@@ -3414,6 +3414,12 @@ request's member holding botocore's ARN shape for its type (`LayerVersionArn`, `
 `lambda:AssociateRuntimeVersion` on a customer-managed runtime version its `RuntimeVersionArn` gives, and not on a
 Lambda-managed one, whose ARN is not of that type. `lambda:AssociateRuntimeAlias` is not checked: the runtime alias is
 named by `RuntimeConfig`'s runtime ARN and alias name, no member holds its ARN, and Floci does not take `RuntimeConfig`.
+EKS's `CreateNodegroup` and `UpdateNodegroupVersion` are not checked as `ec2:RunInstances` and `ec2:CreateTags`. The
+EKS user guide says "The IAM entity calling the CreateNodegroup or UpdateNodegroupVersion APIs must have permissions
+for ec2:RunInstances and ec2:CreateTags, and the tags must be added to the launch template", for a node group whose
+launch template tags its instances, but names no resource either action is checked on. The Service Authorization
+Reference's table of the actions each operation is authorized as lists neither, and neither AWS's emulator nor its
+evaluation suite checks them, so no source gives what the check is made on.
 RDS's
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
@@ -4895,14 +4901,20 @@ session policies, permissions boundaries, SCPs, and the `Condition` of a role tr
 variable can only resolve to a key floci populates, which is the list under
 [Condition keys floci populates](#condition-keys-floci-populates).
 
-A role trust policy is the narrower case, because `sts:AssumeRole` is authorized before there is a
-session to describe: its context carries `aws:PrincipalArn`, `aws:PrincipalAccount`,
-`aws:ResourceAccount`, `aws:RequestedRegion`, `aws:PrincipalIsAWSService`, `aws:CurrentTime`,
-`aws:EpochTime`, `sts:RoleSessionName`, `aws:TokenIssueTime` when the caller is itself a session,
-`sts:ExternalId` when the request passes one, and `aws:RequestTag/<key>` and `aws:TagKeys` for the
-tags an `AssumeRole` passes. `aws:username`, `aws:userid` and
-`aws:PrincipalType` are not among them, so a variable naming one of those resolves to nothing in a
-trust policy and the value it sits in matches nothing.
+A role trust policy is read before there is a session of the role to describe, so its context describes
+the caller, the request and the role. For `sts:AssumeRole` it holds, among others:
+
+- who is calling, as every other policy sees it: `aws:PrincipalArn`, `aws:PrincipalAccount`,
+  `aws:PrincipalType`, `aws:userid`, `aws:PrincipalTag/<key>`, `aws:username` for an IAM user,
+  `aws:TokenIssueTime` and `aws:SourceIdentity` for a session, and the [MFA keys](sts.md#mfa)
+- the request: `aws:RequestedRegion`, `aws:CurrentTime`, `aws:EpochTime`, `aws:PrincipalIsAWSService`,
+  `aws:SourceIp`, `aws:SecureTransport`, and `aws:UserAgent` and `aws:referer` when it sends the header
+- what the request passes: `sts:RoleSessionName`, `sts:ExternalId`, `sts:SourceIdentity`,
+  `sts:TransitiveTagKeys`, and its session tags as `aws:RequestTag/<key>` and `aws:TagKeys`
+- the role: `aws:ResourceAccount`, and its tags as `aws:ResourceTag/<key>`
+
+What the trust policy of an `AssumeRoleWithSAML` or an `AssumeRoleWithWebIdentity` reads is under
+[STS](sts.md#session-tags).
 
 #### Supported Condition Operators:
 - `StringEquals`, `StringNotEquals`, `StringEqualsIgnoreCase`, `StringNotEqualsIgnoreCase`
@@ -5188,29 +5200,38 @@ floci populates:
 - EC2 resource keys such as a network interface's `ec2:Vpc`, `ec2:Subnet`, `ec2:AvailabilityZone` and
   `ec2:NetworkInterfaceID`: for every action on a resource EC2 holds, the members of the resource the key names, an ARN
   for a key the Service Reference types as one. `resourceKeys` in `iam-request-resources.json` gives each type's keys
-  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. EC2
-  answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no record
-  of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
-  field of a structure it holds, by the field's name, or
-  after the structure's or the type's: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
-  `Placement.AvailabilityZone` and `Placement.Tenancy`, and its `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A
-  key one of the shape's own members ends as, or one two structures hold, names none. Floci's instances hold no CPU,
-  maintenance or network performance options yet, so their `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
-  `ec2:InstanceBandwidthWeighting` stay absent, and Floci makes no interruptible Capacity Reservation allocation, so a
-  reservation's `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation
-  with none. A batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service
-  Authorization Reference gives as "the owner of the resource (amazon, aws-marketplace, or an AWS account ID)", is its
-  `ImageOwnerAlias` where it has one and its `OwnerId` where it has none (the key's `alias`, generated from that row,
-  which `tools/aws/fetch_ec2_conditions.py` vendors, and the member botocore documents as holding those aliases), so the
-  EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's Amazon images through
-  and refuses one of an image the account registers.
+  and members, generated from the Service Reference and botocore by `tools/aws/regen_iam_request_resources.py`. A key
+  the Service Reference types as an ARN that no member is named as, naming a type of EC2, is the one member botocore
+  documents as the ID of that type, from which the type's ARN is made: a network interface's `ec2:Vpc` and `ec2:Subnet`
+  its `VpcId` ("The ID of the VPC") and `SubnetId`, a subnet's `ec2:Vpc` its `VpcId` ("The ID of the VPC the subnet is
+  in"). EC2 answers for every type it keeps a record of, listed on the [EC2 page](ec2.md); a key of a type EC2 keeps no
+  record of, or of a member its record does not hold, stays absent. A key no member of the type's shape names may name a
+  field of a structure it holds, by the field's name, or after the structure's or the type's: an instance's
+  `ec2:AvailabilityZone` and `ec2:Tenancy` are its `Placement.AvailabilityZone` and `Placement.Tenancy`, and its
+  `ec2:CpuOptionsAmdSevSnp` its `CpuOptions.AmdSevSnp`. A key one of the shape's own members ends as, or one two
+  structures hold, names none. Floci's instances hold no CPU, maintenance or network performance options yet, so their
+  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` stay absent, and Floci
+  makes no interruptible Capacity Reservation allocation, so a reservation's `ec2:InterruptibleCapacityReservationId`
+  and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A batch is evaluated once per resource, each
+  with its own keys. An image's `ec2:Owner`, which the Service Authorization Reference gives as "the owner of the
+  resource (amazon, aws-marketplace, or an AWS account ID)", is its `ImageOwnerAlias` where it has one and its `OwnerId`
+  where it has none (the key's `alias`, generated from that row, which `tools/aws/fetch_ec2_conditions.py` vendors, and
+  the member botocore documents as holding those aliases; the `OwnerId` the one member documented as an account's ID,
+  "The ID of the Amazon Web Services account that owns the image", as the row gives the key as the owner of the
+  resource), so the EC2 User Guide's policy that "tests whether ec2:Owner is amazon" lets a launch of the catalog's
+  Amazon images through and refuses one of an image the account registers.
 - The same keys of other services' types, wherever the type's botocore shape names them, as `resourceKeys` gives them:
   a resource share's `ram:ResourceShareName`, its `name`, and a resource share invitation's, its `resourceShareName`;
   an IAM Identity Center application's `sso:ApplicationAccount`, its `ApplicationAccount`. A key the Service
-  Reference types as an ARN that no member names is the member named as the key followed by `Arn`, which holds that
-  ARN: an ECS service deployment's or service revision's `ecs:cluster` and `ecs:service`, its `clusterArn` and
-  `serviceArn` (the Service Authorization Reference's "the ARN of an Amazon ECS cluster" and "the ARN of an Amazon ECS
-  service"), and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its `PlacementGroupArn`. Each is read from the
+  Reference types as an ARN that no member names, naming a resource type of its service, is the one member botocore
+  documents as the ARN of that type, which holds that ARN: an ECS service deployment's or service revision's
+  `ecs:cluster` and `ecs:service`, its `clusterArn` ("The ARN of the cluster that hosts the service") and `serviceArn`
+  ("The ARN of the service for this service deployment"), the Service Authorization Reference's "the ARN of an Amazon
+  ECS cluster" and "the ARN of an Amazon ECS service", and an EC2 Capacity Reservation's `ec2:PlacementGroup`, its
+  `PlacementGroupArn` ("The Amazon Resource Name (ARN) of the cluster placement group in which the Capacity
+  Reservation was created"). An ECS daemon deployment's `ecs:daemon` is not read: botocore's `DaemonDeployment` holds
+  its daemon revisions' ARNs, not the daemon's. Nor is an ECS gateway route's `ecs:gateway`: botocore's `GatewayRoute`
+  holds no gateway's ARN, and no source says the key is the ARN of the gateway holding the route. Each is read from the
   record the service answers the caller with (`StoredResourceArns.heldRecord`), without changing it: a share the
   caller may see, an invitation sent to it, an application of its account, a deployment or revision of its account
   and the request's Region. A key whose member the record does not hold stays
@@ -5641,11 +5662,12 @@ floci populates:
   `iam-global-condition-keys.json` gives the address to each key whose entry says "Use this key to compare the
   requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
   whether the request was sent using TLS". It is on every request
-  the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
-  itself. A check whose `aws:ViaAWSService` is true, a call a service makes with forward access sessions,
-  takes none from its own connection. It carries the address the caller's request was decided on, as the IAM User
-  Guide's forward access sessions page says: "A FAS request can occur after an initial request reaches a public AWS
-  service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP condition key value". One after a
+  the enforcement filter checks, in the context S3 builds when it evaluates a bucket policy
+  itself, and in a role trust policy's context. A check whose `aws:ViaAWSService` is true, a call a service makes with
+  forward access sessions, takes none from its own connection. It carries the address the caller's request was
+  decided on, as the IAM User Guide's forward access sessions page says: "A FAS request can occur after an initial
+  request reaches a public AWS service endpoint. In this case, subsequent FAS requests use the same aws:SourceIP
+  condition key value". One after a
   request made through a VPC endpoint carries none, and is decided through no endpoint, as the page says the values
   of `aws:SourceVpce`, `aws:SourceVpc` and `aws:VpcSourceIp` "from the initial request are not used in FAS requests":
   neither the endpoint's keys nor its policy apply to it. The generated `iam-global-condition-keys.json` marks each
@@ -5957,6 +5979,14 @@ floci populates:
   `eks:bootstrapSelfManagedAddons`, `eks:controlPlaneEgressMode`, `eks:deletionProtection` and `eks:supportType`. The
   actions, members and protocol come from the same `request-condition-keys.json`. A boolean member given anything but a boolean or its text is refused
   before it is read (see [EKS](eks.md)), so the key never misses a value the cluster takes.
+- `eks:kubeApiServerConfig`, `eks:kubeControllerManagerConfig` and `eks:kubeSchedulerConfig` on `CreateCluster` and
+  `UpdateClusterConfig`: `true` where the request carries the `kubeApiServerConfig`, `kubeControllerManagerConfig` or
+  `kubeSchedulerConfig` of the key's own name, and absent where it carries none or a JSON null. The
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html)
+  gives each as "whether the kube-api-server configuration is present in the create / update cluster request" and
+  the like; `tools/aws/fetch_eks_conditions.py` vendors those rows into `tools/aws/sources/eks-condition-keys.json`
+  with the operations the Service Reference lists each key on, and the generator reads the request's own members
+  (`*()`) for the one of the key's name.
 - `eks:principalArn`, `eks:accessEntryType`, `eks:kubernetesGroups` and `eks:username`: the `principalArn`,
   `type`, each of the `kubernetesGroups` and the `username` a `CreateAccessEntry` request names; `eks:policyArn`
   and `eks:namespaces`: the `policyArn` and each namespace of the `accessScope` an `AssociateAccessPolicy` request
@@ -6140,6 +6170,36 @@ floci populates:
   [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_servicediscovery.html) gives the
   resource type `namespace` its ARN. The resource is in the `arnKeyResources` section of
   `request-condition-keys.json` as that service's type, with nothing filled from the member.
+- `ecs:enable-ecs-managed-tags`, `ecs:fargate-ephemeral-storage-kms-key` and `ecs:enable-execute-command`: ECS spells
+  its keys as the AWS CLI spells a parameter, so no member is named as one, and the same vendored source gives the
+  member each is read from where AWS's documentation names it. The Service Authorization Reference's row of
+  `ecs:enable-ecs-managed-tags` is "the enableECSManagedTags configuration of your Amazon ECS task or Amazon ECS
+  service", read from the `enableECSManagedTags` of each request the Service Reference lists the key on that has one
+  (`CreateService`, `UpdateService`, `CreateDaemon`, `UpdateDaemon`). The developer guide's [page on Fargate ephemeral
+  storage keys](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-create-storage-key.html) says "When
+  creating or updating a cluster, you have the option to use the condition key fargateEphemeralStorageKmsKeyId", beside
+  policies of `ecs:fargate-ephemeral-storage-kms-key` on `ecs:CreateCluster` and `ecs:UpdateCluster`, so the key is the
+  `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId` of those requests. The [ECS Exec
+  page](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-exec.html) turns ECS Exec on "by specifying the
+  --enable-execute-command flag when using one of the following AWS CLI commands: create-service, update-service,
+  start-task, or run-task", beside a policy of `ecs:enable-execute-command` on those four actions letting users "only
+  launch tasks when ECS Exec is turned off", so the key is the member of those requests the AWS CLI spells as the flag
+  (botocore's `xform_name`), `enableExecuteCommand`, as the string `true` or `false`. A `RunTask`, `StartTask` or
+  `CreateService` leaving the flag out has ECS Exec off, so the key is `false` there, as botocore models its member as a
+  boolean that is not boxed, which the service holds a value of when the request gives none; an `UpdateService` leaving
+  it out keeps the service's value ("you can set this to null"), and the key holds none. The other ECS keys the Service
+  Reference lists on a request stay unread, for want of a source naming their member: `ecs:task-cpu` and
+  `ecs:task-memory` ("the task cpu, as an integer with 1024 = 1 vCPU, provided in the request", which a `RunTask` gives
+  only as an override and a task definition as a string such as `1 vCPU`), `ecs:capacity-provider`,
+  `ecs:task-definition`, `ecs:container-instances` and `ecs:daemon-task-definition` (rows giving only "the ARN of an
+  Amazon ECS" resource), `ecs:auto-assign-public-ip` (a `Bool` where `assignPublicIp` holds `ENABLED` or `DISABLED`),
+  `ecs:propagate-tags` (whose values `CreateService` gives both its own `propagateTags` and each EBS volume's),
+  `ecs:enable-ebs-volumes`, `ecs:enable-vpc-lattice` and `ecs:enable-service-connect` ("capability" and "the enable
+  field value" rows naming no member), `ecs:compute-compatibility` ("the required compatibilities field"),
+  `ecs:container-name`, `ecs:account-setting` and `ecs:instance-metadata-tags-propagation`; and
+  `ecs:enable-execute-command` on the daemon actions, which the ECS Exec page does not name, and
+  `ecs:enable-ecs-managed-tags` on the gateway actions, whose requests hold no `enableECSManagedTags`. Neither AWS's
+  emulator nor its evaluation suite reads them: the emulator publishes `ecs:cluster` alone.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,

@@ -210,6 +210,8 @@ AWS service quotas.
 | **Gateway Responses** | PutGatewayResponse, GetGatewayResponse, GetGatewayResponses, UpdateGatewayResponse, DeleteGatewayResponse |
 | **Models** | CreateModel, GetModel, GetModels, GetModelTemplate, UpdateModel, DeleteModel |
 | **Documentation Parts** | CreateDocumentationPart, GetDocumentationPart, GetDocumentationParts, UpdateDocumentationPart, DeleteDocumentationPart |
+| **Documentation Versions** | CreateDocumentationVersion, GetDocumentationVersion, GetDocumentationVersions, UpdateDocumentationVersion, DeleteDocumentationVersion |
+| **Client Certificates** | GenerateClientCertificate, GetClientCertificate, GetClientCertificates, UpdateClientCertificate, DeleteClientCertificate |
 | **Domain Names** | CreateDomainName, GetDomainName, GetDomainNames, UpdateDomainName, DeleteDomainName |
 | **Base Path Mappings** | CreateBasePathMapping, GetBasePathMapping, GetBasePathMappings, UpdateBasePathMapping, DeleteBasePathMapping |
 | **Account** | GetAccount, UpdateAccount |
@@ -675,8 +677,6 @@ treated as a gateway response.
 These management-plane operations have no handler in v1. Calls will return `404` or an error:
 
 - Authorizer testing: `TestInvokeAuthorizer`
-- Documentation versions (5 operations)
-- Client Certificates (5 operations)
 - `ImportDocumentationParts`
 
 The execute plane (actual proxied HTTP traffic via `/restapis/{id}/{stage}/_user_request_/…`)
@@ -778,6 +778,14 @@ configuration. Resources without methods omit `resourceMethods`.
 For example, `aws apigateway get-resources --rest-api-id <id> --embed methods` lists method
 metadata without a separate `get-method` call for each operation.
 
+### Client certificates
+
+`GenerateClientCertificate` makes a self-signed RSA 2048 certificate, valid for 365 days, whose private key API Gateway
+keeps. A stage given one with `UpdateStage` (`/clientCertificateId`) presents it to the HTTPS backends of its `HTTP` and
+`HTTP_PROXY` integrations that ask for a client certificate. The path also takes the ARN of an ACM certificate that is
+issued, imported or from a private CA, and made for client authentication; ACM then refuses to delete it. A certificate
+a stage uses cannot be deleted.
+
 ### Stage OpenAPI Export
 
 `GetExport` returns a deployed REST API as OpenAPI 3.0 (`oas30`) or Swagger 2.0 (`swagger`).
@@ -809,8 +817,10 @@ stage uses that stage's deployment. Deployment description updates preserve the 
 persisted deployments without a snapshot must be redeployed before export; Floci returns an explicit
 `BadRequestException` rather than exporting the live definition.
 
-This exports Floci's stored configuration, not the original uploaded document. Unsupported metadata,
-Postman extensions and full documentation exports are outside this operation's scope. Non-JSON models are rejected. Swagger supports only one body schema per
+This exports Floci's stored configuration, not the original uploaded document. Unsupported metadata and
+Postman extensions are outside this operation's scope. A stage with a documentation version exports its parts under
+`x-amazon-apigateway-documentation`, unless `extensions` names others only; they are not merged into the entities
+they describe. Non-JSON models are rejected. Swagger supports only one body schema per
 operation, so methods using different request models per content type cannot be exported as Swagger;
 use `oas30` instead. Swagger response headers do not retain the method-response required flag.
 Integration responses must have distinct selection patterns to fit OpenAPI's response map. Duplicate

@@ -15,6 +15,8 @@
     "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
     "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
     "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
+    "AWS::ApiGateway::DocumentationPart": "AWS::ApiGateway::DocumentationPart",
+    "AWS::ApiGateway::DocumentationVersion": "AWS::ApiGateway::DocumentationVersion",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
@@ -2068,6 +2070,50 @@
         "Key": "String",
         "Value": "AWS::AmplifyUIBuilder::Theme/ThemeValue"
       }
+    },
+    "AWS::ApiGateway::DocumentationPart": {
+      "type": "structure",
+      "members": {
+        "DocumentationPartId": "String",
+        "Location": "AWS::ApiGateway::DocumentationPart/Location",
+        "Properties": "String",
+        "RestApiId": "String"
+      },
+      "required": [
+        "Location",
+        "Properties",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationPart/Location": {
+      "type": "structure",
+      "members": {
+        "Method": "String",
+        "Name": "String",
+        "Path": "String",
+        "StatusCode": "String",
+        "Type": "String"
+      }
+    },
+    "AWS::ApiGateway::DocumentationVersion": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "DocumentationVersion": "AWS::ApiGateway::DocumentationVersion.DocumentationVersion",
+        "RestApiId": "AWS::ApiGateway::DocumentationVersion.RestApiId"
+      },
+      "required": [
+        "DocumentationVersion",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationVersion.DocumentationVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ApiGateway::DocumentationVersion.RestApiId": {
+      "type": "string",
+      "minLength": 1
     },
     "AWS::AutoScaling::LaunchConfiguration": {
       "type": "structure",

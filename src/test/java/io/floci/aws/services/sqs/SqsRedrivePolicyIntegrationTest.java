@@ -14,6 +14,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -64,7 +65,7 @@ class SqsRedrivePolicyIntegrationTest {
         String tooMany = redrivePolicy(dlqArn, 1001);
         assertRefused(tooMany, "InvalidParameterValue", redrivePolicyRefusal(tooMany, countOutOfRange("1001")));
 
-        String fifoDlqArn = queueArn(createQueue(unique + "-dlq.fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true")));
+        String fifoDlqArn = queueArn(createFifoQueue("-dlq"));
         String otherType = redrivePolicy(fifoDlqArn);
         assertRefused(otherType, "InvalidParameterValue", redrivePolicyRefusal(otherType, OTHER_QUEUE_TYPE));
     }
@@ -105,16 +106,34 @@ class SqsRedrivePolicyIntegrationTest {
         setRedrivePolicy(redrivePolicy(dlqArn));
         sqs.sendMessage(r -> r.queueUrl(sourceUrl).messageBody("dead-lettered"));
 
-        assertEquals(List.of(Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "1")), receive(sourceUrl));
-        assertEquals(List.of(), receive(sourceUrl));
-        assertEquals(List.of(Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "2",
-                MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN, queueArn(sourceUrl))), receive(dlqUrl));
+        assertDeadLettered(sourceUrl, dlqUrl, Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "1"),
+                Map.of(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "2",
+                        MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN, queueArn(sourceUrl)));
     }
 
-    private List<Map<MessageSystemAttributeName, String>> receive(String url) {
-        return sqs.receiveMessage(r -> r.queueUrl(url).visibilityTimeout(0).messageSystemAttributeNames(
-                MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT,
-                MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN))
+    @Test
+    void aDeadLetteredFifoMessageCarriesItsMessageIdAsItsDeduplicationId() {
+        String fifoDlqUrl = createFifoQueue("-dlq");
+        String fifoSourceUrl = createFifoQueue("-source");
+        setRedrivePolicy(fifoSourceUrl, redrivePolicy(queueArn(fifoDlqUrl)));
+        String messageId = sqs.sendMessage(r -> r.queueUrl(fifoSourceUrl).messageBody("dead-lettered")
+                .messageGroupId("group").messageDeduplicationId("deduplication")).messageId();
+
+        assertDeadLettered(fifoSourceUrl, fifoDlqUrl,
+                Map.of(MessageSystemAttributeName.MESSAGE_DEDUPLICATION_ID, "deduplication"),
+                Map.of(MessageSystemAttributeName.MESSAGE_DEDUPLICATION_ID, messageId));
+    }
+
+    /** Receives the one message of {@code source} until its policy moves it, asking for the attributes in {@code moved}. */
+    private void assertDeadLettered(String source, String dlq, Map<MessageSystemAttributeName, String> delivered,
+                                    Map<MessageSystemAttributeName, String> moved) {
+        assertEquals(List.of(delivered), receive(source, moved.keySet()));
+        assertEquals(List.of(), receive(source, moved.keySet()));
+        assertEquals(List.of(moved), receive(dlq, moved.keySet()));
+    }
+
+    private List<Map<MessageSystemAttributeName, String>> receive(String url, Set<MessageSystemAttributeName> names) {
+        return sqs.receiveMessage(r -> r.queueUrl(url).visibilityTimeout(0).messageSystemAttributeNames(names))
                 .messages().stream().map(Message::attributes).toList();
     }
 
@@ -127,8 +146,16 @@ class SqsRedrivePolicyIntegrationTest {
     }
 
     private void setRedrivePolicy(String policy) {
-        sqs.setQueueAttributes(r -> r.queueUrl(sourceUrl)
+        setRedrivePolicy(sourceUrl, policy);
+    }
+
+    private void setRedrivePolicy(String url, String policy) {
+        sqs.setQueueAttributes(r -> r.queueUrl(url)
                 .attributes(Map.of(QueueAttributeName.REDRIVE_POLICY, policy)));
+    }
+
+    private String createFifoQueue(String nameSuffix) {
+        return createQueue(unique + nameSuffix + ".fifo", Map.of(QueueAttributeName.FIFO_QUEUE, "true"));
     }
 
     private String createQueue(String name, Map<QueueAttributeName, String> attributes) {

@@ -75,7 +75,7 @@ class CfnSchemaCoverageTest {
     private static final String DEFAULT_GAP_REASON = "accepted and ignored";
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 35;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 34;
     private static final Path REPLACEMENT_POLICY =
             Path.of("src/main/resources/cloudformation/replacement-policy.tsv");
     // These three counts only go down: a type moves to the engine, or its row is read.
@@ -162,7 +162,7 @@ class CfnSchemaCoverageTest {
      * per helper: {@code camelisedProperties} (AppSync), {@code ApiShapeConverter} over the resolved node
      * (CodeBuild, CodePipeline), {@code jsonObjectToMap} over it (Cognito user pool), {@code
      * toCamelCase} over it (Lambda web), {@code requestBody} (IoT domain configuration), {@code
-     * request} (EventBridge V2, Amplify, Amplify UI Builder).
+     * request} (EventBridge V2, Amplify, Amplify UI Builder, API Gateway documentation).
      */
     private static final Set<String> WHOLESALE_CALLS = Set.of(
             "camelisedProperties(props, ctx)",

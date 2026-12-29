@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
+import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
@@ -45,8 +46,8 @@ import static org.mockito.Mockito.verify;
  * A stack whose update rollback failed sits in UPDATE_ROLLBACK_FAILED. AWS refuses to update it;
  * the ways out are ContinueUpdateRollback, optionally skipping the resources that cannot roll
  * back, and DeleteStack. Each test reaches that state as a real deploy does: an update changes a
- * log group, which has no update rollback, then adds a second log group whose name collides with
- * one made outside the stack.
+ * log group, then adds a second log group whose name collides with one made outside the stack, and
+ * CloudWatch Logs refuses to put the first group back.
  *
  * <p>The test module has no AWS SDK CloudFormation client, so the Query protocol is driven with
  * form POSTs, as the other CloudFormation integration tests do.
@@ -71,6 +72,9 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     @InjectSpy
     CloudWatchMetricsService metricsService;
+
+    @InjectSpy
+    CloudWatchLogsService logsService;
 
     @Test
     void updateAndChangeSetAreRefusedWhileDeleteStillWorks() {
@@ -107,7 +111,7 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         }
     }
 
-    /** A log group cannot roll an update back, so retrying the rollback fails the same way again. */
+    /** The log group still cannot be put back, so retrying the rollback fails the same way again. */
     @Test
     void continueUpdateRollbackWithoutSkipsFailsAgain() {
         RollbackFailedStack stack = rollbackFailedStack("cur-retry-");
@@ -500,15 +504,17 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
 
     /**
      * Creates a stack, then updates it so the log group changes and an added log group collides
-     * with one created outside the stack. The update fails, the log group cannot roll back, and the
+     * with one created outside the stack. The update fails, the log group cannot be put back, and the
      * stack settles in UPDATE_ROLLBACK_FAILED with the log group UPDATE_FAILED.
      */
-    private static RollbackFailedStack rollbackFailedStack(String prefix) {
+    private RollbackFailedStack rollbackFailedStack(String prefix) {
         String suffix = Long.toString(System.nanoTime(), 36);
         String name = prefix + suffix;
         String logGroup = "/" + prefix + suffix + "/lg";
         String outsideGroup = "/" + prefix + suffix + "/outside";
         logs("CreateLogGroup", "{\"logGroupName\":\"" + outsideGroup + "\"}").then().statusCode(200);
+        Mockito.doThrow(new IllegalStateException("simulated restore failure"))
+                .when(logsService).deleteRetentionPolicy(eq(logGroup), anyString());
 
         RollbackFailedStack stack = new RollbackFailedStack(name, null, logGroup, outsideGroup);
         String id = XmlParser.extractFirst(

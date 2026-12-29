@@ -11,7 +11,10 @@ AWS::ApiGateway::Account	unchecked:not read yet
 AWS::ApiGateway::ApiKey	unchecked:not read yet
 AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
 AWS::ApiGateway::BasePathMapping	inline:Provision deletes the previous mapping using its domain and base path.
+AWS::ApiGateway::ClientCertificate	engine
 AWS::ApiGateway::Deployment	unchecked:not read yet
+AWS::ApiGateway::DocumentationPart	engine
+AWS::ApiGateway::DocumentationVersion	engine
 AWS::ApiGateway::DomainName	inline:Provision deletes the previous domain after creating its replacement.
 AWS::ApiGateway::GatewayResponse	unchecked:not read yet
 AWS::ApiGateway::Method	provisioner

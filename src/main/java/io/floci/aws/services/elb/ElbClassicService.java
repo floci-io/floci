@@ -421,12 +421,11 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
     public Map<String, ElbClassicHealthChecker.InstanceHealth> describeInstanceHealth(
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
-        List<String> wanted = instanceIds == null || instanceIds.isEmpty()
-                ? lb.getInstanceIds()
-                : instanceIds;
+        boolean describeAll = instanceIds == null || instanceIds.isEmpty();
+        List<String> wanted = describeAll ? lb.getInstanceIds() : instanceIds;
         Map<String, ElbClassicHealthChecker.InstanceHealth> result = new LinkedHashMap<>();
         for (String id : wanted) {
-            if (!lb.getInstanceIds().contains(id)) {
+            if (!describeAll && !lb.getInstanceIds().contains(id)) {
                 throw new AwsException("InvalidInstance",
                         "Could not find EC2 instance " + id + ".", 400);
             }

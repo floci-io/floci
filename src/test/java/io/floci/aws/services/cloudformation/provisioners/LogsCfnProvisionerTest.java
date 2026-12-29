@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -26,6 +28,8 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -85,6 +89,13 @@ class LogsCfnProvisionerTest {
     private StackResource provisionUpdate(String json, String id, Map<String, String> attrs, String priorJson) {
         return ProvisionContexts.provisionUpdate(provisioner, resource(id, attrs), props(json),
                 new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, id, event -> { }, props(priorJson)));
+    }
+
+    private LogGroup existing(String name) {
+        LogGroup group = new LogGroup();
+        group.setLogGroupName(name);
+        when(logs.describeLogGroups(name, REGION)).thenReturn(List.of(group));
+        return group;
     }
 
     private StackResource resource(String physicalId, Map<String, String> attrs) {
@@ -160,7 +171,7 @@ class LogsCfnProvisionerTest {
 
     @Test
     void anUpdateAssociatesTheDeclaredKmsKeyInPlace() {
-        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        existing("g");
 
         provision("""
                 {"LogGroupName": "g", "KmsKeyId": "arn:aws:kms:us-east-1:000000000000:key/abc"}
@@ -172,7 +183,7 @@ class LogsCfnProvisionerTest {
 
     @Test
     void anUpdateDisassociatesTheKmsKeyTheTemplateDrops() {
-        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        existing("g");
 
         provision("""
                 {"LogGroupName": "g"}
@@ -186,7 +197,7 @@ class LogsCfnProvisionerTest {
 
     @Test
     void anUpdateKeepsAKmsKeyTheStackNeverDeclared() {
-        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        existing("g");
 
         provision("""
                 {"LogGroupName": "g", "RetentionInDays": 7}
@@ -196,6 +207,19 @@ class LogsCfnProvisionerTest {
 
         verify(logs, never()).disassociateKmsKey(anyString(), anyString());
         verify(logs, never()).associateKmsKey(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anUpdateKeepsADeletionProtectionTheStackNeverDeclared() {
+        existing("g");
+
+        provision("""
+                {"LogGroupName": "g", "RetentionInDays": 7}
+                """, "g", Map.of(), """
+                {"LogGroupName": "g"}
+                """);
+
+        verify(logs, never()).putLogGroupDeletionProtection(anyString(), anyBoolean(), anyString());
     }
 
     @Test
@@ -210,7 +234,7 @@ class LogsCfnProvisionerTest {
 
     @Test
     void anUnchangedNameReconcilesInPlaceInsteadOfRecreating() {
-        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        existing("g");
         when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("stale", "1"));
 
         provision("""
@@ -225,7 +249,7 @@ class LogsCfnProvisionerTest {
 
     @Test
     void reconcileClearsRetentionWhenTheTemplateDropsIt() {
-        when(logs.logGroupExists("g", REGION)).thenReturn(true);
+        existing("g");
 
         provision("""
                 {"LogGroupName": "g"}
@@ -238,7 +262,7 @@ class LogsCfnProvisionerTest {
     /** The old group is not deleted inline: the engine deletes it on commit, via the recorded cleanup. */
     @Test
     void aRenameCreatesTheNewGroupAndLeavesTheOldForTheEngineToDelete() {
-        when(logs.logGroupExists("old", REGION)).thenReturn(true);
+        existing("old");
 
         StackResource r = provisionUpdate("""
                 {"LogGroupName": "new"}
@@ -256,7 +280,7 @@ class LogsCfnProvisionerTest {
     /** If creating the replacement fails, the original is untouched and the failure propagates. */
     @Test
     void aFailedRenameLeavesTheOriginalAndThrows() {
-        when(logs.logGroupExists("old", REGION)).thenReturn(true);
+        existing("old");
         doThrow(new RuntimeException("name taken"))
                 .when(logs).createLogGroup(eq("new"), any(), anyMap(), anyBoolean(), any(), any(), anyString());
 
@@ -272,7 +296,7 @@ class LogsCfnProvisionerTest {
     /** Dropping an explicit LogGroupName is a replacement on real AWS. */
     @Test
     void removingAnExplicitNameReplacesTheGroup() {
-        when(logs.logGroupExists("chosen", REGION)).thenReturn(true);
+        existing("chosen");
 
         StackResource r = provisionUpdate("{}", "chosen", Map.of(), """
                 {"LogGroupName": "chosen"}
@@ -287,12 +311,100 @@ class LogsCfnProvisionerTest {
     @Test
     void aGeneratedNameIsKeptAcrossUpdates() {
         String generated = "my-stack-LogGroup-abc123def456";
-        when(logs.logGroupExists(generated, REGION)).thenReturn(true);
+        existing(generated);
 
         StackResource r = provision("{}", generated, Map.of("FlociLogGroupNameMode", "generated"));
 
         assertEquals(generated, r.getPhysicalId());
         verify(logs, never()).createLogGroup(anyString(), any(), anyMap(), anyBoolean(), any(), any(), anyString());
+    }
+
+    @Test
+    void aRolledBackUpdatePutsThePriorValuesBack() {
+        existingWithEveryValue("g");
+        StackResource r = provision("""
+                {"LogGroupName": "g", "RetentionInDays": 14, "KmsKeyId": "new-key",
+                 "DeletionProtectionEnabled": false, "Tags": [{"Key": "new", "Value": "1"}]}
+                """, "g", Map.of());
+        clearInvocations(logs);
+        when(logs.listTagsLogGroup("g", REGION)).thenReturn(Map.of("new", "1"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verifyPriorValuesAreBack();
+        verify(logs).untagLogGroup("g", List.of("new"), REGION);
+        assertNull(r.getAttributes().get(LogsCfnProvisioner.SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aRolledBackUpdateClearsWhatTheGroupDidNotHave() {
+        existing("g");
+        StackResource r = provision("""
+                {"LogGroupName": "g", "RetentionInDays": 14, "KmsKeyId": "new-key", "DeletionProtectionEnabled": true}
+                """, "g", Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteRetentionPolicy("g", REGION);
+        verify(logs).disassociateKmsKey("g", REGION);
+        verify(logs).putLogGroupDeletionProtection("g", false, REGION);
+    }
+
+    @Test
+    void anUpdateThatFailsHalfwayPutsThePriorValuesBack() {
+        existingWithEveryValue("g");
+        doThrow(new RuntimeException("no such key")).when(logs).associateKmsKey("g", "new-key", REGION);
+
+        assertThrows(RuntimeException.class, () -> provision("""
+                {"LogGroupName": "g", "RetentionInDays": 14, "KmsKeyId": "new-key"}
+                """, "g", Map.of()));
+
+        verifyPriorValuesAreBack();
+    }
+
+    @Test
+    void anUndoThatFailedKeepsItsSnapshotForARetry() {
+        existingWithEveryValue("g");
+        doThrow(new RuntimeException("unavailable")).when(logs).associateKmsKey(anyString(), anyString(), anyString());
+        StackResource attempted = resource("g", Map.of());
+        assertThrows(RuntimeException.class, () -> provisioner.provision(attempted, props("""
+                {"LogGroupName": "g", "KmsKeyId": "new-key"}
+                """), new ProvisionContext(engine, REGION, ACCOUNT_ID, STACK, "g", event -> { }, null)));
+        StackResource previous = resource("g", Map.of());
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(logs);
+        doNothing().when(logs).associateKmsKey(anyString(), anyString(), anyString());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+        verifyPriorValuesAreBack();
+    }
+
+    @Test
+    void aGroupTheUpdateRecreatedIsDeletedOnRollback() {
+        StackResource r = provision("""
+                {"LogGroupName": "g"}
+                """, "g", Map.of());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(logs).deleteLogGroup("g", REGION);
+        assertEquals("g", r.getPhysicalId());
+    }
+
+    private void existingWithEveryValue(String name) {
+        LogGroup group = existing(name);
+        group.setRetentionInDays(7);
+        group.setKmsKeyId("old-key");
+        group.setDeletionProtectionEnabled(true);
+        group.setTags(Map.of("old", "1"));
+    }
+
+    private void verifyPriorValuesAreBack() {
+        verify(logs).putRetentionPolicy("g", 7, REGION);
+        verify(logs).associateKmsKey("g", "old-key", REGION);
+        verify(logs).tagLogGroup("g", Map.of("old", "1"), REGION);
+        verify(logs).putLogGroupDeletionProtection("g", true, REGION);
     }
 
     @Test

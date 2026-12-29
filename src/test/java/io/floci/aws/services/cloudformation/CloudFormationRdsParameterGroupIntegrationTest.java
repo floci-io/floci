@@ -41,13 +41,13 @@ class CloudFormationRdsParameterGroupIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({INSTANCE_GROUP + ",true", CLUSTER_GROUP + ",false"})
-    void droppingTheWholePropertyResetsOnlyAClusterGroup(String type, boolean kept) {
+    @CsvSource({INSTANCE_GROUP + ",UPDATE_COMPLETE", CLUSTER_GROUP + ",UPDATE_ROLLBACK_COMPLETE"})
+    void droppingTheWholePropertyKeepsTheParametersAndFailsForAClusterGroup(String type, String status) {
         stack.create(template(type, "\"max_connections\":\"200\"", ""));
 
-        stack.update(template(type, "", ""), "UPDATE_COMPLETE");
+        stack.update(template(type, "", ""), status);
 
-        assertEquals(kept ? Map.of("max_connections", "200") : Map.of(), parameters(type));
+        assertEquals(Map.of("max_connections", "200"), parameters(type));
     }
 
     @ParameterizedTest
