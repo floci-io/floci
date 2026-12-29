@@ -3197,6 +3197,35 @@ class Ec2ServiceTest {
     }
 
     /**
+     * A key pair's ARN names it by its name, which IAM's reads find it and its tags under: the caller's key pair in the
+     * Region, not another Region's or another account's.
+     */
+    @Test
+    void readingAKeyPairForIamFindsItAndItsTagsByItsName() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111122223333");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        KeyPair keyPair = service.createKeyPair("us-east-1", "held-key");
+        service.createTags("us-east-1", List.of(keyPair.getKeyPairId()), List.of(new Tag("team", "data")));
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service,
+                new RegionResolver("us-east-1", "111122223333"));
+
+        Map<String, Object> held = service.heldResources("us-east-1", "key-pair", List.of("held-key", "absent-key"));
+
+        assertEquals(keyPair.getKeyPairId(), ((KeyPair) held.get("held-key")).getKeyPairId());
+        assertFalse(held.containsKey("absent-key"));
+        assertTrue(service.heldResources("us-west-2", "key-pair", List.of("held-key")).isEmpty());
+        assertEquals(Map.of("team", "data"), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/held-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/absent-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:444455556666:key-pair/held-key"));
+        context.setAccountId("444455556666");
+        assertTrue(service.heldResources("us-east-1", "key-pair", List.of("held-key")).isEmpty());
+    }
+
+    /**
      * IAM reads the record of each resource a request names from the store EC2 keeps it in, as stored: a VPC, its
      * security group and an instance launched into it, under the ids a request names them by, nothing for an id the
      * caller holds nothing under, and a volume stored before accounts, under its bare key, read where it is.
