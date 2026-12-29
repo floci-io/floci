@@ -20,6 +20,9 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
     private static final String CREDENTIAL = "Credential=";
     /** A value that ends neither at the comma after a parameter nor at white space. */
     private static final Pattern ONE_VALUE = Pattern.compile("[^,\\s]+");
+    /** What stands before the first parameter of a header. */
+    private static final Pattern SCHEME = Pattern.compile("^(" + ALGORITHM + "|" + SigV4aSignature.ALGORITHM + ")\\s*",
+            Pattern.CASE_INSENSITIVE);
 
     /**
      * Returns null when {@code authorization} is null or does not start with the expected
@@ -80,14 +83,24 @@ public record SigV4AuthorizationHeader(String credential, String signedHeaders, 
 
     /**
      * Whether {@code credential} is the one credential in the text of {@code authorization}, which the account, the
-     * Region, the service and the caller of a request are read from. The signed headers and the signature hold no
-     * {@code /}, which separates the parts of a credential.
+     * Region, the service and the caller of a request are read from. A parameter of another name that holds a
+     * credential gives false, even when it is the same one. The signed headers and the signature hold no {@code /},
+     * which separates the parts of a credential.
      */
     public static boolean namesOnly(String authorization, String credential) {
-        String named = CREDENTIAL + credential;
-        String rest = authorization.replace(named, "");
-        return authorization.contains(named) && ONE_VALUE.matcher(credential).matches()
-                && !rest.contains(CREDENTIAL) && rest.indexOf('/') < 0;
+        if (!ONE_VALUE.matcher(credential).matches()) {
+            return false;
+        }
+        boolean named = false;
+        for (String part : authorization.split(",")) {
+            String parameter = SCHEME.matcher(part.trim()).replaceFirst("");
+            if (parameter.equals(CREDENTIAL + credential)) {
+                named = true;
+            } else if (parameter.contains(CREDENTIAL) || parameter.indexOf('/') >= 0) {
+                return false;
+            }
+        }
+        return named;
     }
 
     private static boolean startsHeader(String part, String algorithm) {

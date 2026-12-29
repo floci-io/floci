@@ -6,6 +6,8 @@ import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.path.json.JsonPath;
+import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
@@ -47,9 +49,8 @@ class SignedCredentialIamIntegrationTest {
             assertEquals(400, own.statusCode(), own.body());
             assertTrue(own.body().contains("AccessDeniedException"), own.body());
 
-            HttpResponse<String> malformed = listQueues(withAnotherParameter(allowed, "sqs", sqsHeaders(other)));
-            assertEquals(400, malformed.statusCode(), malformed.body());
-            assertTrue(malformed.body().contains("IncompleteSignatureException"), malformed.body());
+            assertIncompleteSignature(listQueues(withAnotherParameter(allowed, "sqs", sqsHeaders(other))));
+            assertIncompleteSignature(listQueues(withAnotherParameter(allowed, "sqs", sqsHeaders(allowed))));
         }
     }
 
@@ -62,10 +63,26 @@ class SignedCredentialIamIntegrationTest {
             assertEquals(403, own.statusCode(), own.body());
             assertTrue(own.body().contains("<Code>AccessDenied</Code>"), own.body());
 
-            HttpResponse<String> malformed = listBuckets(withAnotherParameter(allowed, "s3", s3Headers(other)));
-            assertEquals(400, malformed.statusCode(), malformed.body());
-            assertTrue(malformed.body().contains("<Code>AuthorizationHeaderMalformed</Code>"), malformed.body());
+            assertHeaderMalformed(listBuckets(withAnotherParameter(allowed, "s3", s3Headers(other))));
+            assertHeaderMalformed(listBuckets(withAnotherParameter(allowed, "s3", s3Headers(allowed))));
         }
+    }
+
+    private static void assertIncompleteSignature(HttpResponse<String> response) {
+        assertEquals(400, response.statusCode(), response.body());
+        JsonPath error = JsonPath.from(response.body());
+        assertEquals("IncompleteSignatureException", error.getString("__type"));
+        assertEquals("Authorization header requires 'Credential' (in the form "
+                + "<access key>/<date>/<region>/<service>/aws4_request), 'SignedHeaders' and 'Signature' parameters.",
+                error.getString("message"));
+    }
+
+    private static void assertHeaderMalformed(HttpResponse<String> response) {
+        assertEquals(400, response.statusCode(), response.body());
+        XmlPath error = XmlPath.from(response.body());
+        assertEquals("AuthorizationHeaderMalformed", error.getString("Error.Code"));
+        assertEquals("The authorization header is malformed; the authorization header requires three components: "
+                + "Credential, SignedHeaders, and Signature.", error.getString("Error.Message"));
     }
 
     private Map<String, String> sqsHeaders(SignedIamUsers.User user) throws Exception {
