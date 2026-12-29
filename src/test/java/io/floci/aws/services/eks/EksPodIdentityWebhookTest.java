@@ -443,16 +443,32 @@ class EksPodIdentityWebhookTest {
         assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
     }
 
-    /** Only cluster DNS answers Floci's names; the node's resolvers and a pod's own don't. */
+    /**
+     * Cluster DNS forwards to the kubelet's resolver file, which kubelet also hands a Default pod and a host network
+     * one under ClusterFirst; only a None pod names its own nameservers.
+     */
     @Test
-    void aPodUsesClusterDnsUnderClusterFirstOffTheHostNetworkOrClusterFirstWithHostNet() {
-        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of())));
-        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "ClusterFirst"))));
-        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("hostNetwork", true))));
-        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec",
+    void onlyAPodNamingItsOwnNameserversLeavesTheClustersResolvers() {
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of())));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "ClusterFirst"))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("hostNetwork", true))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec",
                 Map.of("hostNetwork", true, "dnsPolicy", "ClusterFirstWithHostNet"))));
-        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "Default"))));
-        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "None"))));
+        assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "Default"))));
+        assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
+    }
+
+    /** A hostname URI can't parse as a host is a name: the pod still gets its credentials and the endpoint. */
+    @Test
+    void aHostnameUriCannotParseIsInjectedAsAName() throws Exception {
+        webhook = webhook("http://floci_aws:4566");
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        JsonNode env = patch.get(patch.size() - 1).get("value");
+        assertEquals(4, env.size(), "credentials and both endpoint variables");
+        assertEquals("http://floci_aws:4566", env.get(2).get("value").asText());
     }
 
     /** An IP endpoint needs no DNS, so the cluster's resolver is not even asked. */

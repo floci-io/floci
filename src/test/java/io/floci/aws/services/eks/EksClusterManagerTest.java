@@ -6237,6 +6237,32 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void aRunningNodeNotAdoptedYetIsReadForHowItsPodsResolve() {
+            // After a restart its API server calls the webhook before the cluster is adopted.
+            flocisDnsServerIsUp();
+            survivingNodeStartedWith(
+                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
+                    "172.18.0.2");
+            Cluster cluster = cluster();
+            cluster.setContainerId("cid-1");
+
+            assertTrue(manager.podsResolveThroughFloci(cluster));
+        }
+
+        @Test
+        void aNodeAdoptedBeforeFlocisDnsWasUpAnswersOnceItIs() {
+            survivingNodeStartedWith(
+                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
+                    "172.18.0.2");
+            Cluster cluster = adoptSurvivingCluster();
+            assertFalse(manager.podsResolveThroughFloci(cluster));
+
+            flocisDnsServerIsUp();
+
+            assertTrue(manager.podsResolveThroughFloci(cluster));
+        }
+
+        @Test
         void tlsOffRemovesTheWebhook() throws Exception {
             when(tls.enabled()).thenReturn(false);
 

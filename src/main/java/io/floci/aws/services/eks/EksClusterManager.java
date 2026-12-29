@@ -348,8 +348,9 @@ public class EksClusterManager
      */
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
     /**
-     * k3s containers whose pods resolve through Floci's embedded DNS: started with the resolver file naming it, or
-     * adopted with it and still resolving through the server's address. A container keeps what it was created with.
+     * k3s containers known to hand their pods Floci's embedded DNS: started with the resolver file naming it, or
+     * found started with it and still resolving through the server's address. A container keeps what it was created
+     * with, so a yes holds; a no is not kept, as the server may only not be up yet.
      */
     private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
@@ -1752,11 +1753,12 @@ public class EksClusterManager
         }
         recordClusterNodeInstance(cluster, info.containerId());
         // The manifest written at creation names the address and certificate Floci had then.
-        registerPodIdentityWebhook(info.containerId(), cluster,
-                () -> survivingNodeResolvesThroughFloci(info.containerId()));
+        // Before the webhook is registered, which the API server may call at once.
         if (survivingPodsResolveThroughFloci(info.containerId())) {
             podsResolvingThroughFloci.add(info.containerId());
         }
+        registerPodIdentityWebhook(info.containerId(), cluster,
+                () -> survivingNodeResolvesThroughFloci(info.containerId()));
         applyBlockStorage(info.containerId(), cluster);
         applyCompute(info.containerId(), cluster);
         applyLoadBalancing(info.containerId(), cluster);
@@ -2122,9 +2124,6 @@ public class EksClusterManager
      */
     public void stopCluster(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
-        if (cluster.getContainerId() != null) {
-            podsResolvingThroughFloci.remove(cluster.getContainerId());
-        }
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
         revokeBlockStorageToken(cluster);
         blockStorageDriversStarted.remove(resourceName);
@@ -2147,6 +2146,7 @@ public class EksClusterManager
         // From the stop on, none of the routes programmed in it are known to be there, even if the delete fails.
         forgetContainerStart(containerId);
         lifecycleManager.stopAndRemoveStrict(containerId, logStream, 5, true);
+        podsResolvingThroughFloci.remove(containerId);
         releaseClusterVpcLease(cluster, resourceName);
         unregisterMetadataEndpoint(cluster);
         // Again once the node isn't the cluster's running one: a driver start that minted meanwhile is undone.
@@ -3014,12 +3014,24 @@ public class EksClusterManager
     }
 
     /**
-     * Whether the cluster's pods resolve names through Floci's embedded DNS, as its k3s container was started or
-     * adopted: k3s hands them the resolver file naming it ({@link #podResolvConf}).
+     * Whether the cluster's pods resolve names through Floci's embedded DNS: its k3s container hands them the
+     * resolver file naming it ({@link #podResolvConf}). A container not known to is read, so one still running from
+     * before a restart answers before it is adopted, and one adopted while the server was not up yet answers once
+     * it is.
      */
     public boolean podsResolveThroughFloci(Cluster cluster) {
-        return cluster != null && cluster.getContainerId() != null
-                && podsResolvingThroughFloci.contains(cluster.getContainerId());
+        String containerId = cluster == null ? null : cluster.getContainerId();
+        if (containerId == null) {
+            return false;
+        }
+        if (podsResolvingThroughFloci.contains(containerId)) {
+            return true;
+        }
+        if (survivingPodsResolveThroughFloci(containerId)) {
+            podsResolvingThroughFloci.add(containerId);
+            return true;
+        }
+        return false;
     }
 
     /**

@@ -467,31 +467,31 @@ public class EksPodIdentityWebhook {
     }
 
     /**
-     * The endpoint for this pod: the cluster's, unless that is a name and the pod does not resolve through the
-     * cluster's DNS ({@link #usesClusterDns}), which is the only way a pod finds Floci's names.
+     * The endpoint for this pod: the cluster's, unless that is a name and the pod names its own nameservers
+     * ({@link #usesClusterResolvers}), which needn't answer Floci's names.
      */
     private String endpointFor(Cluster cluster, Map<String, Object> pod) {
         String endpoint = flociEndpoint.apply(cluster);
-        if (endpoint == null || EksClusterManager.isIpv4Literal(URI.create(endpoint).getHost())
-                || usesClusterDns(pod)) {
+        if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
             return endpoint;
         }
         return null;
     }
 
+    /** Whether {@code url}'s host is an IPv4 address; a host {@link URI} can't parse is a name. */
+    private static boolean isIpEndpoint(String url) {
+        String host = URI.create(url).getHost();
+        return host != null && EksClusterManager.isIpv4Literal(host);
+    }
+
     /**
-     * Whether the pod resolves through the cluster's DNS: {@code dnsPolicy} {@code ClusterFirst} (the default)
-     * outside the host network, or {@code ClusterFirstWithHostNet}. A host network pod under {@code ClusterFirst}
-     * and a {@code Default} or {@code None} one use the node's resolvers or their own.
+     * Whether the pod resolves through the cluster's resolvers: cluster DNS, which forwards to the kubelet's resolver
+     * file, or that file itself, which kubelet hands a {@code Default} pod and a host network one under
+     * {@code ClusterFirst}. Only a {@code None} pod names its own nameservers.
      */
-    static boolean usesClusterDns(Map<String, Object> pod) {
+    static boolean usesClusterResolvers(Map<String, Object> pod) {
         Map<String, Object> spec = asMap(pod.get("spec"));
-        Object policy = spec == null ? null : spec.get("dnsPolicy");
-        boolean hostNetwork = spec != null && Boolean.TRUE.equals(spec.get("hostNetwork"));
-        if (policy == null || "ClusterFirst".equals(policy)) {
-            return !hostNetwork;
-        }
-        return "ClusterFirstWithHostNet".equals(policy);
+        return spec == null || !"None".equals(spec.get("dnsPolicy"));
     }
 
     /**
@@ -506,7 +506,7 @@ public class EksPodIdentityWebhook {
      * endpoint is injected otherwise, which leaves the SDK default.
      */
     static String podReachableEndpoint(String baseUrl, Supplier<String> embeddedDnsUrl) {
-        if (EksClusterManager.isIpv4Literal(URI.create(baseUrl).getHost())) {
+        if (isIpEndpoint(baseUrl)) {
             return baseUrl;
         }
         String byName = embeddedDnsUrl.get();
