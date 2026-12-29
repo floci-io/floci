@@ -234,8 +234,8 @@ AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
-AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
+AWS::SNS::Subscription	replay
+AWS::SNS::Topic	replay
 AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::SQS::Queue	own
 AWS::SQS::QueuePolicy	own

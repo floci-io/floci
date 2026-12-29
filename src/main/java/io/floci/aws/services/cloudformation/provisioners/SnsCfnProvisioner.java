@@ -14,7 +14,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -267,12 +266,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent one, for both adoption and in-place updates.
-        boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
-                        || desired.containsKey("KmsMasterKeyId")
-                        || changesTags
-                        || !Collections.disjoint(desired.keySet(), DELIVERY_DEFAULTS.keySet()));
+        // Keep the live values, including an absent one, for adoption and for every in-place update: the
+        // rollback puts back an attribute, a tag or an inline subscription the update changed.
+        boolean snapshotTopic = ctx.isUpdate() && !created;
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
             desired.keySet().forEach(name -> {
