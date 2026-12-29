@@ -168,6 +168,12 @@ public class AmplifyGen3Controller {
         if (branch.database() != null) {
             backend.set("DatabaseConfig", branch.database());
         }
+        if (branch.auth() != null) {
+            backend.put("Auth", branch.auth());
+        }
+        if (described.url() != null) {
+            backend.put("Url", described.url());
+        }
         if (described.endpoint() != null) {
             backend.putObject("DatabaseConnection").put("Host", described.endpoint().host())
                     .put("Port", described.endpoint().port()).put("Username", Gen3Databases.ADMIN)

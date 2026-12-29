@@ -330,12 +330,7 @@ public class NativeDynamoDbJsonHandler {
                                 JsonNodes.asText(ks.path("KeyType")))));
                 String projectionType = JsonNodes.asText(gsiNode.path("Projection").path("ProjectionType"), "ALL");
                 JsonNode nonKeyAttrArray = gsiNode.path("Projection").path("NonKeyAttributes");
-                List<String> nonKeyAttributes = new ArrayList<>();
-                if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
-                    for (JsonNode nonKeyAttr : nonKeyAttrArray){
-                        nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-                    }
-                }
+                List<String> nonKeyAttributes = readNonKeyAttributes(nonKeyAttrArray);
                 rejectEmptyNonKeyAttributes(nonKeyAttrArray, "globalSecondaryIndexes." + gsiPosition + ".member");
                 validateProjectionSpec(projectionType, nonKeyAttributes);
                 GlobalSecondaryIndex gsi = new GlobalSecondaryIndex(indexName, gsiKeySchema, null, projectionType, nonKeyAttributes);
@@ -375,10 +370,7 @@ public class NativeDynamoDbJsonHandler {
                                 JsonNodes.asText(ks.path("KeyType")))));
                 String projectionType = JsonNodes.asText(lsiNode.path("Projection").path("ProjectionType"), "ALL");
                 JsonNode lsiNonKeyAttrArray = lsiNode.path("Projection").path("NonKeyAttributes");
-                List<String> lsiNonKeyAttributes = new ArrayList<>();
-                if (!lsiNonKeyAttrArray.isMissingNode() && lsiNonKeyAttrArray.isArray()) {
-                    lsiNonKeyAttrArray.forEach(a -> lsiNonKeyAttributes.add(JsonNodes.asText(a)));
-                }
+                List<String> lsiNonKeyAttributes = readNonKeyAttributes(lsiNonKeyAttrArray);
                 rejectEmptyNonKeyAttributes(lsiNonKeyAttrArray, "localSecondaryIndexes." + lsiPosition + ".member");
                 validateProjectionSpec(projectionType, lsiNonKeyAttributes);
                 lsis.add(new LocalSecondaryIndex(indexName, lsiKeySchema, null, projectionType, lsiNonKeyAttributes));
@@ -485,13 +477,8 @@ public class NativeDynamoDbJsonHandler {
         }
         String projectionType = node.hasNonNull("Projection")
                 ? JsonNodes.asText(node.path("Projection").path("ProjectionType"), "ALL") : null;
-        List<String> nonKeyAttributes = new ArrayList<>();
         JsonNode nonKeyAttrArray = node.path("Projection").path("NonKeyAttributes");
-        if (nonKeyAttrArray.isArray()) {
-            for (JsonNode nonKeyAttr : nonKeyAttrArray) {
-                nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-            }
-        }
+        List<String> nonKeyAttributes = readNonKeyAttributes(nonKeyAttrArray);
         rejectEmptyNonKeyAttributes(nonKeyAttrArray, memberPath);
         validateProjectionSpec(projectionType, nonKeyAttributes);
         Long dimensions = node.hasNonNull("Dimensions") ? JsonNodes.asLong(node.get("Dimensions"), 0L) : null;
@@ -503,6 +490,12 @@ public class NativeDynamoDbJsonHandler {
                 nonKeyAttributes,
                 dimensions,
                 JsonNodes.asText(node.path("DistanceFunction"), null));
+    }
+
+    static List<String> readNonKeyAttributes(JsonNode names) {
+        List<String> attributes = new ArrayList<>();
+        names.forEach(name -> attributes.add(JsonNodes.asText(name, null)));
+        return attributes;
     }
 
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
@@ -2335,13 +2328,8 @@ public class NativeDynamoDbJsonHandler {
                                     JsonNodes.asText(ks.path("AttributeName")),
                                     JsonNodes.asText(ks.path("KeyType")))));
                     String projectionType = JsonNodes.asText(createNode.path("Projection").path("ProjectionType"), null);
-                    JsonNode nonKeyAttrArray = createNode.path("Projection").path("NonKeyAttributes");
-                    List<String> nonKeyAttributes = new ArrayList<>();
-                    if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()){
-                        for (JsonNode nonKeyAttr : nonKeyAttrArray){
-                            nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
-                        }
-                    }
+                    List<String> nonKeyAttributes =
+                            readNonKeyAttributes(createNode.path("Projection").path("NonKeyAttributes"));
                     if (!request.hasNonNull("AttributeDefinitions")) {
                         throw invalidParameterValues("AttributeDefinitions is not specified for index: " + indexName);
                     }

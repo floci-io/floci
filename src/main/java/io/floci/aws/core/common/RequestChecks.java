@@ -4,11 +4,14 @@ import io.floci.aws.services.iam.IamAuthorizedActions;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * What a JSON request needs from IAM, read as the enforcement filter reads the same request made directly, for a call
@@ -318,6 +321,20 @@ public final class RequestChecks {
                     Map.copyOf(check.context()))));
         }
         return checks;
+    }
+
+    /**
+     * The {@code iam:PassedToService} a role handed over by a caller allowed {@code actions} is decided with: the
+     * service every role the requests authorized as those actions pass goes to ({@link PassedRoles}), or none when
+     * they pass none, go to more than one or AWS does not name where one goes.
+     */
+    public static Map<String, List<String>> passedToContext(Collection<String> actions) {
+        Set<String> services = new HashSet<>();
+        for (String action : actions) {
+            services.addAll(PassedRoles.passedToServices(action));
+        }
+        return services.size() != 1 || services.contains(null) ? Map.of()
+                : Map.of(PassedRoles.passedToServiceKey(), List.copyOf(services));
     }
 
     /**

@@ -438,4 +438,20 @@ class RequestChecksTest {
         JsonNode body = MAPPER.readTree("{}");
         assertEquals(List.of(), RequestChecks.of("nothing:DoesIt", body, "aws", "us-east-1", "000000000000", null));
     }
+
+    /**
+     * A role handed over by a caller allowed some actions goes to the service the roles their requests pass all go to,
+     * as the table reads it, the actions matched as IAM matches them; actions passing none, or roles of more than one
+     * service, name none.
+     */
+    @Test
+    void aRoleHandedOverGoesToTheOneServiceItsActionsPassRolesTo() {
+        Map<String, List<String>> machines = Map.of("iam:PassedToService", List.of("states.amazonaws.com"));
+        assertEquals(machines, RequestChecks.passedToContext(List.of("states:CreateStateMachine",
+                "states:DescribeStateMachine")));
+        assertEquals(machines, RequestChecks.passedToContext(List.of("STATES:createstatemachine")));
+        assertEquals(Map.of(), RequestChecks.passedToContext(List.of("sqs:CreateQueue")));
+        assertEquals(Map.of(), RequestChecks.passedToContext(List.of("states:CreateStateMachine",
+                "lambda:CreateFunction")));
+    }
 }

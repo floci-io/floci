@@ -60,6 +60,23 @@ class ControlTowerControllerIntegrationTest {
     }
 
     @Test
+    void listLandingZoneOperationsPreservesPageSizeParsingAndErrors() {
+        String authorization = auth("000000000210", EAST);
+        for (String body : new String[] {"{}", "{\"maxResults\":null}", "{\"maxResults\":1}",
+                "{\"maxResults\":100}"}) {
+            given().contentType("application/json").header("Authorization", authorization)
+                    .body(body).post("/list-landingzone-operations")
+                    .then().statusCode(200).body("landingZoneOperations", equalTo(List.of()));
+        }
+        for (String value : new String[] {"0", "101", "\"1\""}) {
+            given().contentType("application/json").header("Authorization", authorization)
+                    .body("{\"maxResults\":" + value + "}").post("/list-landingzone-operations")
+                    .then().statusCode(400).body("__type", containsString("ValidationException"))
+                    .body("message", equalTo("maxResults must be between 1 and 100."));
+        }
+    }
+
+    @Test
     void createLandingZoneReturnsArnAndOperationIdentifier() {
         String authorization = auth("000000000299", "us-west-2");
 

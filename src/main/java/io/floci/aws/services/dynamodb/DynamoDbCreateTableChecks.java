@@ -118,10 +118,7 @@ final class DynamoDbCreateTableChecks {
         if (type == null) {
             throw invalidParameter("Unknown ProjectionType: null");
         }
-        List<String> attributes = new ArrayList<>();
-        for (JsonNode attribute : projection.path("NonKeyAttributes")) {
-            attributes.add(JsonNodes.asText(attribute, null));
-        }
+        List<String> attributes = NativeDynamoDbJsonHandler.readNonKeyAttributes(projection.path("NonKeyAttributes"));
         NativeDynamoDbJsonHandler.validateProjectionSpec(type, attributes);
         return attributes.size();
     }

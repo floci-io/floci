@@ -206,7 +206,7 @@ class CloudControlHandlerAuthorizationIntegrationTest {
 
         for (String operation : new String[]{"CreateResource", "GetResource", "DeleteResource", "ListResources"}) {
             cloudControl(operation, named.deepCopy().put("DesiredState", "{}"), ROOT)
-                    .statusCode(400)
+                    .statusCode(403)
                     .body("__type", equalTo("AccessDeniedException"))
                     .body("message", equalTo(message));
         }
@@ -221,13 +221,33 @@ class CloudControlHandlerAuthorizationIntegrationTest {
         String withDescribe = role(cloudFormationTrust(), statement("Allow", "logs:DescribeLogGroups", "*"));
 
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withoutDescribe).put("Identifier", group), ROOT)
-                .statusCode(400)
+                .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: Access denied for "
                         + "operation 'logs:DescribeLogGroups'\\. \\(HandlerErrorCode: AccessDenied, RequestToken: "
                         + UUID_PATTERN + "\\)"));
         cloudControl("GetResource", request("AWS::Logs::LogGroup", withDescribe).put("Identifier", group), ROOT)
                 .statusCode(200);
+    }
+
+    @Test
+    void aListingNeedsItsHandlersCallAllowedToTheRoleAndRelaysTheServicesRefusal() {
+        String withoutDescribe = role(cloudFormationTrust(), statement("Allow", "logs:ListTagsForResource", "*"));
+        String withDescribe = role(cloudFormationTrust(), statement("Allow", "logs:DescribeLogGroups", "*"));
+        String roleName = withoutDescribe.substring(withoutDescribe.lastIndexOf('/') + 1);
+
+        cloudControl("ListResources", request("AWS::Logs::LogGroup", withoutDescribe), ROOT)
+                .statusCode(400)
+                .body("__type", equalTo("InvalidRequestException"))
+                .body("message", matchesPattern("AWS::Logs::LogGroup Handler returned status FAILED: User: "
+                        + "arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName + "/\\S+ is not authorized to "
+                        + "perform: logs:DescribeLogGroups .+ \\(Service: CloudWatchLogs, Status Code: 400, "
+                        + "Request ID: " + UUID_PATTERN + "\\) \\(SDK Attempt Count: 1\\) \\(HandlerErrorCode: "
+                        + "InvalidRequest, RequestToken: " + UUID_PATTERN + "\\)"));
+        // Allowed, the listing goes on to enumerate, which Floci does not do for this type.
+        cloudControl("ListResources", request("AWS::Logs::LogGroup", withDescribe), ROOT)
+                .statusCode(400)
+                .body("__type", equalTo("UnsupportedActionException"));
     }
 
     @Test

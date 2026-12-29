@@ -1682,6 +1682,30 @@ class Ec2ServiceTest {
         assertEquals("requester", peeringTag(service, "us-east-1", pcxId));
     }
 
+    @Test
+    void aPeeringConnectionGivesTheVpcOfTheSideItsDescribedMemberNames() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        String eastVpc = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
+        String westVpc = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
+        String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
+                List.of()).getVpcPeeringConnectionId();
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service,
+                new RegionResolver("us-east-1", "000000000000"));
+        String account = service.callerAccountId();
+
+        // Each side, by the structure key the table reads from that member, is its VPC in its own Region and account.
+        assertEquals(Optional.of("arn:aws:ec2:eu-west-1:" + account + ":vpc/" + westVpc),
+                stored.described("VpcPeeringConnectionId", pcxId, "AccepterVpcInfo", null, "us-east-1"));
+        assertEquals(Optional.of("arn:aws:ec2:us-east-1:" + account + ":vpc/" + eastVpc),
+                stored.described("VpcPeeringConnectionId", pcxId, "RequesterVpcInfo", null, "us-east-1"));
+        // A member no structure key reads, and a connection the caller does not hold, give none.
+        assertEquals(Optional.empty(),
+                stored.described("VpcPeeringConnectionId", pcxId, "Status", null, "us-east-1"));
+        assertEquals(Optional.empty(),
+                stored.described("VpcPeeringConnectionId", "pcx-0000000000000000f", "AccepterVpcInfo", null,
+                        "us-east-1"));
+    }
+
     private static String peeringTag(Ec2Service service, String region, String pcxId) {
         return service.describeVpcPeeringConnections(region, List.of(pcxId), Map.of()).getFirst().getTags().stream()
                 .filter(tag -> "Side".equals(tag.getKey())).map(Tag::getValue).findFirst().orElse(null);

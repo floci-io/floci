@@ -763,7 +763,10 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_AUTOSCALING_ENABLED` | `true` | Enable the Auto Scaling service |
 | `FLOCI_SERVICES_AMPLIFY_ENABLED` | `true` | Enable the AWS Amplify service |
 | `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` | `node:22` | Docker image the builds of AWS Amplify's `StartJob` run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE` | `node:24-alpine` | Image that runs the sign-in of AWS Amplify Gen 3 backends; it needs Node.js and npm |
+| `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL` | _(none)_ | `http://` URL of a sign-in server of AWS Amplify Gen 3 backends that runs already. When set, Floci starts no container for it |
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers of AWS Amplify Gen 3 run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE` | `postgrest/postgrest:v14.18` | PostgREST image of the Data API of AWS Amplify Gen 3 backends |
 | `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine` | Docker image of the databases of AWS Amplify Gen 3 backends |
 | `FLOCI_SERVICES_AMPLIFY_DOCKER_NETWORK` | _(none)_ | Docker network for the containers of AWS Amplify builds and servers |
 | `FLOCI_SERVICES_AMPLIFYBACKEND_ENABLED` | `true` | Enable the AWS Amplify Backend service |

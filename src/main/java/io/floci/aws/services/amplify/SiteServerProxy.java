@@ -203,7 +203,8 @@ public class SiteServerProxy {
         }
     }
 
-    Reply send(EndpointInfo server, Call call) throws IOException {
+    /** Asks a server that is known to run, once. */
+    public Reply send(EndpointInfo server, Call call) throws IOException {
         HttpHost target = new HttpHost("http", server.host(), server.port());
         BasicClassicHttpRequest request = new BasicClassicHttpRequest(call.method(), target, call.uri());
         try {

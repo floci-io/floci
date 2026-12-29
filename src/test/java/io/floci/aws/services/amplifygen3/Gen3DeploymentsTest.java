@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -17,6 +18,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
+import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.s3.S3Service;
@@ -39,6 +41,7 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -104,9 +107,11 @@ class Gen3DeploymentsTest {
                     AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                     AccountAwareStorageBackend.inMemory(ACCOUNT)), mock(Gen3GitConnections.class),
             mock(CloudWatchLogsService.class), regions, clock);
+    private final EmulatorConfig config = mock(EmulatorConfig.class);
+    private final Gen3BackendHost host = new Gen3BackendHost(config, mock(TlsCertificateManager.class));
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
-    private final Gen3Branches branches = new Gen3Branches(gen3, branchStore, databases, clock);
-    private final Gen3ApiKeys keys = new Gen3ApiKeys(gen3, branchStore, clock);
+    private final Gen3Branches branches = new Gen3Branches(gen3, branchStore, databases, host, clock);
+    private final Gen3ApiKeys keys = new Gen3ApiKeys(gen3, branchStore, aliases, host, clock);
     private final Gen3Migrations migrations = mock(Gen3Migrations.class);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
@@ -116,6 +121,8 @@ class Gen3DeploymentsTest {
     @BeforeEach
     void createTheApp() {
         createApp("shop");
+        when(config.effectiveBaseUrl()).thenReturn("http://floci.test:4566");
+        when(config.hostname()).thenReturn(Optional.empty());
         when(buckets.ensureBucket(ACCOUNT, REGION)).thenReturn(BUCKET);
         when(s3.ownsBucket(BUCKET)).thenReturn(true);
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
@@ -994,6 +1001,85 @@ class Gen3DeploymentsTest {
     }
 
     @Test
+    void theBranchUsesTheSignInSettingsOfTheDeploymentThatIsLive(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path config = source.resolve("amplify.jsonc");
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appName\":\"Shop\"}}}");
+        assertEquals("{\"appName\":\"Shop\"}",
+                finished(create("preview")).backend().auth().stringValue());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appname\":\"Shop\"}}}");
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("CONFIG_RETRIEVAL_FAILED", failed.reasonCode());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        // Without a block it keeps what it runs with, until the environment has settings of its own.
+        Files.writeString(config, "{}");
+        assertNull(finished(create("preview")).backend().auth());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{}\"}}"), REGION);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals("{}", authOfPreview());
+    }
+
+    @Test
+    void aDeploymentThatALaterOneOvertookDoesNotChangeTheSignIn() {
+        addBackend();
+        finished(push("dev"));
+        String dev = PREVIEW_BRANCH + "dev";
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"Old\\\"}\"}}"),
+                REGION);
+        push("dev");
+        Runnable older = workers.remove();
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"New\\\"}\"}}"),
+                REGION);
+        assertEquals("SUCCEEDED", finished(createOn("preview", dev)).status());
+        older.run();
+
+        assertEquals("{\"appName\":\"New\"}", branchStore.byArn(REGION, dev).orElseThrow().auth());
+    }
+
+    @Test
+    void theSignInSettingsOfAnEnvironmentAreText() {
+        addBackend();
+        refused("ValidationException", () -> gen3.updateEnvironment("shop", "preview",
+                json("{\"Backend\":{\"Auth\":{\"appName\":\"Shop\"}}}"), REGION));
+    }
+
+    @Test
+    void theBranchKeepsItsEmailTemplatesUntilADeploymentHasOthers(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path folder = Files.createDirectories(source.resolve("email-templates"));
+        Path template = folder.resolve("emailOtp.html");
+        Files.writeString(template, "{{otp}}");
+        finished(create("preview"));
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+        assertFalse(Files.exists(folder), "the templates are not served");
+
+        Files.createDirectories(folder);
+        Files.writeString(template, "no code");
+        assertEquals("CONFIG_RETRIEVAL_FAILED", finished(create("preview")).reasonCode());
+        Files.delete(template);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+    }
+
+    private Map<String, String> emailsOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().emailTemplates();
+    }
+
+    private String authOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().auth();
+    }
+
+    @Test
     void aDeploymentThatSucceededBeforeMigrationsWereRecordedKeepsItsSteps() {
         addBackend();
         // The uploaded files are not really read here, so no migration is recorded.
@@ -1076,6 +1162,38 @@ class Gen3DeploymentsTest {
         gen3.putVariables("shop", "preview", json(variable.formatted("BACKEND")), REGION);
         assertEquals(PREVIEW_BRANCH + "source-upload",
                 value(finished(create("preview")), "AMPLIFY_BACKEND_BRANCH_ARN"));
+    }
+
+    @Test
+    void theVariablesSayWhereTheBackendAndTheSiteAre() {
+        addBackend();
+        Gen3Deployment preview = finished(create("preview"));
+        String id = branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().id();
+        assertEquals("http://" + id + ".amplify-backend.localhost.floci.io:4566",
+                value(preview, "AMPLIFY_BACKEND_URL"));
+        assertEquals(value(preview, "AMPLIFY_BACKEND_URL"), value(preview, "AMPLIFY_BACKEND_PUBLIC_URL"));
+        assertFalse(preview.variables().containsKey("AMPLIFY_APP_URL"));
+
+        gen3.createEnvironment("shop", json("{\"EnvironmentName\":\"qa\",\"EnvironmentRoleArn\":\"" + ROLE
+                + "\"}"), REGION);
+        for (String environment : List.of("production", "qa")) {
+            String first = value(finished(create(environment)), "AMPLIFY_APP_URL");
+            assertEquals("https://" + aliases.current(REGION, "shop", environment).orElseThrow().host(), first);
+            assertEquals(first, value(finished(create(environment)), "AMPLIFY_APP_URL"));
+        }
+    }
+
+    @Test
+    void aSiteIsNotToldTheAddressThatAnotherIsBeingBuiltWith() {
+        addBackend();
+        store.put(new Gen3Deployment(ACCOUNT, "eu-west-1", "shop", "production", "other",
+                "arn:aws:amplifygen3:eu-west-1:000000000000:app/shop/environment/production/deployment/other", null,
+                Gen3Deployment.SOURCE_CODE, null, Map.of(),
+                Map.of("AMPLIFY_APP_URL", new Variable("https://shop.amplify.app", "PLAINTEXT", "ALL", null)),
+                Gen3Deployment.IN_PROGRESS, null, null, 0, null, null, null, null, null, null));
+
+        String url = value(finished(create("production")), "AMPLIFY_APP_URL");
+        assertTrue(url.matches("https://shop-[a-z0-9]{4}\\.amplify\\.app"), url);
     }
 
     @Test

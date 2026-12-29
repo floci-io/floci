@@ -1,0 +1,426 @@
+// Runs Better Auth for many databases at once, each as an instance that its caller sets up.
+//   GET  /health                  the sidecar contract
+//   PUT  /instances/<id>          sets an instance up: {baseURL, secret, database, options, plugins}
+//   POST /instances/<id>/verify   {token}: the {claims} of a user token, or {refused}
+//   *    /instances/<id>/auth/... Better Auth's own routes, and those of the client SDK's token mode
+// It sends no email itself. The answer to a request that makes some has them in the header x-emails, as the base64 of
+// [{flow, to, variables}].
+// A request that ran nothing, and may be sent again once the instance is set up, is answered with the header
+// x-instance: "unknown" for one that is not set up, "no-database" for one whose database is not there.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFile } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { promisify } from 'node:util';
+
+const PACKAGES = ['better-auth@1.7.7', 'pg@8.23.1'];
+/** What the packages depend on is installed as of this day, so it stays the same too. */
+const PACKAGES_AS_OF = '2026-12-29T00:00:00Z';
+const VERSION = PACKAGES[0].split('@')[1];
+const BASE_PATH = '/auth';
+const TOKEN_LIFETIME = '15m';
+/** The origins and URLs of a request that its caller trusts beside those of the options, as a JSON array. */
+const TRUSTED = 'x-trusted-origins';
+const DRAIN_MILLIS = 60_000;
+/** How long after an email another to the same address is held back. The request is answered all the same. */
+const EMAIL_WAIT_MILLIS = 60_000;
+/** What a link opens when the app has named no page. */
+const OPENED = `${BASE_PATH}/opened`;
+/** The routes that an email links to. */
+const LINKS = /^\/auth\/(verify-email|magic-link\/verify|reset-password\/[^/]+|delete-user\/callback)$/;
+/** The errors of a link that open the backend's own page, and not the app's. */
+const LINK_ERRORS = ['INVALID_TOKEN', 'TOKEN_EXPIRED'];
+const CODE_LIFETIME_MILLIS = 120_000;
+/** The routes that start a sign-in with a provider, or the linking of one. */
+const PROVIDER_STARTS = [`${BASE_PATH}/sign-in/social`, `${BASE_PATH}/link-social`];
+/** The route a provider sends the browser back to. The library turns a form that comes there into a GET. */
+const CALLBACK = /^\/auth\/callback\/[^/]+$/;
+/** How long the library waits for a provider to send the browser back. */
+const FLOW_LIFETIME_MILLIS = 600_000;
+const ROUTE = /^\/instances\/([A-Za-z0-9-]+)(\/[^?]*)?(\?.*)?$/;
+
+const instances = new Map();
+/** The request that is being answered: {path, origin, trusted, emails}. */
+const current = new AsyncLocalStorage();
+let library;
+
+/** The packages, installed by the first who needs them. One that fails is tried again by the next. */
+function load() {
+  library ??= install().catch((error) => {
+    library = undefined;
+    throw error;
+  });
+  return library;
+}
+
+async function install() {
+  if (!process.env.AUTH_PACKAGES_INSTALLED) {
+    await promisify(execFile)('npm',
+      ['install', `--before=${PACKAGES_AS_OF}`, '--ignore-scripts', '--no-audit', '--no-fund',
+        '--omit=peer', '--save-exact', ...PACKAGES]);
+  }
+  const [auth, migration, plugins, node, pg] = await Promise.all([import('better-auth'),
+    import('better-auth/db/migration'), import('better-auth/plugins'), import('better-auth/node'), import('pg')]);
+  return { ...auth, ...migration, jwt: plugins.jwt, emailOTP: plugins.emailOTP,
+    magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth,
+    toNodeHandler: node.toNodeHandler, Pool: pg.default.Pool };
+}
+
+function trustedOrigins(own, request) {
+  const sent = request?.headers.get(TRUSTED);
+  return sent ? [...own, ...JSON.parse(sent)] : own;
+}
+
+/** Whether an entry of the trusted origins is that of a URL, and not a pattern that it fits. */
+function trustsExactly(own, url) {
+  const sent = current.getStore().trusted;
+  return [...own, ...sent].some((entry) => !entry.includes('*')
+    && (/^https?:/.test(url) ? URL.canParse(url) && new URL(url).origin === entry : url.startsWith(entry)));
+}
+
+/** The callbacks that make the emails of an instance. */
+function emails(options) {
+  const sentAt = new Map();
+  const add = (flow, to, variables) => current.getStore().emails.push({ flow, to, variables });
+  const addOnce = (kind, flow, to, variables) => {
+    const key = `${kind}:${to.toLowerCase()}`;
+    if (sentAt.get(key) > Date.now()) return;
+    sentAt.set(key, Date.now() + EMAIL_WAIT_MILLIS);
+    setTimeout(() => sentAt.delete(key), EMAIL_WAIT_MILLIS).unref();
+    add(flow, to, variables);
+  };
+  // The library names the root for no page, which is not the app's but the backend's.
+  const link = (url) => {
+    const linked = new URL(url);
+    if (['', '/'].includes(linked.searchParams.get('callbackURL') ?? '')) {
+      const { path, origin } = current.getStore();
+      linked.searchParams.set('callbackURL', path === `${BASE_PATH}/sign-in/email` && origin
+        && trustsExactly(options.trustedOrigins ?? [], origin) ? `${origin}/` : OPENED);
+    }
+    return linked.href;
+  };
+  return {
+    async verification({ user, url }) {
+      const variables = { confirmationUrl: link(url) };
+      if (current.getStore().path === `${BASE_PATH}/sign-up/email`) {
+        add('verification', user.email, variables);
+      } else {
+        addOnce('verification', 'verification', user.email, variables);
+      }
+    },
+    async resetPassword({ user, url }) {
+      addOnce('resetPassword', 'resetPassword', user.email, { resetUrl: link(url) });
+    },
+    async changeEmail({ user, newEmail, url }) {
+      addOnce('verification', 'changeEmail', user.email, { confirmationUrl: link(url), newEmail });
+    },
+    async deleteUser({ user, url }) {
+      add('deleteUser', user.email, { confirmationUrl: link(url) });
+    },
+    async magicLink({ email, url }, disableSignUp, context) {
+      // The library sends one that it refuses once it is opened.
+      if (!disableSignUp || await context.context.internalAdapter.findUserByEmail(email)) {
+        add('magicLink', email, { magicLinkUrl: link(url) });
+      }
+    },
+    async emailOtp({ email, otp }) {
+      add('emailOtp', email, { otp });
+    },
+  };
+}
+
+async function setUp({ baseURL, secret, database, options, plugins = {} }) {
+  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = await load();
+  const send = emails(options);
+  const pool = new Pool({ ...database, connectionTimeoutMillis: 10_000 });
+  // One that waits in the pool when its database stops. The next query meets the error itself.
+  pool.on('error', () => {});
+  const all = {
+    ...options,
+    baseURL,
+    basePath: BASE_PATH,
+    secret,
+    database: pool,
+    telemetry: { enabled: false },
+    trustedOrigins: (request) => trustedOrigins(options.trustedOrigins ?? [], request),
+    emailAndPassword: { ...options.emailAndPassword, sendResetPassword: send.resetPassword },
+    emailVerification: { ...options.emailVerification, sendVerificationEmail: send.verification },
+    user: {
+      changeEmail: { ...options.user?.changeEmail, sendChangeEmailConfirmation: send.changeEmail },
+      deleteUser: { ...options.user?.deleteUser, sendDeleteAccountVerification: send.deleteUser },
+    },
+    plugins: [jwt({
+      jwt: {
+        expirationTime: TOKEN_LIFETIME,
+        definePayload: ({ user, session }) => ({
+          email: user.email,
+          email_verified: user.emailVerified,
+          name: user.name,
+          role: 'authenticated',
+          aal: 'aal1',
+          session_id: session.id,
+        }),
+      },
+    }),
+    ...(plugins.magicLink ? [magicLink({ ...plugins.magicLink,
+      sendMagicLink: (sent, context) => send.magicLink(sent, plugins.magicLink.disableSignUp, context) })] : []),
+    ...(plugins.emailOtp ? [emailOTP({ ...plugins.emailOtp, sendVerificationOTP: send.emailOtp })] : []),
+    ...(plugins.genericOAuth ? [genericOAuth(plugins.genericOAuth)] : [])],
+  };
+  try {
+    await (await getMigrations(all)).runMigrations();
+    const auth = betterAuth(all);
+    return { auth, pool, handle: toNodeHandler((request) => handle(auth, options, request)) };
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+}
+
+/** Answers a request with Better Auth, with what the client SDK and the emails need around it. */
+function handle(auth, options, request) {
+  const url = new URL(request.url);
+  const own = options.trustedOrigins ?? [];
+  const store = { path: url.pathname, origin: request.headers.get('origin'),
+    trusted: JSON.parse(request.headers.get(TRUSTED) ?? '[]'), emails: [] };
+  return current.run(store, async () => {
+    const answered = await route(auth, own, request, url);
+    if (!store.emails.length) {
+      return answered;
+    }
+    const response = new Response(answered.body, answered);
+    response.headers.set('x-emails', Buffer.from(JSON.stringify(store.emails)).toString('base64'));
+    return response;
+  });
+}
+
+async function route(auth, own, request, url) {
+  if (request.method === 'GET' && url.pathname === OPENED) {
+    return new Response('<!DOCTYPE html><html lang="en"><title>Link opened</title>'
+      + '<p>The link worked. You can close this page.</p></html>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (request.method === 'POST' && url.pathname === `${BASE_PATH}/token-mode/exchange`) {
+    return exchange(auth, await request.json().catch(() => null) ?? {});
+  }
+  if (request.method === 'POST' && url.pathname === `${BASE_PATH}/token-mode/resume`) {
+    return resume(auth, request, await request.json().catch(() => null) ?? {});
+  }
+  if (request.method === 'GET' && CALLBACK.test(url.pathname)) {
+    return await park(auth, url) ?? auth.handler(request);
+  }
+  let parks = null;
+  if (request.method === 'POST') {
+    const { callbackURL, amplifygen3Resume } = await request.clone().json().catch(() => ({})) ?? {};
+    if (isTokenMode(callbackURL) && !trustsExactly(own, callbackURL)) {
+      return Response.json({ code: 'TOKEN_MODE_CALLBACK_REQUIRED',
+        message: 'In token mode the callbackURL has to be on an origin that is trusted exactly.' }, { status: 400 });
+    }
+    if (PROVIDER_STARTS.includes(url.pathname) && isTokenMode(callbackURL)) {
+      if (amplifygen3Resume !== true) {
+        return Response.json({ code: 'TOKEN_MODE_RESUME_REQUIRED',
+          message: 'This client is too old to sign in with a provider in token mode.' }, { status: 400 });
+      }
+      parks = callbackURL;
+    }
+  }
+  if (request.method === 'POST' && url.pathname === `${BASE_PATH}/change-email`) {
+    const session = await auth.api.getSession({ headers: request.headers });
+    if (session && !session.user.emailVerified) {
+      return Response.json({ code: 'EMAIL_NOT_VERIFIED', message: 'Email not verified' }, { status: 403 });
+    }
+  }
+  const response = await auth.handler(request);
+  if (parks) {
+    await expectCallback(auth, response, parks);
+    return response;
+  }
+  const location = response.headers.get('location');
+  if (request.method !== 'GET' || !location || !LINKS.test(url.pathname)) {
+    return response;
+  }
+  const target = new URL(location, url);
+  if (LINK_ERRORS.includes(target.searchParams.get('error'))) {
+    return new Response(null, { status: 302,
+      headers: { location: `${BASE_PATH}/error?error=${target.searchParams.get('error')}` } });
+  }
+  return isTokenMode(target.href) ? land(auth, own, response, target) : response;
+}
+
+function isTokenMode(url) {
+  return typeof url === 'string' && URL.canParse(url) && new URL(url).searchParams.get('amplifygen3_mode') === 'token';
+}
+
+/** Keeps `value` under a secret, of which only the hash is stored, until it is taken or its time is over. */
+async function keep(auth, kind, secret, value, millis) {
+  await (await auth.$context).internalAdapter.createVerificationValue({ identifier: identifier(kind, secret),
+    value: JSON.stringify(value), expiresAt: new Date(Date.now() + millis) });
+}
+
+/** What is kept under a secret, once, or null. */
+async function take(auth, kind, secret) {
+  const kept = typeof secret === 'string' && secret
+    ? await (await auth.$context).internalAdapter.consumeVerificationValue(identifier(kind, secret)) : null;
+  return kept && new Date(kept.expiresAt) >= new Date() ? JSON.parse(kept.value) : null;
+}
+
+const identifier = (kind, secret) => `token-mode-${kind}:${createHash('sha256').update(secret).digest('hex')}`;
+
+/** The answer to a link of a client in token mode: it gets a code for the cookies, on the root page of its app. */
+async function land(auth, own, response, target) {
+  toRoot(target);
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length && trustsExactly(own, target.href)) {
+    const code = randomBytes(32).toString('base64url');
+    await keep(auth, 'code', code, cookies, CODE_LIFETIME_MILLIS);
+    target.searchParams.set('amplifygen3_code', code);
+  }
+  return new Response(null, { status: 302, headers: { location: target.href } });
+}
+
+/** Has `target` lead to the root page of its app, and name no page of another site to go on to. */
+function toRoot(target) {
+  const back = target.searchParams.get('amplifygen3_return');
+  if (back !== null && !isPath(Buffer.from(back, 'base64url').toString('utf8'), target)) {
+    target.searchParams.delete('amplifygen3_return');
+  }
+  if (/^https?:$/.test(target.protocol)) {
+    target.pathname = '/';
+  }
+}
+
+/** Remembers that the client that started a flow in token mode is the one to finish it. */
+async function expectCallback(auth, response, callbackURL) {
+  const { url } = response.ok ? await response.clone().json().catch(() => ({})) ?? {} : {};
+  const state = url && URL.canParse(url) ? new URL(url).searchParams.get('state') : null;
+  if (state) {
+    await keep(auth, 'flow', state, callbackURL, FLOW_LIFETIME_MILLIS);
+  }
+}
+
+/**
+ * Leaves what a provider sent back to the client that started the flow, since the browser has no cookie of it here.
+ * Gives null for a flow that is not in token mode.
+ */
+async function park(auth, url) {
+  const callbackURL = await take(auth, 'flow', url.searchParams.get('state'));
+  if (!callbackURL) {
+    return null;
+  }
+  const handle = randomBytes(32).toString('base64url');
+  await keep(auth, 'callback', handle, url.pathname + url.search, CODE_LIFETIME_MILLIS);
+  const target = new URL(callbackURL);
+  toRoot(target);
+  target.searchParams.set('amplifygen3_resume', handle);
+  return new Response(null, { status: 302, headers: { location: target.href } });
+}
+
+/** Finishes the flow that a handle stands for, with the cookies of the client. */
+async function resume(auth, request, { handle }) {
+  const callback = await take(auth, 'callback', handle);
+  if (!callback) {
+    return invalidCode();
+  }
+  const headers = new Headers(request.headers);
+  ['content-type', 'content-length'].forEach((name) => headers.delete(name));
+  const response = await auth.handler(new Request(new URL(callback, request.url), { headers }));
+  const location = response.headers.get('location');
+  if (!location) {
+    return response;
+  }
+  const resumed = Response.json({ redirectTo: new URL(location, request.url).href });
+  response.headers.getSetCookie().forEach((cookie) => resumed.headers.append('set-cookie', cookie));
+  return resumed;
+}
+
+function invalidCode() {
+  return Response.json({ code: 'INVALID_CODE', message: 'The code is not valid, or has been used or has expired.' },
+    { status: 400 });
+}
+
+/** Whether the client goes on to `path`: one on the origin it has landed on. */
+function isPath(path, { origin }) {
+  return path.startsWith('/') && !path.startsWith('//') && !/[\\\u0000-\u001f\u007f]/.test(path)
+    && (!URL.canParse(origin) || (URL.canParse(path, origin) && new URL(path, origin).origin === origin
+      && !new URL(path, origin).pathname.startsWith('//')));
+}
+
+/** Gives the cookies that a code stands for, once. */
+async function exchange(auth, { code }) {
+  const cookies = await take(auth, 'code', code);
+  if (!cookies) {
+    return invalidCode();
+  }
+  const response = Response.json({ success: true });
+  cookies.forEach((cookie) => response.headers.append('set-cookie', cookie));
+  return response;
+}
+
+/** The claims of a token whose session has not ended. */
+async function verify({ auth, pool }, { token }) {
+  const { payload } = await auth.api.verifyJWT({ body: { token } });
+  if (!payload) {
+    return { refused: 'invalid' };
+  }
+  const { rows } = await pool.query('SELECT 1 FROM session WHERE id = $1 AND "expiresAt" > now()',
+    [payload.session_id]);
+  return rows.length ? { claims: payload } : { refused: 'ended' };
+}
+
+async function json(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function answer(response, status, body, headers = {}) {
+  response.writeHead(status, { 'content-type': 'application/json', ...headers });
+  response.end(JSON.stringify(body));
+}
+
+async function serve(request, response) {
+  if (request.url === '/health') {
+    return answer(response, 200, { status: 'ok', name: 'better-auth', version: VERSION, contract: '1' });
+  }
+  const [, id, path = '', query = ''] = ROUTE.exec(request.url) ?? [];
+  if (!id) {
+    return answer(response, 404, { code: 'NOT_FOUND' });
+  }
+  if (request.method === 'PUT' && !path) {
+    const made = await setUp(await json(request));
+    const before = instances.get(id);
+    instances.set(id, made);
+    // Requests that began before still use it.
+    if (before) setTimeout(() => before.pool.end().catch(() => {}), DRAIN_MILLIS).unref();
+    return answer(response, 200, {});
+  }
+  const instance = instances.get(id);
+  if (!instance) {
+    return answer(response, 404, { code: 'NOT_FOUND' }, { 'x-instance': 'unknown' });
+  }
+  // A database that is not there is found out before the request has done anything, so it can be sent again.
+  try {
+    await instance.pool.query('SELECT 1');
+  } catch (error) {
+    return answer(response, 503, { code: 'DATABASE_UNAVAILABLE', message: error.message },
+      { 'x-instance': 'no-database' });
+  }
+  if (request.method === 'POST' && path === '/verify') {
+    return answer(response, 200, await verify(instance, await json(request)));
+  }
+  request.url = path + query;
+  return instance.handle(request, response);
+}
+
+createServer((request, response) => {
+  serve(request, response).catch((error) => {
+    console.error(error);
+    if (response.headersSent) {
+      response.destroy();
+    } else {
+      answer(response, 500, { code: 'INTERNAL_SERVER_ERROR',
+        message: String(error?.stderr || error?.message || error) });
+    }
+  });
+}).listen(Number(process.env.PORT ?? 3000));
+// So that the first who asks waits less.
+load().catch((error) => console.error(error));

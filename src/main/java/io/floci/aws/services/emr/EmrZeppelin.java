@@ -58,10 +58,10 @@ final class EmrZeppelin {
      * TLS when you enable in-transit encryption in your EMR cluster", {@code zeppelin.server.ssl.port} 8890 from
      * 7.3.0 (Management Guide, the in-transit table, which points to Zeppelin's "SSL Configuration" for its
      * settings), with the key store the node's {@code ssl-server.xml} names, each of {@link #KEY_STORE_SETTINGS} a
-     * placeholder, {@code @ssl.server.<key>@}, which the server's command replaces with the value of that file
-     * ({@link #TLS_VARIABLE}), as Livy's command reads it ({@link EmrLivy#TLS_VARIABLE}).
+     * placeholder ({@link EmrTlsCertificates#sslServerPlaceholder}), which the server's command fills with the value
+     * of that file ({@link #TLS_VARIABLE}), as Livy's command reads it ({@link EmrLivy#TLS_VARIABLE}).
      */
-    static final Map<String, String> TLS_SITE = tlsSite();
+    static final Map<String, String> TLS_SITE = EmrTlsCertificates.httpsSettings(SSL_PROPERTY, KEY_STORE_SETTINGS);
     /** What Floci asks the server for to know it answers: its REST API's version. */
     static final String PROBE_PATH = "/api/version";
     /** The label of the host of a cluster's own that reaches its Zeppelin server through Floci. */
@@ -135,12 +135,7 @@ final class EmrZeppelin {
             conf=%2$s/conf
             mkdir -p "$conf" %2$s/logs %2$s/run || exit
             site=$%4$s
-            %8$s
-            if [ -n "${%7$s:-}" ]; then
-              for key in %9$s; do
-                site=${site//"@ssl.server.$key@"/"$(ssl_server "$key")"}
-              done
-            fi
+            %7$s
             printf '%%s\\n' "$site" > "$conf/zeppelin-site.xml" || exit
             cp %1$s/conf/log4j.properties %1$s/conf/log4j2.properties "$conf/" || exit
             echo 'log4j.rootLogger = INFO, stdout, dailyfile' >> "$conf/log4j.properties" || exit
@@ -156,14 +151,14 @@ final class EmrZeppelin {
               [ -z "${%3$s:-}" ] || printf '%%s\\n' "$%3$s"
               echo 'export ZEPPELIN_ADDR=0.0.0.0'
               echo "export %6$s=$%5$s"
-              echo "export %10$s=$%5$s"
-              echo "export %11$s=$%12$s"
+              echo "export %8$s=$%5$s"
+              echo "export %9$s=$%10$s"
             } > "$conf/zeppelin-env.sh" || exit
             export ZEPPELIN_CONF_DIR="$conf"
             exec %1$s/bin/zeppelin.sh
-            """.formatted(HOME, WORK, ENV_VARIABLE, SITE_VARIABLE, PORT_VARIABLE, PORT_ENV, TLS_VARIABLE,
-            EmrTlsCertificates.SSL_SERVER_READER, String.join(" ", KEY_STORE_SETTINGS.values()), SSL_PORT_ENV, SSL_ENV,
-            SSL_VARIABLE);
+            """.formatted(HOME, WORK, ENV_VARIABLE, SITE_VARIABLE, PORT_VARIABLE, PORT_ENV,
+            EmrTlsCertificates.sslServerFiller("site", TLS_VARIABLE, KEY_STORE_SETTINGS.values()), SSL_PORT_ENV,
+            SSL_ENV, SSL_VARIABLE);
 
     private EmrZeppelin() {
     }
@@ -186,14 +181,6 @@ final class EmrZeppelin {
         settings.put("zeppelin.ssl.keystore.password", "keystore.password");
         settings.put("zeppelin.ssl.key.manager.password", "keystore.keypassword");
         return Collections.unmodifiableMap(settings);
-    }
-
-    // TLS_SITE, in the order zeppelin-site.xml lists it.
-    private static Map<String, String> tlsSite() {
-        Map<String, String> site = new LinkedHashMap<>();
-        site.put(SSL_PROPERTY, "true");
-        KEY_STORE_SETTINGS.forEach((property, key) -> site.put(property, "@ssl.server." + key + "@"));
-        return Collections.unmodifiableMap(site);
     }
 
     /** Whether Floci's Zeppelin takes the Spark the release's catalog entry names; none it does not list. */

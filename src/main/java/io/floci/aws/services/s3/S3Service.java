@@ -3667,9 +3667,21 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         if (current == null || current.isDeleteMarker()) {
             throw noSuchKey(key);
         }
-        if (!eTagMatches(ifMatch, current.getETag())) {
+        // S3 reads the header of a delete as one ETag, so a list of them matches none.
+        String expected = normalizeEntityTag(ifMatch);
+        if (!"*".equals(expected) && !expected.equals(normalizeEntityTag(current.getETag()))) {
             throw new S3PreconditionFailedException("If-Match");
         }
+    }
+
+    /** Refuses a delete that would bypass a governance lock in a bucket without Object Lock. */
+    void requireObjectLockForBypass(String bucketName) {
+        resolveBucketEntry(bucketName)
+                .map(AccountAwareStorageBackend.OwnedEntry::value)
+                .filter(bucket -> !bucket.isObjectLockEnabled())
+                .ifPresent(bucket -> {
+                    throw S3DeleteRefusals.bypassWithoutObjectLock();
+                });
     }
 
     /**

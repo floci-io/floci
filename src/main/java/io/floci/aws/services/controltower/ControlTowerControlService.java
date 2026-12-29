@@ -3,6 +3,7 @@ package io.floci.aws.services.controltower;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.StorageFactory;
@@ -332,9 +333,15 @@ public class ControlTowerControlService {
 
     private static int maxResults(JsonNode request) {
         JsonNode value = request.get("maxResults");
-        if (value == null || value.isNull()) return 100;
-        if (!value.isInt() || JsonNodes.intValue(value) < 1 || JsonNodes.intValue(value) > 100) throw validation("maxResults must be between 1 and 100.");
-        return JsonNodes.intValue(value);
+        Integer parsed = null;
+        if (value != null && !value.isNull()) {
+            if (!value.isInt()) {
+                throw validation("maxResults must be between 1 and 100.");
+            }
+            parsed = JsonNodes.intValue(value);
+        }
+        return Pagination.validatePageSize(parsed, 100, 100, "ValidationException",
+                "maxResults must be between 1 and 100.");
     }
 
     private static int nextToken(JsonNode request) {

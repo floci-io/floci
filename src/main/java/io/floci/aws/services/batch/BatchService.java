@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -2492,8 +2493,9 @@ public class BatchService {
         if (request.hasNonNull("maxResults") && (!value.isIntegralNumber() || !value.canConvertToInt())) {
             throw client("maxResults must be an integer between 1 and 100");
         }
-        return maxResults(request.hasNonNull("maxResults") ? value.intValue() : null,
-                () -> client("maxResults must be between 1 and 100"));
+        return Pagination.validatePageSize(request.hasNonNull("maxResults") ? value.intValue() : null,
+                DESCRIBE_JOBS_LIMIT, DESCRIBE_JOBS_LIMIT, "ClientException",
+                "maxResults must be between 1 and 100");
     }
 
     private static int maxResults(Integer requested, Supplier<AwsException> outOfRange) {

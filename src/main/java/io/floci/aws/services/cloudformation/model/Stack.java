@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.model;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.HandlerPrincipal;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
@@ -84,6 +85,8 @@ public class Stack {
     private String onFailure;
     private volatile String delegatedRoleBoundaryArn;
     private volatile String callerPrincipalArn;
+    private volatile String roleArn;
+    private transient volatile HandlerPrincipal handlerPrincipal;
     /**
      * Set when an update rollback fails, or when an update pauses in UPDATE_FAILED, and kept until a
      * rollback or a later update completes or the stack is deleted: the state from before the failed
@@ -275,6 +278,22 @@ public class Stack {
      */
     public String getCallerPrincipalArn() { return callerPrincipalArn; }
     public void setCallerPrincipalArn(String callerPrincipalArn) { this.callerPrincipalArn = callerPrincipalArn; }
+    /**
+     * The role CloudFormation assumes for this stack's operations, null for none: "CloudFormation uses this role for
+     * all future operations on the stack ... If you don't specify a value, CloudFormation uses the role that was
+     * previously associated with the stack" ({@code CreateStack}'s {@code RoleARN}).
+     */
+    public String getRoleArn() { return roleArn; }
+    public void setRoleArn(String roleArn) { this.roleArn = roleArn; }
+    /**
+     * Who this stack's current or last operation makes its resource handlers' calls as, captured when it was requested:
+     * its role, or its caller with none. Null where none was captured, for an operation no request asked for or one
+     * read back from storage, whose calls are not decided. A nested stack's is its parent's.
+     */
+    @JsonIgnore
+    public HandlerPrincipal getHandlerPrincipal() { return handlerPrincipal; }
+    @JsonIgnore
+    public void setHandlerPrincipal(HandlerPrincipal handlerPrincipal) { this.handlerPrincipal = handlerPrincipal; }
     public StackUpdateSnapshot getUpdateRollbackSnapshot() { return updateRollbackSnapshot; }
     public void setUpdateRollbackSnapshot(StackUpdateSnapshot updateRollbackSnapshot) { this.updateRollbackSnapshot = updateRollbackSnapshot; }
     public List<String> getUpdateRollbackResourceIds() { return updateRollbackResourceIds; }

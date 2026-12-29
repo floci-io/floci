@@ -1587,8 +1587,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"}}}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | ValidationException | OMP: Unknown ProjectionType: null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["v"]}}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: ProjectionType is ALL, but NonKeyAttributes is specified
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["y","x","x","y"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"},{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: SearchSchema contains a duplicate AttributeName
@@ -1609,15 +1611,27 @@ class NativeDynamoDbJsonHandlerTest {
                     + "{\"AttributeName\":\"sk\",\"KeyType\":\"RANGE\"}],",
             "\"VectorIndexes\":[{\"IndexName\":\"vec\",\"VectorAttribute\":{\"AttributeName\":\"v\"},\"Dimensions\":3,"
                     + "\"DistanceFunction\":\"COSINE\","})
-    void createTableRefusesARepeatedNonKeyAttribute(String index) {
-        assertEquals("One or more parameter values were invalid: Duplicate element in NonKeyAttributes: x",
-                expectValidationException("CreateTable", json("""
-                        {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
-                         "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
-                         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
-                                                 {"AttributeName":"sk","AttributeType":"S"}],
-                         %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}]}
-                        """.formatted(index))).getMessage());
+    void createTableAndImportTableRefuseARepeatedOrNullNonKeyAttribute(String index) {
+        assertNonKeyAttributesRefused(index, "[\"x\",\"x\",null]", "Duplicate element in NonKeyAttributes: x");
+        assertNonKeyAttributesRefused(index, "[null,\"x\",\"x\"]", "One element in NonKeyAttributes is null");
+    }
+
+    private void assertNonKeyAttributesRefused(String index, String names, String message) {
+        String table = """
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                                         {"AttributeName":"sk","AttributeType":"S"}],
+                 %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":%s}}]}
+                """.formatted(index, names);
+        String importTable = """
+                {"S3BucketSource":{"S3Bucket":"bucket"},"InputFormat":"DYNAMODB_JSON","TableCreationParameters":%s}
+                """.formatted(table);
+
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("CreateTable", json(table)).getMessage());
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("ImportTable", json(importTable)).getMessage());
     }
 
     @ParameterizedTest

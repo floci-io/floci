@@ -18,6 +18,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -347,21 +348,24 @@ class IamManagedPolicyCfnProvisionerTest {
         verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
     }
 
+    /** The rollback goes to the policy the ARN names, the type's primaryIdentifier, whatever its PolicyId. */
     @Test
-    void rollbackLeavesAPolicyRecreatedUnderTheSameArnAlone() throws Exception {
+    void rollbackGoesToThePolicyTheArnNamesNow() throws Exception {
         StackResource r = updatedInPlace();
         IamPolicy recreated = mock(IamPolicy.class);
         when(recreated.getPolicyId()).thenReturn("AID2");
         when(iam.getPolicy(ARN)).thenReturn(recreated);
 
-        assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
 
-        verify(iam, never()).restorePolicyVersion(any(), any(), anyBoolean());
-        verify(iam, never()).detachRolePolicy("new-role", ARN);
+        verify(iam).restorePolicyVersion(ARN, "document-5", true);
+        verify(iam).detachRolePolicy("new-role", ARN);
+        verify(iam, times(1)).attachRolePolicy("old-role", ARN);
     }
 
+    /** The rollback detaches from the name the update attached to: the user renamed since keeps the policy. */
     @Test
-    void rollbackDetachesAnAddedUserRenamedAfterTheUpdate() throws Exception {
+    void rollbackDetachesFromTheNameTheUpdateAttachedTo() throws Exception {
         IamService service = inMemoryIam();
         IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
         StackResource r = movedToAnotherUser(service, provisioner);
@@ -369,12 +373,13 @@ class IamManagedPolicyCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        assertEquals(List.of(), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(ARN), service.getUser("renamed-user").getAttachedPolicyArns());
         assertEquals(List.of(ARN), service.getUser("old-user").getAttachedPolicyArns());
     }
 
+    /** The template names its users by name, so the policy goes back to the user that holds the name now. */
     @Test
-    void rollbackReattachesARemovedUserUnderItsNewName() throws Exception {
+    void rollbackReattachesTheUserTheNameNamesNow() throws Exception {
         IamService service = inMemoryIam();
         IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
         StackResource r = movedToAnotherUser(service, provisioner);
@@ -383,25 +388,38 @@ class IamManagedPolicyCfnProvisionerTest {
 
         assertTrue(provisioner.rollbackUpdate(r));
 
-        assertEquals(List.of(ARN), service.getUser("renamed-user").getAttachedPolicyArns());
-        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+        assertEquals(List.of(), service.getUser("renamed-user").getAttachedPolicyArns());
+        assertEquals(List.of(ARN), service.getUser("old-user").getAttachedPolicyArns());
     }
 
-    /** Attaching the policy to whoever took the name would grant it to a user the stack never listed. */
     @Test
-    void rollbackDoesNotAttachToAUserRecreatedUnderTheSameName() throws Exception {
+    void rollbackAttachesToTheUserRecreatedUnderTheName() throws Exception {
         IamService service = inMemoryIam();
         IamManagedPolicyCfnProvisioner provisioner = new IamManagedPolicyCfnProvisioner(service);
         StackResource r = movedToAnotherUser(service, provisioner);
         service.deleteUser("old-user");
         service.createUser("old-user", "/");
 
-        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> provisioner.rollbackUpdate(r));
+        assertTrue(provisioner.rollbackUpdate(r));
 
-        assertEquals("Could not roll back " + ARN + ": The user with name old-user cannot be found.",
-                failure.getMessage());
-        assertEquals(List.of(), service.getUser("old-user").getAttachedPolicyArns());
+        assertEquals(List.of(ARN), service.getUser("old-user").getAttachedPolicyArns());
         assertEquals(List.of(), service.getUser("new-user").getAttachedPolicyArns());
+    }
+
+    /** An in-place update's snapshot stored before holds each principal with its ID, which is not read. */
+    @Test
+    void rollbackReadsASnapshotStoredWithPrincipalIds() throws Exception {
+        StackResource r = updatedInPlace();
+        ObjectNode snapshot = (ObjectNode) mapper.readTree(
+                r.getAttributes().get(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR));
+        snapshot.putObject("attachedRoles").put("new-role", "AROAOTHERROLEID");
+        snapshot.putObject("detachedRoles").put("old-role", "AROAOTHERROLEID");
+        r.getAttributes().put(CfnRollback.MANAGED_POLICY_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(iam).detachRolePolicy("new-role", ARN);
+        verify(iam, times(1)).attachRolePolicy("old-role", ARN);
     }
 
     private IamService inMemoryIam() {
@@ -506,16 +524,6 @@ class IamManagedPolicyCfnProvisionerTest {
         r.getAttributes().put("ManagedPolicyRoleTargets", "app-role");
         r.getAttributes().put("ManagedPolicyUserTargets", "app-user");
         r.getAttributes().put("ManagedPolicyGroupTargets", "app-group");
-        r.getAttributes().put("ManagedPolicyUserTargetIds", "AIDAUSER");
-        r.getAttributes().put("ManagedPolicyGroupTargetIds", "AGROUP");
-        IamUser user = mock(IamUser.class);
-        when(user.getUserId()).thenReturn("AIDAUSER");
-        when(user.getUserName()).thenReturn("app-user");
-        when(iam.listUsers("/")).thenReturn(List.of(user));
-        IamGroup group = mock(IamGroup.class);
-        when(group.getGroupId()).thenReturn("AGROUP");
-        when(group.getGroupName()).thenReturn("app-group");
-        when(iam.listGroups("/")).thenReturn(List.of(group));
 
         provisioner.delete(r, "us-east-1");
 
@@ -524,6 +532,29 @@ class IamManagedPolicyCfnProvisionerTest {
         order.verify(iam).detachUserPolicy("app-user", ARN);
         order.verify(iam).detachGroupPolicy("app-group", ARN);
         order.verify(iam).deletePolicy(ARN);
+    }
+
+    /** A resource stored before holds its targets' IDs, which are not read: the delete goes by the names. */
+    @Test
+    void deleteDetachesTheStoredNamesWhateverIdsWereStored() {
+        StackResource r = resource();
+        r.setPhysicalId(ARN);
+        r.getAttributes().put("ManagedPolicyRoleTargets", "app-role");
+        r.getAttributes().put("ManagedPolicyUserTargets", "app-user");
+        r.getAttributes().put("ManagedPolicyGroupTargets", "app-group");
+        r.getAttributes().put("ManagedPolicyRoleTargetIds", "AROAOTHERROLE");
+        r.getAttributes().put("ManagedPolicyUserTargetIds", "AIDAOTHERUSER");
+        r.getAttributes().put("ManagedPolicyGroupTargetIds", "AGPAOTHERGROUP");
+
+        provisioner.delete(r, "us-east-1");
+
+        verify(iam).detachRolePolicy("app-role", ARN);
+        verify(iam).detachUserPolicy("app-user", ARN);
+        verify(iam).detachGroupPolicy("app-group", ARN);
+        verify(iam, never()).listRoles("/");
+        verify(iam, never()).listUsers("/");
+        verify(iam, never()).listGroups("/");
+        verify(iam).deletePolicy(ARN);
     }
 
     @Test
@@ -573,8 +604,6 @@ class IamManagedPolicyCfnProvisionerTest {
         r.setPhysicalId(ARN);
         r.getAttributes().put("ManagedPolicyUserTargets", "\n");
         r.getAttributes().put("ManagedPolicyGroupTargets", "\n");
-        r.getAttributes().put("ManagedPolicyUserTargetIds", "AIDAUSER");
-        r.getAttributes().put("ManagedPolicyGroupTargetIds", "AGROUP");
 
         provisioner.delete(r, "us-east-1");
 
