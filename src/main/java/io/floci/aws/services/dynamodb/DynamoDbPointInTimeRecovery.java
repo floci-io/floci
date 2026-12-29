@@ -40,8 +40,16 @@ final class DynamoDbPointInTimeRecovery {
 
     /** The requested time needs history that the history size cap already dropped. */
     static final class HistoryUnavailableException extends RuntimeException {
-        HistoryUnavailableException(Instant historyStart) {
-            super("point-in-time history is only available from " + historyStart);
+        private final Instant time;
+
+        HistoryUnavailableException(Instant time, Instant historyStart) {
+            super("point-in-time history at " + time + " is only available from " + historyStart);
+            this.time = time;
+        }
+
+        /** The time asked for, which is the time picked for LatestRestorableDateTime when it was not given. */
+        Instant time() {
+            return time;
         }
     }
 
@@ -274,7 +282,7 @@ final class DynamoDbPointInTimeRecovery {
                 // A restore needs only the changes after its time, so it may start at the time of the last change
                 // dropped, 1 ms before historyStart.
                 if (changes.historyStart != null && time.isBefore(changes.historyStart.minusMillis(1))) {
-                    throw new HistoryUnavailableException(changes.historyStart);
+                    throw new HistoryUnavailableException(time, changes.historyStart);
                 }
                 changes.activeReaders++;
                 reading = true;
@@ -334,7 +342,7 @@ final class DynamoDbPointInTimeRecovery {
         try {
             synchronized (changes) {
                 if (changes.historyStart != null && from.isBefore(changes.historyStart)) {
-                    throw new HistoryUnavailableException(changes.historyStart);
+                    throw new HistoryUnavailableException(from, changes.historyStart);
                 }
                 changes.activeReaders++;
                 reading = true;

@@ -4289,22 +4289,23 @@ public class DynamoDbService implements AccountPurgeable {
         TableDefinition source = withPointInTimeStart(storageKey, table);
         DynamoDbTableItems tableItems = itemsByTable.get(scopedItemsKey(storageKey));
         Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
-        if (useLatestRestorableTime) {
-            // Read under the history lock: a write between reading the window and the items can trim past it.
-            DynamoDbPointInTimeRecovery.PointInTime latest = pointInTimeRecovery.itemsAtLatest(accountId, storageKey,
-                    source, liveItems, (itemKey, read) -> withItemLock(storageKey, itemKey, read));
-            return new PointInTimeState(snapshotOf(table), latest.items(), latest.time());
-        }
-        DynamoDbPointInTimeRecovery.RestoreWindow window = pointInTimeRecovery.window(accountId, storageKey, source);
-        if (restoreDateTime.isBefore(window.earliest()) || clock.instant().isBefore(restoreDateTime)) {
-            throw invalidRestoreTime(restoreDateTime, window, canonicalTableName);
-        }
         try {
+            if (useLatestRestorableTime) {
+                // Read under the history lock: a write between reading the window and the items can trim past it.
+                DynamoDbPointInTimeRecovery.PointInTime latest = pointInTimeRecovery.itemsAtLatest(accountId,
+                        storageKey, source, liveItems, (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+                return new PointInTimeState(snapshotOf(table), latest.items(), latest.time());
+            }
+            DynamoDbPointInTimeRecovery.RestoreWindow window =
+                    pointInTimeRecovery.window(accountId, storageKey, source);
+            if (restoreDateTime.isBefore(window.earliest()) || clock.instant().isBefore(restoreDateTime)) {
+                throw invalidRestoreTime(restoreDateTime, window, canonicalTableName);
+            }
             List<JsonNode> items = pointInTimeRecovery.itemsAt(accountId, storageKey, liveItems, restoreDateTime,
                     (itemKey, read) -> withItemLock(storageKey, itemKey, read));
             return new PointInTimeState(snapshotOf(table), items, restoreDateTime);
         } catch (DynamoDbPointInTimeRecovery.HistoryUnavailableException e) {
-            throw invalidRestoreTime(restoreDateTime, pointInTimeRecovery.window(accountId, storageKey, source),
+            throw invalidRestoreTime(e.time(), pointInTimeRecovery.window(accountId, storageKey, source),
                     canonicalTableName);
         }
     }

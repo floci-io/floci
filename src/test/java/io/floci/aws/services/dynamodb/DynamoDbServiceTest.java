@@ -6286,6 +6286,28 @@ class DynamoDbServiceTest {
         assertEquals(Collections.nCopies(60, "COMPLETED"), exportStatuses);
     }
 
+    @Test
+    void pointInTimeLatestRestoreAfterTheClockStepsBackBehindTheHistoryIsAnInvalidRestoreTime() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        clock.advance(Duration.ofSeconds(10));
+        trimFirstOfThreeWrites(tables, items, changes, Duration.ofSeconds(1));
+        DynamoDbService trimmed = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        clock.reset();
+
+        DynamoDbPointInTimeRecovery.RestoreWindow window =
+                trimmed.describeContinuousBackups("Users", region).window();
+        AwsException e = assertThrows(AwsException.class,
+                () -> trimmed.pointInTimeState("Users", region, region, true, null));
+
+        assertTrue(window.latest().isBefore(clock.instant()), window.toString());
+        Matcher refused = Pattern.compile("RestoreDateTime '([^']+)'").matcher(e.getMessage());
+        assertTrue(refused.find(), e.getMessage());
+        assertRefusedOutsideTheWindowItNames(e, Instant.parse(refused.group(1)));
+    }
+
     /** A refused restore names a window that does not hold the time it refused. */
     private static void assertRefusedOutsideTheWindowItNames(AwsException e, Instant refused) {
         assertEquals("InvalidRestoreTimeException", e.getErrorCode());
