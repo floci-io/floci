@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -380,9 +381,18 @@ DNS = 'io/floci/aws/core/common/dns/'
 NAMES = [kind + 'PrivateDnsGuestDockerNightlyIntegrationTest' for kind in
          ('Ec2', 'Ec2Protected', 'Ecs', 'EcsProtected', 'EcsShared')]
 EXPECTED = {DNS + name for name in NAMES}
+# The selector's own SETUP_ONLY patterns for IAM, and the checks they name.
+IAM_SETUP_ONLY_PATTERNS = re.findall(r"^    'iam:(.*)'$", BASE_FILES[SELECTOR].split('\nSETUP_ONLY=(', 1)[1]
+                                     .split('\n)', 1)[0], re.M)
+CONTAINER_CHECKS = {str(path.relative_to(TESTS))[:-len('.java')]: path.read_text()
+                    for path in TESTS.rglob('*DockerNightlyIntegrationTest.java')}
+IAM_SETUP_ONLY = {name for name in CONTAINER_CHECKS
+                  if any(re.search(pattern, name) for pattern in IAM_SETUP_ONLY_PATTERNS)}
 
 
-class DnsGuestNightlyTest(unittest.TestCase):
+class RealChecksTest(unittest.TestCase):
+    """The selection over the repository's own nightly checks."""
+
     @classmethod
     def setUpClass(cls):
         cls.root = repository(cls, {SELECTOR: BASE_FILES[SELECTOR], SCOPE: BASE_FILES[SCOPE],
@@ -395,6 +405,29 @@ class DnsGuestNightlyTest(unittest.TestCase):
             for path in changed}
         return {name for job in run_selector(self.root, changes) if job['group'] == 'docker-e2e'
                 for name in job['classes'].split()}
+
+    def test_an_iam_change_leaves_out_the_checks_that_only_create_a_role(self):
+        importing = {name for name, text in CONTAINER_CHECKS.items() if '\nimport io.floci.aws.services.iam.' in text}
+        for pattern in IAM_SETUP_ONLY_PATTERNS:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(any(re.search(pattern, name) for name in importing))
+        self.assertTrue(IAM_SETUP_ONLY)
+        self.assertEqual(importing - IAM_SETUP_ONLY | {CHECK + 'eks/EksIrsaDockerNightlyIntegrationTest'},
+                         self.select([MAIN + '/services/iam/IamService.java']))
+
+    def test_an_iam_change_runs_the_checks_of_what_iam_decides(self):
+        selected = self.select([MAIN + '/services/iam/IamService.java'])
+        for name in ('eks/EksIrsa', 'lambdaweb/LambdaWebDataPlane', 'redshift/RedshiftInterceptorIamRoleEnforced'):
+            with self.subTest(name=name):
+                self.assertIn(CHECK + name + 'DockerNightlyIntegrationTest', selected)
+
+    def test_a_check_that_only_creates_a_role_runs_for_its_own_change_and_service(self):
+        for name in sorted(IAM_SETUP_ONLY):
+            service = name[len(CHECK):].split('/')[0]
+            with self.subTest(name=name):
+                self.assertIn(name, self.select([f'src/test/java/{name}.java']))
+                self.assertIn(name, self.select([f'{MAIN}/services/iam/IamService.java',
+                                                 f'{MAIN}/services/{service}/Service.java']))
 
     def test_schedule_discovers_all_five_guests(self):
         self.assertTrue(EXPECTED <= self.select())
