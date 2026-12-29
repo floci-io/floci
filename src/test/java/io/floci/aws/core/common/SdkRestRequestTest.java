@@ -182,6 +182,20 @@ class SdkRestRequestTest {
     }
 
     @Test
+    void anXmlMapHoldsAnEntryOfEachKeyUnderTheNamesOfTheModel() {
+        JsonNode shapes = JacksonConfig.jsonMapper().readTree("""
+                {"Plain":{"type":"map","value":"string"},
+                 "Named":{"type":"map","value":"string","keyName":"Name","valueName":"Content"}}""");
+        JsonNode value = JacksonConfig.jsonMapper().readTree("{\"a\":\"1\",\"b\":\"2\"}");
+
+        assertEquals("<M><entry><key>a</key><value>1</value></entry><entry><key>b</key><value>2</value></entry></M>",
+                SdkXmlBody.of(shapes, "M", shapes.path("none"), "Plain", value));
+        assertEquals("<M><entry><Name>a</Name><Content>1</Content></entry>"
+                        + "<entry><Name>b</Name><Content>2</Content></entry></M>",
+                SdkXmlBody.of(shapes, "M", shapes.path("none"), "Named", value));
+    }
+
+    @Test
     void anXmlAttributeGoesInTheTagOfItsStructure() {
         assertXml("<AccessControlPolicy xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><AccessControlList><Grant>"
                         + "<Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"Group\">"

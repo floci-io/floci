@@ -124,9 +124,9 @@ def reduce(model: dict) -> dict:
                 kept["memberName"] = traits(shape["member"])["locationName"]
         elif shape["type"] == "map":
             kept["value"] = ref(shape["value"]["shape"])
-            if query:
-                kept.update({f"{part}Name": shape[part]["locationName"] for part in ("key", "value")
-                             if "locationName" in shape[part]})
+            if query or xml:
+                kept.update({f"{part}Name": traits(shape[part])["locationName"] for part in ("key", "value")
+                             if "locationName" in traits(shape[part])})
         elif "timestampFormat" in shape:
             kept["timestampFormat"] = shape["timestampFormat"]
         return kept

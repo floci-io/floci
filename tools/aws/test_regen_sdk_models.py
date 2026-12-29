@@ -170,6 +170,19 @@ def test_a_rest_xml_model_keeps_the_elements_and_attributes_of_a_body():
     assert reduced["shapes"]["Flat"] == {"type": "list", "member": "string", "memberName": "Entry"}
 
 
+def test_a_map_of_a_rest_xml_model_keeps_the_names_of_its_keys_and_values():
+    shapes = {
+        "In": {"type": "structure", "members": {"Tags": {"shape": "Tags"}, "Plain": {"shape": "Plain"}}},
+        "Tags": {"type": "map", "key": {"shape": "Text", "locationName": "Name"}, "value": {"shape": "Value"}},
+        "Plain": {"type": "map", "key": {"shape": "Text"}, "value": {"shape": "Text"}},
+        "Value": {"type": "string", "locationName": "Content"},
+        "Text": {"type": "string"}}
+    kept = r.reduce(model({"Put": operation("In")}, shapes, protocol="rest-xml"))["shapes"]
+
+    assert kept["Tags"] == {"type": "map", "value": "string", "keyName": "Name", "valueName": "Content"}
+    assert kept["Plain"] == {"type": "map", "value": "string"}
+
+
 def test_a_flattened_shape_of_a_query_model_is_refused():
     with pytest.raises(ValueError, match="list ItemList is flattened"):
         r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES, protocol="query"))
