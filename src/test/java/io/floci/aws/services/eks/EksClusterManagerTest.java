@@ -29,6 +29,7 @@ import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.docker.ContainerBuilder;
+import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -913,6 +914,8 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
+            // The surviving node's label command answers at once; an exec left silent waits out its 15-second timeout.
+            ContainerExecStubs.completeEveryExec(dockerClient, "cid-old", 0L, "", "");
 
             Cluster cluster = computeCluster(true);
             manager.restoreCluster(cluster);
@@ -1018,6 +1021,8 @@ class EksClusterManagerTest {
                     EksClusterManager.EGRESS_SELECTOR_LABEL, egress)));
             when(lifecycleManager.adopt(eq("cid-1"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-1", Map.of(), Map.of(6443, 6440)));
+            // The node's label command answers at once; an exec left silent waits out its 15-second timeout.
+            ContainerExecStubs.completeEveryExec(dockerClient, "cid-1", 0L, "", "");
 
             Cluster cluster = computeCluster(compute);
             manager.restoreCluster(cluster);
