@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(59, len(calls))
+        self.assertEqual(60, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(59, len(calls))
+        self.assertEqual(60, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -456,6 +456,10 @@ class IamDataVerifyTest(unittest.TestCase):
             # change to that one too.
             if path == "tools/aws/fetch_iam_slr_refusals.py":
                 self.assertEqual(["slr-refusals-verify", "s3-policy-refusals-verify"], calls, path)
+            # The Identity Center guide's fetcher takes the code of the guide's error from these refusals, so a change
+            # to them is a change to that one too.
+            elif path == "src/main/resources/iam/service-linked-role-refusals.json":
+                self.assertEqual(["slr-refusals-verify", "identity-center-guide-verify"], calls, path)
             else:
                 self.assertEqual(["slr-refusals-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
@@ -582,6 +586,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/iam-delegation-owner-permissions.json",
                            "tools/aws/fetch_iam_delegation_owner_permissions.py",
                            "tools/aws/test_fetch_iam_delegation_owner_permissions.py")
+
+    def test_the_identity_center_guide_check_covers_its_fetcher(self):
+        self.assert_covers("identity-center-guide-verify",
+                           "src/main/resources/aws/identity-center-guide.json",
+                           "tools/aws/fetch_identity_center_guide.py",
+                           "tools/aws/test_fetch_identity_center_guide.py")
 
     def test_the_sam_policies_check_covers_its_fetcher(self):
         self.assert_covers("sam-policies-verify",

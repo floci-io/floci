@@ -2081,7 +2081,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
         IamRole role = roleProvisioner.provision(permissionSet, instance, accountId,
                 permissionSetProvisionings.get(key).orElse(null));
         permissionSetProvisionings.put(key, new PermissionSetProvisioning(
-                permissionSetArn, accountId, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn(), role.getRoleId()));
+                permissionSetArn, accountId, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn()));
     }
 
     public PaginatedResult<String> listPermissionSetsProvisionedToAccount(JsonNode request) {
@@ -2136,7 +2136,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (permissionSetArn.equals(provisioning.permissionSetArn())) {
                 permissionSetProvisionings.put(permissionSetArn + "::" + provisioning.accountId(),
                         new PermissionSetProvisioning(permissionSetArn, provisioning.accountId(),
-                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn(), provisioning.roleId()));
+                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn()));
             }
         }
     }
