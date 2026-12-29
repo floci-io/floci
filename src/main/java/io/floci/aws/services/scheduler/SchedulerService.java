@@ -2,6 +2,7 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.CrossAccountPassRoles;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -270,7 +271,7 @@ public class SchedulerService implements StoredResourceArns {
     // ──────────────────────────── Schedules ────────────────────────────
 
     public synchronized Schedule createSchedule(ScheduleRequest req, String region) {
-        validateScheduleRequest(req, region);
+        validateScheduleRequest(req, region, "CreateSchedule");
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         getScheduleGroup(effectiveGroup, region); // verify group exists
         requireNoNullPipelineParameter(req.getTarget());
@@ -312,7 +313,7 @@ public class SchedulerService implements StoredResourceArns {
     }
 
     public synchronized Schedule updateSchedule(ScheduleRequest req, String region) {
-        validateScheduleRequest(req, region);
+        validateScheduleRequest(req, region, "UpdateSchedule");
         String effectiveGroup = Objects.requireNonNullElse(req.getGroupName(), DEFAULT_GROUP);
         Schedule existing = requireSchedule(req.getName(), effectiveGroup, region);
         requireNoNullPipelineParameter(req.getTarget());
@@ -476,11 +477,17 @@ public class SchedulerService implements StoredResourceArns {
         return groupName;
     }
 
-    private void validateScheduleRequest(ScheduleRequest req, String region) {
+    /**
+     * The checks of a schedule request for {@code operation}, whichever way it comes: a request, a stack's provisioner
+     * or a state machine's task.
+     */
+    private void validateScheduleRequest(ScheduleRequest req, String region, String operation) {
         SchedulerRequestShapes.checkConstraints(req);
-        if (!regionResolver.getAccountId().equals(AwsArnUtils.parse(req.getTarget().getRoleArn()).accountId())) {
-            throw new AwsException("AccessDeniedException", "Cross-account pass role is not allowed.", 403);
-        }
+        // A role of another account is refused after the checks of the request against the model.
+        CrossAccountPassRoles.ordered(CrossAccountPassRoles.Passed.ROLE, "scheduler", operation,
+                req.getTarget().getRoleArn(), regionResolver.getAccountId()).ifPresent(refusal -> {
+                    throw refusal.exception();
+                });
         String timezone = req.getScheduleExpressionTimezone();
         try {
             if (timezone != null) {

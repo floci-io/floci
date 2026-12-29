@@ -194,7 +194,7 @@ class Gen3BuilderTest {
         IOException failure = new Gen3Builder.BuildException("MIGRATION_FAILED", "no", null);
 
         assertSame(failure, assertThrows(IOException.class, () -> builder.buildRepository(fromGit,
-                new ObjectMapper().createObjectNode(), work, commit -> { }, migrations -> {
+                new ObjectMapper().createObjectNode(), work, commit -> { }, (migrations, config, emails) -> {
                     assertEquals("select 1", Files.readString(migrations.resolve("1.sql")));
                     throw failure;
                 })));
@@ -213,7 +213,8 @@ class Gen3BuilderTest {
 
         builder.buildRepository(withBackend("migrations")
                         .withGit(new GitSource("main", "https://git.example.com/shop.git", null)),
-                new ObjectMapper().createObjectNode(), work, commit -> { }, heard::add);
+                new ObjectMapper().createObjectNode(), work, commit -> { },
+                (folder, config, emails) -> heard.add(folder));
 
         assertEquals(List.of(work.resolve("migrations")), heard);
     }
@@ -221,18 +222,19 @@ class Gen3BuilderTest {
     @Test
     void theMigrationsOfAnUploadAreInItsFolder() throws IOException {
         List<Path> heard = new ArrayList<>();
-        builder.build(withBackend("db"), new ObjectMapper().createObjectNode(), source, work, heard::add);
+        builder.build(withBackend("db"), new ObjectMapper().createObjectNode(), source, work,
+                (folder, config, emails) -> heard.add(folder));
         assertEquals(List.of(source.resolve("db")), heard);
 
         assertThrows(IllegalArgumentException.class, () -> builder.build(withBackend("../db"),
-                new ObjectMapper().createObjectNode(), source, work, heard::add));
+                new ObjectMapper().createObjectNode(), source, work, (folder, config, emails) -> heard.add(folder)));
     }
 
     private Gen3Deployment withBackend(String migrations) {
         return new Gen3Deployment("000000000000", REGION, "shop", "preview", "d1", "arn", "up",
                 Gen3Deployment.SOURCE_CODE, null, Map.of(), Map.of(), Gen3Deployment.IN_PROGRESS, null, null, 0, 0.0,
                 null, null, null, null, new Gen3Deployment.Backend("main", migrations, null, null, null, false,
-                        null));
+                        null, null));
     }
 
     private Path buildRepository(List<Commit> cloned) throws IOException {
@@ -243,12 +245,12 @@ class Gen3BuilderTest {
         Gen3Deployment fromGit = deployment.withGit(new GitSource("main", "https://git.example.com/shop.git", null));
         return builder.buildRepository(fromGit, new ObjectMapper().createObjectNode()
                 .put("RootDirectory", root), work,
-                cloned::add, folder -> { });
+                cloned::add, (folder, config, emails) -> { });
     }
 
     private Path build() throws IOException {
         return builder.build(deployment, new ObjectMapper().createObjectNode(), source, work,
-                folder -> { });
+                (folder, config, emails) -> { });
     }
 
     private void fail(String script) throws IOException {

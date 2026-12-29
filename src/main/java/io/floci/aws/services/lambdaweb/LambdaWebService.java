@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.CrossAccountPassRoles;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -357,7 +358,7 @@ public class LambdaWebService implements Resettable {
                     "The revisionConfig and endpointConfig must be specified.", 400);
         }
         requireValidTags(tags);
-        validateRevisionRules(region, revisionConfig);
+        validateRevisionRules(region, revisionConfig, "CreateWebFunction");
         String accountId = regionResolver.getAccountId();
         WebFunctionEndpoint endpoint = draftEndpoint(region, accountId, functionName, endpointConfig, false);
         if (connectorArn(revisionConfig) != null && !"HomeRegion".equals(endpoint.endpointType)) {
@@ -474,7 +475,7 @@ public class LambdaWebService implements Resettable {
         validateRevisionShape(validation, request, "");
         validation.throwIfAny();
         String functionName = resolveFunctionName(region, functionNameOrArn, "CreateWebFunctionRevision");
-        validateRevisionRules(region, request);
+        validateRevisionRules(region, request, "CreateWebFunctionRevision");
         synchronized (lockFor(region, functionName)) {
             WebFunction fn = function(region, functionName);
             requireUsableConnector(region, request);
@@ -611,19 +612,32 @@ public class LambdaWebService implements Resettable {
         return revision;
     }
 
-    /** The rules a revision request must meet before the function is looked up. */
-    private void validateRevisionRules(String region, JsonNode request) {
+    /**
+     * Raises Lambda's refusal of {@code value}, passed as {@code passed} to {@code operation}, when it is one the
+     * caller's account does not hold, in Lambda's error body.
+     */
+    private void refuseAnotherAccounts(CrossAccountPassRoles.Passed passed, String operation, String value) {
+        CrossAccountPassRoles.ordered(passed, "lambda", operation, value, regionResolver.getAccountId())
+                .ifPresent(refusal -> {
+                    throw LambdaWebAccessDeniedException.CODE.equals(refusal.code())
+                            ? new LambdaWebAccessDeniedException(refusal.message()) : refusal.exception();
+                });
+    }
+
+    /**
+     * The rules a revision request for {@code operation} must meet before the function is looked up, whichever way it
+     * comes: a request or a stack's provisioner.
+     */
+    private void validateRevisionRules(String region, JsonNode request, String operation) {
         JsonNode service = LambdaWebJson.structure(request, "serviceConfig");
         String role = LambdaWebJson.text(service, "executionRoleArn");
-        if (!AwsArnUtils.parse(role).accountId().equals(regionResolver.getAccountId())) {
-            throw new LambdaWebAccessDeniedException("Cross-account pass role is not allowed.");
-        }
+        // A role of another account is refused after the shape checks and the function name.
+        refuseAnotherAccounts(CrossAccountPassRoles.Passed.ROLE, operation, role);
         String connectorArn = connectorArn(request);
         if (connectorArn != null) {
             requireValidConnectorArn(connectorArn);
-            if (!AwsArnUtils.parse(connectorArn).accountId().equals(regionResolver.getAccountId())) {
-                throw new LambdaWebAccessDeniedException("Cross-account pass lambda-network-connector is not allowed.");
-            }
+            // A connector of another account is refused after the cross-account role and the connector ARN's checks.
+            refuseAnotherAccounts(CrossAccountPassRoles.Passed.NETWORK_CONNECTOR, operation, connectorArn);
         }
         Map<String, String> environment = LambdaWebJson.stringMap(service, "environmentVariables", false);
         if (environment != null) {

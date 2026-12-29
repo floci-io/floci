@@ -315,6 +315,8 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
 
                 statement.execute("GRANT USAGE ON SCHEMA ml TO ml_bob");
                 assertEquals(List.of("ml.churn"), modelNames(bob));
+                assertEquals(List.of(0), integers(bob, "SELECT count(*)::int FROM svv_ml_model_info"));
+                assertEquals(List.of(1), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
                 for (String sql : List.of(
                         createModel("ml.other", "predict_other(INT) RETURNS INT", ""),
                         "DROP MODEL ml.churn",
@@ -330,6 +332,30 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
                 assertEquals(List.of("ml.churn"), modelNames(alice));
                 assertEquals(List.of(1), integers(alice, "SELECT count(*)::int FROM svv_ml_model_info"));
 
+                statement.execute("CREATE ROLE ml_team");
+                statement.execute("GRANT ml_team TO ml_alice");
+                statement.execute("GRANT USAGE, CREATE ON SCHEMA ml TO ml_team");
+
+                String visibleModels = "SELECT trim(model_name) FROM svv_ml_model_info ORDER BY model_name";
+                alice.execute("SET ROLE ml_team");
+                try {
+                    alice.execute(createModel("ml.team_model", "predict_team(INT) RETURNS INT", ""));
+                    assertEquals(List.of("team_model"), names(alice, visibleModels, row -> row.getString(1)));
+                } finally {
+                    alice.execute("RESET ROLE");
+                }
+                assertEquals(List.of("churn"), names(alice, visibleModels, row -> row.getString(1)));
+                assertEquals(List.of(0), integers(bob, "SELECT count(*)::int FROM svv_ml_model_info"));
+                assertEquals(List.of(2), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+
+                statement.execute("SET ROLE ml_bob");
+                try {
+                    assertEquals(List.of(0), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+                } finally {
+                    statement.execute("RESET ROLE");
+                }
+                assertEquals(List.of(2), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+
                 alice.execute("DROP SCHEMA ml CASCADE");
                 assertEquals(List.of(), modelNames(alice));
             }
@@ -341,12 +367,22 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
     }
 
     private static List<String> modelNames(Statement statement) throws SQLException {
+        return names(statement, "SHOW MODEL ALL",
+                row -> row.getString("Schema Name") + "." + row.getString("Model Name"));
+    }
+
+    private static List<String> names(Statement statement, String sql, RowReader reader) throws SQLException {
         List<String> names = new ArrayList<>();
-        try (ResultSet rows = statement.executeQuery("SHOW MODEL ALL")) {
+        try (ResultSet rows = statement.executeQuery(sql)) {
             while (rows.next()) {
-                names.add(rows.getString("Schema Name") + "." + rows.getString("Model Name"));
+                names.add(reader.read(rows));
             }
         }
         return names;
+    }
+
+    @FunctionalInterface
+    private interface RowReader {
+        String read(ResultSet row) throws SQLException;
     }
 }

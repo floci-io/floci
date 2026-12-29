@@ -3,18 +3,32 @@ package io.floci.aws.services.amplifygen3;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.net.HostAndPort;
+import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,8 +38,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class Gen3BackendControllerTest {
@@ -36,13 +53,15 @@ class Gen3BackendControllerTest {
 
     private final Gen3Branch branch = new Gen3Branch(ACCOUNT, "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev",
             0, Gen3Branch.READY, null, List.of(new Key("1", "old", Key.INACTIVE, 0, 0),
-                    new Key("2", "current", Key.ACTIVE, 0, 0)));
+                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null);
     private final Gen3Site site = mock(Gen3Site.class);
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
     private final CurrentVertxRequest current = mock(CurrentVertxRequest.class);
-    private final Gen3BackendController backend = new Gen3BackendController(mock(Gen3DataApi.class), site,
-            requestContext, current);
+    private final Gen3DataApi dataApi = mock(Gen3DataApi.class);
+    private final Gen3Auth auth = mock(Gen3Auth.class);
+    private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth, site, requestContext,
+            current, new ObjectMapper());
 
     @BeforeEach
     void routeToTheBranch() {
@@ -57,8 +76,83 @@ class Gen3BackendControllerTest {
         refused("No apikey was sent.", Map.of());
         refused("The apikey is not a valid key for this backend.", Map.of("apikey", "old"));
         refused("The bearer token is not valid for this backend.",
-                Map.of("apikey", "current", "Authorization", "Bearer current"));
-        assertEquals(404, ask("GET", "/auth", Map.of("apikey", "current")).getStatus());
+                Map.of("apikey", "current", "Authorization", "Basic current"));
+        assertEquals(404, ask("GET", "/authors", Map.of("apikey", "current")).getStatus());
+    }
+
+    @Test
+    void theTokenOfAUserSaysWhoAsksTheDataApi() throws IOException, SQLException {
+        JsonNode claims = new ObjectMapper().readTree("{\"sub\":\"u1\"}");
+        when(auth.verify(any(), eq("good"))).thenReturn(new Verified(claims, false));
+        when(auth.verify(any(), eq("bad"))).thenReturn(Verified.INVALID);
+        when(auth.verify(any(), eq("ended"))).thenReturn(new Verified(null, true));
+        when(auth.verify(any(), eq("later"))).thenThrow(new SQLException("no Docker"));
+        when(dataApi.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+
+        assertEquals(200, ask("GET", "/rest/notes", bearer("good")).getStatus());
+        verify(dataApi).answer(any(), any(), any(), same(claims));
+        refused("The bearer token is not valid for this backend.", bearer("bad"));
+        refused("invalid credential", bearer("ended"));
+        assertEquals(503, ask("GET", "/rest/notes", bearer("later")).getStatus());
+
+        ask("GET", "/rest/notes", Map.of("Authorization", SIGNED));
+        verify(dataApi).answer(any(), any(), any(), same(Gen3DataApi.SERVICE));
+    }
+
+    @Test
+    void theSignInLearnsWhichOriginsAreSitesOfTheEnvironment() {
+        hosts("shop.amplify.app", "preview");
+        hosts("prod.amplify.app", "production");
+        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+
+        ask("POST", "/auth/sign-in/email", Map.of("apikey", "current", "Origin", "https://prod.amplify.app"),
+                "{\"callbackURL\":\"https://shop.amplify.app/in?a=b\",\"redirectTo\":\"/here\"}");
+        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")));
+
+        ask("POST", "/auth/sign-out", Map.of("apikey", "current", "Origin", "https://example.com"), "no JSON");
+        verify(auth).answer(any(), any(), any(), eq(List.of()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GET, /auth/verify-email?token=t, 200", "GET, /auth/magic-link/verify?token=t, 200",
+        "GET, /auth/reset-password/t?callbackURL=u, 200", "GET, /auth/delete-user/callback?token=t, 200",
+        "POST, /auth/reset-password/t, 401", "GET, /auth/get-session, 401"})
+    void aLinkOfAnEmailNeedsNoKey(String method, String uri, int status) {
+        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+
+        assertEquals(status, ask(method, uri, Map.of()).getStatus());
+    }
+
+    @Test
+    void theContainerKnowsTheSameLinks() throws IOException {
+        String script = Files.readString(Path.of("src/main/resources/amplifygen3/auth-server.mjs"));
+
+        assertTrue(script.replace("\\/", "/").contains("^/auth/(" + Gen3BackendController.EMAIL_LINKS + ")$"));
+    }
+
+    @Test
+    void theMethodsNeedNoContainer() {
+        Response methods = ask("GET", "/auth/methods", Map.of("apikey", "current"));
+
+        assertTrue(methods.getEntity().toString().startsWith("{\"emailAndPassword\":{\"enabled\":true"));
+        verifyNoInteractions(auth);
+    }
+
+    @Test
+    void aBodyForTheSignInIsSmaller() {
+        String large = "a".repeat(1024 * 1024 + 1);
+        assertEquals(413, ask("POST", "/auth/sign-in/email", Map.of("apikey", "current"), large).getStatus());
+    }
+
+    @Test
+    void aTrustedOriginMayAskFromABrowser() {
+        when(routing.get(Gen3BackendFilter.BRANCH_KEY))
+                .thenReturn(branch.withAuth("{\"trustedOrigins\":[\"http://dev.test\"]}"));
+
+        assertEquals("http://dev.test", ask("GET", "/health", Map.of("Origin", "http://dev.test"))
+                .getHeaderString("Access-Control-Allow-Origin"));
+        assertNull(ask("GET", "/health", Map.of("Origin", "http://other.test"))
+                .getHeaderString("Access-Control-Allow-Origin"));
     }
 
     @Test
@@ -139,13 +233,30 @@ class Gen3BackendControllerTest {
                 "Access-Control-Request-Headers", headers.get("Access-Control-Request-Headers"), "Origin", origin);
     }
 
+    private static Map<String, String> bearer(String token) {
+        return Map.of("apikey", "current", "Authorization", "Bearer " + token);
+    }
+
     private Response ask(String method, String uri, Map<String, String> headers) {
+        return ask(method, uri, headers, null);
+    }
+
+    private Response ask(String method, String uri, Map<String, String> headers, String body) {
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.method()).thenReturn(HttpMethod.valueOf(method));
         when(request.uri()).thenReturn(uri);
         when(request.getHeader("User-Agent")).thenReturn("test");
         headers.forEach((name, value) -> when(request.getHeader(name)).thenReturn(value));
+        when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap().addAll(headers));
+        when(request.scheme()).thenReturn("http");
+        when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(80, "127.0.0.1"));
+        when(request.authority()).thenReturn(HostAndPort.create("b1.amplify-backend.floci.test", 80));
         when(routing.request()).thenReturn(request);
-        return backend.get(null);
+        if (body == null) {
+            return backend.get(null);
+        }
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        when(request.getHeader("Content-Length")).thenReturn(String.valueOf(bytes.length));
+        return backend.post(new ByteArrayInputStream(bytes));
     }
 }

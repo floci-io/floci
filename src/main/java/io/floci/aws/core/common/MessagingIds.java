@@ -11,8 +11,12 @@ public final class MessagingIds {
     private MessagingIds() {
     }
 
+    public static boolean isTooLong(String id) {
+        return id.length() > MAX_LENGTH;
+    }
+
     /** Whether {@code id} holds 1 to 128 ASCII letters, digits and punctuation characters, and nothing else. */
     public static boolean isValid(String id) {
-        return !id.isEmpty() && id.length() <= MAX_LENGTH && id.chars().allMatch(c -> '!' <= c && c <= '~');
+        return !id.isEmpty() && !isTooLong(id) && id.chars().allMatch(c -> '!' <= c && c <= '~');
     }
 }

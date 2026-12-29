@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -128,7 +129,7 @@ public class Gen3Branches {
         }
         JsonNode own = environment.settings().path("Backend");
         return new Backend(name, settings.path("MigrationsDirectory").stringValue(null), member(own, "Auth"),
-                member(own, "Database"), null, newKey, null);
+                member(own, "Database"), null, newKey, null, null);
     }
 
     private static JsonNode member(JsonNode settings, String name) {
@@ -187,7 +188,7 @@ public class Gen3Branches {
                 .map(Gen3Branches::again).orElseGet(() -> new Gen3Branch(deployment.accountId(), deployment.region(),
                         deployment.appName(), environment.name(), name, arn(deployment, name),
                         UUID.randomUUID().toString(), gitBranch, EpochSeconds.fromInstant(clock.instant()),
-                        Gen3Branch.CREATING, null, List.of()));
+                        Gen3Branch.CREATING, null, List.of(), null, null));
     }
 
     static String arn(Gen3Deployment deployment, String name) {
@@ -239,6 +240,23 @@ public class Gen3Branches {
                 store.put(current.withDatabase(applied));
             });
         }
+    }
+
+    /** Has the branch of a deployment that went live use its sign-in settings. Called with the service's lock. */
+    void live(Gen3Deployment deployment) {
+        if (deployment.backend() == null) {
+            return;
+        }
+        JsonNode auth = deployment.backend().auth();
+        Map<String, String> emails = deployment.backend().emailTemplates();
+        if (auth == null && emails == null) {
+            return;
+        }
+        store.find(deployment.region(), deployment.appName(), deployment.environmentName(),
+                deployment.backend().branchName()).ifPresent(branch -> {
+                    Gen3Branch changed = auth == null ? branch : branch.withAuth(auth.stringValue(null));
+                    store.put(emails == null ? changed : changed.withEmailTemplates(emails));
+                });
     }
 
     /** Starts the database. A branch that was deleted meanwhile leaves none behind. */

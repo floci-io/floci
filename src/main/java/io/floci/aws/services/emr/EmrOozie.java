@@ -16,7 +16,8 @@ import java.util.stream.Collectors;
  * do ({@link EmrLivy}, {@link EmrZeppelin}): in a container of the cluster's image on its network, with the cluster's
  * Hadoop and Spark settings and its instance profile's credentials, so the launchers of its workflows' actions are YARN
  * applications on the cluster. It listens on {@link #PORT}, or the port the cluster's {@code oozie-site} names
- * ({@link #port}), which Floci reaches and serves to clients outside the cluster ({@link EmrOozieRoutes}).
+ * ({@link #port}), and over HTTPS with the cluster's in-transit encryption from emr-7.3.0 on {@link #HTTPS_PORT}
+ * ({@link #TLS_SITE}), which Floci reaches and serves to clients outside the cluster ({@link EmrOozieRoutes}).
  */
 final class EmrOozie {
 
@@ -37,10 +38,40 @@ final class EmrOozie {
      */
     static final String PORT_PROPERTY = "oozie.http.port";
     /**
+     * The property of {@code oozie-site.xml} that turns HTTPS on, with which Oozie 5.2.1's server serves HTTPS on
+     * {@link #HTTPS_PORT}, or the port {@link #HTTPS_PORT_PROPERTY} names, and keeps its HTTP port for its launchers'
+     * callbacks, the paths under {@code /oozie/callback}, every other path there asking for HTTPS; "you can disable
+     * SSL for Oozie by setting the oozie.https.enabled property to false in cluster configuration" (Management Guide,
+     * "Understanding in-transit encryption").
+     */
+    static final String HTTPS_PROPERTY = "oozie.https.enabled";
+    /**
+     * The port the server serves HTTPS on, unless the cluster names another: EMR's table's, {@code oozie.https.port}'s
+     * default, and the property that sets it.
+     */
+    static final int HTTPS_PORT = 11443;
+    static final String HTTPS_PORT_PROPERTY = "oozie.https.port";
+    /**
+     * The properties of {@code oozie-site.xml} naming the key store Oozie serves HTTPS with and its password, which
+     * Oozie 5.2.1 also takes as its key's, as the key of Floci's key store has the store's, by the key of the node's
+     * {@code ssl-server.xml} whose value each takes, after {@code ssl.server.}.
+     */
+    static final Map<String, String> KEY_STORE_SETTINGS = keyStoreSettings();
+    /**
+     * Floci's properties of {@code oozie-site.xml} where the cluster's in-transit encryption has PEM certificates,
+     * from emr-7.3.0, ahead of the cluster's, which replace any of them: HTTPS on, as the Management Guide's in-transit
+     * table lists {@code oozie.https.port} 11443 from that release, with the key store the node's {@code
+     * ssl-server.xml} names ({@link #KEY_STORE_SETTINGS}), each a placeholder ({@link
+     * EmrTlsCertificates#sslServerPlaceholder}), which the server's command fills ({@link #TLS_VARIABLE}).
+     */
+    static final Map<String, String> TLS_SITE = EmrTlsCertificates.httpsSettings(HTTPS_PROPERTY, KEY_STORE_SETTINGS);
+    /**
      * The property of {@code oozie-site.xml} giving the server's address, which the launchers of its workflows'
      * actions call back at once each has ended: Oozie's default, {@code
      * http://${oozie.http.hostname}:${oozie.http.port}/oozie}, names 0.0.0.0, where a node reaches only itself, and the
-     * server would learn an action has ended only as it checks the action, ten minutes later.
+     * server would learn an action has ended only as it checks the action, ten minutes later. It names the server's
+     * HTTP port, which it keeps for them with HTTPS on, as EMR's are "over HTTP, even with In-Transit Encryption
+     * enabled" (Release Guide, Oozie's 7.x release notes).
      */
     static final String BASE_URL_PROPERTY = "oozie.base.url";
     /** What Floci asks the server for to know it answers: its system mode. */
@@ -81,6 +112,8 @@ final class EmrOozie {
     static final String CLASSPATH_PROPERTY = "yarn.application.classpath";
     /** The server's {@code yarn-site.xml} property {@link #CLASSPATH_PROPERTY}. */
     static final String YARN_SITE_VARIABLE = "FLOCI_OOZIE_YARN_SITE";
+    /** Set where the server's site holds {@link #TLS_SITE}, whose placeholders its command fills. */
+    static final String TLS_VARIABLE = "FLOCI_OOZIE_HTTPS";
     /**
      * The name of a jar of Spark's YARN support with a suffix after its version, as the release's has
      * ({@code spark-yarn_2.12-3.5.2-amzn-1.jar}), as a Bash pattern whose first group is the name without it: Oozie's
@@ -122,18 +155,20 @@ final class EmrOozie {
     /**
      * Floci's command for the server, which runs after Floci's Spark and Hadoop configurations of the container's own
      * are set up, as a step's command does. It gives Oozie a configuration folder of its own, {@link #CONF}: Bigtop's
-     * templates, the container's Hadoop and Spark configurations, the Hadoop one's site files taking in the image's
-     * by their whole path, as Oozie reads each from a stream, where a name relative to the folder finds nothing, and
-     * its {@code yarn-site.xml}, which Floci's setup opens on its first line, taking {@link #YARN_SITE_VARIABLE}'s
-     * property after that line, ahead of the container's own, which replace it, and the Spark one without the driver's
-     * host, the container's name, which a Spark action's driver in client mode, in
-     * its launcher's YARN container, would give its executors, {@code oozie-site.xml} as {@link #SITE_VARIABLE} holds
-     * it, and {@code oozie-env.sh} with Java 8, Oozie's folders in {@link #WORK} and the server's user, then the
-     * cluster's {@code oozie-env}. Each action's sharelib, Oozie's jars and the cluster's ({@link #SHARELIB_SOURCES}),
-     * Spark's naming its YARN jar without a suffix after its version ({@link #SUFFIXED_YARN_JAR}), goes into HDFS as
-     * {@code oozie-setup.sh sharelib create} puts it, in a {@code lib_<time>} folder of {@link
-     * #LIBPATH_VARIABLE}'s, the newest of which Oozie reads. Oozie's database, Derby as Oozie's default, is made, and
-     * {@code oozied.sh run} runs the server in the foreground, so the command runs as long as it does.
+     * templates, the container's Hadoop and Spark configurations, the Hadoop one's site files taking in the image's by
+     * their whole path, as Oozie reads each from a stream, where a name relative to the folder finds nothing, and its
+     * {@code yarn-site.xml}, which Floci's setup opens on its first line, taking {@link #YARN_SITE_VARIABLE}'s property
+     * after that line, ahead of the container's own, which replace it, and the Spark one without the driver's host, the
+     * container's name, which a Spark action's driver in client mode, in its launcher's YARN container, would give its
+     * executors, {@code oozie-site.xml} as {@link #SITE_VARIABLE} holds it, where {@link #TLS_VARIABLE} is set its
+     * placeholders filled with the values of the node's {@code ssl-server.xml} ({@link
+     * EmrTlsCertificates#sslServerFiller}), and {@code oozie-env.sh} with Java 8, Oozie's folders in {@link #WORK} and
+     * the server's user, then the cluster's {@code oozie-env}. Each action's sharelib, Oozie's jars and the cluster's
+     * ({@link #SHARELIB_SOURCES}), Spark's naming its YARN jar without a suffix after its version ({@link
+     * #SUFFIXED_YARN_JAR}), goes into HDFS as {@code oozie-setup.sh sharelib create} puts it, in a {@code lib_<time>}
+     * folder of {@link #LIBPATH_VARIABLE}'s, the newest of which Oozie reads. Oozie's database, Derby as Oozie's
+     * default, is made, and {@code oozied.sh run} runs the server in the foreground, so the command runs as long as it
+     * does.
      */
     static final String SERVER_COMMAND = """
             #!/bin/bash
@@ -153,7 +188,9 @@ final class EmrOozie {
             if [ -f "$spark_defaults" ]; then
               sed -i '/^spark\\.driver\\.host[[:space:]]/d' "$spark_defaults" || exit
             fi
-            printf '%%s\\n' "$%4$s" > "$conf/oozie-site.xml" || exit
+            oozie_site=$%4$s
+            %16$s
+            printf '%%s\\n' "$oozie_site" > "$conf/oozie-site.xml" || exit
             {
               echo 'export JAVA_HOME=%6$s'
               echo "export OOZIE_CONFIG=$conf"
@@ -186,7 +223,8 @@ final class EmrOozie {
             exec %1$s/bin/oozied.sh run
             """.formatted(HOME, CONF, WORK, SITE_VARIABLE, ENV_VARIABLE, JAVA_HOME, USER, sharelibLines(),
             SHARELIB, HADOOP_CONF, SPARK_CONF, LIBPATH_VARIABLE, EmrServerlessSparkRunner.ORIGINAL_SITE_PREFIX,
-            YARN_SITE_VARIABLE, SUFFIXED_YARN_JAR);
+            YARN_SITE_VARIABLE, SUFFIXED_YARN_JAR,
+            EmrTlsCertificates.sslServerFiller("oozie_site", TLS_VARIABLE, KEY_STORE_SETTINGS.values()));
 
     private EmrOozie() {
     }
@@ -198,6 +236,14 @@ final class EmrOozie {
         site.put("oozie.service.SparkConfigurationService.spark.configurations", "*=" + SPARK_CONF);
         site.put(LIBPATH_PROPERTY, "/user/" + USER + "/share/lib");
         return Collections.unmodifiableMap(site);
+    }
+
+    // KEY_STORE_SETTINGS, in the order oozie-site.xml lists them.
+    private static Map<String, String> keyStoreSettings() {
+        Map<String, String> settings = new LinkedHashMap<>();
+        settings.put("oozie.https.keystore.file", "keystore.location");
+        settings.put("oozie.https.keystore.pass", "keystore.password");
+        return Collections.unmodifiableMap(settings);
     }
 
     private static Map<String, List<String>> sharelibSources() {
@@ -244,6 +290,25 @@ final class EmrOozie {
     }
 
     /**
+     * Whether Oozie's server serves HTTPS with the cluster's {@code oozie-site}, Floci's site holding {@link #TLS_SITE}
+     * where {@code tls}: its {@link #HTTPS_PROPERTY}, else Floci's, read as Hadoop's configuration reads a boolean,
+     * case and surrounding blanks aside.
+     */
+    static boolean https(boolean tls, Map<String, String> oozieSite) {
+        return Boolean.parseBoolean(oozieSite.getOrDefault(HTTPS_PROPERTY, String.valueOf(tls)).strip());
+    }
+
+    /**
+     * The port clients reach the server's web services API at with the cluster's {@code oozie-site}, Floci's site
+     * holding {@link #TLS_SITE} where {@code tls}: over HTTPS ({@link #https}), its {@link #HTTPS_PORT_PROPERTY}, else
+     * {@link #HTTPS_PORT}, a value that names no port giving way to the default; else its HTTP port ({@link #port}).
+     */
+    static int clientPort(boolean tls, Map<String, String> oozieSite) {
+        return https(tls, oozieSite) ? EmrSparkSteps.port(oozieSite.get(HTTPS_PORT_PROPERTY), HTTPS_PORT)
+                : port(oozieSite);
+    }
+
+    /**
      * The folder in HDFS the server's sharelib goes in, the one Oozie reads it from: the cluster's {@code oozie-site}'s
      * {@link #LIBPATH_PROPERTY}, else Floci's, as Oozie's {@code oozie-setup.sh sharelib create} puts it where that
      * property names.
@@ -262,12 +327,15 @@ final class EmrOozie {
     }
 
     /**
-     * The server's {@code oozie-site.xml}: {@link #SITE}, then the cluster's {@code oozie-site}, then the address the
-     * launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code host}, the name of the cluster's primary node,
-     * which the server runs on, which the cluster's does not change.
+     * The server's {@code oozie-site.xml}: {@link #SITE}, {@link #TLS_SITE} where {@code tls}, then the cluster's
+     * {@code oozie-site}, then the address the launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code
+     * host}, the name of the cluster's primary node, which the server runs on, which the cluster's does not change.
      */
-    static String site(Map<String, String> oozieSite, String host) {
+    static String site(Map<String, String> oozieSite, String host, boolean tls) {
         Map<String, String> properties = new LinkedHashMap<>(SITE);
+        if (tls) {
+            properties.putAll(TLS_SITE);
+        }
         properties.putAll(oozieSite);
         properties.put(BASE_URL_PROPERTY, "http://" + host + ":" + port(oozieSite) + "/oozie");
         StringBuilder xml = new StringBuilder("<?xml version=\"1.0\"?>\n<configuration>\n");
@@ -280,19 +348,23 @@ final class EmrOozie {
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): those the cluster's {@code spark-env}
      * exports, as a step's container gets them, for its Spark actions; the cluster's {@code oozie-env} where it
      * exports any; the server's {@code oozie-site.xml}, with {@code host}, the name of the cluster's primary node,
-     * which the server runs on; the folder its sharelib goes in; and the class path of its launchers' containers on a
-     * cluster of {@code releaseLabel}.
+     * which the server runs on, and {@link #TLS_SITE} where {@code tls}, and {@link #TLS_VARIABLE} then; the folder its
+     * sharelib goes in; and the class path of its launchers' containers on a cluster of {@code releaseLabel}.
      */
     static Map<String, String> environment(Map<String, String> sparkEnvironment, Map<String, String> oozieEnvironment,
-                                           Map<String, String> oozieSite, String releaseLabel, String host) {
+                                           Map<String, String> oozieSite, String releaseLabel, String host,
+                                           boolean tls) {
         Map<String, String> variables = new LinkedHashMap<>(sparkEnvironment);
         if (!oozieEnvironment.isEmpty()) {
             variables.put(ENV_VARIABLE, EmrServerlessSparkRunner.exportLines(oozieEnvironment));
         }
-        variables.put(SITE_VARIABLE, site(oozieSite, host));
+        variables.put(SITE_VARIABLE, site(oozieSite, host, tls));
         variables.put(LIBPATH_VARIABLE, sharelibPath(oozieSite));
         variables.put(YARN_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperty(CLASSPATH_PROPERTY,
                 EmrServerlessSparkRunner.yarnApplicationClassPath(releaseLabel)));
+        if (tls) {
+            variables.put(TLS_VARIABLE, "true");
+        }
         return variables;
     }
 }

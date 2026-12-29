@@ -135,6 +135,12 @@
 # src/main/resources/aws/amazonmq-configurations.json, the engine versions Amazon MQ offers and what a broker
 # configuration can hold, is copied from the Amazon MQ developer guide by tools/aws/fetch_amazonmq_configurations.py
 # (make amazonmq-configurations-fetch).
+# src/main/resources/amplifygen3/auth-config.schema.json, the JSON Schema of the sign-in settings of an AWS Amplify Gen 3
+# backend, is copied from a release of the AWS CLI by tools/aws/fetch_amplifygen3_auth_schema.py
+# (make amplifygen3-auth-schema-sync).
+# src/main/resources/amplifygen3/email-templates.json, the emails of that sign-in, and the test cases for them are taken
+# from a release of the AWS CLI by tools/aws/fetch_amplifygen3_email_templates.py
+# (make amplifygen3-email-templates-sync).
 # src/main/resources/aws/cloudcontrol-request-shapes.json, the Cloud Control API request constraints of the operations
 # that read, list and cancel resource requests, is generated from botocore's Cloud Control model by
 # tools/aws/regen_cloudcontrol_shapes.py.
@@ -340,7 +346,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify identity-center-guide-fetch identity-center-guide-verify cross-account-pass-role-fetch cross-account-pass-role-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -362,7 +368,8 @@ PREFIX ?= $(HOME)/.local
         cloudtrail-read-only-operations-sync cloudtrail-read-only-operations-check \
         cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
-        snowball-sync snowball-verify \
+        snowball-sync snowball-verify amplifygen3-auth-schema-sync amplifygen3-auth-schema-verify \
+        amplifygen3-email-templates-sync amplifygen3-email-templates-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         bcm-data-exports-tables-sync bcm-data-exports-tables-check bcm-data-exports-tables-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -552,6 +559,18 @@ slr-refusals-fetch: ## Read what AWS's evaluation suite records IAM refusing aro
 
 slr-refusals-verify: ## Fail when a check src/main/resources/iam/service-linked-role-refusals.json vendors no longer asserts what the file does (network)
 	$(PYTHON) tools/aws/fetch_iam_slr_refusals.py --verify
+
+identity-center-guide-fetch: ## Read what the IAM Identity Center User Guide says of IAM, every page of it, into src/main/resources/aws/identity-center-guide.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_identity_center_guide.py
+
+identity-center-guide-verify: ## Fail when the IAM Identity Center User Guide no longer says what src/main/resources/aws/identity-center-guide.json does (network)
+	$(PYTHON) tools/aws/fetch_identity_center_guide.py --verify
+
+cross-account-pass-role-fetch: ## Read what each API answers a role of another account passed to it, as AWS's evaluation suite and the published measurements record it, into src/main/resources/aws/cross-account-pass-role.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_cross_account_pass_role.py
+
+cross-account-pass-role-verify: ## Fail when AWS's evaluation suite or a published measurement no longer says what src/main/resources/aws/cross-account-pass-role.json does (network)
+	$(PYTHON) tools/aws/fetch_cross_account_pass_role.py --verify
 
 resource-policy-requirements-fetch: ## Read which resources' own policy must allow a request and which services' policies give nothing or only listed actions, as AWS's documentation says, into src/main/resources/aws/resource-policy-requirements.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_resource_policy_requirements.py
@@ -1946,6 +1965,23 @@ SLR_DOCS_PATHS := tools/slr/docs.json tools/slr/fetch_slr_docs.py tools/slr/test
 SLR_REFUSALS_PATHS := src/main/resources/iam/service-linked-role-refusals.json tools/aws/fetch_iam_slr_refusals.py \
 	tools/aws/test_fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
 	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt
+# The fetcher takes the code of the guide's error from the refusals AWS's evaluation suite records, and its status and
+# operations from botocore's IAM model, so those and the modules that read the model are its sources too.
+IDENTITY_CENTER_GUIDE_PATHS := src/main/resources/aws/identity-center-guide.json \
+	tools/aws/fetch_identity_center_guide.py tools/aws/test_fetch_identity_center_guide.py \
+	src/main/resources/iam/service-linked-role-refusals.json tools/aws/vendored_sources.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/fetch_bedrock_reranking_permissions.py \
+	tools/aws/fetch_secretsmanager_required_permissions.py tools/aws/fetch_sns_source_keys.py \
+	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt \
+	tools/aws/fetch_access_denied_forms.py src/main/resources/iam/managed-policy-documents.json
+# The fetcher reads a refusal for the operations and members the tables of passed roles and passed network connectors
+# give, the checks as the access denied forms fetcher reads them, and the codes and statuses from botocore's models, so
+# those are its sources too.
+CROSS_ACCOUNT_PASS_ROLE_PATHS := src/main/resources/aws/cross-account-pass-role.json \
+	tools/aws/fetch_cross_account_pass_role.py tools/aws/test_fetch_cross_account_pass_role.py \
+	src/main/resources/aws/iam-passed-roles.json src/main/resources/aws/iam-passed-network-connectors.json \
+	tools/aws/fetch_access_denied_forms.py tools/aws/vendored_sources.py \
+	tools/aws/fetch_eks_conditions.py tools/aws/regen_partitions.py tools/aws/requirements.txt
 # The fetcher grants a resource type only where the request resources table gives it an ARN format, so that table is
 # its source too, and reads the actions a workspace policy gives through the documented routes, so are they.
 RESOURCE_POLICY_REQUIREMENTS_PATHS := src/main/resources/aws/resource-policy-requirements.json \
@@ -2021,7 +2057,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; memorydbparameters=0; amazonmq=0; flinkwindows=0; \
+	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; crossaccount=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; identitycenter=0; memorydbparameters=0; amazonmq=0; flinkwindows=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -2139,6 +2175,12 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; then \
 		$(MAKE) --no-print-directory slr-refusals-verify || slrrefusals=$$?; \
 	fi; \
+	if covers "$(IDENTITY_CENTER_GUIDE_PATHS)" "what the IAM Identity Center User Guide says of IAM"; then \
+		$(MAKE) --no-print-directory identity-center-guide-verify || identitycenter=$$?; \
+	fi; \
+	if covers "$(CROSS_ACCOUNT_PASS_ROLE_PATHS)" "what each API answers a role of another account passed to it"; then \
+		$(MAKE) --no-print-directory cross-account-pass-role-verify || crossaccount=$$?; \
+	fi; \
 	if covers "$(RESOURCE_POLICY_REQUIREMENTS_PATHS)" "the resources whose own policy must allow a request"; then \
 		$(MAKE) --no-print-directory resource-policy-requirements-verify || resourcepolicies=$$?; \
 	fi; \
@@ -2223,7 +2265,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
-			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
+			|| [ $$slrrefusals -ne 0 ] || [ $$identitycenter -ne 0 ] || [ $$crossaccount -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
 			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$memorydbparameters -ne 0 ] || [ $$amazonmq -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] || [ $$flinkwindows -ne 0 ] || [ $$fullawsaccess -ne 0 ] || [ $$schedulertrust -ne 0 ] \
 			|| [ $$s3policyrefusals -ne 0 ] || [ $$codebuildsharing -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
@@ -2279,6 +2321,8 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
 		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
 		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
+		if [ $$identitycenter -ne 0 ]; then echo "       what the IAM Identity Center User Guide says of IAM, see its message above"; fi; \
+		if [ $$crossaccount -ne 0 ]; then echo "       what each API answers a role of another account passed to it, see its message above"; fi; \
 		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
 		if [ $$accessdenied -ne 0 ]; then echo "       the policy types an access denied message names, see its message above"; fi; \
 		if [ $$flinkwindows -ne 0 ]; then echo "       the maintenance windows of Managed Service for Apache Flink, see its message above"; fi; \
@@ -2835,6 +2879,18 @@ snowball-sync: ## Copy the Snowball stemmers and stopwords text search uses from
 
 snowball-verify: ## Compare the vendored Snowball stemmers and stopwords with their pinned releases (online)
 	$(PYTHON) tools/aws/fetch_snowball_stemmers.py --verify
+
+amplifygen3-auth-schema-sync: ## Copy the schema of Amplify Gen 3's sign-in settings from its AWS CLI release (online; commit the result)
+	$(PYTHON) tools/aws/fetch_amplifygen3_auth_schema.py
+
+amplifygen3-auth-schema-verify: ## Compare the vendored schema of Amplify Gen 3's sign-in settings with its release (online)
+	$(PYTHON) tools/aws/fetch_amplifygen3_auth_schema.py --verify
+
+amplifygen3-email-templates-sync: ## Copy the sign-in emails of Amplify Gen 3 from their AWS CLI release (online; commit the result)
+	$(PYTHON) tools/aws/fetch_amplifygen3_email_templates.py
+
+amplifygen3-email-templates-verify: ## Compare the vendored sign-in emails of Amplify Gen 3 with their release (online)
+	$(PYTHON) tools/aws/fetch_amplifygen3_email_templates.py --verify
 
 elasticache-otel-metrics-sync: ## Regenerate src/main/resources/aws/elasticache-otel-metrics.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py

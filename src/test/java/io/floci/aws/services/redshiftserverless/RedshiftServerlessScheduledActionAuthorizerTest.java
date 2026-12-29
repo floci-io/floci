@@ -17,7 +17,6 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -159,10 +158,11 @@ class RedshiftServerlessScheduledActionAuthorizerTest {
     }
 
     @Test
-    void roleOfAnotherAccountIsRefusedWithoutLookingItUp() {
+    void roleOfAnotherAccountIsLookedUpThere() {
         Optional<String> refusal = authorizer.refusal("arn:aws:iam::210987654321:role/scheduler", ACCOUNT_ID, TARGET);
-        assertTrue(refusal.isPresent());
-        verify(iamService, never()).findRole(anyString(), anyString());
+        assertTrue(refusal.orElseThrow().contains("does not exist"));
+        verify(iamService).findRole("210987654321", "scheduler");
+        verify(iamService, never()).findRole(ACCOUNT_ID, "scheduler");
     }
 
     @Test
