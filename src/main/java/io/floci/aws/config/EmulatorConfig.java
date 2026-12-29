@@ -3312,6 +3312,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long queryCompletionDelayMs();
+
+        /** Publish IncomingLogEvents in the AWS/Logs namespace. */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface CloudWatchMetricsServiceConfig {

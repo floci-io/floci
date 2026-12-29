@@ -139,9 +139,11 @@ public interface ClusterStorage {
      * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
      * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
      * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
-     * metastore without it.
+     * metastore without it. {@code tls}, where not null, are the certificates of the cluster's in-transit encryption
+     * for a primary node that runs no YARN, as on that cluster, whose YARN would carry them otherwise ({@link
+     * Yarn#tls}): EMR distributes them to every node, YARN or not.
      */
-    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs, Tls tls) {
 
         /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
@@ -151,6 +153,11 @@ public interface ClusterStorage {
         /** The metastore and {@code queryEngine}, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
             this(role, settings, queryEngine, true);
+        }
+
+        /** The metastore and {@code queryEngine}, with the cluster's HDFS unless {@code hdfs} is false. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+            this(role, settings, queryEngine, hdfs, null);
         }
     }
 

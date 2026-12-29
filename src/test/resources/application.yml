@@ -310,6 +310,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
     cloudwatchmetrics:
       enabled: true
     paymentcryptography:
