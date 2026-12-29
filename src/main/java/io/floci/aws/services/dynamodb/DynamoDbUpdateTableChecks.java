@@ -41,6 +41,8 @@ final class DynamoDbUpdateTableChecks {
 
     private static final List<String> INDEX_ACTIONS = List.of("Update", "Create", "Delete");
 
+    private static final List<String> VECTOR_INDEX_ACTIONS = List.of("Create", "Delete");
+
     private DynamoDbUpdateTableChecks() {
     }
 
@@ -83,20 +85,35 @@ final class DynamoDbUpdateTableChecks {
         }
     }
 
+    static void requireDistinctIndexNames(JsonNode request) {
+        Set<String> globalNames = distinctIndexNames(request.path("GlobalSecondaryIndexUpdates"), INDEX_ACTIONS,
+                "global secondary");
+        Set<String> names = distinctIndexNames(request.path("VectorIndexUpdates"), VECTOR_INDEX_ACTIONS, "vector");
+        names.retainAll(globalNames);
+        if (!names.isEmpty()) {
+            throw invalidParameter("Duplicate IndexName found across different index updates in the same request. "
+                    + "Index: " + names.iterator().next());
+        }
+    }
+
+    private static Set<String> distinctIndexNames(JsonNode updates, List<String> actions, String kind) {
+        Set<String> names = new HashSet<>();
+        for (JsonNode update : updates) {
+            for (String action : actions) {
+                String name = JsonNodes.asText(update.path(action).path("IndexName"), null);
+                if (name != null && !names.add(name)) {
+                    throw invalidParameter("Only one " + kind + " index update per index is allowed "
+                            + "simultaneously. Index: " + name);
+                }
+            }
+        }
+        return names;
+    }
+
     static void requireOneActionPerIndex(JsonNode request) {
         JsonNode updates = request.path("GlobalSecondaryIndexUpdates");
         if (updates.isArray() && updates.isEmpty()) {
             throw invalidParameter("List of GlobalSecondaryIndexUpdates is empty");
-        }
-        Set<String> names = new HashSet<>();
-        for (JsonNode update : updates) {
-            for (String action : INDEX_ACTIONS) {
-                String name = JsonNodes.asText(update.path(action).path("IndexName"), null);
-                if (name != null && !names.add(name)) {
-                    throw invalidParameter("Only one global secondary index update per index is allowed "
-                            + "simultaneously. Index: " + name);
-                }
-            }
         }
         for (JsonNode update : updates) {
             long actions = INDEX_ACTIONS.stream().filter(update::hasNonNull).count();

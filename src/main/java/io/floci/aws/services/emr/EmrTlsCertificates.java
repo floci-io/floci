@@ -22,6 +22,7 @@ import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
@@ -111,11 +112,12 @@ final class EmrTlsCertificates {
 
     /**
      * A node's key stores, made from the certificates, the trust store null where there is none, the properties of the
-     * ssl-server.xml and ssl-client.xml that name them, the zip file's privateKey.pem and certificateChain.pem, and the
-     * password of the key store and its key, which the cluster's {@code hadoop-ssl-server} may not name.
+     * ssl-server.xml and ssl-client.xml that name them, the zip file's privateKey.pem and certificateChain.pem, the
+     * password of the key store and its key, and that of the trust store, null with it, which the cluster's
+     * {@code hadoop-ssl-server} and {@code hadoop-ssl-client} may not name.
      */
     record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient,
-                  String privateKey, String certificateChain, String keyPassword) {
+                  String privateKey, String certificateChain, String keyPassword, String trustPassword) {
     }
 
     /**
@@ -171,7 +173,8 @@ final class EmrTlsCertificates {
         server.putAll(sslServer);
         client.putAll(sslClient);
         return new Stores(keyStore, trustStore, Collections.unmodifiableMap(server),
-                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN), keyPassword);
+                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN), keyPassword,
+                trustPassword);
     }
 
     /**
@@ -213,23 +216,22 @@ final class EmrTlsCertificates {
         write(stores, out, true);
     }
 
+    /**
+     * Writes the key store and trust store of {@code stores} to {@code out} as a tar archive extracted at the root of a
+     * query engine's container, in FOLDER, as EMR's engine reads them on the node it runs on.
+     */
+    static void writeOnEngine(Stores stores, OutputStream out) throws IOException {
+        try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
+            putStores(tar, stores, List.of(), List.of(KEY_STORE));
+        }
+    }
+
     private static void write(Stores stores, OutputStream out, boolean onRun) throws IOException {
         try (TarArchiveOutputStream tar = RetryingTarCopier.newTarStream(out)) {
-            String folder = FOLDER.substring(1);
             String pemFolder = PEM_FOLDER.substring(1);
-            for (String made : List.of(folder.substring(0, folder.lastIndexOf('/')), folder,
-                    pemFolder.substring(0, pemFolder.indexOf('/')), pemFolder.substring(0, pemFolder.lastIndexOf('/')),
-                    pemFolder)) {
-                TarArchiveEntry entry = new TarArchiveEntry(made + "/", TarArchiveEntry.LF_DIR);
-                entry.setMode(0755);
-                tar.putArchiveEntry(entry);
-                tar.closeArchiveEntry();
-            }
-            RetryingTarCopier.putEntry(tar, KEY_STORE.substring(1), stores.keyStore(), 0644);
-            RetryingTarCopier.putEntry(tar, THRIFT_KEY_STORE.substring(1), stores.keyStore(), 0644);
-            if (stores.trustStore() != null) {
-                RetryingTarCopier.putEntry(tar, TRUST_STORE.substring(1), stores.trustStore(), 0644);
-            }
+            putStores(tar, stores, List.of(pemFolder.substring(0, pemFolder.indexOf('/')),
+                    pemFolder.substring(0, pemFolder.lastIndexOf('/')), pemFolder),
+                    List.of(KEY_STORE, THRIFT_KEY_STORE));
             RetryingTarCopier.putEntry(tar, SSL_SERVER.substring(1), siteFile(stores.sslServer()), 0644);
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
             RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
@@ -246,6 +248,26 @@ final class EmrTlsCertificates {
                 RetryingTarCopier.putEntry(tar, conf + SSL_CLIENT.substring(FOLDER.length()),
                         siteFile(stores.sslClient()), 0644);
             }
+        }
+    }
+
+    // Puts FOLDER, then the other folders, the key store of stores at each of keyStores, and its trust store, in tar.
+    private static void putStores(TarArchiveOutputStream tar, Stores stores, List<String> folders,
+                                  List<String> keyStores) throws IOException {
+        String folder = FOLDER.substring(1);
+        List<String> made = new ArrayList<>(List.of(folder.substring(0, folder.lastIndexOf('/')), folder));
+        made.addAll(folders);
+        for (String name : made) {
+            TarArchiveEntry entry = new TarArchiveEntry(name + "/", TarArchiveEntry.LF_DIR);
+            entry.setMode(0755);
+            tar.putArchiveEntry(entry);
+            tar.closeArchiveEntry();
+        }
+        for (String keyStore : keyStores) {
+            RetryingTarCopier.putEntry(tar, keyStore.substring(1), stores.keyStore(), 0644);
+        }
+        if (stores.trustStore() != null) {
+            RetryingTarCopier.putEntry(tar, TRUST_STORE.substring(1), stores.trustStore(), 0644);
         }
     }
 

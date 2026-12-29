@@ -157,13 +157,12 @@ public class DynamoDbService implements AccountPurgeable {
 
 
     private static final int MAX_VECTOR_INDEXES_PER_TABLE = 5;
-    private static final int MAX_VECTOR_DIMENSIONS = 4096;
     private static final int MIN_VECTOR_INDEX_NAME_LENGTH = 3;
     // The order AWS prints the enum constraint in.
     static final List<String> BILLING_MODES = List.of("PROVISIONED", "PAY_PER_REQUEST");
     // The order AWS prints the enum constraint in, which is neither alphabetical nor the order
     // the API reference lists.
-    private static final List<String> VECTOR_DISTANCE_FUNCTIONS = List.of(
+    static final List<String> VECTOR_DISTANCE_FUNCTIONS = List.of(
             DynamoDbVectorScoring.DOT_PRODUCT,
             DynamoDbVectorScoring.COSINE,
             DynamoDbVectorScoring.EUCLIDEAN);
@@ -958,18 +957,8 @@ public class DynamoDbService implements AccountPurgeable {
         for (VectorIndexCreate create : newIndexes) {
             VectorIndex index = create.index();
             Long dimensions = index.getDimensions();
-            if (dimensions > MAX_VECTOR_DIMENSIONS) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Number of dimensions must be "
-                        + "between 1 and " + MAX_VECTOR_DIMENSIONS + " inclusive.", 400);
-            }
-            for (String searchSchemaAttr : index.getSearchSchemaAttributeNames()) {
-                if (!definedAttrs.contains(searchSchemaAttr)) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: One element in SearchSchema "
-                            + "is not defined in attribute definitions", 400);
-                }
-            }
+            DynamoDbVectorIndexChecks.requireSupportedDimensions(dimensions);
+            DynamoDbVectorIndexChecks.requireDefinedSearchSchema(index.getSearchSchemaAttributeNames(), definedAttrs);
             String vectorAttribute = index.getVectorAttributeName();
             Long seen = dimensionsByVectorAttribute.putIfAbsent(vectorAttribute, dimensions);
             if (seen != null && !seen.equals(dimensions)) {

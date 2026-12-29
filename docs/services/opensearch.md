@@ -94,6 +94,20 @@ OpenSearch Service-managed VPC endpoints, which Terraform's `aws_opensearch_vpc_
 | `RevokeVpcEndpointAccess` | `POST /2021-01-01/opensearch/domain/{name}/revokeVpcEndpointAccess` | Take that access away |
 | `ListVpcEndpointAccess` | `GET /2021-01-01/opensearch/domain/{name}/listVpcEndpointAccess` | List a domain's authorized principals |
 
+### Cross-Cluster Connections
+
+Connections for cross-cluster search, which Terraform's `aws_opensearch_outbound_connection` and `aws_opensearch_inbound_connection_accepter` manage.
+
+| Operation | Method + Path | Description |
+|---|---|---|
+| `CreateOutboundConnection` | `POST /2021-01-01/opensearch/cc/outboundConnection` | Request a connection from a domain to another one |
+| `DescribeOutboundConnections` | `POST /2021-01-01/opensearch/cc/outboundConnection/search` | List the connections that lead from the account's domains |
+| `DeleteOutboundConnection` | `DELETE /2021-01-01/opensearch/cc/outboundConnection/{id}` | Remove a connection from its local domain |
+| `DescribeInboundConnections` | `POST /2021-01-01/opensearch/cc/inboundConnection/search` | List the connections that lead to the account's domains |
+| `AcceptInboundConnection` | `PUT /2021-01-01/opensearch/cc/inboundConnection/{id}/accept` | Accept a connection to a domain |
+| `RejectInboundConnection` | `PUT /2021-01-01/opensearch/cc/inboundConnection/{id}/reject` | Reject a connection to a domain |
+| `DeleteInboundConnection` | `DELETE /2021-01-01/opensearch/cc/inboundConnection/{id}` | Remove a connection from its remote domain |
+
 ### Legacy Elasticsearch Service API
 
 The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain` is served over the same domains. It differs only in spelling: `ElasticsearchVersion` (bare, e.g. `7.10`, stored as `Elasticsearch_7.10`; `OS_2.11` and `OpenSearch_2.11` both store and report as `OpenSearch_2.11`) for `EngineVersion`, `ElasticsearchClusterConfig` for `ClusterConfig`, and instance types ending in `.elasticsearch`, for `InstanceType` and `DedicatedMasterType` (`t3.small.elasticsearch` is stored, and reported by the 2021 API, as `t3.small.search`). A domain created without `ElasticsearchVersion` gets `7.10`.
@@ -114,6 +128,10 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `ListVpcEndpointsForDomain` | `GET /2015-01-01/es/domain/{name}/vpcEndpoints` |
 | `AuthorizeVpcEndpointAccess` / `RevokeVpcEndpointAccess` | `POST /2015-01-01/es/domain/{name}/authorizeVpcEndpointAccess`, `POST /2015-01-01/es/domain/{name}/revokeVpcEndpointAccess` |
 | `ListVpcEndpointAccess` | `GET /2015-01-01/es/domain/{name}/listVpcEndpointAccess` |
+| `CreateOutboundCrossClusterSearchConnection` / `DescribeOutboundCrossClusterSearchConnections` | `POST /2015-01-01/es/ccs/outboundConnection`, `POST /2015-01-01/es/ccs/outboundConnection/search` |
+| `DescribeInboundCrossClusterSearchConnections` | `POST /2015-01-01/es/ccs/inboundConnection/search` |
+| `AcceptInboundCrossClusterSearchConnection` / `RejectInboundCrossClusterSearchConnection` | `PUT /2015-01-01/es/ccs/inboundConnection/{id}/accept`, `PUT /2015-01-01/es/ccs/inboundConnection/{id}/reject` |
+| `DeleteOutboundCrossClusterSearchConnection` / `DeleteInboundCrossClusterSearchConnection` | `DELETE /2015-01-01/es/ccs/outboundConnection/{id}`, `DELETE /2015-01-01/es/ccs/inboundConnection/{id}` |
 | `ListElasticsearchVersions` | `GET /2015-01-01/es/versions` |
 | `GetCompatibleElasticsearchVersions` | `GET /2015-01-01/es/compatibleVersions` |
 | `ListElasticsearchInstanceTypes` | `GET /2015-01-01/es/instanceTypes/{version}` |
@@ -195,6 +213,12 @@ services:
     - An unknown domain ARN on `CreateVpcEndpoint`, or the ARN of a domain in another Region, is a `ValidationException`, and an unknown id on `UpdateVpcEndpoint` or `DeleteVpcEndpoint` a `ResourceNotFoundException`, as the API reference lists for each operation. Deleting a domain does not delete its VPC endpoints.
     - An account that a domain's owner authorized can create endpoints for that domain with its ARN. The endpoint belongs to the account that created it, and the owner sees it in `ListVpcEndpointsForDomain`. A domain takes up to 10 principals, and `PrincipalType` reads `AWS Account` or `AWS Service`, as AWS answers. Only a domain in a VPC can be authorized for.
     - Revoking a principal leaves the endpoints it has created. Revoking the service removes it whole, whatever `ServiceOptions` names. An authorized service is only listed: Floci has no OpenSearch UI application to use it.
+- **Cross-cluster connections:**
+    - The two domains can be in different accounts and Regions. The account of the local domain sees the connection as outbound, the account of the remote one as inbound.
+    - A new connection is `PENDING_ACCEPTANCE` at the next read, or `VALIDATION_FAILED` when a domain does not exist, lacks fine-grained access control or node-to-node encryption, runs an older version than the remote one, or runs the other engine. AWS's limitation to larger instance types is not checked.
+    - Accepting makes both sides `ACTIVE` and rejecting makes both `REJECTED`. The answers carry `VALIDATING`, `APPROVED`, `REJECTING` and `DELETING`, as in AWS, and the change has taken effect by the next read.
+    - A deleted connection stays listed as `DELETED` for 15 days. A domain with a pending or active connection cannot be deleted, upgraded to a version that does not fit the connection, or have its node-to-node encryption or fine-grained access control turned off, and has at most 20 connections in each direction.
+    - No connection is opened between the domains' containers, so a search of `<alias>:<index>` finds no such cluster.
 - **Read by an AMP scraper:** an Amazon Managed Service for Prometheus scraper with an `openSearchConfiguration` source reads a domain's node with elasticsearch_exporter and sends its metrics to the scraper's destination under the user guide's `opensearch_` names, as the [Managed Prometheus](managed-prometheus.md#the-managed-opensearch-exporter) page describes.
 - **Domain ID format:** `{accountId}/{domainName}`
 - **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`, or, for a domain running the Security plugin, once the plugin's `/_plugins/_security/health` reports `UP`.
@@ -333,5 +357,5 @@ os_client.delete_domain(DomainName="my-search")
 - In mock mode, no data-plane endpoints (`/_search`, `/_index`, etc.) are served — only the management API is emulated.
 - `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
-- Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
-- The legacy `2015-01-01` API serves no packages, cross-cluster connections, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.
+- Packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
+- The legacy `2015-01-01` API serves no packages, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.

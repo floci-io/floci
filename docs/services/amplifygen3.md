@@ -24,6 +24,15 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `PutEnvironmentVariables` | Sets environment variables. |
 | `ListEnvironmentVariables` | Lists environment variables, in pages. |
 | `DeleteEnvironmentVariables` | Deletes environment variables. |
+| `PutIdentityProviderConfig` | Sets the identity provider of an app. |
+| `GetIdentityProviderConfig` | Returns the identity provider of an app, without its client secret. |
+| `DeleteIdentityProviderConfig` | Deletes the identity provider of an app that no environment uses. |
+| `RotateIdentityProviderSecret` | Replaces the client secret of the identity provider. |
+| `EnableAccessControl` | Has the visitors of an environment sign in. |
+| `UpdateAccessControl` | Changes which deployments need a sign-in and who is let in. |
+| `DisableAccessControl` | Makes an environment public again. |
+| `GetAccessControl` | Returns the access control of an environment. |
+| `ListAccessControls` | Lists the access control of an app's environments, in pages. |
 | `ListPlanViolations` | Lists what of the account does not fit a plan. |
 | `CreateSourceUpload` | Creates an upload and the URL to put its zip to. |
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
@@ -48,6 +57,22 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `GetDomainConnectUrl` | Answers that no registrar is supported. |
 | `ResetCache` | Checks the request. Floci caches no site, so nothing is left to remove. |
 | `StartCacheRevalidation` | Checks the request. Floci caches no site, so nothing is left to revalidate. |
+| `CreateNetworkConnector` | Creates a network connector to a VPC. |
+| `ListNetworkConnectors` | Lists the network connectors of the Region, in pages. |
+| `GetNetworkConnector` | Returns a network connector. |
+| `UpdateNetworkConnector` | Changes the subnets, security groups or role of a network connector. |
+| `DeleteNetworkConnector` | Deletes a network connector that no environment has. |
+| `GetEnvironmentsForNetworkConnector` | Lists the environments that have a network connector, in pages. |
+| `ListIntegrationTypes` | Lists the types of integrations with their variables. |
+| `CreateIntegrationConfiguration` | Creates an integration. |
+| `ListIntegrationConfigurations` | Lists the integrations of the Region, in pages. |
+| `GetIntegrationConfiguration` | Returns an integration, without the values of its secrets. |
+| `UpdateIntegrationConfiguration` | Changes the variables of an integration, or its Bedrock model. |
+| `DeleteIntegrationConfiguration` | Deletes an integration that no environment is connected to. |
+| `CreateIntegrationConnection` | Connects an integration to an environment. |
+| `ListIntegrationConnections` | Lists the connections of the Region, in pages. |
+| `GetIntegrationConnection` | Returns a connection. |
+| `DeleteIntegrationConnection` | Disconnects an integration from an environment. |
 <!-- floci:actions:end -->
 
 `TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
@@ -173,11 +198,61 @@ curl -H "Host: www.shop.test" http://localhost:4566/
 - `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
 - With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
 
+### Access control
+
+Visitors of an environment with access control sign in first, with the identity provider of the app:
+
+```bash
+aws amplifygen3 put-identity-provider-config --app-name shop --identity-provider-name pool \
+  --identity-provider-config "Oidc={IssuerUrl=https://cognito-idp.us-east-1.amazonaws.com/$POOL,ClientId=$ID,ClientSecret=$SECRET}"
+aws amplifygen3 enable-access-control --app-name shop --environment-name preview
+```
+
+- The issuer of a user pool on AWS names Floci's pool with that ID. Another provider needs an `https` issuer that
+  answers within 3 seconds, with its endpoints at `https` URLs too.
+- The callback URL is `https://auth.amplify.app/callback`. For a site opened by its local name it has that name's
+  scheme, suffix and port, such as `http://auth.amplify.localhost.floci.io:4566/callback`. Add the one you use to the
+  client of the provider.
+- Floci asks the provider for the scope `openid`. For another, such as `openid email` for a rule on `email`, set `scope`
+  in `AuthorizeRequestParams`. AWS does not document the scope it asks for.
+- With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
+  checks none. The session lasts 8 hours, which is Floci's own choice.
+- With `NON_ACTIVE_DEPLOYMENTS` a page that skew protection keeps on an older deployment needs a sign-in for its files.
+- A change is in effect at once. `EnableAccessControl` answers `ENABLING`, a new rule `UPDATING`, and after
+  `DisableAccessControl` nothing of the settings is left.
+- Sessions are kept in memory, so after a restart visitors sign in again. AWS does not document the names of its
+  cookies. Floci's are `amplify-session` and `amplify-visitor`.
+- The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.
+
+### Network connectors and integrations
+
+An integration gives the environments connected to it the details of an AWS resource as variables:
+
+```bash
+aws amplifygen3 create-integration-configuration --integration-name files --integration-type-id aws:s3:bucket \
+  --resource-configuration "S3={BucketArn=arn:aws:s3:::my-files}"
+aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN --environment-arn $ENVIRONMENT_ARN
+```
+
+- The types are `aws:s3:bucket`, `aws:dsql:cluster`, `aws:bedrock:model` and `custom`. The resource of the first three
+  has to exist in Floci, and Amplify sets their variables, which can only be renamed.
+- A deployment gets the variables of its integrations when it is created. One of an integration goes before one of the
+  environment with the same name, which is Floci's own choice.
+- `custom` can only be connected to an environment with the role permission mode `FULL`. It stays connected when the
+  mode is changed later, since AWS documents no refusal of that.
+- An integration that is connected and a connector that is attached cannot be deleted. A deleted app or environment
+  lets go of both.
+- A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
+  of an environment still run in Floci's own network, so its connector has no effect on what they reach.
+- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account.
+
 ## CloudFormation
 
 `AWS::AmplifyGen3::App` holds the settings and variables of its production and preview environments, and
-`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain. `Ref` returns
-the ARN of each.
+`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain.
+`AWS::AmplifyGen3::NetworkConnector` and `AWS::AmplifyGen3::IntegrationConfiguration` are of the account, and
+`AWS::AmplifyGen3::IntegrationConnection` connects an integration to an environment. `Ref` returns the ARN of each, and
+the ID of a connection.
 
 - `Fn::GetAtt` returns the attributes of the two environments by path, such as
   `ProductionEnvironment.EnvironmentArn`. The log group of the access logs is there while they are delivered.

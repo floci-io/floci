@@ -1376,16 +1376,16 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * A cluster's query engine as clients outside the cluster reach it: the cluster's account, Region, id and state,
-     * the engine, the port it listens on, and why it does not run with the cluster's configuration, null where it does
-     * ({@link EmrQueryEngine#refusal}).
+     * the engine, the port it listens on, whether it serves HTTPS there, and why it does not run with the cluster's
+     * configuration, null where it does ({@link EmrQueryEngine#refusal}).
      */
     public record QueryEngineCluster(String accountId, String region, String clusterId, String state,
-                                     EmrQueryEngine engine, int port, String refusal) {
+                                     EmrQueryEngine engine, int port, boolean tls, String refusal) {
 
-        /** One whose engine runs. */
+        /** One whose engine runs, over HTTP. */
         public QueryEngineCluster(String accountId, String region, String clusterId, String state,
                                   EmrQueryEngine engine, int port) {
-            this(accountId, region, clusterId, state, engine, port, null);
+            this(accountId, region, clusterId, state, engine, port, false, null);
         }
     }
 
@@ -1403,8 +1403,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                     EmrQueryEngine engine = queryEngineOf(cluster);
                     Map<String, String> config = EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster),
                             SNAPSHOT_MAPPER);
+                    boolean tls = serverTls(cluster, engine);
                     return new QueryEngineCluster(located.accountId(), located.region(), cluster.getId(),
-                            cluster.getState(), engine, EmrQueryEngine.port(config), engine.refusal(config));
+                            cluster.getState(), engine, EmrQueryEngine.port(config, tls), tls, engine.refusal(config));
                 });
     }
 
@@ -5004,7 +5005,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                         EmrSparkSteps.logFolder(cluster, step), null,
                         stepEnvironment(step, cluster, command != null && pig, command != null && withFlink(cluster),
                                 runsQueryEngine(cluster) ? runningEngineOf(cluster) : null,
-                                hbaseStepEnvironment(cluster)),
+                                serverTls(cluster, runningEngineOf(cluster)), hbaseStepEnvironment(cluster)),
                         List.of(),
                         storage, EmrSparkSteps.coreSite(configurations, SNAPSHOT_MAPPER),
                         EmrSparkSteps.sparkLog4j2(configurations, SNAPSHOT_MAPPER),
@@ -5357,7 +5358,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         EngineSettings settings = engineSettings.get(engine);
         return new ClusterStorage.QueryEngine(engine, engineImage(cluster), settings.memoryMb(),
                 EmrSparkSteps.engineConnectors(engine, configurations, SNAPSHOT_MAPPER), metastoreTls(cluster),
-                EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER),
+                serverTls(cluster, engine), EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.engineNode(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.engineLog(engine, configurations, SNAPSHOT_MAPPER),
                 EmrSparkSteps.engineEnvironment(engine, configurations, SNAPSHOT_MAPPER),
@@ -5686,9 +5687,11 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // (see EmrSparkSteps.environment), for a command on a cluster with Floci's Pig, its Pig configuration, for one on a
     // cluster with EMR's Flink, its Flink classifications, on one with Floci's query engine, engine unless that is
     // null, where the engine's CLI reaches the coordinator on the primary node, at the port its <engine>-config names,
-    // and hbase, those of a cluster's HBase, before the step's own.
+    // over HTTPS where its nodes serve it (engineTls, serverTls), and hbase, those of a cluster's HBase, before the
+    // step's own.
     private static Map<String, String> stepEnvironment(EmrStep step, EmrCluster cluster, boolean pig, boolean flink,
-                                                       EmrQueryEngine engine, Map<String, String> hbase) {
+                                                       EmrQueryEngine engine, boolean engineTls,
+                                                       Map<String, String> hbase) {
         String configurations = primaryConfigurations(cluster);
         Map<String, String> variables = new LinkedHashMap<>(hbase);
         variables.putAll(EmrSparkSteps.environment(step, configurations, SNAPSHOT_MAPPER));
@@ -5700,7 +5703,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         }
         if (engine != null) {
             variables.put(engine.serverVariable(), EmrQueryEngine.server(masterPrivateDnsName(cluster),
-                    EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER))));
+                    EmrQueryEngine.port(EmrSparkSteps.engineConfig(engine, configurations, SNAPSHOT_MAPPER),
+                            engineTls), engineTls));
         }
         return variables;
     }
@@ -5811,6 +5815,22 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     private boolean metastoreTls(EmrCluster cluster) {
         return cluster.getTlsCertificates() != null && Boolean.parseBoolean(EmrSparkSteps.hiveSite(
                 primaryConfigurations(cluster), SNAPSHOT_MAPPER).get(HIVE_METASTORE_SSL));
+    }
+
+    // Whether the nodes of a cluster's query engine, engine, serve HTTPS alone and reach each other over it, on
+    // http-server.https.port 8446, as the Management Guide's in-transit table has Trino's coordinator and workers do
+    // from emr-6.1.0, earlier than any release Floci runs Trino on: its in-transit encryption has PEM certificates,
+    // the engine is Trino, and the cluster runs YARN, as the certificate files reach the nodes with it; a cluster with
+    // Trino alone from emr-7.14.0, whose nodes run no YARN, gets none, and its Trino serves HTTP. Nor where its primary
+    // node's trino-config, which comes after the settings that serve HTTPS, turns http-server.https.enabled off, as
+    // the coordinator then serves HTTP alone.
+    private boolean serverTls(EmrCluster cluster, EmrQueryEngine engine) {
+        if (cluster.getTlsCertificates() == null || engine != EmrTrino.ENGINE || !runsYarn(cluster)) {
+            return false;
+        }
+        String https = EmrSparkSteps.engineConfig(engine, primaryConfigurations(cluster), SNAPSHOT_MAPPER)
+                .get("http-server.https.enabled");
+        return https == null || Boolean.parseBoolean(https);
     }
 
     // The Spark defaults of a run on a cluster, from these classifications of its (EmrSparkSteps.sparkDefaults), after

@@ -5,6 +5,9 @@ AWS::Amplify::Webhook	own
 AWS::AmplifyGen3::App	own
 AWS::AmplifyGen3::DomainAssociation	own
 AWS::AmplifyGen3::Environment	own
+AWS::AmplifyGen3::IntegrationConfiguration	own
+AWS::AmplifyGen3::IntegrationConnection	own
+AWS::AmplifyGen3::NetworkConnector	own
 AWS::AmplifyUIBuilder::Component	own
 AWS::AmplifyUIBuilder::Form	own
 AWS::AmplifyUIBuilder::Theme	own
@@ -236,8 +239,8 @@ AWS::SES::ConfigurationSet	own
 AWS::SES::ConfigurationSetEventDestination	own
 AWS::SES::EmailIdentity	own
 AWS::SES::ReceiptRule	own
-AWS::SNS::Subscription	unchecked:replaying the previous properties is not checked yet
-AWS::SNS::Topic	unchecked:replaying the previous properties is not checked yet
+AWS::SNS::Subscription	own
+AWS::SNS::Topic	own
 AWS::SNS::TopicPolicy	unchecked:replaying the previous properties is not checked yet
 AWS::SQS::Queue	own
 AWS::SQS::QueuePolicy	own

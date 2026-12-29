@@ -79,7 +79,9 @@ class Gen3DeploymentsTest {
             AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers, servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
-            mock(Gen3DomainStore.class), mock(CloudWatchLogsService.class), regions, clock);
+            mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
+                    AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                    AccountAwareStorageBackend.inMemory(ACCOUNT)), mock(CloudWatchLogsService.class), regions, clock);
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,

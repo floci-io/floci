@@ -92,6 +92,7 @@ public class NativeDynamoDbJsonHandler {
             List.of("OLD_IMAGE", "KEYS_ONLY", "NEW_AND_OLD_IMAGES", "NEW_IMAGE");
     private static final List<String> ATTRIBUTE_TYPES = List.of("B", "N", "S");
     private static final List<String> PROJECTION_TYPES = List.of("ALL", "INCLUDE", "KEYS_ONLY");
+    private static final List<String> SEARCH_SCHEMA_ELEMENT_TYPES = List.of("HASH", "INLINE_FILTER");
     private static final List<String> TABLE_CLASSES = List.of("STANDARD", "STANDARD_INFREQUENT_ACCESS");
     private static final List<String> REPLICA_SETTING_ACTIONS = List.of("Create", "Update");
 
@@ -514,6 +515,12 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: "
                     + "ProjectionType is " + projectionType + ", but NonKeyAttributes is specified", 400);
+        }
+        Set<String> names = new HashSet<>();
+        for (String name : nonKeyAttributes) {
+            if (!names.add(name)) {
+                throw invalidParameterValues("Duplicate element in NonKeyAttributes: " + name);
+            }
         }
     }
 
@@ -2266,7 +2273,7 @@ public class NativeDynamoDbJsonHandler {
         requireMember(request, "TableName", "tableName");
         String tableName = JsonNodes.asText(request.path("TableName"));
         DynamoDbTableNames.resolveWithRegion(tableName, region);
-        requireReplicaUpdateValues(request);
+        requireUpdateEntries(request);
         requireKnownTableClass(textOrNull(request, "TableClass"));
         throwValidationErrors(updateTableViolations(request));
         Throughput throughput = null;
@@ -2277,6 +2284,7 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbUpdateTableChecks.requireThroughputToFitBilling(request);
         DynamoDbCapacityQuotas.requireThroughputInBounds(request);
         requireSupportedSseSpecification(request);
+        DynamoDbUpdateTableChecks.requireDistinctIndexNames(request);
 
         JsonNode replicaUpdates = request.path("ReplicaUpdates");
         List<String> addRegions = new ArrayList<>();
@@ -2377,6 +2385,30 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
+        List<String> vectorDeletes = new ArrayList<>();
+        DynamoDbVectorIndexChecks.requireOneActionPerUpdate(request);
+        JsonNode vectorIndexUpdates = request.path("VectorIndexUpdates");
+        if (vectorIndexUpdates.isArray()) {
+            // AWS reports a per-member constraint under the position in this array, which a
+            // create shares with the deletes beside it.
+            int updatePosition = 0;
+            for (JsonNode update : vectorIndexUpdates) {
+                updatePosition++;
+                JsonNode createNode = update.path("Create");
+                if (createNode.isObject()) {
+                    String memberPath = "vectorIndexUpdates." + updatePosition + ".member.create";
+                    DynamoDbVectorIndexChecks.requireValidIndex(createNode, newAttrDefs);
+                    vectorCreates.add(new DynamoDbService.VectorIndexCreate(
+                            parseVectorIndex(createNode, memberPath), memberPath));
+                }
+                JsonNode deleteNode = update.path("Delete");
+                if (deleteNode.isObject()) {
+                    vectorDeletes.add(JsonNodes.asText(deleteNode.path("IndexName"), null));
+                }
+            }
+        }
+
         DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request);
         TableSettings settings = parseTableSettings(request);
         requireStreamViewTypeToMatchStatus(settings);
@@ -2398,28 +2430,6 @@ public class NativeDynamoDbJsonHandler {
         }
         if (DynamoDbUpdateTableChecks.disassociatesReplica(request)) {
             return updatedGlobalTable(tableName, region, () -> dynamoDbService.disassociateReplica(tableName, region));
-        }
-
-        List<DynamoDbService.VectorIndexCreate> vectorCreates = new ArrayList<>();
-        List<String> vectorDeletes = new ArrayList<>();
-        JsonNode vectorIndexUpdates = request.path("VectorIndexUpdates");
-        if (vectorIndexUpdates.isArray()) {
-            // AWS reports a per-member constraint under the position in this array, which a
-            // create shares with the deletes beside it.
-            int updatePosition = 0;
-            for (JsonNode update : vectorIndexUpdates) {
-                updatePosition++;
-                JsonNode createNode = update.path("Create");
-                if (createNode.isObject()) {
-                    String memberPath = "vectorIndexUpdates." + updatePosition + ".member.create";
-                    vectorCreates.add(new DynamoDbService.VectorIndexCreate(
-                            parseVectorIndex(createNode, memberPath), memberPath));
-                }
-                JsonNode deleteNode = update.path("Delete");
-                if (deleteNode.isObject()) {
-                    vectorDeletes.add(JsonNodes.asText(deleteNode.path("IndexName"), null));
-                }
-            }
         }
 
         UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
@@ -2937,24 +2947,35 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB answers these before the violations it lists together.
-    private static void requireReplicaUpdateValues(JsonNode request) {
-        for (String list : List.of("ReplicaUpdates", "GlobalSecondaryIndexUpdates")) {
-            for (JsonNode update : request.path(list)) {
-                if (update.isNull()) {
-                    throw new AwsException("InternalFailure", null, 500);
-                }
-            }
-        }
+    private static void requireUpdateEntries(JsonNode request) {
+        requireNoNullEntry(request, "GlobalTableWitnessUpdates");
         for (JsonNode update : request.path("ReplicaUpdates")) {
+            if (update.isNull()) {
+                throw nullEntryFailure();
+            }
             if (update.hasNonNull("Create") && !update.get("Create").hasNonNull("RegionName")) {
                 throw new AwsException("ValidationException", "One or more parameter values were invalid", 400);
             }
         }
+        requireNoNullEntry(request, "GlobalSecondaryIndexUpdates");
+        requireNoNullEntry(request, "VectorIndexUpdates");
         for (JsonNode update : request.path("ReplicaUpdates")) {
             for (String action : REPLICA_SETTING_ACTIONS) {
                 requireKnownTableClass(textOrNull(update.path(action), "TableClassOverride"), "table-class-override");
             }
         }
+    }
+
+    private static void requireNoNullEntry(JsonNode request, String list) {
+        for (JsonNode entry : request.path(list)) {
+            if (entry.isNull()) {
+                throw nullEntryFailure();
+            }
+        }
+    }
+
+    private static AwsException nullEntryFailure() {
+        return new AwsException("InternalFailure", null, 500);
     }
 
     private static void requireSupportedSseSpecification(JsonNode request) {
@@ -3043,6 +3064,15 @@ public class NativeDynamoDbJsonHandler {
         });
         addStreamSpecificationViolations(request.path("StreamSpecification"), violations);
         addAttributeDefinitionViolations(request, violations);
+        forEachMember(request.path("VectorIndexUpdates"), "vectorIndexUpdates", (update, member) -> {
+            if (update.hasNonNull("Create")) {
+                addVectorIndexViolations(update.get("Create"), member + ".create", violations);
+            }
+            if (update.hasNonNull("Delete")) {
+                violations.addAll(indexNameViolations(update.get("Delete").path("IndexName"),
+                        member + ".delete.indexName"));
+            }
+        });
         return violations.subList(0, Math.min(violations.size(), 10));
     }
 
@@ -3086,6 +3116,34 @@ public class NativeDynamoDbJsonHandler {
         JsonNode list = owner.path(member);
         if (list.isArray() && list.isEmpty()) {
             violations.add(SmithyValidationErrors.lengthTooShort(path, "[]", 1));
+        }
+    }
+
+    private static void addVectorIndexViolations(JsonNode index, String path, List<String> violations) {
+        addRequiredEnumError(index, "DistanceFunction", path + ".distanceFunction",
+                DynamoDbService.VECTOR_DISTANCE_FUNCTIONS, violations);
+        violations.addAll(indexNameViolations(index.path("IndexName"), path + ".indexName"));
+        if (index.hasNonNull("Projection")) {
+            addProjectionViolations(index.get("Projection"), path + ".projection", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".projection"));
+        }
+        if (index.hasNonNull("VectorAttribute")) {
+            addAttributeNameError(index.get("VectorAttribute"), path + ".vectorAttribute.attributeName", violations);
+        } else {
+            violations.add(SmithyValidationErrors.notNull(path + ".vectorAttribute"));
+        }
+        addEmptyListError(index, "SearchSchema", path + ".searchSchema", violations);
+        forEachMember(index.path("SearchSchema"), path + ".searchSchema", (element, member) -> {
+            addAttributeNameError(element, member + ".attributeName", violations);
+            addRequiredEnumError(element, "SearchSchemaElementType", member + ".searchSchemaElementType",
+                    SEARCH_SCHEMA_ELEMENT_TYPES, violations);
+        });
+        if (!index.hasNonNull("Dimensions")) {
+            violations.add(SmithyValidationErrors.notNull(path + ".dimensions"));
+        } else if (JsonNodes.asLong(index.get("Dimensions"), 0L) < 1) {
+            violations.add(SmithyValidationErrors.valueTooSmall(path + ".dimensions",
+                    String.valueOf(JsonNodes.asLong(index.get("Dimensions"), 0L)), 1));
         }
     }
 

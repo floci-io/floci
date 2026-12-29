@@ -434,7 +434,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration,
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
@@ -528,7 +529,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
@@ -745,24 +747,6 @@ class EmrDockerRunnerNightlyIntegrationTest {
         String quoted = Arrays.stream(urls).map(url -> "\"" + url + "\"").collect(Collectors.joining(" "));
         return trustingCertificate(container, "for url in " + quoted + "; do " + CURL_TRUSTING_CERTIFICATE
                 + "\"$url\" > /dev/null || exit; done");
-    }
-
-    /**
-     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
-     * the test's bucket, by its name.
-     */
-    private String inTransitSecurityConfiguration() {
-        String name = "docker-runner-in-transit-" + System.nanoTime();
-        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
-                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
-        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
-                .put("SecurityConfiguration", """
-                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
-                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
-        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
-        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

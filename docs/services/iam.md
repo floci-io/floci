@@ -4326,8 +4326,8 @@ As with passed roles, an operation Floci does not serve is in the table too.
   gives the member its own `tagging`). A request including `capacityTags` empty is checked too, with no tags,
   and a request leaving them out needs no `batch:SetCapacityTags`.
 - Not read: an operation whose request carries no tags, which the Service Reference lists with a
-  tagging action all the same (RDS `DeleteDBInstance` and DynamoDB `UpdateTable`, among others), and one whose
-  tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
+  tagging action all the same (RDS `DeleteDBInstance` and CloudFormation `ExecuteChangeSet`, among others), and
+  one whose tags are in a structure nested below its top-level members, as EC2's `RequestSpotFleet` holds them in its
   `SpotFleetRequestConfig` and Bedrock AgentCore's `CreateRegistry` deep in its authorizer configuration, and
   Batch's `computeResources.tags`, which go to the instances and take `batch:ComputeResourcesTag/<key>` rather
   than `aws:RequestTag/<key>`. DMS's own key for a request's tags, `dms:req-tag/<key>`, is not set.

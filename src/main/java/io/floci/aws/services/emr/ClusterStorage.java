@@ -160,9 +160,10 @@ public interface ClusterStorage {
      * {@code image} they run from, the memory the coordinator's container gets, the cluster's {@code
      * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
      * EmrQueryEngine#catalogs}), whether the cluster's metastore serves TLS ({@code metastoreTls}), which those on it
-     * reach it over, trusting the certificate chain of the cluster's certificates, its {@code <engine>-config}
-     * properties, which its {@code config.properties} gets after
-     * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
+     * reach it over, trusting the certificate chain of the cluster's certificates, whether its nodes serve HTTPS alone
+     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link EmrTrino#tls}), its
+     * {@code <engine>-config} properties, which its {@code config.properties} gets after Floci's (see {@link
+     * EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
      * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
      * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
      * Floci's own, its {@code trino-exchange-manager} properties, null where it has none, which make its exchange
@@ -177,19 +178,27 @@ public interface ClusterStorage {
      * its own on the cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
      */
     record QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
-                       boolean metastoreTls, Map<String, String> config, Map<String, String> node,
+                       boolean metastoreTls, boolean serverTls, Map<String, String> config, Map<String, String> node,
                        Map<String, String> log, Map<String, String> environment, Map<String, String> exchangeManager,
                        Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
                        int workerMemoryMb, Supplier<List<Node>> ownNodes) {
 
-        /** The same, its catalogs on a metastore that serves no TLS. */
+        /** The same, its catalogs on a metastore that serves no TLS, its nodes serving HTTP. */
         QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
                     Map<String, String> config, Map<String, String> node, Map<String, String> log,
                     Map<String, String> environment, Map<String, String> exchangeManager,
                     Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
                     int workerMemoryMb, Supplier<List<Node>> ownNodes) {
-            this(engine, image, memoryMb, connectors, false, config, node, log, environment, exchangeManager,
+            this(engine, image, memoryMb, connectors, false, false, config, node, log, environment, exchangeManager,
                     passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, ownNodes);
+        }
+
+        /**
+         * The port its coordinator serves clients on, and its nodes each other ({@link EmrQueryEngine#port(Map,
+         * boolean)}).
+         */
+        int port() {
+            return EmrQueryEngine.port(config, serverTls);
         }
 
         /**
@@ -211,8 +220,9 @@ public interface ClusterStorage {
         }
 
         private QueryEngine withOwnNodes(Supplier<List<Node>> nodes) {
-            return new QueryEngine(engine, image, memoryMb, connectors, metastoreTls, config, node, log, environment,
-                    exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, nodes);
+            return new QueryEngine(engine, image, memoryMb, connectors, metastoreTls, serverTls, config, node, log,
+                    environment, exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb,
+                    nodes);
         }
     }
 

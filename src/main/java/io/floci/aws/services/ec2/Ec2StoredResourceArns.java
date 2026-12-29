@@ -58,8 +58,17 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         }
         String account = arn.accountId().isEmpty() ? regionResolver.getAccountId() : arn.accountId();
         String region = arn.region().isEmpty() ? regionResolver.getRegion() : arn.region();
+        String id = parts[1];
+        if ("key-pair".equals(parts[0])) {
+            // A key pair's ARN names it by its name; its tags are kept under its id.
+            Optional<String> keyPairId = ec2.keyPairId(account, region, id);
+            if (keyPairId.isEmpty()) {
+                return Map.of();
+            }
+            id = keyPairId.get();
+        }
         Map<String, String> tags = new LinkedHashMap<>();
-        for (Tag tag : ec2.resourceTags(account, region, parts[1])) {
+        for (Tag tag : ec2.resourceTags(account, region, id)) {
             tags.put(tag.getKey(), tag.getValue() == null ? "" : tag.getValue());
         }
         return tags;

@@ -16,6 +16,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
 import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection.Peer;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
 import io.floci.aws.services.opensearch.model.EbsOptions;
@@ -74,6 +76,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    private final OpenSearchConnectionStore connections;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -102,7 +105,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
-                             RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                             OpenSearchConnectionStore connections) {
+        this.connections = connections;
         this.domainStore = storageFactory.create("opensearch", "opensearch-domains.json",
                 new TypeReference<Map<String, Domain>>() {});
         this.config = config;
@@ -111,7 +116,9 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
-                      RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                      RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                      OpenSearchConnectionStore connections) {
+        this.connections = connections;
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -717,24 +724,26 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
-        if (dryRun) {
-            return domain;
-        }
+        String version = engineVersion == null || engineVersion.isBlank() ? domain.getEngineVersion() : engineVersion;
+        // A connection is created under the same monitor, so it sees the domain before the update or after it.
+        synchronized (connections) {
+            requireConnectionsHold(domain, version, options);
+            if (dryRun) {
+                return domain;
+            }
+            domain.setEngineVersion(version);
+            applyDomainOptions(domain, options);
+            if (accessPolicies != null) {
+                domain.setAccessPolicies(accessPolicies);
+            }
+            applyClusterConfig(domain.getClusterConfig(), clusterConfig);
+            applyEbsOptions(domain.getEbsOptions(), ebsOptions);
+            // The Security plugin's user database was written at the domain's first start; an update's password is
+            // dropped unused, like every password.
+            takeMasterUserPassword(domain);
 
-        if (engineVersion != null && !engineVersion.isBlank()) {
-            domain.setEngineVersion(engineVersion);
+            putDomain(domain);
         }
-        if (accessPolicies != null) {
-            domain.setAccessPolicies(accessPolicies);
-        }
-        applyClusterConfig(domain.getClusterConfig(), clusterConfig);
-        applyEbsOptions(domain.getEbsOptions(), ebsOptions);
-        applyDomainOptions(domain, options);
-        // The Security plugin's user database was written at the domain's first start; an update's password is
-        // dropped unused, like every password.
-        takeMasterUserPassword(domain);
-
-        putDomain(domain);
         return domain;
     }
 
@@ -796,7 +805,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         boolean deletedBefore;
         synchronized (storedDomainLock(accountId, key)) {
             deletedBefore = domain.isDeleted();
-            domain.setDeleted(true);
+            if (!connections.unlessConnected(new Peer(accountId, domainName, region),
+                    () -> domain.setDeleted(true))) {
+                throw new AwsException("ValidationException", "Domain " + domainName
+                        + " has cross-cluster connections. Delete them before the domain.", 400);
+            }
             restoring = restoringDomains.contains(accountId + "/" + key);
             if (restoring) {
                 // The startup restore is starting its container, and finishes the delete once that start is through.
@@ -908,9 +921,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
-        Domain domain = requireUpgradable(domainName, targetVersion, region);
-        domain.setEngineVersion(targetVersion);
-        putDomain(domain);
+        Domain domain;
+        synchronized (connections) {
+            domain = requireUpgradable(domainName, targetVersion, region);
+            domain.setEngineVersion(targetVersion);
+            putDomain(domain);
+        }
         return domain;
     }
 
@@ -922,7 +938,39 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
+        requireConnectionsHold(domain, targetVersion, DomainOptions.EMPTY);
         return domain;
+    }
+
+    /**
+     * Refuses a change after which the domain's cross-cluster connections would no longer be allowed: AWS upgrades a
+     * domain only when it stays compatible with the domains it is connected to, and does not turn node-to-node
+     * encryption off again.
+     */
+    private void requireConnectionsHold(Domain domain, String version, DomainOptions options) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        Peer self = new Peer(arn.accountId(), domain.getDomainName(), arn.region());
+        List<CrossClusterConnection> live = connections.live(self);
+        if (live.isEmpty()) {
+            return;
+        }
+        if (options.nodeToNodeEncryptionOptions() != null && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.advancedSecurityOptions() != null && !options.advancedSecurityOptions().isEnabled()) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has cross-cluster"
+                    + " connections, which need node-to-node encryption and fine-grained access control.", 400);
+        }
+        for (CrossClusterConnection connection : live) {
+            boolean outbound = self.equals(connection.local());
+            Peer other = outbound ? connection.remote() : connection.local();
+            String otherVersion = findDomainForAccount(other.ownerId(), regionResolver.buildArn("es", other.region(),
+                    other.ownerId(), "domain/" + other.domainName())).map(Domain::getEngineVersion).orElse(version);
+            Optional<String> problem = OpenSearchVersions.connectionProblem(outbound ? version : otherVersion,
+                    outbound ? otherVersion : version, !self.region().equals(other.region()));
+            if (problem.isPresent()) {
+                throw new AwsException("ValidationException", "Connection " + connection.id()
+                        + " would be incompatible after the upgrade. " + problem.get(), 400);
+            }
+        }
     }
 
     /**

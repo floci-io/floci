@@ -15475,6 +15475,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return List.copyOf(tagsOf(region, resourceId).orElse(List.of()));
     }
 
+    /**
+     * The id of the key pair {@code accountId} holds in {@code region} under {@code keyName}, which a key pair's ARN
+     * names it by where its tags are kept under its id; empty when it holds none. Reads only.
+     */
+    public Optional<String> keyPairId(String accountId, String region, String keyName) {
+        return keyPairsNamed(accountId, region, List.of(keyName)).stream().findFirst().map(KeyPair::getKeyPairId);
+    }
+
+    /**
+     * The key pairs {@code accountId} holds in {@code region} under {@code names}, read without changing the store,
+     * as IAM's reads of the key pair an ARN names by its name must; the store keeps each under its id.
+     */
+    private List<KeyPair> keyPairsNamed(String accountId, String region, Collection<String> names) {
+        String inRegion = key(region, "");
+        return AccountAwareStorageBackend.readAllInAccount(keyPairs, accountId, k -> k.startsWith(inRegion)).stream()
+                .filter(keyPair -> names.contains(keyPair.getKeyName()))
+                .toList();
+    }
+
     /** The tags currently on one resource in the account and Region its ARN names. */
     public List<Tag> resourceTags(String accountId, String region, String resourceId) {
         return List.copyOf(tagsOf(accountId, region, resourceId).orElse(List.of()));
@@ -21569,8 +21588,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * answers them, which the IAM condition keys the request-resources table reads from a resource's members are
      * valued from: a network interface of any kind, stored, held by an instance or owned by an endpoint or a NAT
      * gateway, a peering connection the caller is a party to, seen from the Region of either side, an image under
-     * the id a request names it by, one a launch takes the catalog's default image for included, and the caller's
-     * record of each other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
+     * the id a request names it by, one a launch takes the catalog's default image for included, a key pair under
+     * its name, which its ARN names it by where the store keeps it under its id, a transit gateway attachment of
+     * either kind, a VPC attachment of the caller's or another account's to a gateway of the caller's and a peering
+     * attachment the caller is a party to, seen from the Region, and the caller's record of each
+     * other type EC2 keeps one of in the Region by its id ({@link #heldStore}), an instance a cluster
      * EC2 answers for included. All of them come from one pass over the stores, so a request naming many costs no
      * more lookups than one naming a single resource. Empty for a type it does not answer for. An id it holds nothing
      * under is absent, and the request fails on it. Reads only: it creates no default resources, moves no record kept
@@ -21606,6 +21628,33 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .forEach(image -> held.putIfAbsent(image.getImageId(), image));
             return held;
         }
+        if ("key-pair".equals(type)) {
+            Map<String, Object> held = new HashMap<>();
+            keyPairsNamed(callerAccountId(), region, ids)
+                    .forEach(keyPair -> held.putIfAbsent(keyPair.getKeyName(), keyPair));
+            return held;
+        }
+        if ("transit-gateway-attachment".equals(type)) {
+            // Kept apart by kind, each read where it is stored, as Describe answers them: a VPC attachment under its
+            // owner's account and Region, the gateway's owner seeing one another account made to its gateway, and a
+            // peering attachment under its id in the account that made it, seen from either side. One read per
+            // account holding the key, no scan.
+            Map<String, Object> held = new HashMap<>();
+            String account = callerAccountId();
+            for (String id : ids) {
+                String storeKey = key(region, id);
+                AccountAwareStorageBackend.readInAccount(transitGatewayVpcAttachments, account, storeKey)
+                        .or(() -> entryInAnyAccount(transitGatewayVpcAttachments, defaultAccountId, storeKey,
+                                attachment -> AccountAwareStorageBackend.readInAccount(transitGateways, account,
+                                        key(region, attachment.getTransitGatewayId())).isPresent())
+                                .map(AccountAwareStorageBackend.AccountEntry::value))
+                        .ifPresent(attachment -> held.putIfAbsent(id, attachment));
+                entryInAnyAccount(transitGatewayPeeringAttachments, defaultAccountId, id,
+                        attachment -> isPartyTo(attachment, account, region))
+                        .ifPresent(entry -> held.putIfAbsent(id, entry.value()));
+            }
+            return held;
+        }
         if (!"network-interface".equals(type)) {
             return Map.of();
         }
@@ -21624,8 +21673,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The store holding the records of the resource type {@code type}, as the Service Reference names the type, under
      * the Region and id of each ({@link #key}), its records being what Describe answers for it; null for a type kept
      * otherwise or not at all. A network interface, a peering connection and an image are answered as their Describe
-     * operations build them ({@link #heldResources}), and a transit gateway attachment is kept apart by kind and read
-     * from either side of it.
+     * operations build them ({@link #heldResources}), a key pair by its name, and a transit gateway attachment is
+     * kept apart by kind and read from either side of it.
      */
     private StorageBackend<String, ?> heldStore(String type) {
         return switch (type) {

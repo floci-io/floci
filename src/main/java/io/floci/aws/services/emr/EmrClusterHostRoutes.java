@@ -90,14 +90,14 @@ class EmrClusterHostRoutes implements AppUiRoutes {
 
     /**
      * The routes of {@code engine}'s host: to a cluster that runs it, at the port its {@code <engine>-config} names,
-     * once it has answered queries; refused where the engine would not keep out who the cluster's configuration means
-     * it to ({@link EmrQueryEngine#refusal}).
+     * over HTTPS where it serves it, once it has answered queries; refused where the engine would not keep out who the
+     * cluster's configuration means it to ({@link EmrQueryEngine#refusal}).
      */
     EmrClusterHostRoutes(EmrQueryEngine engine, EmrService clusters, Clock clock) {
         this(engine.hostLabel(), engine.application(),
                 clusterId -> clusters.queryEngineCluster(clusterId).filter(found -> found.engine() == engine)
                         .map(found -> new HostedCluster(found.accountId(), found.region(), found.clusterId(),
-                                found.state(), found.port(), found.refusal() != null
+                                found.state(), found.port(), found.tls(), found.refusal() != null
                                 ? String.format(NOT_RUN, found.clusterId(), engine.application(), found.refusal())
                                 : null)),
                 clusters::queryEngineInterface, clusters::startPrimaryNode, clock);
@@ -105,9 +105,17 @@ class EmrClusterHostRoutes implements AppUiRoutes {
 
     /**
      * A cluster that runs a host's application: its account, Region, id and state, the port the application listens
-     * on, and why its host does not reach the application, as the message a request gets, null where it does.
+     * on, whether it serves HTTPS there, with the cluster's certificates, which the route takes as they are, as it
+     * takes those of the cluster's other interfaces ({@link AppUiRoute#withTls}), and why its host does not reach the
+     * application, as the message a request gets, null where it does.
      */
-    record HostedCluster(String accountId, String region, String clusterId, String state, int port, String refusal) {
+    record HostedCluster(String accountId, String region, String clusterId, String state, int port, boolean tls,
+                         String refusal) {
+
+        /** One whose application serves HTTP. */
+        HostedCluster(String accountId, String region, String clusterId, String state, int port, String refusal) {
+            this(accountId, region, clusterId, state, port, false, refusal);
+        }
     }
 
     private record Found(ContainerLifecycleManager.EndpointInfo endpoint, Instant at) {
@@ -169,9 +177,10 @@ class EmrClusterHostRoutes implements AppUiRoutes {
             endpoints.put(key, found);
         }
         Found routed = found;
-        return new AppUiRoute(found.endpoint().host(), found.endpoint().port(), Map.of(),
+        AppUiRoute route = new AppUiRoute(found.endpoint().host(), found.endpoint().port(), Map.of(),
                 () -> endpoints.remove(key, routed), 0, null, 503,
                 String.format(NOT_READY, cluster.clusterId(), application))
                 .withHeaders(Map.of("X-Forwarded-Proto", scheme));
+        return cluster.tls() ? route.withTls() : route;
     }
 }
