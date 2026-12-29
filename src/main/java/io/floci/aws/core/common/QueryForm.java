@@ -7,8 +7,11 @@ import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 
 /**
  * The form body of a Query request. What authorizes the request and what serves it both read it here, so the action
@@ -24,24 +27,24 @@ public final class QueryForm {
     /** The parameters {@code body} holds; none where the request's content type is no form. */
     static MultivaluedMap<String, String> parameters(byte[] body, ContainerRequestContext ctx) {
         MultivaluedMap<String, String> parameters = new Sent(new LinkedHashMap<>());
-        Charset charset = charset(ctx);
-        for (String pair : pairs(body, charset)) {
-            if (!pair.isEmpty()) {
-                parameters.add(name(pair, charset, ctx), value(pair, charset, ctx));
-            }
-        }
+        sent(body, ctx).forEach(parameter -> parameters.add(parameter.getKey(), parameter.getValue()));
         return parameters;
     }
 
     /** The first value of the parameter {@code name}, as {@link #parameters} gives it; null where none is sent. */
     public static String first(byte[] body, String name, ContainerRequestContext ctx) {
+        return sent(body, ctx).filter(parameter -> parameter.getKey().equals(name))
+                .map(Map.Entry::getValue).findFirst().orElse(null);
+    }
+
+    /** Every name and value in the order they were sent, each decoded when it is reached. */
+    private static Stream<Map.Entry<String, String>> sent(byte[] body, ContainerRequestContext ctx) {
         Charset charset = charset(ctx);
-        for (String pair : pairs(body, charset)) {
-            if (!pair.isEmpty() && name.equals(name(pair, charset, ctx))) {
-                return value(pair, charset, ctx);
-            }
+        if (body == null || body.length == 0 || charset == null) {
+            return Stream.empty();
         }
-        return null;
+        return Arrays.stream(new String(body, charset).split("&")).filter(pair -> !pair.isEmpty())
+                .map(pair -> Map.entry(name(pair, charset, ctx), value(pair, charset, ctx)));
     }
 
     private static final class Sent extends AbstractMultivaluedMap<String, String> {
@@ -49,11 +52,6 @@ public final class QueryForm {
         private Sent(LinkedHashMap<String, List<String>> values) {
             super(values);
         }
-    }
-
-    private static String[] pairs(byte[] body, Charset charset) {
-        return body == null || body.length == 0 || charset == null
-                ? new String[0] : new String(body, charset).split("&");
     }
 
     private static String name(String pair, Charset charset, ContainerRequestContext ctx) {

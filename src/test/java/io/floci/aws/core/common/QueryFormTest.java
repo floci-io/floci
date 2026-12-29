@@ -64,6 +64,7 @@ class QueryFormTest {
 
         for (String body : List.of("a=%ZZ", "%A=1", "a=1&b=%")) {
             assertThrows(WebApplicationException.class, () -> QueryForm.parameters(bytes(body), request), body);
+            assertThrows(WebApplicationException.class, () -> QueryForm.first(bytes(body), "b", request), body);
         }
     }
 
