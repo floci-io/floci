@@ -566,6 +566,25 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void stronglyConsistentTableRefusesAPartialChangeFromEveryCaller() {
+        createUsersTable("us-east-1");
+        TableDefinition table = service.applyReplicaUpdates("Users", List.of("us-east-2"), List.of(), "us-east-1");
+        table.setStronglyConsistent(true);
+        table.setWitnessRegion("us-west-2");
+
+        for (Executable change : List.<Executable>of(
+                () -> service.applyReplicaUpdates("Users", List.of("eu-west-1"), List.of(), "us-east-1"),
+                () -> service.applyReplicaUpdates("Users", List.of(), List.of("us-east-2"), "us-east-1"),
+                () -> service.updateGlobalTable("Users", List.of("eu-west-1"), List.of(), "us-east-1"),
+                () -> service.updateGlobalTable("Users", List.of(), List.of("us-east-2"), "us-east-1"))) {
+            assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                    assertThrows(AwsException.class, change).getMessage());
+        }
+        service.applyReplicaUpdates("Users", List.of("us-east-2"), List.of("eu-west-1"), "us-east-1");
+        assertEquals(List.of("us-east-2"), service.describeTable("Users", "us-east-1").getReplicaRegions());
+    }
+
+    @Test
     void updateGlobalTableKeepsTheProtectionSettingWithoutOtherReplicas() {
         createUsersTable("us-east-1");
         service.applyReplicaUpdates("Users", List.of("eu-west-1"), List.of(), "us-east-1");

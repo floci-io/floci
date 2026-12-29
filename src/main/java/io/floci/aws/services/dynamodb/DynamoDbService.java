@@ -3712,7 +3712,26 @@ public class DynamoDbService implements AccountPurgeable {
      */
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
                                                List<String> removeRegions, String region) {
-        return applyReplicaUpdates(tableName, addRegions, removeRegions, Collections.emptyList(), region);
+        synchronized (tableControlLock(tableName, region)) {
+            findTable(tableName, region)
+                    .ifPresent(table -> requireWholeStrongGroup(table, addRegions, removeRegions, null));
+            return applyReplicaUpdates(tableName, addRegions, removeRegions, Collections.emptyList(), region);
+        }
+    }
+
+    // AWS documents these rules but not their messages.
+    static void requireWholeStrongGroup(TableDefinition table, List<String> addRegions, List<String> removeRegions,
+                                        String witnessRemove) {
+        if (!table.isStronglyConsistent()) {
+            return;
+        }
+        List<String> replicas = table.getReplicaRegions();
+        boolean removes = witnessRemove != null || removeRegions.stream().anyMatch(replicas::contains);
+        boolean removesAll = removeRegions.containsAll(replicas)
+                && Objects.equals(witnessRemove, table.getWitnessRegion());
+        if (!replicas.containsAll(addRegions) || removes && !removesAll) {
+            throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+        }
     }
 
     public TableDefinition applyReplicaUpdates(String tableName, List<String> addRegions,
@@ -3925,6 +3944,9 @@ public class DynamoDbService implements AccountPurgeable {
                             "Replica not found in region " + remove + ".", 400);
                 }
             }
+        }
+        if (table.isStronglyConsistent()) {
+            throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
         }
         return applyReplicaUpdatesLocked(globalTableName, addRegions, removeRegions, List.of(), true, region);
     }

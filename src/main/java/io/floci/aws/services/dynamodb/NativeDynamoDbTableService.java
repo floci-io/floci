@@ -26,7 +26,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -523,7 +522,12 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
                     tableName, addRegions, removeRegions, updateRegions, region);
-            requireWholeStrongGroup(request, dynamoDbService.describeTable(tableName, region));
+            TableDefinition current = dynamoDbService.describeTable(tableName, region);
+            if (request.consistency().strong() && current.getGlobalTableHomeRegion() != null) {
+                throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+            }
+            DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
+                    request.consistency().witnessRemove());
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -636,21 +640,6 @@ public class NativeDynamoDbTableService {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
         }
         return table;
-    }
-
-    // AWS documents these rules but not their messages.
-    private static void requireWholeStrongGroup(UpdateTableRequest request, TableDefinition table) {
-        ConsistencyChange change = request.consistency();
-        boolean refused = change.strong() && table.getGlobalTableHomeRegion() != null;
-        if (table.isStronglyConsistent()) {
-            boolean removes = !request.replicaRemoves().isEmpty() || change.witnessRemove() != null;
-            boolean removesAll = request.replicaRemoves().containsAll(table.getReplicaRegions())
-                    && Objects.equals(change.witnessRemove(), table.getWitnessRegion());
-            refused = !request.replicaAdds().isEmpty() || removes && !removesAll;
-        }
-        if (refused) {
-            throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
-        }
     }
 
     /**
