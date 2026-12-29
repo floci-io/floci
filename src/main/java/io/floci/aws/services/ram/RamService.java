@@ -295,8 +295,10 @@ public class RamService implements StoredResourceArns {
 
     /**
      * An organization/OU principal (not a bare account id) never gets one: real AWS only
-     * invites account principals, and auto-accepts those too once organization sharing is
-     * enabled (matching {@link #enableSharingWithAwsOrganization()}). A principal already
+     * invites account principals. Once the management account of the share owner's
+     * organization has enabled organization sharing (matching
+     * {@link #enableSharingWithAwsOrganization()}), an account principal in that same
+     * organization is auto-accepted too; an account outside it still gets an invitation. A principal already
      * PENDING or ACCEPTED on this share is skipped so re-associating it is a no-op; one that
      * was REJECTED gets invited again, same as real AWS re-sharing after a rejection.
      */
@@ -911,10 +913,7 @@ public class RamService implements StoredResourceArns {
         if (organization == null) {
             return null;
         }
-        String settingAccountId = organization.getMasterAccountId() != null
-                ? organization.getMasterAccountId()
-                : ownerAccountId;
-        return isSharingWithOrganizationEnabled(settingAccountId) ? organization : null;
+        return isSharingWithOrganizationEnabled(organization.getMasterAccountId()) ? organization : null;
     }
 
     private boolean isMemberOf(Organization organization, String accountId) {

@@ -1,8 +1,10 @@
 package io.floci.aws.services.ram;
 
+import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -22,6 +24,13 @@ import static org.hamcrest.Matchers.hasItems;
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class RamIntegrationTest {
+
+    private final OrganizationsFixture organizationsFixture = new OrganizationsFixture();
+
+    @AfterEach
+    void deleteOrganizations() {
+        organizationsFixture.cleanup();
+    }
 
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/ram/aws4_request";
@@ -347,15 +356,10 @@ class RamIntegrationTest {
     @Test
     void organizationSharingEnabledByTheManagementAccountCoversSharesBetweenMembers() {
         String management = "555555555555";
-        String organizationId =
-            organizations(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-            .extract().path("Organization.Id");
-        String hub = createMember(management, "RamHub", organizationId);
-        String spoke = createMember(management, "RamSpoke", organizationId);
+        organizationsFixture.request(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            .post("/").then().statusCode(200);
+        String hub = organizationsFixture.createAccount(management, "ram-hub@example.com", "RamHub");
+        String spoke = organizationsFixture.createAccount(management, "ram-spoke@example.com", "RamSpoke");
 
         given()
             .header("Authorization", authFor(management))
@@ -388,17 +392,6 @@ class RamIntegrationTest {
             .body("resourceShareInvitations.size()", equalTo(0));
         assertShareVisibility(shareArn, spoke, true);
         assertShareVisibility(shareArn, "666666666666", false);
-    }
-
-    private static String createMember(String management, String name, String organizationId) {
-        return organizations(management, "CreateAccount",
-                    "{\"Email\":\"%s-%s@example.com\",\"AccountName\":\"%s\"}"
-                            .formatted(name.toLowerCase(), organizationId, name))
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-            .extract().path("CreateAccountStatus.AccountId");
     }
 
     private static void assertShareVisibility(String shareArn, String caller, boolean visible) {

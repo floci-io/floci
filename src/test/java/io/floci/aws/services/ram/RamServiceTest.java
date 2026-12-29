@@ -61,14 +61,10 @@ class RamServiceTest {
 
     @BeforeEach
     void setUp() {
-        OrganizationsService organizations = mock(OrganizationsService.class);
-        Organization organization = new Organization();
-        organization.setId("o-abc123");
-        when(organizations.describeOrganization(anyString())).thenReturn(organization);
+        OrganizationsService organizations = organizationWithManagementAccount();
         when(organizations.organizationPath(anyString(), anyString()))
                 .thenReturn("o-abc123/r-root/ou-root-infra/222222222222/");
-        service = new RamService(new SharedStorageFactory(), organizations);
-        service.initializeStorage();
+        service = ramServiceWith(organizations);
     }
 
     /**
@@ -736,7 +732,7 @@ class RamServiceTest {
 
     @Test
     void accountPrincipalUnderEnabledOrganizationSharingCreatesNoInvitation() {
-        service.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
 
         service.createResourceShare(
                 "direct-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
@@ -776,13 +772,12 @@ class RamServiceTest {
 
     @Test
     void organizationSharingEnabledOnlyInAMembersOwnSettingDoesNotCoverItsShares() {
-        RamService organizationService = ramServiceWith(organizationWithManagementAccount());
-        organizationService.enableSharingWithAwsOrganization(OWNER);
+        service.enableSharingWithAwsOrganization(OWNER);
 
-        organizationService.createResourceShare(
+        service.createResourceShare(
                 "member-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
 
-        assertEquals(1, organizationService.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+        assertEquals(1, service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
                 .size(), "the organization's setting is the management account's, not the owner's");
     }
 
@@ -869,7 +864,7 @@ class RamServiceTest {
 
         // Organization sharing auto-accepts without an invitation, but it cannot turn a forged
         // ARN into a resource the attacker owns either.
-        service.enableSharingWithAwsOrganization(attacker);
+        service.enableSharingWithAwsOrganization(MANAGEMENT);
         assertFalse(service.isResourceSharedWithAccount(TGW_ARN, ACCEPTER, "us-east-1"));
     }
 
