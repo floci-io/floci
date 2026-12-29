@@ -1,19 +1,21 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.RawHttpResponse;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
-import java.io.OutputStream;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
+import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.startsWith;
+import static org.hamcrest.Matchers.equalTo;
 
 /** Raw sockets, as no SDK sends one of these headers twice. */
 @QuarkusTest
@@ -49,24 +51,59 @@ class RepeatedHeaderIntegrationTest {
     /** The same signature twice is one signature. Of two different ones nobody can tell which signs the request. */
     @Test
     void anAuthorizationSentTwiceIsServedOnlyWhereBothAreTheSame() throws Exception {
-        String signature = "Authorization: AWS4-HMAC-SHA256 Credential=%s/20260101/us-east-1/dynamodb/aws4_request, "
-                + "SignedHeaders=host, Signature=0";
+        String signature = "Authorization: " + auth("111122223333", "dynamodb");
         String[] headers = {"Content-Type: application/x-amz-json-1.0", "X-Amz-Target: " + LIST_TABLES,
-                signature.formatted("111122223333"), "Accept: */*", signature.formatted("111122223333")};
+                signature, "Accept: */*", signature};
 
-        assertThat(post("/", headers), startsWith("HTTP/1.1 200"));
-        headers[4] = signature.formatted("444455556666");
-        String refused = post("/", headers);
+        assertThat(post("/", headers).status(), equalTo(200));
+        headers[4] = "Authorization: " + auth("444455556666", "dynamodb");
+        RawHttpResponse refused = post("/", headers);
         assertRefused("Authorization", refused);
-        assertThat(refused, containsString("IncompleteSignatureException"));
+        assertThat(refused.header("x-amzn-errortype"), equalTo("IncompleteSignatureException"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/,                                                            application/x-amz-cbor-1.1",
+            "/service/GraniteServiceVersion20100801/operation/ListMetrics, application/cbor",
+    })
+    void aCborCallerReadsTheRefusalInCbor(String path, String contentType) throws Exception {
+        RawHttpResponse refused = post(path, "Content-Type: " + contentType,
+                "X-Amz-Target: Kinesis_20131202.ListStreams", "X-Amz-Date: a", "X-Amz-Date: a");
+
+        assertRefused("X-Amz-Date", refused);
+        assertThat(refused.header("Content-Type"), equalTo(contentType));
+        JsonNode error = new CBORMapper().readTree(refused.body().getBytes(StandardCharsets.ISO_8859_1));
+        assertThat(error.path("__type").asString(), equalTo("InvalidRequest"));
+        assertThat(error.path("message").asString(), equalTo("The header X-Amz-Date must be sent once."));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/,           sqs, <ErrorResponse><Error><Type>Sender</Type>, IncompleteSignature",
+            "/,           ec2, <Response><Errors><Error>,                 IncompleteSignature",
+            "/bucket/key, s3,  <Error>,                                   AuthorizationHeaderMalformed",
+    })
+    void anXmlCallerReadsTheRefusalInItsServicesXml(String path, String service, String envelope, String signatureCode)
+            throws Exception {
+        String form = "Content-Type: application/x-www-form-urlencoded";
+        String signature = "Authorization: " + auth("111122223333", service);
+        RawHttpResponse refused = post(path, form, signature, "X-Amz-Date: a", "X-Amz-Date: a");
+        RawHttpResponse twoSignatures = post(path, form, signature,
+                "Authorization: " + auth("444455556666", service));
+
+        assertRefused("X-Amz-Date", refused);
+        assertThat(refused.body(), containsString(envelope + "<Code>InvalidRequest</Code>"));
+        assertRefused("Authorization", twoSignatures);
+        assertThat(twoSignatures.body(), containsString(envelope + "<Code>" + signatureCode + "</Code>"));
     }
 
     @Test
     void aTargetSentOnceIsServed() throws Exception {
-        assertThat(post("/", "Content-Type: application/x-amz-json-1.0", "X-Amz-Target: " + LIST_TABLES),
-                startsWith("HTTP/1.1 200"));
+        assertThat(post("/", "Content-Type: application/x-amz-json-1.0", "X-Amz-Target: " + LIST_TABLES).status(),
+                equalTo(200));
         assertThat(post("/", "Content-Type: application/x-amz-json-1.0",
-                "X-Amz-Target: " + LIST_TABLES + ", " + GET_ITEM), startsWith("HTTP/1.1 400"));
+                "X-Amz-Target: " + LIST_TABLES + ", " + GET_ITEM).status(), equalTo(400));
     }
 
     @Test
@@ -74,25 +111,19 @@ class RepeatedHeaderIntegrationTest {
         for (String header : new String[]{"Accept", "If-None-Match", "Cookie", "x-amz-meta-note",
                 "x-amz-object-attributes", "x-amz-grant-read", "X-Amzn-Trace-Id", "X-Custom"}) {
             assertThat(header, post("/", "Content-Type: application/x-amz-json-1.0", "X-Amz-Target: " + LIST_TABLES,
-                    header + ": a", header + ": b"), startsWith("HTTP/1.1 200"));
+                    header + ": a", header + ": b").status(), equalTo(200));
         }
     }
 
-    private static void assertRefused(String header, String response) {
-        assertThat(header, response, startsWith("HTTP/1.1 400"));
-        assertThat(header, response.toLowerCase(), containsString(
+    private static void assertRefused(String header, RawHttpResponse response) {
+        assertThat(header, response.status(), equalTo(400));
+        assertThat(header, response.body().toLowerCase(), containsString(
                 "the header " + header.toLowerCase() + " must be sent once."));
     }
 
-    private static String post(String path, String... headers) throws Exception {
-        String request = "POST " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
-                + String.join("\r\n", headers) + "\r\nContent-Length: 2\r\n\r\n{}";
-        try (Socket socket = new Socket("localhost", RestAssured.port)) {
-            socket.setSoTimeout(30_000);
-            OutputStream out = socket.getOutputStream();
-            out.write(request.getBytes(StandardCharsets.US_ASCII));
-            out.flush();
-            return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        }
+    private static RawHttpResponse post(String path, String... headers) throws Exception {
+        return RawHttpResponse.exchange(RestAssured.port, "POST " + path
+                + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n" + String.join("\r\n", headers)
+                + "\r\nContent-Length: 2\r\n\r\n{}");
     }
 }
