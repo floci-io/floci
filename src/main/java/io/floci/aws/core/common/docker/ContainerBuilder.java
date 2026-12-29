@@ -10,6 +10,7 @@ import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
+import com.github.dockerjava.api.model.VolumeOptions;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
@@ -573,12 +574,21 @@ public class ContainerBuilder {
          * Adds a named volume mount, read-only when {@code readOnly} is true.
          */
         public Builder withNamedVolume(String volumeName, String containerPath, boolean readOnly) {
-            this.mounts.add(new Mount()
-                    .withType(MountType.VOLUME)
-                    .withSource(volumeName)
-                    .withTarget(containerPath)
-                    .withReadOnly(readOnly));
-            return this;
+            return withMount(volumeMount(volumeName, containerPath, readOnly));
+        }
+
+        /**
+         * Adds a mount of a named volume that is ready as it is: Docker copies nothing of the image's into it, even
+         * where it is empty.
+         */
+        public Builder withPreparedVolume(String volumeName, String containerPath, boolean readOnly) {
+            return withMount(volumeMount(volumeName, containerPath, readOnly)
+                    .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
+        }
+
+        private static Mount volumeMount(String volumeName, String containerPath, boolean readOnly) {
+            return new Mount().withType(MountType.VOLUME).withSource(volumeName).withTarget(containerPath)
+                    .withReadOnly(readOnly);
         }
 
         /**
