@@ -3805,6 +3805,9 @@ public class DynamoDbService implements AccountPurgeable {
                 throw new AwsException("ValidationException",
                         "Replica specified in the Replica Disassociate action of the request was not found.", 400);
             }
+            if (table.isStronglyConsistent()) {
+                throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+            }
             requireNotCreatingOrDeleting(table);
             if (holdsTableUpdating(regionKey(region, table.getTableName()), table)) {
                 throw beingUpdated(table);
@@ -3827,6 +3830,8 @@ public class DynamoDbService implements AccountPurgeable {
         table.getReplicaReadCapacity().clear();
         table.getReplicaIndexReadCapacity().clear();
         table.getReplicaTableClasses().clear();
+        table.setStronglyConsistent(false);
+        table.setWitnessRegion(null);
     }
 
     /**

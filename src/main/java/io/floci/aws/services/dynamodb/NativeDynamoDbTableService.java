@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -96,7 +97,14 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows) {}
+                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              ConsistencyChange consistency) {}
+
+    /** What an UpdateTable changes about multi-Region strong consistency, beside its replicas. */
+    record ConsistencyChange(boolean strong, String witnessAdd, String witnessRemove) {
+
+        static final ConsistencyChange NONE = new ConsistencyChange(false, null, null);
+    }
 
     /**
      * What one Enable or Disable call applied. The values are the ones the call itself wrote, not a
@@ -460,7 +468,7 @@ public class NativeDynamoDbTableService {
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
                 List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm()), false), region);
+                warm(change.table().warm()), false, ConsistencyChange.NONE), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -480,7 +488,8 @@ public class NativeDynamoDbTableService {
     /** An UpdateTable that carries only {@code settings}. */
     private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false), region);
+                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
+                ConsistencyChange.NONE), region);
     }
 
     private static Throughput throughput(CapacityUnits capacity) {
@@ -514,6 +523,7 @@ public class NativeDynamoDbTableService {
         if (replicaUpdates) {
             dynamoDbService.validateReplicaUpdates(
                     tableName, addRegions, removeRegions, updateRegions, region);
+            requireWholeStrongGroup(request, dynamoDbService.describeTable(tableName, region));
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -609,6 +619,11 @@ public class NativeDynamoDbTableService {
             }
         }
 
+        if (request.consistency().strong()) {
+            table.setStronglyConsistent(true);
+            table.setWitnessRegion(request.consistency().witnessAdd());
+        }
+
         // Same flush as CreateTable: the stream and SSE mutations above land after updateTable's
         // write, so without this a new stream or SSE change is rebuilt from the stale
         // persisted value on restart. Must run before applyReplicaUpdates below, which re-fetches
@@ -621,6 +636,21 @@ public class NativeDynamoDbTableService {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
         }
         return table;
+    }
+
+    // AWS documents these rules but not their messages.
+    private static void requireWholeStrongGroup(UpdateTableRequest request, TableDefinition table) {
+        ConsistencyChange change = request.consistency();
+        boolean refused = change.strong() && table.getGlobalTableHomeRegion() != null;
+        if (table.isStronglyConsistent()) {
+            boolean removes = !request.replicaRemoves().isEmpty() || change.witnessRemove() != null;
+            boolean removesAll = request.replicaRemoves().containsAll(table.getReplicaRegions())
+                    && Objects.equals(change.witnessRemove(), table.getWitnessRegion());
+            refused = !request.replicaAdds().isEmpty() || removes && !removesAll;
+        }
+        if (refused) {
+            throw DynamoDbUpdateTableChecks.unsupportedStrongReplicaCount();
+        }
     }
 
     /**
