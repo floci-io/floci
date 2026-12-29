@@ -35,6 +35,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -198,7 +199,7 @@ class EmrClusterStorageTest {
     private static final String PEM_KEY_ENTRY = EmrTlsCertificates.PEM_PRIVATE_KEY.substring(1);
     private static final String PEM_CHAIN_ENTRY = EmrTlsCertificates.PEM_CERTIFICATE_CHAIN.substring(1);
     // Looks at a starting HDFS or engine again at once: the clock of each storage here moves on its own.
-    private static final EmrClusterStorage.Pause NO_PAUSE = interval -> { };
+    private static final Sleeper NO_PAUSE = interval -> { };
 
     // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
     // ports, and the role of its instance profile.
