@@ -18,8 +18,9 @@ from the record Floci holds for it: `StopInstances` on an instance carries its `
 `CreateSnapshot` on a volume its `ec2:VolumeSize` and `ec2:Encrypted`, and
 `AuthorizeSecurityGroupIngress` on a group its `ec2:Vpc`. A key whose member Floci's record
 does not hold (a volume's `ec2:AvailabilityZoneId`) stays absent. The read changes nothing
-Floci holds. A transit gateway attachment is read from either side of it and carries none of
-its keys yet. A key pair is read by its name, which its ARN names it by, so a launch
+Floci holds. A transit gateway attachment is read from either side of it, a peering's from
+either gateway's account and a VPC attachment from the shared gateway's owner too, and carries its
+`ec2:transitGatewayAttachmentId`. A key pair is read by its name, which its ARN names it by, so a launch
 naming one carries its `ec2:KeyPairName` and its tags. Floci serves no placement group or Reserved
 Instance, so their keys (`ec2:PlacementGroupName`, `ec2:PlacementGroupStrategy`,
 `ec2:ReservedInstancesOfferingType`) stay absent.

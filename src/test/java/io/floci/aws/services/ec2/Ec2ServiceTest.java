@@ -3226,6 +3226,39 @@ class Ec2ServiceTest {
     }
 
     /**
+     * A transit gateway attachment is read where it is stored, from either side: a VPC attachment by the account that
+     * made it, and a peering attachment by the accounts of both its gateways, in the Region it is seen from.
+     */
+    @Test
+    void readingATransitGatewayAttachmentForIamFindsItFromEitherSide() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("444455556666");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        String accepter = service.createTransitGateway("us-east-1", "peer", null, List.of()).getTransitGatewayId();
+        context.setAccountId("111122223333");
+        String[] fixture = attachmentFixture(service);
+        String vpcAttachment = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0], fixture[1],
+                List.of(fixture[2]), null, List.of()).getTransitGatewayAttachmentId();
+        String peering = service.createTransitGatewayPeeringAttachment("us-east-1", fixture[0], accepter,
+                "444455556666", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        List<String> ids = List.of(vpcAttachment, peering, "tgw-attach-0123456789abcdef0");
+
+        Map<String, Object> requester = service.heldResources("us-east-1", "transit-gateway-attachment", ids);
+
+        assertEquals(Set.of(vpcAttachment, peering), requester.keySet());
+        assertEquals(vpcAttachment,
+                ((TransitGatewayVpcAttachment) requester.get(vpcAttachment)).getTransitGatewayAttachmentId());
+        assertTrue(service.heldResources("us-west-2", "transit-gateway-attachment", ids).isEmpty());
+        context.setAccountId("444455556666");
+        assertEquals(Set.of(peering), service.heldResources("us-east-1", "transit-gateway-attachment", ids).keySet());
+        context.setAccountId("777788889999");
+        assertTrue(service.heldResources("us-east-1", "transit-gateway-attachment", ids).isEmpty());
+    }
+
+    /**
      * IAM reads the record of each resource a request names from the store EC2 keeps it in, as stored: a VPC, its
      * security group and an instance launched into it, under the ids a request names them by, nothing for an id the
      * caller holds nothing under, and a volume stored before accounts, under its bare key, read where it is.
