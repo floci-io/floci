@@ -89,7 +89,8 @@ class OpenSearchServiceTest {
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)));
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
     }
 
     @Test
@@ -345,7 +346,8 @@ class OpenSearchServiceTest {
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)));
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
@@ -431,11 +433,11 @@ class OpenSearchServiceTest {
         CountDownLatch downloaded = new CountDownLatch(1);
         when(domainManager.needsImagePull(any())).thenReturn(true);
         when(domainManager.tryStartDomain(any())).thenAnswer(invocation -> downloaded.await(10, TimeUnit.SECONDS));
+        when(domainManager.isReady(any())).thenReturn(true);
 
         Domain domain = service.createDomain("pulled-domain", "OpenSearch_2.11", null, null, null, US_EAST_1);
 
         assertTrue(domain.isProcessing());
-        when(domainManager.isReady(any())).thenReturn(true);
         service.pollReadiness();
         assertTrue(service.describeDomain("pulled-domain", US_EAST_1).isProcessing(), "nothing runs for it yet");
         service.deleteDomain("pulled-domain", US_EAST_1);

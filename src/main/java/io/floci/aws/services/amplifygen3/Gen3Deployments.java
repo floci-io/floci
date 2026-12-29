@@ -11,7 +11,6 @@ import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
-import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
@@ -118,13 +117,32 @@ public class Gen3Deployments implements Resettable {
         String uploadId = source.isObject()
                 ? uploads.require(source.get("SourceUploadId").stringValue(), region).id() : null;
         GitSource repository = git.isObject() ? repository(appName, git.get("GitRef").stringValue(), region) : null;
-        Map<String, String> tags = AmplifyGen3Service.tags(request);
+        return create(appName, environmentName, uploadId,
+                source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
+                request.path("Description").stringValue(null), AmplifyGen3Service.tags(request), repository, region);
+    }
+
+    /** Deploys a commit that a Git provider told of. */
+    Gen3Deployment create(String appName, String environmentName, GitSource commit, String region) {
+        return create(appName, environmentName, null, Gen3Deployment.SOURCE_CODE, null, Map.of(), commit, region);
+    }
+
+    /** What is not deployed yet of a pull request gets no URL any more. Called with the service's lock. */
+    void closed(String region, String appName, String environmentName, String pullRequest) {
+        deployments.ofEnvironment(region, appName, environmentName).stream().filter(Gen3Deployment::unfinished)
+                .filter(deployment -> deployment.git() != null
+                        && pullRequest.equals(deployment.git().pullRequest()))
+                .forEach(deployment -> deployments.put(deployment.withGit(deployment.git().withoutPreview())));
+        aliases.closed(region, appName, environmentName, pullRequest);
+    }
+
+    private Gen3Deployment create(String appName, String environmentName, String uploadId, String sourceType,
+                                  String description, Map<String, String> tags, GitSource repository, String region) {
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
                 environment.arn() + "/deployment/" + id, uploadId,
-                source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
-                request.path("Description").stringValue(null), tags, gen3.deployedVariables(environment, region),
+                sourceType, description, tags, gen3.deployedVariables(environment, region),
                 Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
@@ -142,7 +160,8 @@ public class Gen3Deployments implements Resettable {
     /** The {@code ref} of the repository the app is connected to. */
     private GitSource repository(String appName, String ref, String region) {
         for (JsonNode connected : gen3.requireApp(appName, region).settings().path("SourceConfig")) {
-            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(), null, null, null);
+            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(),
+                    connected.path("Owner").stringValue(null));
         }
         throw Gen3Settings.invalid("App '" + appName + "' is not connected to a Git repository.");
     }
@@ -211,7 +230,8 @@ public class Gen3Deployments implements Resettable {
             if (Gen3Deployment.IN_PROGRESS.equals(deployment.status())) {
                 throw new AwsException("ConflictException", "Deployment '" + id + "' is in progress.", 409);
             }
-            if (aliases.current(region, appName, environmentName).filter(alias -> alias.serves(id)).isPresent()) {
+            aliases.current(region, appName, environmentName);
+            if (deployments.isServed(deployment)) {
                 throw new AwsException("ConflictException",
                         "Deployment '" + id + "' serves traffic. Route its alias to another deployment first.", 409);
             }
@@ -329,8 +349,8 @@ public class Gen3Deployments implements Resettable {
 
     private void cloned(Gen3Deployment deployment, Commit commit) {
         synchronized (gen3.lock()) {
-            find(deployment).ifPresent(current -> deployments.put(current.cloned(new GitSource(current.git().ref(),
-                    current.git().repositoryUrl(), commit.id(), commit.message(), commit.author()))));
+            find(deployment).ifPresent(current -> deployments.put(current.withGit(
+                    current.git().at(commit.id(), commit.message(), commit.author()))));
         }
     }
 
@@ -358,11 +378,10 @@ public class Gen3Deployments implements Resettable {
             if (Gen3Deployment.SUCCEEDED.equals(status)) {
                 aliases.deployed(ended);
             }
-            Optional<Gen3Alias> alias = aliases.current(deployment.region(), deployment.appName(),
-                    deployment.environmentName());
+            aliases.current(deployment.region(), deployment.appName(), deployment.environmentName());
             deployments.ofEnvironment(deployment.region(), deployment.appName(), deployment.environmentName()).stream()
                     .filter(kept -> Gen3Deployment.SUCCEEDED.equals(kept.status())).skip(RETAINED)
-                    .filter(old -> alias.isEmpty() || !alias.get().serves(old.id())).forEach(old -> {
+                    .filter(old -> !deployments.isServed(old)).forEach(old -> {
                         deployments.put(old.expired(now()));
                         deployments.deleteSite(old);
                     });

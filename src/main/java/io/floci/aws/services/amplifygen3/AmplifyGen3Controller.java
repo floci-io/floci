@@ -1,10 +1,13 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.amplify.DomainDns;
+import io.floci.aws.services.amplifygen3.Gen3GitProvider.File;
+import io.floci.aws.services.amplifygen3.Gen3GitProvider.Folder;
 import io.floci.aws.services.amplifygen3.model.Gen3AccessControl;
 import io.floci.aws.services.amplifygen3.model.Gen3AccessControl.Condition;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
@@ -35,6 +38,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -61,6 +65,8 @@ public class AmplifyGen3Controller {
     private final Gen3Access access;
     private final Gen3NetworkConnectors connectors;
     private final Gen3Integrations integrations;
+    private final Gen3GitConnections gitConnections;
+    private final Gen3GitDeliveries gitDeliveries;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
@@ -68,6 +74,7 @@ public class AmplifyGen3Controller {
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
                                  Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
+                                 Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
@@ -77,6 +84,8 @@ public class AmplifyGen3Controller {
         this.access = access;
         this.connectors = connectors;
         this.integrations = integrations;
+        this.gitConnections = gitConnections;
+        this.gitDeliveries = gitDeliveries;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -351,6 +360,14 @@ public class AmplifyGen3Controller {
         return ok(object());
     }
 
+    @POST
+    @Path("/apps/{appName}/fork-pr-authorizations")
+    public Response acceptForkPullRequestDeployment(@Context HttpHeaders headers,
+                                                    @PathParam("appName") String appName, String body) {
+        boolean accepted = gitDeliveries.accept(appName, members(body), region(headers));
+        return ok(object().put("Outcome", accepted ? "ACCEPTED" : "ALREADY_ACCEPTED"));
+    }
+
     @GET
     @Path(ENVIRONMENT + "/aliases")
     public Response listAliases(@Context HttpHeaders headers, @PathParam("appName") String appName,
@@ -598,6 +615,94 @@ public class AmplifyGen3Controller {
         return ok(object());
     }
 
+    @POST
+    @Path("/git-connections/authorization/start")
+    public Response startAuthorizationFlow(@Context HttpHeaders headers, String body) {
+        return ok(object().put("GitProviderAuthorizationUrl",
+                gitConnections.startAuthorization(members(body), region(headers))));
+    }
+
+    @GET
+    @Path("/git-connections/connections")
+    public Response listGitConnections(@Context HttpHeaders headers, @QueryParam("maxResults") String maxResults,
+                                       @QueryParam("nextToken") String nextToken) {
+        return page("GitConnections", gitConnections.list(size(maxResults), nextToken, region(headers)),
+                connection -> object().put("Provider", connection.provider()).put("Owner", connection.owner()));
+    }
+
+    @DELETE
+    @Path("/git-connections/connections")
+    public Response deleteGitConnection(@Context HttpHeaders headers, @Context UriInfo uri) {
+        gitConnections.delete(gitMembers(uri), region(headers));
+        return Response.noContent().build();
+    }
+
+    @GET
+    @Path("/git-connections/repositories")
+    public Response listRepositories(@Context HttpHeaders headers, @Context UriInfo uri,
+                                     @QueryParam("maxResults") String maxResults,
+                                     @QueryParam("nextToken") String nextToken) {
+        ObjectNode request = gitMembers(uri);
+        return page("Repositories", gitConnections.repositories(request, size(maxResults), nextToken,
+                region(headers)), repository -> {
+            ObjectNode node = object().put("Provider", request.get("Provider").stringValue())
+                    .put("Owner", request.get("Owner").stringValue()).put("Name", repository.name())
+                    .put("DefaultBranch", repository.defaultBranch()).put("RepositoryPath", repository.path());
+            if (repository.updatedAt() != null) {
+                node.put("UpdatedAt", EpochSeconds.fromInstant(repository.updatedAt()));
+            }
+            return repository.cloneUrl() == null ? node : node.put("CloneUrl", repository.cloneUrl());
+        });
+    }
+
+    @GET
+    @Path("/git-connections/git-branches")
+    public Response listGitBranches(@Context HttpHeaders headers, @Context UriInfo uri,
+                                    @QueryParam("maxResults") String maxResults,
+                                    @QueryParam("nextToken") String nextToken) {
+        return page("Branches", gitConnections.branches(gitMembers(uri), size(maxResults), nextToken,
+                region(headers)), branch -> object().put("Name", branch));
+    }
+
+    @GET
+    @Path("/git-connections/file")
+    public Response getFile(@Context HttpHeaders headers, @Context UriInfo uri) {
+        ObjectNode request = gitMembers(uri);
+        File file = gitConnections.file(request, region(headers));
+        return ok(object().put("FilePath", request.get("FilePath").stringValue()).put("Content", file.content())
+                .put("Sha", file.sha()).put("Size", file.size()));
+    }
+
+    @GET
+    @Path("/git-connections/folder")
+    public Response getFolder(@Context HttpHeaders headers, @Context UriInfo uri) {
+        ObjectNode request = gitMembers(uri);
+        Folder folder = gitConnections.folder(request, region(headers));
+        ObjectNode answer = object().put("FolderPath", request.get("FolderPath").stringValue());
+        references(answer.putArray("SubFolders"), folder.folders());
+        references(answer.putArray("Files"), folder.files());
+        return ok(answer);
+    }
+
+    private static void references(ArrayNode list, List<String> paths) {
+        paths.forEach(path -> list.addObject().put("AbsolutePath", path)
+                .put("RelativePath", path.substring(path.lastIndexOf('/') + 1)));
+    }
+
+    /** The members the requests to a Git provider have in their query. */
+    private ObjectNode gitMembers(UriInfo uri) {
+        ObjectNode members = object();
+        for (String member : List.of("Provider", "Owner", "RepositoryName", "RepositoryPath", "FilePath",
+                "FolderPath", "Branch")) {
+            String value = uri.getQueryParameters().getFirst(Character.toLowerCase(member.charAt(0))
+                    + member.substring(1));
+            if (value != null) {
+                members.put(member, value);
+            }
+        }
+        return members;
+    }
+
     private ObjectNode domainSummaryNode(Gen3Domain domain) {
         ObjectNode node = object().put("DomainAssociationArn", domain.arn()).put("DomainName", domain.domainName())
                 .put("DomainStatus", domain.status());
@@ -663,7 +768,8 @@ public class AmplifyGen3Controller {
 
     private ObjectNode aliasNode(Gen3Alias alias) {
         ObjectNode node = object().put("AliasName", alias.name()).put("AliasArn", alias.arn())
-                .put("Type", "ENVIRONMENT").put("Url", "https://" + alias.host());
+                .put("Type", alias.preview() == null ? "ENVIRONMENT" : alias.preview().type())
+                .put("Url", "https://" + alias.host());
         node.set("RoutingConfig", routingNode(alias.deploymentId()));
         return node.put("CreatedAt", alias.createdAt()).put("UpdatedAt", alias.updatedAt());
     }

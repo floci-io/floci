@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.UUID;
 
+import static io.floci.aws.testing.XmlTestBodies.cutOff;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
@@ -90,9 +91,5 @@ class Route53CutOffXmlBodyIntegrationTest {
 
     private static void assertRefused(Response response) {
         response.then().statusCode(400).body(containsString("<Code>InvalidInput</Code>"));
-    }
-
-    private static String cutOff(String xml) {
-        return xml.substring(0, xml.lastIndexOf("</"));
     }
 }

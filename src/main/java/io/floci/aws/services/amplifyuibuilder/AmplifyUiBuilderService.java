@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifyuibuilder;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -352,27 +353,9 @@ public class AmplifyUiBuilderService implements Resettable, TagHandler {
 
     /** The body of {@code operation}, its member {@code member}, checked and without what the model does not name. */
     static ObjectNode checked(String operation, String member, ObjectNode request, JsonNode body) {
-        request.set(member, withoutNulls(body));
+        request.set(member, JsonNodes.withoutNulls(body));
         AmplifyUiBuilderRequestShapes.check(operation, request);
         return (ObjectNode) AmplifyUiBuilderRequestShapes.modeled(operation, request).path(member);
-    }
-
-    private static JsonNode withoutNulls(JsonNode node) {
-        if (node.isObject()) {
-            ObjectNode kept = MAPPER.createObjectNode();
-            node.properties().forEach(member -> {
-                if (!member.getValue().isNull()) {
-                    kept.set(member.getKey(), withoutNulls(member.getValue()));
-                }
-            });
-            return kept;
-        }
-        if (node.isArray()) {
-            ArrayNode kept = MAPPER.createArrayNode();
-            node.forEach(item -> kept.add(withoutNulls(item)));
-            return kept;
-        }
-        return node;
     }
 
     static ObjectNode scope(String appId, String environment) {

@@ -81,7 +81,7 @@ class Gen3AccessTest {
     private final Gen3SignIn signIn = new Gen3SignIn(access, services.access(),
             new Gen3Aliases(services.gen3(), services.deployments(), clock), client, identityStores, MAPPER, clock);
     private final Gen3Alias alias = new Gen3Alias(ACCOUNT, REGION, "shop", "production", "production", "arn", HOST,
-            "d2", "ALL_AT_ONCE", null, 0, 0);
+            "d2", "ALL_AT_ONCE", null, 0, 0, null);
 
     @BeforeEach
     void createTheApp() throws ProviderException {

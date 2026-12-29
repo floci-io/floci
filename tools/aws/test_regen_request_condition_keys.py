@@ -201,6 +201,55 @@ def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read
         "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
 
 
+def test_a_key_a_page_equates_with_a_global_key_is_taken_where_listed_and_read_from_no_member(monkeypatch, tmp_path):
+    page = tmp_path / "equated.json"
+    page.write_text(json.dumps({"keys": [{"key": "ec2:Region", "equals": "aws:RequestedRegion", "sentences": []}]}))
+    fetcher = type("Fetcher", (), {"OUTPUT": page})
+    monkeypatch.setattr(r, "EQUATED_KEY_FETCHERS", (fetcher,))
+    r.equated_keys.cache_clear()
+    try:
+        assert r.equated_keys() == {"ec2:Region": "aws:RequestedRegion"}
+        # No member of its name is looked for, on any operation.
+        assert r.page_reads("ec2", "ec2:Region", "DescribeInstances")
+        model = {"metadata": {"protocol": "ec2"}, "operations": {
+            "DescribeInstances": {"input": {"shape": "DescribeInput"}}},
+            "shapes": {"DescribeInput": {"type": "structure", "members": {"DryRun": {"shape": "Boolean"}}},
+                       "Boolean": {"type": "boolean"}}}
+        reference = {"Name": "ec2", "Resources": [{"Name": "instance"}], "Actions": [
+            {"Name": "DescribeInstances", "ActionConditionKeys": ["ec2:Region"], "Resources": []},
+            # An action not listing the key does not take it.
+            {"Name": "RunInstances", "ActionConditionKeys": [], "Resources": [{"Name": "instance"}]}]}
+        assert action_keys("ec2", reference, {"ec2": model}) == {"ec2:DescribeInstances": ["ec2:Region"]}
+    finally:
+        r.equated_keys.cache_clear()
+
+
+def test_a_key_two_pages_equate_with_two_global_keys_is_refused(monkeypatch, tmp_path):
+    pages = []
+    for name, equals in (("one.json", "aws:RequestedRegion"), ("two.json", "aws:SourceIp")):
+        page = tmp_path / name
+        page.write_text(json.dumps({"keys": [{"key": "ec2:Region", "equals": equals, "sentences": []}]}))
+        pages.append(type("Fetcher", (), {"OUTPUT": page}))
+    monkeypatch.setattr(r, "EQUATED_KEY_FETCHERS", tuple(pages))
+    r.equated_keys.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="ec2:Region is equated with aws:RequestedRegion and with aws:SourceIp"):
+            r.equated_keys()
+    finally:
+        r.equated_keys.cache_clear()
+
+
+def test_the_vendored_table_gives_every_ec2_action_the_region_it_is_called_in_as_ec2_region():
+    document = json.loads(OUTPUT.read_text())
+    assert document["equatedKeys"] == {"ec2:Region": "aws:RequestedRegion"}
+    ec2 = [action for action in document["actions"] if action.startswith("ec2:")]
+    assert len(ec2) > 800 and all("ec2:Region" in document["actions"][action] for action in ec2)
+    assert not any("ec2:Region" in keys for action, keys in document["actions"].items()
+                   if not action.startswith("ec2:"))
+    # The Region is no member's.
+    assert not any("ec2:Region" in keys for keys in document["members"].values())
+
+
 def test_the_vendored_table_reads_the_attestation_keys_from_the_document_of_a_recipient():
     document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
     read = {action: {key: paths for key, paths in keys.items() if key.startswith("kms:RecipientAttestation")}

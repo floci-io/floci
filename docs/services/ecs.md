@@ -12,6 +12,10 @@ what the caller asked for nor what AWS answers.
 
 ## Supported Operations
 
+Every operation reads a member sent as `null` as one left out, in nested structures too: `UpdateService` with a null
+`desiredCount` keeps the count, and `CreateCluster` with a null `clusterName` creates `default`. A null in a list stays.
+A null value in a map, such as a Docker label, is left out as well, which is Floci's own choice.
+
 ### Clusters
 
 | Operation | Description |

@@ -531,7 +531,7 @@ public class SqsJsonHandler {
         ObjectNode fail = objectMapper.createObjectNode();
         fail.put("Id", id);
         fail.put("Code", e.getErrorCode());
-        fail.put("Message", e.getMessage());
+        fail.put("Message", SqsService.batchFailureMessage(e));
         fail.put("SenderFault", true);
         return fail;
     }

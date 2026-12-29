@@ -11,6 +11,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -83,7 +84,43 @@ class EmrPrestoTest {
     }
 
     @Test
-    void prestoDoesNotRunWhereTheClusterAsksItToAuthenticateAsItWouldLetEveryoneIn() {
+    void overHttpsEveryPrestoNodeFindsTheCoordinatorAtThePrimaryNodesNameAndIsReachedAtItsOwn() {
+        EmrTlsCertificates.Stores stores = new EmrTlsCertificates.Stores(new byte[0], null, Map.of(), Map.of(), "",
+                "", "key-password", null);
+        Map<String, String> tls = PRESTO.tls(PRIMARY, 8446, stores);
+
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8446", PRESTO.config(tls, true, "unused").get("discovery.uri"));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8446",
+                PRESTO.workerConfig(tls, PRIMARY, 8446, "unused").get("discovery.uri"));
+        assertEquals(List.of("node.internal-address=ip-10-0-0-2.ec2.internal"),
+                List.of(EmrQueryEngine.properties(PRESTO.workerNode(Map.of("node.id", "mine"),
+                        "ip-10-0-0-2.ec2.internal")).split("\n")));
+    }
+
+    @Test
+    void prestoIsReadyOverHttpsWhereItsConfigTurnsHttpOffTakingTheCertificateAsItIs(@TempDir Path folder)
+            throws Exception {
+        // A curl that writes its arguments down and answers as a started PrestoDB does.
+        Path asked = folder.resolve("asked");
+        Path curl = folder.resolve("curl");
+        Files.writeString(curl, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + asked + "\necho '{\"starting\":false}'\n");
+        Files.setPosixFilePermissions(curl, PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        Files.writeString(folder.resolve("config.properties"), String.join("\n", "http-server.http.port=8889",
+                "http-server.http.enabled=false", "http-server.https.enabled=true", "http-server.https.port=9443"));
+        assertEquals(0, ready(folder));
+        assertEquals(List.of("-sfk", "-m", "5", "https://localhost:9443/v1/info"), Files.readAllLines(asked));
+        // Over HTTP, on the port it names, else EMR's.
+        Files.writeString(folder.resolve("config.properties"), "http-server.http.port=8890\n");
+        assertEquals(0, ready(folder));
+        assertEquals(List.of("-sfk", "-m", "5", "http://localhost:8890/v1/info"), Files.readAllLines(asked));
+        Files.writeString(folder.resolve("config.properties"), "coordinator=true\n");
+        assertEquals(0, ready(folder));
+        assertEquals(List.of("-sfk", "-m", "5", "http://localhost:8889/v1/info"), Files.readAllLines(asked));
+    }
+
+    @Test
+    void prestoDoesNotRunWhereTheClusterAsksItToAuthenticateAsItWouldRefuseItsOwnNodesOrLetEveryoneIn() {
         assertEquals(EmrPresto.NO_AUTHENTICATION,
                 PRESTO.refusal(Map.of("http-server.authentication.type", "PASSWORD")));
         assertEquals(EmrPresto.NO_AUTHENTICATION, PRESTO.refusal(Map.of("http-server.authentication.type", "JWT")));
@@ -131,6 +168,19 @@ class EmrPrestoTest {
         assertTrue(Files.readString(etc.resolve("node.properties")).endsWith("\nnode.id=presto-node-1\n"));
         assertEquals(1, Files.readAllLines(etc.resolve("node.properties")).stream()
                 .filter(line -> line.startsWith("node.id=")).count());
+    }
+
+    // The exit status of PrestoDB's ready check over folder, its etc, with the curl folder holds.
+    private static int ready(Path folder) throws Exception {
+        assertEquals("bash", EmrPresto.READY_CHECK.get(0));
+        assertTrue(EmrPresto.READY_CHECK.get(2).contains(EmrPresto.ETC + "/config.properties"));
+        ProcessBuilder builder = new ProcessBuilder("bash", "-c",
+                EmrPresto.READY_CHECK.get(2).replace(EmrPresto.ETC, folder.toString())).redirectErrorStream(true);
+        builder.environment().put("PATH", folder + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS), output);
+        return process.exitValue();
     }
 
     // Runs the PrestoDB container's entrypoint with environment, over an etc here as the Presto project's image ships

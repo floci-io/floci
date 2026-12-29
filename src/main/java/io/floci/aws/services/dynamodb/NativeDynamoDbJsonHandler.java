@@ -268,7 +268,9 @@ public class NativeDynamoDbJsonHandler {
         NativeDynamoDbTableService.requireThroughputWhenProvisioned(textOrNull(request, "BillingMode"),
                 request.hasNonNull("ProvisionedThroughput"));
         DynamoDbCapacityQuotas.requireThroughputInBounds(request);
+        DynamoDbCreateTableChecks.requireOnDemandThroughputToFitBilling(request);
         requireSupportedSseSpecification(request);
+        DynamoDbCreateTableChecks.requireValidKeysAndIndexes(request);
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus(), policyDocument, tags);
 
@@ -503,7 +505,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // INCLUDE requires the NonKeyAttributes list; every other projection type forbids it.
-    private static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
+    static void validateProjectionSpec(String projectionType, List<String> nonKeyAttributes) {
         if ("INCLUDE".equals(projectionType) && nonKeyAttributes.isEmpty()) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: "
@@ -516,6 +518,9 @@ public class NativeDynamoDbJsonHandler {
         }
         Set<String> names = new HashSet<>();
         for (String name : nonKeyAttributes) {
+            if (name == null) {
+                throw invalidParameterValues("One element in NonKeyAttributes is null");
+            }
             if (!names.add(name)) {
                 throw invalidParameterValues("Duplicate element in NonKeyAttributes: " + name);
             }
