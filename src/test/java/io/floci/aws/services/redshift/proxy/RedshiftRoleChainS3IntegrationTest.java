@@ -19,6 +19,8 @@ import java.net.URI;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.CLUSTER_ACCOUNT;
+import static io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.ROLE_ACCOUNT;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,8 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class RedshiftRoleChainS3IntegrationTest {
 
     private static final S3RequestSigner OWNER = S3RequestSigner.signedAs("test", "test");
-    private static final String OWNER_ACCOUNT = "000000000000";
-    private static final String OTHER_ACCOUNT = "000000000972";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -50,18 +50,10 @@ class RedshiftRoleChainS3IntegrationTest {
 
     @Test
     void aChainEndingInAnotherAccountReadsWhatTheBucketsAclOrPolicyGrants() {
+        RedshiftRoleChainFixture chains = new RedshiftRoleChainFixture(endpoint.getPort(), cleanup, s3, iam);
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "redshift-chain-" + suffix;
-        String firstName = "chain-first-" + suffix;
-        String lastName = "chain-last-" + suffix;
-        String firstArn = "arn:aws:iam::" + OWNER_ACCOUNT + ":role/" + firstName;
-        String lastArn = "arn:aws:iam::" + OTHER_ACCOUNT + ":role/" + lastName;
-        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OWNER_ACCOUNT, "/", firstName,
-                EnforcementFixtures.trustPolicy("{\"Service\":\"redshift.amazonaws.com\"}"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "sts:AssumeRole", lastArn)));
-        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), OTHER_ACCOUNT, "/", lastName,
-                EnforcementFixtures.trustPolicy("{\"AWS\":\"" + firstArn + "\"}"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "s3:GetObject", "*")));
+        RedshiftRoleChainFixture.RoleChain roleChain = chains.createChain("chain", suffix, List.of("s3:GetObject"));
 
         given().filter(OWNER).when().put("/" + bucket).then().statusCode(200);
         cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), OWNER, bucket));
@@ -72,23 +64,23 @@ class RedshiftRoleChainS3IntegrationTest {
         given().filter(OWNER).body("shared").when().put("/" + bucket + "/shared.csv").then().statusCode(200);
         given().filter(OWNER).body("private").when().put("/" + bucket + "/private.csv").then().statusCode(200);
         given().filter(OWNER)
-                .header("x-amz-grant-read", "id=\"" + AwsCanonicalUserId.forAccount(OTHER_ACCOUNT) + "\"")
+                .header("x-amz-grant-read", "id=\"" + AwsCanonicalUserId.forAccount(ROLE_ACCOUNT) + "\"")
                 .when().put("/" + bucket + "/shared.csv?acl").then().statusCode(200);
 
-        String chain = firstArn + "," + lastArn;
-        RequestScopes.runAs(OWNER_ACCOUNT, () -> {
-            RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(chain, iam, OWNER_ACCOUNT,
-                    List.of(firstArn));
+        String chain = roleChain.value();
+        RequestScopes.runAs(CLUSTER_ACCOUNT, () -> {
+            RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(chain, iam, CLUSTER_ACCOUNT,
+                    List.of(roleChain.firstArn()));
             try {
                 read(session, chain, bucket, "shared.csv");
                 assertRefused("42501", session, chain, bucket, "private.csv");
 
                 EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Allow", "s3:GetObject",
-                        lastArn);
+                        roleChain.lastArn());
                 read(session, chain, bucket, "private.csv");
 
                 EnforcementFixtures.putBucketPolicy(endpoint.getPort(), OWNER, bucket, "Deny", "s3:GetObject",
-                        lastArn);
+                        roleChain.lastArn());
                 assertRefused("42501", session, chain, bucket, "shared.csv");
 
                 assertRefused("XX000", session, chain, "redshift-chain-missing-" + suffix, "shared.csv");

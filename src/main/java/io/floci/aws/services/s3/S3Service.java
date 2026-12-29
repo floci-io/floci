@@ -1292,38 +1292,6 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         return object;
     }
 
-    /**
-     * Store object without firing notifications (used internally by completeMultipartUpload).
-     */
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata) {
-        return storeObject(bucketName, key, data, contentType, metadata, null, null, new PutObjectOptions());
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata, String storageClass,
-                                 S3Checksum checksum, List<Part> parts,
-                                 String objectLockMode, Instant retainUntilDate, String legalHoldStatus) {
-        return storeObject(bucketName, key, data, contentType, metadata, checksum, parts,
-                new PutObjectOptions()
-                        .withStorageClass(storageClass)
-                        .withObjectLockMode(objectLockMode)
-                        .withRetainUntilDate(retainUntilDate)
-                        .withLegalHoldStatus(legalHoldStatus));
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata,
-                                 S3Checksum checksum, List<Part> parts, PutObjectOptions options) {
-        return storeObject(bucketName, key, data, contentType, metadata, checksum, parts, options, null);
-    }
-
-    private S3Object storeObject(String bucketName, String key, byte[] data,
-                                 String contentType, Map<String, String> metadata,
-                                 S3Checksum checksum, List<Part> parts, PutObjectOptions options, String eTag) {
-        return storeObject(bucketName, key, new BytesBody(data), contentType, metadata, checksum, parts, options, eTag);
-    }
-
     private S3Object storeObject(String bucketName, String key, ObjectBody body,
                                  String contentType, Map<String, String> metadata,
                                  S3Checksum checksum, List<Part> parts, PutObjectOptions options, String eTag) {
