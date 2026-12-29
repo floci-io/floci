@@ -49,7 +49,7 @@ class Gen3AuthTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
