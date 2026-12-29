@@ -51,6 +51,16 @@ class S3BucketSubresourcesTest {
     }
 
     @Test
+    void anObjectsSubresourcesAreThoseOfItsOwnRoutes() {
+        S3BucketSubresources objects = S3BucketSubresources.ofObjects();
+
+        assertEquals(List.of("UpdateObjectEncryption"), objects.operations("PUT", "encryption"));
+        assertEquals(List.of("RenameObject"), objects.operations("PUT", "renameObject"));
+        assertEquals(List.of(), objects.operations("PUT", "torrent"));
+        assertFalse(objects.names().contains("policy"));
+    }
+
+    @Test
     void aTableWithoutS3OrWithoutAUsableRouteFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"models\": {}}"));
         assertThrows(IllegalStateException.class, () -> parse("""

@@ -1117,6 +1117,7 @@ public class S3Controller {
                         "PutObjectAnnotation"), authorization, null);
                 return handlePutObjectAnnotation(bucket, key, readWholeBody(body), uriInfo, httpHeaders);
             }
+            rejectUnservedSubresource("PUT", S3BucketSubresources.ofObjects(), uriInfo);
 
             if (uploadId != null && partNumber != null) {
                 String partOperation = copySource != null && !copySource.isEmpty() ? "UploadPartCopy" : "UploadPart";
@@ -1819,6 +1820,7 @@ public class S3Controller {
                 s3Service.abortMultipartUpload(bucket, key, uploadId);
                 return Response.noContent().build();
             }
+            rejectUnservedSubresource("DELETE", S3BucketSubresources.ofObjects(), uriInfo);
             checkVersionId(bucket, params.first("versionId"));
             boolean bypass = "true".equalsIgnoreCase(
                     httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -5382,13 +5384,19 @@ public class S3Controller {
 
     /**
      * Refuses a bucket request that names a sub-resource the handler above did not serve, rather than running the
-     * bucket's own operation in its place, which would create, list or delete the bucket: one S3 defines for the
+     * bucket's own operation in its place, which would create, list or delete the bucket.
+     */
+    private static void rejectUnservedSubresource(String method, UriInfo uriInfo) {
+        rejectUnservedSubresource(method, S3BucketSubresources.vendored(), uriInfo);
+    }
+
+    /**
+     * Refuses a request that names one of {@code subresources} the handler above did not serve: one S3 defines for the
      * method is not implemented here, and one it defines for other methods only is not allowed. The names are read
      * from the parsed query parameters, as the IAM check reads them, so an escaped {@code &} inside a value, as in
      * {@code ?prefix=reports%26abac}, names no sub-resource.
      */
-    private static void rejectUnservedSubresource(String method, UriInfo uriInfo) {
-        S3BucketSubresources subresources = S3BucketSubresources.vendored();
+    private static void rejectUnservedSubresource(String method, S3BucketSubresources subresources, UriInfo uriInfo) {
         MultivaluedMap<String, String> params = ResteasyRequests.queryParameters(uriInfo);
         boolean named = false;
         for (String name : subresources.names()) {
