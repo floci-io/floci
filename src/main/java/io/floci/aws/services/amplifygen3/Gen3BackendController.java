@@ -41,6 +41,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
  * The backend of a branch, on a host of its own that {@link Gen3BackendFilter} routes here. It checks who asks, and
@@ -53,6 +54,9 @@ public class Gen3BackendController {
 
     private static final String REST = "/rest";
     private static final String AUTH = "/auth";
+    /** The routes that an email links to, which {@code auth-server.mjs} has too. */
+    static final String EMAIL_LINKS = "verify-email|magic-link/verify|reset-password/[^/]+|delete-user/callback";
+    private static final Pattern LINKS = Pattern.compile("/auth/(" + EMAIL_LINKS + "|opened|error)");
     private static final String BEARER = "Bearer ";
     /** Where a request for the sign-in names pages to go on to, which have to be of a trusted origin. */
     private static final List<String> PAGES =
@@ -160,7 +164,10 @@ public class Gen3BackendController {
             return Response.ok("ok", MediaType.TEXT_PLAIN_TYPE);
         }
         boolean signed = isSigned(request.getHeader(HttpHeaders.AUTHORIZATION));
-        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, caller) : refusal(branch, request);
+        // A browser opens the links of the emails, and has no key.
+        boolean link = request.method().name().equals("GET") && LINKS.matcher(path).matches();
+        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, caller)
+                : link ? null : refusal(branch, request);
         if (refusal != null) {
             return refusal;
         }

@@ -1050,6 +1050,31 @@ class Gen3DeploymentsTest {
                 json("{\"Backend\":{\"Auth\":{\"appName\":\"Shop\"}}}"), REGION));
     }
 
+    @Test
+    void theBranchKeepsItsEmailTemplatesUntilADeploymentHasOthers(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path folder = Files.createDirectories(source.resolve("email-templates"));
+        Path template = folder.resolve("emailOtp.html");
+        Files.writeString(template, "{{otp}}");
+        finished(create("preview"));
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+        assertFalse(Files.exists(folder), "the templates are not served");
+
+        Files.createDirectories(folder);
+        Files.writeString(template, "no code");
+        assertEquals("CONFIG_RETRIEVAL_FAILED", finished(create("preview")).reasonCode());
+        Files.delete(template);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+    }
+
+    private Map<String, String> emailsOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().emailTemplates();
+    }
+
     private String authOfPreview() {
         return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().auth();
     }

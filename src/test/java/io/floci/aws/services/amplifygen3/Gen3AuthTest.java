@@ -7,6 +7,7 @@ import io.floci.aws.services.amplify.SiteServerProxy.Call;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Databases.AuthDatabase;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.ses.SesService;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.AfterEach;
@@ -48,12 +49,12 @@ class Gen3AuthTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null);
     private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
     private final Gen3Auth auth = new Gen3Auth(sidecar, databases, mock(Gen3BranchStore.class), host,
-            new SiteServerProxy(), mapper);
+            new SiteServerProxy(), new Gen3AuthEmails(mock(SesService.class), mapper), mapper);
 
     private record Asked(String request, Map<String, List<String>> headers, String body) {
     }
@@ -201,6 +202,15 @@ class Gen3AuthTest {
             assertEquals(Verified.INVALID, auth.verify(branch, token), token);
         }
         verifyNoInteractions(sidecar, databases);
+    }
+
+    @Test
+    void aLanguageTheBackendDoesNotSupportIsRefused() {
+        Response refused = ask(branch, Map.of("X-AmplifyGen3-Locale", "xx"));
+
+        assertEquals(400, refused.getStatus());
+        assertTrue(refused.getEntity().toString().contains("UNSUPPORTED_LOCALE"));
+        verifyNoInteractions(sidecar);
     }
 
     @Test

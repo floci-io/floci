@@ -138,6 +138,9 @@
 # src/main/resources/amplifygen3/auth-config.schema.json, the JSON Schema of the sign-in settings of an AWS Amplify Gen 3
 # backend, is copied from a release of the AWS CLI by tools/aws/fetch_amplifygen3_auth_schema.py
 # (make amplifygen3-auth-schema-sync).
+# src/main/resources/amplifygen3/email-templates.json, the emails of that sign-in, and the test cases for them are taken
+# from a release of the AWS CLI by tools/aws/fetch_amplifygen3_email_templates.py
+# (make amplifygen3-email-templates-sync).
 # src/main/resources/aws/cloudcontrol-request-shapes.json, the Cloud Control API request constraints of the operations
 # that read, list and cancel resource requests, is generated from botocore's Cloud Control model by
 # tools/aws/regen_cloudcontrol_shapes.py.
@@ -366,6 +369,7 @@ PREFIX ?= $(HOME)/.local
         cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
         snowball-sync snowball-verify amplifygen3-auth-schema-sync amplifygen3-auth-schema-verify \
+        amplifygen3-email-templates-sync amplifygen3-email-templates-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         bcm-data-exports-tables-sync bcm-data-exports-tables-check bcm-data-exports-tables-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -2881,6 +2885,12 @@ amplifygen3-auth-schema-sync: ## Copy the schema of Amplify Gen 3's sign-in sett
 
 amplifygen3-auth-schema-verify: ## Compare the vendored schema of Amplify Gen 3's sign-in settings with its release (online)
 	$(PYTHON) tools/aws/fetch_amplifygen3_auth_schema.py --verify
+
+amplifygen3-email-templates-sync: ## Copy the sign-in emails of Amplify Gen 3 from their AWS CLI release (online; commit the result)
+	$(PYTHON) tools/aws/fetch_amplifygen3_email_templates.py
+
+amplifygen3-email-templates-verify: ## Compare the vendored sign-in emails of Amplify Gen 3 with their release (online)
+	$(PYTHON) tools/aws/fetch_amplifygen3_email_templates.py --verify
 
 elasticache-otel-metrics-sync: ## Regenerate src/main/resources/aws/elasticache-otel-metrics.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py

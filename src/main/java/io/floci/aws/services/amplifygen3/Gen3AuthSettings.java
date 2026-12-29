@@ -11,6 +11,7 @@ import com.networknt.schema.ValidationMessage;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
@@ -38,6 +39,8 @@ final class Gen3AuthSettings {
     private static final Pattern OWN_SITES = Pattern.compile("\\*--[a-z0-9-]+\\.amplify\\.app");
     private static final int MIN_PASSWORD = 8;
     private static final int MAX_PASSWORD = 128;
+    /** The name of an app that has set none. */
+    static final String APP_NAME = "App";
     private static final String COOKIE_PREFIX = "amplifygen3";
 
     private Gen3AuthSettings() {
@@ -142,19 +145,37 @@ final class Gen3AuthSettings {
                         .collect(Collectors.joining(".+")), origin));
     }
 
+    /** The plugins of Better Auth that the settings turn on, of those Floci has. */
+    static ObjectNode plugins(JsonNode settings) {
+        ObjectNode plugins = AmplifyGen3Service.object();
+        for (String name : List.of("magicLink", "emailOtp")) {
+            JsonNode plugin = settings.path("plugins").path(name);
+            if (plugin.path("enabled").asBoolean(false)) {
+                plugins.set(name, plugin.deepCopy());
+            }
+        }
+        return plugins;
+    }
+
     /**
-     * The options of Better Auth for the settings, most of which have its names. What needs an email or a provider
-     * is left out, as Floci has neither yet.
+     * The options of Better Auth for the settings, most of which have its names. What needs a provider is left out, as
+     * Floci has none yet.
      *
      * @param url that of the backend
      */
     static ObjectNode options(JsonNode settings, String url) {
         ObjectNode options = AmplifyGen3Service.object();
-        options.put("appName", settings.path("appName").stringValue("App"));
-        for (String same : List.of("trustedOrigins", "emailAndPassword", "emailVerification", "session")) {
+        options.put("appName", settings.path("appName").stringValue(APP_NAME));
+        for (String same : List.of("trustedOrigins", "emailAndPassword", "emailVerification", "session", "user")) {
             if (settings.has(same)) {
                 options.set(same, settings.get(same).deepCopy());
             }
+        }
+        boolean required = settings.path("emailAndPassword").path("requireEmailVerification").asBoolean(false);
+        options.withObjectProperty("emailAndPassword").put("revokeSessionsOnPasswordReset", true);
+        ObjectNode verification = options.withObjectProperty("emailVerification");
+        if (!verification.has("sendOnSignIn")) {
+            verification.put("sendOnSignIn", required);
         }
         boolean secure = url.startsWith("https:");
         JsonNode sent = settings.path("advanced");
@@ -190,12 +211,18 @@ final class Gen3AuthSettings {
                 .put("minPasswordLength", password.path("minPasswordLength").asInt(MIN_PASSWORD))
                 .put("maxPasswordLength", password.path("maxPasswordLength").asInt(MAX_PASSWORD))
                 .put("requireEmailVerification", required)
-                .put("verificationEmailOnSignUp", false).put("passwordReset", false);
+                .put("verificationEmailOnSignUp", enabled
+                        && settings.path("emailVerification").path("sendOnSignUp").asBoolean(required))
+                .put("passwordReset", enabled);
+        JsonNode plugins = plugins(settings);
         methods.putArray("social");
         methods.putArray("oauth");
-        methods.put("magicLink", false).put("emailOtp", false).put("passkey", false).putNull("passkeyRelyingParty");
+        methods.put("magicLink", plugins.has("magicLink")).put("emailOtp", plugins.has("emailOtp"))
+                .put("passkey", false).putNull("passkeyRelyingParty");
         methods.putObject("twoFactor").put("totp", false).put("emailOtp", false);
-        return methods.put("hostedUi", false);
+        ArrayNode locales = methods.put("hostedUi", false).putArray("locales");
+        Gen3EmailTemplates.locales().forEach(locales::add);
+        return methods;
     }
 
     /** The schema, which the AWS CLI checks the block of a local backend with. The library takes Jackson 2 trees. */

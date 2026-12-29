@@ -64,6 +64,7 @@ public class Gen3Auth {
     private final Gen3BranchStore branches;
     private final Gen3BackendHost host;
     private final SiteServerProxy proxy;
+    private final Gen3AuthEmails emails;
     private final ObjectMapper mapper;
     private final Map<String, Instance> instances = new ConcurrentHashMap<>();
     /** Where the sidecar was last asked, or null before that and after it was not there. */
@@ -71,12 +72,13 @@ public class Gen3Auth {
 
     @Inject
     public Gen3Auth(Gen3AuthSidecar sidecar, Gen3Databases databases, Gen3BranchStore branches, Gen3BackendHost host,
-                    SiteServerProxy proxy, ObjectMapper mapper) {
+                    SiteServerProxy proxy, Gen3AuthEmails emails, ObjectMapper mapper) {
         this.sidecar = sidecar;
         this.databases = databases;
         this.branches = branches;
         this.host = host;
         this.proxy = proxy;
+        this.emails = emails;
         this.mapper = mapper;
     }
 
@@ -102,6 +104,11 @@ public class Gen3Auth {
      * @param trusted the origins it names that are sites of the environment
      */
     Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, List<String> trusted) {
+        Optional<String> unsupported = Gen3AuthEmails.unsupported(call.headers());
+        if (unsupported.isPresent()) {
+            return Gen3DataApi.error(400, "UNSUPPORTED_LOCALE",
+                    "The backend does not support the language " + unsupported.get() + ".");
+        }
         List<Map.Entry<String, String>> headers = new ArrayList<>();
         String session = null;
         for (Map.Entry<String, String> header : call.headers()) {
@@ -124,8 +131,8 @@ public class Gen3Auth {
             headers.add(Map.entry(TRUSTED, array(trusted)));
         }
         try {
-            Reply reply = ask(branch, new Call(call.method(), call.host(), instance(branch) + call.uri(), headers, null,
-                    -1, call.timeout()), body);
+            Reply reply = emails.send(branch, call.headers(), ask(branch, new Call(call.method(), call.host(),
+                    instance(branch) + call.uri(), headers, null, -1, call.timeout()), body));
             return (tokenMode ? withSession(reply) : reply).toResponse();
         } catch (SocketTimeoutException e) {
             LOG.warnv("The sign-in of {0} did not answer in time", branch.arn());
@@ -233,7 +240,9 @@ public class Gen3Auth {
         ObjectNode request = mapper.createObjectNode().put("baseURL", wanted.url()).put("secret", database.secret());
         request.putObject("database").put("host", database.host()).put("port", 5432).put("user", Gen3Databases.AUTH)
                 .put("database", Gen3Databases.DATABASE);
-        request.set("options", Gen3AuthSettings.options(Gen3AuthSettings.of(wanted.settings()), wanted.url()));
+        JsonNode settings = Gen3AuthSettings.of(wanted.settings());
+        request.set("options", Gen3AuthSettings.options(settings, wanted.url()));
+        request.set("plugins", Gen3AuthSettings.plugins(settings));
         try (Reply reply = send(new Call("PUT", "localhost", instance(branch), List.of(), null, -1, SET_UP_TIMEOUT),
                 request.toString().getBytes(StandardCharsets.UTF_8))) {
             if (reply.status() != 200) {

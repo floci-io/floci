@@ -1,0 +1,83 @@
+{
+  "locales": [
+    "ar",
+    "bn",
+    "de",
+    "en",
+    "es",
+    "fa",
+    "fr",
+    "hi",
+    "id",
+    "it",
+    "ja",
+    "ko",
+    "nl",
+    "pl",
+    "pt",
+    "ru",
+    "sv",
+    "th",
+    "tr",
+    "uk",
+    "vi",
+    "zh"
+  ],
+  "flows": {
+    "verification": {
+      "required": [
+        "confirmationUrl"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Verify your email}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Verify your email</h2>\n  <p>Confirm your email address to finish setting up your account.</p>\n  <p><a href=\"{{confirmationUrl}}\">Verify email</a></p><p style=\"color:#888;font-size:12px\">Or paste this link into your browser:<br />{{confirmationUrl}}</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    },
+    "resetPassword": {
+      "required": [
+        "resetUrl"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Reset your password}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Reset your password</h2>\n  <p>We received a request to reset your password.</p>\n  <p><a href=\"{{resetUrl}}\">Reset password</a></p><p style=\"color:#888;font-size:12px\">Or paste this link into your browser:<br />{{resetUrl}}</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    },
+    "magicLink": {
+      "required": [
+        "magicLinkUrl"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Your sign-in link}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Sign in to {{appName}}</h2>\n  <p>Click below to sign in. This link can only be used once.</p>\n  <p><a href=\"{{magicLinkUrl}}\">Sign in</a></p><p style=\"color:#888;font-size:12px\">Or paste this link into your browser:<br />{{magicLinkUrl}}</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    },
+    "emailOtp": {
+      "required": [
+        "otp"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Your one-time code}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Your one-time code</h2>\n  <p>Use this code to continue:</p>\n  <p style=\"font-size:28px;font-weight:700;letter-spacing:4px\">{{otp}}</p>\n  <p style=\"color:#888;font-size:12px\">This code expires shortly. Don't share it with anyone.</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    },
+    "changeEmail": {
+      "required": [
+        "confirmationUrl",
+        "newEmail"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Confirm your email change}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Confirm your email change</h2>\n  <p>Confirm changing your account email to <strong>{{newEmail}}</strong>.</p>\n  <p><a href=\"{{confirmationUrl}}\">Confirm change</a></p><p style=\"color:#888;font-size:12px\">Or paste this link into your browser:<br />{{confirmationUrl}}</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    },
+    "deleteUser": {
+      "required": [
+        "confirmationUrl"
+      ],
+      "optional": [
+        "appName"
+      ],
+      "template": "{{!subject: Confirm account deletion}}\n<div style=\"font-family:system-ui,sans-serif;max-width:480px;margin:0 auto\">\n  <h2>Confirm account deletion</h2>\n  <p>Confirm that you want to permanently delete your account. This cannot be undone.</p>\n  <p><a href=\"{{confirmationUrl}}\">Delete my account</a></p><p style=\"color:#888;font-size:12px\">Or paste this link into your browser:<br />{{confirmationUrl}}</p>\n  <hr style=\"border:none;border-top:1px solid #eee;margin:24px 0\" />\n  <p style=\"color:#888;font-size:12px\">Sent by {{appName}}. If you didn't request this, you can ignore this email.</p>\n</div>\n"
+    }
+  }
+}
