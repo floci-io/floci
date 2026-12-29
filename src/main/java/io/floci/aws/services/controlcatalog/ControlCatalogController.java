@@ -22,15 +22,11 @@ import tools.jackson.databind.node.ObjectNode;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class ControlCatalogController {
-    private final ControlCatalogService controlCatalogService;
     private final ObjectMapper objectMapper;
     private final RegionResolver regionResolver;
 
     @Inject
-    public ControlCatalogController(ControlCatalogService controlCatalogService,
-                                    ObjectMapper objectMapper,
-                                    RegionResolver regionResolver) {
-        this.controlCatalogService = controlCatalogService;
+    public ControlCatalogController(ObjectMapper objectMapper, RegionResolver regionResolver) {
         this.objectMapper = objectMapper;
         this.regionResolver = regionResolver;
     }
@@ -38,8 +34,8 @@ public class ControlCatalogController {
     @POST
     @Path("/get-control")
     public Response getControl(String body) {
-        JsonNode request = readTree(body);
-        return Response.ok(controlCatalogService.getControl(request, regionResolver.getRegion())).build();
+        return Response.ok(ControlCatalogControls.getControl(readTree(body), partition(), regionResolver.getRegion()))
+                .build();
     }
 
     @POST
@@ -47,7 +43,17 @@ public class ControlCatalogController {
     public Response listControls(@QueryParam("maxResults") String maxResults,
                                  @QueryParam("nextToken") String nextToken,
                                  String body) {
-        return Response.ok(controlCatalogService.listControls(readTree(body), maxResults, nextToken, partition())).build();
+        return Response.ok(ControlCatalogControls.listControls(filtered(maxResults, nextToken, body), partition()))
+                .build();
+    }
+
+    @POST
+    @Path("/list-control-mappings")
+    public Response listControlMappings(@QueryParam("maxResults") String maxResults,
+                                        @QueryParam("nextToken") String nextToken,
+                                        String body) {
+        return Response.ok(ControlCatalogControls.listControlMappings(filtered(maxResults, nextToken, body),
+                partition())).build();
     }
 
     @POST
@@ -76,6 +82,12 @@ public class ControlCatalogController {
         ObjectNode request = pageRequest(maxResults, nextToken);
         request.set("CommonControlFilter", readTree(body).get("CommonControlFilter"));
         return Response.ok(ControlCatalogOntology.listCommonControls(request, partition())).build();
+    }
+
+    private ObjectNode filtered(String maxResults, String nextToken, String body) {
+        ObjectNode request = pageRequest(maxResults, nextToken);
+        request.set("Filter", readTree(body).get("Filter"));
+        return request;
     }
 
     /** The members the list operations carry in the query string. */

@@ -19,15 +19,27 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/control-catalog-requ
 MODEL = Path("controlcatalog/2018-05-10")
 
 OPERATIONS = (
+    "GetControl",
     "ListCommonControls",
+    "ListControlMappings",
+    "ListControls",
     "ListDomains",
     "ListObjectives",
 )
 
+# The order AWS lists the values of the violated enum in, from the answer recorded in
+# github.com/aws/aws-emulator-evaluation-suite, behavioral/controlcatalog.
+ENUM_ORDER = {"MappingType": ["RELATED_CONTROL", "COMMON_CONTROL", "FRAMEWORK"]}
+
+
+def prepare(model: dict) -> dict:
+    request_shapes.order_enum_values(model, ENUM_ORDER, ENUM_ORDER)
+    return model
+
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT, description=__doc__,
-                               operations=OPERATIONS)
+                               operations=OPERATIONS, prepare=prepare)
 
 
 if __name__ == "__main__":

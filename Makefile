@@ -577,7 +577,7 @@ MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
 	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
 
-control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
+control-catalog-fetch: ## Read the domains, objectives, controls and control mappings of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
 
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
@@ -2125,7 +2125,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; then \
 		$(MAKE) --no-print-directory iam-access-denied-messages-verify || accessdenied=$$?; \
 	fi; \
-	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; then \
+	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives, controls and control mappings of AWS Control Catalog"; then \
 		$(MAKE) --no-print-directory control-catalog-verify || controlcatalog=$$?; \
 	fi; \
 	if covers "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; then \
