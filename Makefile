@@ -121,8 +121,9 @@
 # generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
-# src/main/resources/aws/opensearch-request-shapes.json, the OpenSearch Service request constraints of the VPC endpoint
-# access operations, is generated from botocore's OpenSearch model by tools/aws/regen_opensearch_shapes.py.
+# src/main/resources/aws/opensearch-request-shapes.json and elasticsearch-request-shapes.json, the request constraints of
+# the VPC endpoint access and cross-cluster connection operations of the OpenSearch Service API and of its legacy one,
+# are generated from botocore's two models by tools/aws/regen_opensearch_shapes.py and regen_elasticsearch_shapes.py.
 # src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
 # and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
 # tools/aws/regen_route53_shapes.py.
@@ -754,6 +755,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
 	$(PYTHON) tools/aws/regen_opensearch_shapes.py
+	$(PYTHON) tools/aws/regen_elasticsearch_shapes.py
 	$(PYTHON) tools/aws/regen_route53_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
@@ -1035,6 +1037,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_opensearch_shapes.py --check || { \
 		echo "error: OpenSearch Service request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_elasticsearch_shapes.py --check || { \
+		echo "error: legacy Elasticsearch Service request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_route53_shapes.py --check || { \

@@ -367,6 +367,8 @@ action_count_sources:
     sources:
       - { path: services/opensearch/OpenSearchController.java, mode: rest }
       - { path: services/opensearch/ElasticsearchController.java, mode: rest }
+      - { path: services/opensearch/OpenSearchConnectionController.java, mode: rest }
+      - { path: services/opensearch/ElasticsearchConnectionController.java, mode: rest }
   pipes:
     sources:
       - { path: services/pipes/PipesController.java, mode: rest }

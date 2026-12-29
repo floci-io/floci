@@ -4,7 +4,11 @@
     "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
+    "AcceptInboundConnection": "AcceptInboundConnectionRequest",
     "AuthorizeVpcEndpointAccess": "AuthorizeVpcEndpointAccessRequest",
+    "CreateOutboundConnection": "CreateOutboundConnectionRequest",
+    "DescribeInboundConnections": "DescribeInboundConnectionsRequest",
+    "DescribeOutboundConnections": "DescribeOutboundConnectionsRequest",
     "RevokeVpcEndpointAccess": "RevokeVpcEndpointAccessRequest"
   },
   "shapes": {
@@ -12,11 +16,31 @@
       "type": "string",
       "pattern": "^[0-9]+$"
     },
+    "AWSDomainInformation": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "OwnerId": "OwnerId",
+        "DomainName": "DomainName",
+        "Region": "Region"
+      }
+    },
     "AWSServicePrincipal": {
       "type": "string",
       "enum": [
         "application.opensearchservice.amazonaws.com"
       ]
+    },
+    "AcceptInboundConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "ConnectionId"
+      ],
+      "members": {
+        "ConnectionId": "ConnectionId"
+      }
     },
     "AuthorizeVpcEndpointAccessRequest": {
       "type": "structure",
@@ -30,11 +54,114 @@
         "ServiceOptions": "ServiceOptions"
       }
     },
+    "ConnectionAlias": {
+      "type": "string",
+      "min": 2,
+      "max": 100,
+      "pattern": "[a-zA-Z][a-zA-Z0-9\\-\\_]+"
+    },
+    "ConnectionId": {
+      "type": "string",
+      "min": 10,
+      "max": 256,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "ConnectionMode": {
+      "type": "string",
+      "enum": [
+        "DIRECT",
+        "VPC_ENDPOINT"
+      ]
+    },
+    "ConnectionProperties": {
+      "type": "structure",
+      "members": {
+        "Endpoint": "Endpoint",
+        "CrossClusterSearch": "CrossClusterSearchConnectionProperties"
+      }
+    },
+    "CreateOutboundConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "LocalDomainInfo",
+        "RemoteDomainInfo",
+        "ConnectionAlias"
+      ],
+      "members": {
+        "LocalDomainInfo": "DomainInformationContainer",
+        "RemoteDomainInfo": "DomainInformationContainer",
+        "ConnectionAlias": "ConnectionAlias",
+        "ConnectionMode": "ConnectionMode",
+        "ConnectionProperties": "ConnectionProperties"
+      }
+    },
+    "CrossClusterSearchConnectionProperties": {
+      "type": "structure",
+      "members": {
+        "SkipUnavailable": "SkipUnavailableStatus"
+      }
+    },
+    "DescribeInboundConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeOutboundConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DomainInformationContainer": {
+      "type": "structure",
+      "members": {
+        "AWSDomainInformation": "AWSDomainInformation"
+      }
+    },
     "DomainName": {
       "type": "string",
       "min": 3,
       "max": 28,
       "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "Endpoint": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9\\-\\.]+$"
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Name": "NonEmptyString",
+        "Values": "ValueStringList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "MaxResults": {
+      "type": "integer",
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "[a-zA-Z0-9\\-\\_\\.]+"
+    },
+    "OwnerId": {
+      "type": "string",
+      "min": 12,
+      "max": 12,
+      "pattern": "[0-9]+"
     },
     "Region": {
       "type": "string",
@@ -63,6 +190,18 @@
       "members": {
         "SupportedRegions": "RegionsList"
       }
+    },
+    "SkipUnavailableStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "DISABLED"
+      ]
+    },
+    "ValueStringList": {
+      "type": "list",
+      "min": 1,
+      "member": "NonEmptyString"
     }
   }
 }
