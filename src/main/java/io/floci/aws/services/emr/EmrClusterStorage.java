@@ -2493,7 +2493,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         .withEnv(EmrQueryEngine.CONFIG_VARIABLE, EmrQueryEngine.properties(engine.config(
                                 engineConfig(run, queryEngine.config()), !workers.isEmpty(), run.secret())))
                         .withEnv(EmrQueryEngine.NODE_VARIABLE, EmrQueryEngine.properties(stores != null
-                                ? EmrTrino.addressedNode(queryEngine.node(), host) : queryEngine.node()));
+                                ? EmrQueryEngine.addressedNode(queryEngine.node(), host) : queryEngine.node()));
                 engine.catalogs(queryEngine.connectors(), "localhost", run.metastoreCa() != null, endpoint, region)
                         .forEach((catalog, properties) -> spec.withEnv(EmrQueryEngine.CATALOG_PREFIX + catalog,
                                 EmrQueryEngine.properties(properties)));
@@ -2705,13 +2705,13 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     // The <engine>-config properties a node of run's engine starts with, config: under them, where its nodes serve
-    // HTTPS (EngineCluster.stores), the settings that make them, on the coordinator's port (EmrTrino.tls).
+    // HTTPS (EngineCluster.stores), the settings that make them, on the coordinator's port (EmrQueryEngine#tls).
     private static Map<String, String> engineConfig(EngineCluster run, Map<String, String> config) {
         if (run.stores() == null) {
             return config;
         }
-        Map<String, String> settings = new LinkedHashMap<>(EmrTrino.tls(run.host(), run.queryEngine().port(),
-                run.stores()));
+        Map<String, String> settings = new LinkedHashMap<>(run.queryEngine().engine().tls(run.host(),
+                run.queryEngine().port(), run.stores()));
         settings.putAll(config);
         return settings;
     }

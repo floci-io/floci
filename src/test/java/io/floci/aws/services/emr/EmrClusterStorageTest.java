@@ -4067,8 +4067,8 @@ class EmrClusterStorageTest {
         assertNotNull(keys.getKey("emr", keyPassword.toCharArray()));
         KeyStore.getInstance("JKS").load(new ByteArrayInputStream(primary.get(TRUST_STORE_ENTRY)),
                 trustPassword.toCharArray());
-        Map<String, String> tls = EmrTrino.tls(HOST, 8446, new EmrTlsCertificates.Stores(new byte[0], new byte[0],
-                Map.of(), Map.of(), "", "", keyPassword, trustPassword));
+        Map<String, String> tls = EmrTrino.ENGINE.tls(HOST, 8446, new EmrTlsCertificates.Stores(new byte[0],
+                new byte[0], Map.of(), Map.of(), "", "", keyPassword, trustPassword));
         assertTrue(withSecret(EmrQueryEngine.properties(EmrTrino.ENGINE.config(tls, true, "SECRET")), coordinator),
                 coordinator);
         String worker = EmrQueryEngine.properties(EmrTrino.ENGINE.workerConfig(tls, HOST, 8446,
@@ -4076,6 +4076,44 @@ class EmrClusterStorageTest {
         assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
         // The coordinator reached at the primary node's name too, which the certificates are for.
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + HOST);
+    }
+
+    @Test
+    void prestosCoordinatorServesHttpsAloneWithThePrimaryNodesStoresUnderPrestosOwnSettings() throws Exception {
+        String prestoName = ContainerStorageHelper.dockerName(config, "emr-j-1-presto");
+        TrinoStubs presto = engineStarts(prestoName, "prestodb/presto:0.287");
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrPresto.ENGINE, "prestodb/presto:0.287", 2048, Map.of(),
+                        false, true, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        verify(spec).withLoopbackPortBinding(8446, 0);
+        verify(spec, never()).withLoopbackPortBinding(8889, 0);
+        // The primary node's files, then the coordinator's: the primary node's key store and trust store alone.
+        assertEquals(2, archives.size());
+        Map<String, byte[]> primary = untar(archives.get(0));
+        Map<String, byte[]> coordinator = untar(archives.get(1));
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", KEY_STORE_ENTRY,
+                TRUST_STORE_ENTRY), new ArrayList<>(coordinator.keySet()));
+        assertArrayEquals(primary.get(TRUST_STORE_ENTRY), coordinator.get(TRUST_STORE_ENTRY));
+        // PrestoDB's own names for the trust store, which it would not start with Trino's, opening the stores.
+        ArgumentCaptor<String> configs = ArgumentCaptor.forClass(String.class);
+        verify(presto.spec()).withEnv(eq(EmrQueryEngine.CONFIG_VARIABLE), configs.capture());
+        Properties settings = new Properties();
+        settings.load(new StringReader(configs.getValue()));
+        String keyPassword = settings.getProperty("http-server.https.keystore.key");
+        String trustPassword = settings.getProperty("internal-communication.https.trust-store-password");
+        KeyStore.getInstance("JKS").load(new ByteArrayInputStream(primary.get(TRUST_STORE_ENTRY)),
+                trustPassword.toCharArray());
+        assertEquals(EmrQueryEngine.properties(EmrPresto.ENGINE.config(EmrPresto.ENGINE.tls(HOST, 8446,
+                new EmrTlsCertificates.Stores(new byte[0], new byte[0], Map.of(), Map.of(), "", "", keyPassword,
+                        trustPassword)), false, "unused")), configs.getValue());
+        verify(presto.spec()).withEnv(EmrQueryEngine.NODE_VARIABLE, "node.internal-address=" + HOST);
     }
 
     @Test
