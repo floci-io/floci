@@ -159,7 +159,9 @@ public interface ClusterStorage {
      * core and task nodes, no more than {@code maxWorkers} of them, each container getting {@code workerMemoryMb}. The
      * {@code image} they run from, the memory the coordinator's container gets, the cluster's {@code
      * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
-     * EmrQueryEngine#catalogs}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * EmrQueryEngine#catalogs}), whether the cluster's metastore serves TLS ({@code metastoreTls}), which those on it
+     * reach it over, trusting the certificate chain of the cluster's certificates, its {@code <engine>-config}
+     * properties, which its {@code config.properties} gets after
      * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
      * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
      * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
@@ -175,10 +177,20 @@ public interface ClusterStorage {
      * its own on the cluster's network at its node's host name. {@code ownNodes} is null on any other cluster.
      */
     record QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
-                       Map<String, String> config, Map<String, String> node, Map<String, String> log,
-                       Map<String, String> environment, Map<String, String> exchangeManager,
+                       boolean metastoreTls, Map<String, String> config, Map<String, String> node,
+                       Map<String, String> log, Map<String, String> environment, Map<String, String> exchangeManager,
                        Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
                        int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+
+        /** The same, its catalogs on a metastore that serves no TLS. */
+        QueryEngine(EmrQueryEngine engine, String image, int memoryMb, Map<String, Map<String, String>> connectors,
+                    Map<String, String> config, Map<String, String> node, Map<String, String> log,
+                    Map<String, String> environment, Map<String, String> exchangeManager,
+                    Map<String, String> passwordAuthenticator, String bootstrapImage, int maxWorkers,
+                    int workerMemoryMb, Supplier<List<Node>> ownNodes) {
+            this(engine, image, memoryMb, connectors, false, config, node, log, environment, exchangeManager,
+                    passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, ownNodes);
+        }
 
         /**
          * The nodes that run its workers: {@code yarn}'s, else its own, read now, else none
@@ -199,7 +211,7 @@ public interface ClusterStorage {
         }
 
         private QueryEngine withOwnNodes(Supplier<List<Node>> nodes) {
-            return new QueryEngine(engine, image, memoryMb, connectors, config, node, log, environment,
+            return new QueryEngine(engine, image, memoryMb, connectors, metastoreTls, config, node, log, environment,
                     exchangeManager, passwordAuthenticator, bootstrapImage, maxWorkers, workerMemoryMb, nodes);
         }
     }

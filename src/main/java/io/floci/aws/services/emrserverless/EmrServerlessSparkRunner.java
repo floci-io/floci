@@ -557,10 +557,11 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
      */
     public static final String SECURITY_CONF = "/usr/share/aws/emr/security/conf";
     /**
-     * The file in {@link #SECURITY_CONF} of the key store settings a cluster's HiveServer2 serves TLS with, a Hadoop
-     * {@code *-site.xml}, which a HiveServer2's own hive-site.xml includes where its run holds it.
+     * The file in {@link #SECURITY_CONF} of the key store settings a cluster's Hive serves and reaches TLS with, its
+     * HiveServer2's and its metastore's, and the trust store the metastore's clients take, a Hadoop {@code *-site.xml},
+     * which the hive-site.xml of a Hive on the cluster includes where its run holds it.
      */
-    public static final String HIVE_SERVER2_SSL_SITE = SECURITY_CONF + "/hiveserver2-ssl.xml";
+    public static final String HIVE_SSL_SITE = SECURITY_CONF + "/hive-ssl.xml";
     /**
      * Where an EMR cluster's image with Hive keeps its Hive image's Hadoop configuration, which puts Tez on the class
      * path, apart from the one its other steps' Hadoop reads; Hive runs with it where an image has it.
@@ -592,11 +593,12 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
     // files in the working directory, and the Hive image names none, which leaves the root. In an EMR cluster's image
     // with Hive, Hive reads its own Hadoop configuration (HIVE_HADOOP_CONF), with the ssl-server.xml and ssl-client.xml
     // of the cluster's certificates where its run holds them (Storage#certificates), and a step on a cluster finds SUDO
-    // and AWS first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set reads a copy of Hive's
-    // configuration whose hive-site.xml has its properties after the image's, which it includes by its absolute path,
-    // and after the key store settings of a cluster's HiveServer2 (HIVE_SERVER2_SSL_SITE) where its run holds them, and
-    // whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class path, so that file
-    // is the one Tez reads, last, over the session's settings from hive-site.xml, where a --hiveconf's would stay.
+    // and AWS first on its PATH, as a Spark step does. A job with HIVE_SITE_VARIABLE set, or whose run holds the TLS
+    // settings of a cluster's Hive (HIVE_SSL_SITE), reads a copy of Hive's configuration whose hive-site.xml has its
+    // properties after the image's, which it includes by its absolute path, and after those TLS settings where its run
+    // holds them, and whose tez-site.xml has them after Tez's: Hive's configuration folder comes first on its class
+    // path, so that file is the one Tez reads, last, over the session's settings from hive-site.xml, where a
+    // --hiveconf's would stay.
     private static final String HIVE_WRAPPER = String.join("\n",
             "host=$(hostname)",
             "export CLIENT_AM_BIND_ADDRESS=0.0.0.0 TASK_AM_BIND_ADDRESS=0.0.0.0 SHUFFLE_BIND_ADDRESS=0.0.0.0",
@@ -610,17 +612,8 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
                     + SECURITY_CONF + "/ssl-client.xml " + HIVE_HADOOP_CONF + " || exit",
             "  export HADOOP_CONF_DIR=" + HIVE_HADOOP_CONF,
             "fi",
-            "if [ -n \"${" + HIVE_SITE_VARIABLE + ":-}\" ]; then",
-            "  hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
-            "  mkdir -p " + HIVE_CONF + " && cp -rL \"$hive_conf/.\" " + HIVE_CONF + " || exit",
-            "  for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
-            "    include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
-            "    tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ] || [ ! -f " + HIVE_SERVER2_SSL_SITE
-                    + " ] || tls=\"<xi:include href=\\\"file://" + HIVE_SERVER2_SSL_SITE + "\\\"/>\"",
-            "    " + siteFile("\"$include\" \"$tls\"", "\"$" + HIVE_SITE_VARIABLE + "\"",
-                    HIVE_CONF + "/\"$(basename \"$site\")\"") + " || exit",
-            "  done",
-            "  export HIVE_CONF_DIR=" + HIVE_CONF,
+            "if [ -n \"${" + HIVE_SITE_VARIABLE + ":-}\" ] || [ -f " + HIVE_SSL_SITE + " ]; then",
+            hiveConfCopy("  ", HIVE_CONF, "\"$" + HIVE_SITE_VARIABLE + "\""),
             "fi",
             "if [ -n \"${" + CLUSTER_STEP_VARIABLE + ":-}\" ]; then",
             "  mkdir -p /tmp/floci-bin || exit",
@@ -1936,6 +1929,28 @@ public class EmrServerlessSparkRunner implements SparkJobRunner, ContainerTeardo
         properties.forEach((key, value) ->
                 lines.add(propertiesEscaped(key, true) + " = " + propertiesEscaped(value, false)));
         return String.join("\n", lines);
+    }
+
+    /**
+     * The shell lines, each after {@code indent}, with which a run reads a copy of Hive's configuration in
+     * {@code folder}: its hive-site.xml includes the image's, which it names by its absolute path, then the TLS
+     * settings of a cluster's Hive where the container holds them ({@link #HIVE_SSL_SITE}), then the shell word
+     * {@code properties}; its tez-site.xml includes Tez's, then those; and HIVE_CONF_DIR names it. A cluster's Hive
+     * runs read their settings so (HIVE_WRAPPER), and its metastore its TLS settings.
+     */
+    public static String hiveConfCopy(String indent, String folder, String properties) {
+        List<String> lines = List.of(
+                "hive_conf=\"${HIVE_CONF_DIR:-/etc/hive/conf}\"",
+                "mkdir -p " + folder + " && cp -rL \"$hive_conf/.\" " + folder + " || exit",
+                "for site in \"$hive_conf/hive-site.xml\" \"${TEZ_CONF_DIR:-/etc/tez/conf}/tez-site.xml\"; do",
+                "  include=; [ ! -f \"$site\" ] || include=\"<xi:include href=\\\"file://$site\\\"/>\"",
+                "  tls=; [ \"$site\" != \"$hive_conf/hive-site.xml\" ] || [ ! -f " + HIVE_SSL_SITE
+                        + " ] || tls=\"<xi:include href=\\\"file://" + HIVE_SSL_SITE + "\\\"/>\"",
+                "  " + siteFile("\"$include\" \"$tls\"", properties, folder + "/\"$(basename \"$site\")\"")
+                        + " || exit",
+                "done",
+                "export HIVE_CONF_DIR=" + folder);
+        return indent + String.join("\n" + indent, lines);
     }
 
     /**

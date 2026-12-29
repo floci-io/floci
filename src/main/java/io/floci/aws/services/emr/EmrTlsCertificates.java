@@ -51,6 +51,14 @@ final class EmrTlsCertificates {
     /** The folder of a node's key stores, which holds the ssl-server.xml and ssl-client.xml naming them too. */
     static final String FOLDER = EmrServerlessSparkRunner.SECURITY_CONF;
     static final String KEY_STORE = FOLDER + "/keystore.jks";
+    /**
+     * A copy of the key store, with its password, which a cluster's Hive metastore serves TLS with from emr-7.3.0
+     * (EmrService#HIVE_METASTORE_SSL) and its clients trust, as Java trusts the certificate of a key entry: the file
+     * the Release Guide has Spark trust on emr-7.3.0, "spark.hadoop.hive.metastore.truststore.path":
+     * "/usr/share/aws/emr/security/conf/keystore-thrift.jks", with no password ("Amazon EMR 7.3.0 release notes",
+     * known issues).
+     */
+    static final String THRIFT_KEY_STORE = FOLDER + "/keystore-thrift.jks";
     static final String TRUST_STORE = FOLDER + "/truststore.jks";
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
     static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
@@ -61,12 +69,11 @@ final class EmrTlsCertificates {
      */
     static final String SPARK_HISTORY = FOLDER + "/spark-history-ssl.conf";
     /**
-     * The Hive properties a cluster's HiveServer2 serves TLS with where it does (EmrService#HIVE_SERVER2_SSL,
-     * EmrService#HIVE_SERVER2_WEB_SSL): the key store its ssl-server.xml names, for its Thrift service and its web
-     * interface, which a HiveServer2's own hive-site.xml includes ({@link EmrServerlessSparkRunner}). It holds the
-     * store's password, as ssl-server.xml does.
+     * The Hive properties a cluster's Hive serves and reaches TLS with where it does ({@link #hive}), which the
+     * hive-site.xml of a Hive on the cluster includes ({@link EmrServerlessSparkRunner}). It holds the stores'
+     * passwords, as ssl-server.xml does.
      */
-    static final String HIVE_SERVER2 = EmrServerlessSparkRunner.HIVE_SERVER2_SSL_SITE;
+    static final String HIVE = EmrServerlessSparkRunner.HIVE_SSL_SITE;
     /**
      * The folder where a node keeps the zip file's own PEM files, which AWS's error for a private key it cannot read
      * names (KEY_NOT_READ), for a server of the node's that reads PEM files, as Floci's Tez UI does. The key is
@@ -104,10 +111,11 @@ final class EmrTlsCertificates {
 
     /**
      * A node's key stores, made from the certificates, the trust store null where there is none, the properties of the
-     * ssl-server.xml and ssl-client.xml that name them, and the zip file's privateKey.pem and certificateChain.pem.
+     * ssl-server.xml and ssl-client.xml that name them, the zip file's privateKey.pem and certificateChain.pem, and the
+     * password of the key store and its key, which the cluster's {@code hadoop-ssl-server} may not name.
      */
     record Stores(byte[] keyStore, byte[] trustStore, Map<String, String> sslServer, Map<String, String> sslClient,
-                  String privateKey, String certificateChain) {
+                  String privateKey, String certificateChain, String keyPassword) {
     }
 
     /**
@@ -163,7 +171,7 @@ final class EmrTlsCertificates {
         server.putAll(sslServer);
         client.putAll(sslClient);
         return new Stores(keyStore, trustStore, Collections.unmodifiableMap(server),
-                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN));
+                Collections.unmodifiableMap(client), files.get(PRIVATE_KEY), files.get(CERTIFICATE_CHAIN), keyPassword);
     }
 
     /**
@@ -218,6 +226,7 @@ final class EmrTlsCertificates {
                 tar.closeArchiveEntry();
             }
             RetryingTarCopier.putEntry(tar, KEY_STORE.substring(1), stores.keyStore(), 0644);
+            RetryingTarCopier.putEntry(tar, THRIFT_KEY_STORE.substring(1), stores.keyStore(), 0644);
             if (stores.trustStore() != null) {
                 RetryingTarCopier.putEntry(tar, TRUST_STORE.substring(1), stores.trustStore(), 0644);
             }
@@ -225,8 +234,7 @@ final class EmrTlsCertificates {
             RetryingTarCopier.putEntry(tar, SSL_CLIENT.substring(1), siteFile(stores.sslClient()), 0644);
             RetryingTarCopier.putEntry(tar, SPARK_HISTORY.substring(1),
                     propertiesFile(sparkHistory(stores.sslServer())), 0644);
-            RetryingTarCopier.putEntry(tar, HIVE_SERVER2.substring(1), siteFile(hiveServer2(stores.sslServer())),
-                    0644);
+            RetryingTarCopier.putEntry(tar, HIVE.substring(1), siteFile(hive(stores)), 0644);
             RetryingTarCopier.putEntry(tar, PEM_PRIVATE_KEY.substring(1),
                     stores.privateKey().getBytes(StandardCharsets.UTF_8), 0600);
             RetryingTarCopier.putEntry(tar, PEM_CERTIFICATE_CHAIN.substring(1),
@@ -257,11 +265,14 @@ final class EmrTlsCertificates {
     }
 
     /**
-     * HiveServer2's key store settings on a node whose ssl-server.xml has {@code sslServer}: the store it names and its
-     * password, for its Thrift service and its web interface, which serve TLS only where its hive-site turns it on.
-     * Hive opens the store and its key with the one password, as Floci's are made.
+     * The TLS settings of a cluster's Hive on a node with {@code stores}, each used only where its hive-site turns that
+     * TLS on: HiveServer2's key store, the one its ssl-server.xml names, and its password, for its Thrift service and
+     * its web interface; its metastore's, {@link #THRIFT_KEY_STORE}; and the trust store of the metastore's clients,
+     * the same file, with the password the Hive client needs to open it. Hive opens a store and its key with the one
+     * password, as Floci's are made.
      */
-    static Map<String, String> hiveServer2(Map<String, String> sslServer) {
+    static Map<String, String> hive(Stores stores) {
+        Map<String, String> sslServer = stores.sslServer();
         Map<String, String> settings = new LinkedHashMap<>();
         for (String prefix : List.of("hive.server2.", "hive.server2.webui.")) {
             if (sslServer.containsKey("ssl.server.keystore.location")) {
@@ -270,6 +281,10 @@ final class EmrTlsCertificates {
             if (sslServer.containsKey("ssl.server.keystore.password")) {
                 settings.put(prefix + "keystore.password", sslServer.get("ssl.server.keystore.password"));
             }
+        }
+        for (String store : List.of("hive.metastore.keystore.", "hive.metastore.truststore.")) {
+            settings.put(store + "path", THRIFT_KEY_STORE);
+            settings.put(store + "password", stores.keyPassword());
         }
         return settings;
     }

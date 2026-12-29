@@ -155,10 +155,11 @@ class EmrTlsCertificatesTest {
         Map<String, byte[]> entries = entries(out.toByteArray());
         assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", "emr/",
                 "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
-                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks",
+                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/keystore-thrift.jks",
+                "usr/share/aws/emr/security/conf/truststore.jks",
                 "usr/share/aws/emr/security/conf/ssl-server.xml", "usr/share/aws/emr/security/conf/ssl-client.xml",
                 "usr/share/aws/emr/security/conf/spark-history-ssl.conf",
-                "usr/share/aws/emr/security/conf/hiveserver2-ssl.xml",
+                "usr/share/aws/emr/security/conf/hive-ssl.xml",
                 "emr/instance-controller/emr-encryption/privateKey.pem",
                 "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
         Map<String, String> files = certificateFiles();
@@ -172,9 +173,11 @@ class EmrTlsCertificatesTest {
         history.load(new StringReader(new String(entries.get("usr/share/aws/emr/security/conf/spark-history-ssl.conf"),
                 StandardCharsets.UTF_8)));
         assertEquals(EmrTlsCertificates.sparkHistory(stores.sslServer()), history);
-        assertArrayEquals(EmrTlsCertificates.siteFile(EmrTlsCertificates.hiveServer2(stores.sslServer())),
-                entries.get("usr/share/aws/emr/security/conf/hiveserver2-ssl.xml"));
+        assertArrayEquals(EmrTlsCertificates.siteFile(EmrTlsCertificates.hive(stores)),
+                entries.get("usr/share/aws/emr/security/conf/hive-ssl.xml"));
         assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
+        // The metastore's copy, the file the Release Guide has Spark trust.
+        assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore-thrift.jks"));
         String server = new String(entries.get("usr/share/aws/emr/security/conf/ssl-server.xml"),
                 StandardCharsets.UTF_8);
         assertTrue(server.contains("<property>\n  <name>ssl.server.keystore.location</name>\n"
@@ -210,22 +213,28 @@ class EmrTlsCertificatesTest {
     }
 
     @Test
-    void aClustersHiveServer2ServesTlsWithTheKeyStoreItsSslServerXmlNamesForItsThriftServiceAndItsWebInterface()
+    void aClustersHiveServesTlsWithTheKeyStoreItsSslServerXmlNamesAndItsMetastoreWithTheThriftCopyItsClientsTrust()
             throws Exception {
         EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(),
                 Map.of("ssl.server.keystore.location", "/etc/own/keystore.jks"), Map.of());
         String password = stores.sslServer().get("ssl.server.keystore.password");
 
-        Map<String, String> hive = EmrTlsCertificates.hiveServer2(stores.sslServer());
+        Map<String, String> hive = EmrTlsCertificates.hive(stores);
 
-        // The cluster's own store among them, its hadoop-ssl-server's.
+        // HiveServer2's from the cluster's own store, its hadoop-ssl-server's; the metastore's from Floci's copy, which
+        // its clients trust, opened with the password the cluster's settings may not name.
         assertEquals(List.of("hive.server2.keystore.path", "hive.server2.keystore.password",
-                "hive.server2.webui.keystore.path", "hive.server2.webui.keystore.password"),
+                "hive.server2.webui.keystore.path", "hive.server2.webui.keystore.password",
+                "hive.metastore.keystore.path", "hive.metastore.keystore.password",
+                "hive.metastore.truststore.path", "hive.metastore.truststore.password"),
                 new ArrayList<>(hive.keySet()));
-        assertEquals(List.of("/etc/own/keystore.jks", password, "/etc/own/keystore.jks", password),
-                new ArrayList<>(hive.values()));
-        // Hive opens the store and its key with that one password.
-        assertNotNull(load(stores.keyStore(), password).getKey("emr", password.toCharArray()));
+        assertEquals(List.of("/etc/own/keystore.jks", password, "/etc/own/keystore.jks", password,
+                EmrTlsCertificates.THRIFT_KEY_STORE, stores.keyPassword(), EmrTlsCertificates.THRIFT_KEY_STORE,
+                stores.keyPassword()), new ArrayList<>(hive.values()));
+        // Hive opens a store and its key with that one password, and a client trusts the key entry's certificate.
+        assertNotNull(load(stores.keyStore(), stores.keyPassword()).getKey("emr",
+                stores.keyPassword().toCharArray()));
+        assertNotNull(load(stores.keyStore(), stores.keyPassword()).getCertificate("emr"));
     }
 
     @Test
