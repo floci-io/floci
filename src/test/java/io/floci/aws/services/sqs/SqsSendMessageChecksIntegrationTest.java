@@ -20,6 +20,7 @@ import static io.floci.aws.services.sqs.SqsFifoSendRefusals.INVALID_PARAMETER_TY
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_GROUP_ID;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalid;
+import static io.floci.aws.services.sqs.SqsFifoSendRefusals.invalidInBatch;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
@@ -409,10 +410,13 @@ class SqsSendMessageChecksIntegrationTest {
                 "InvalidParameterValue", "InvalidParameterValue", invalid("MessageDeduplicationId", ""));
         jsonError(json("SendMessage", send + ",\"MessageGroupId\":\"" + TOO_LONG_ID + "\"}"),
                 "InvalidParameterValue", "InvalidParameterValue", invalid("MessageGroupId", TOO_LONG_ID));
-        jsonError(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
-                        + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
-                        + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group + "}]}"),
+        String batch = "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"x\"" + group + ",\"MessageDeduplicationId\":\"d\"},"
+                + "{\"Id\":\"b\",\"MessageBody\":\"x\"" + group;
+        jsonError(json("SendMessageBatch", batch + "}]}"),
                 "InvalidParameterValue", "InvalidParameterValue", MISSING_DEDUPLICATION_ID);
+        jsonError(json("SendMessageBatch", batch + ",\"MessageDeduplicationId\":\"" + TOO_LONG_ID + "\"}]}"),
+                "InvalidParameterValue", "InvalidParameterValue", invalidInBatch("MessageDeduplicationId"));
         assertEmpty(url);
     }
 

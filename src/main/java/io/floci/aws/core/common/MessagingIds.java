@@ -6,13 +6,17 @@ public final class MessagingIds {
     /** The rule as both services word it in a refusal, after the name of the parameter. */
     public static final String RULE = "can only include alphanumeric and punctuation characters. 1 to 128 in length";
 
-    public static final int MAX_LENGTH = 128;
+    private static final int MAX_LENGTH = 128;
 
     private MessagingIds() {
     }
 
+    public static boolean isTooLong(String id) {
+        return id.length() > MAX_LENGTH;
+    }
+
     /** Whether {@code id} holds 1 to 128 ASCII letters, digits and punctuation characters, and nothing else. */
     public static boolean isValid(String id) {
-        return !id.isEmpty() && id.length() <= MAX_LENGTH && id.chars().allMatch(c -> '!' <= c && c <= '~');
+        return !id.isEmpty() && !isTooLong(id) && id.chars().allMatch(c -> '!' <= c && c <= '~');
     }
 }

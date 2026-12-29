@@ -1714,8 +1714,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         String reason = parameter + " " + MessagingIds.RULE;
         String message = inBatch ? reason : invalidSendParameter(parameter, value, reason);
-        if (!inBatch && "MessageDeduplicationId".equals(parameter) && value.length() > MessagingIds.MAX_LENGTH) {
-            throw new InvalidSendParameterException(message);
+        if ("MessageDeduplicationId".equals(parameter) && MessagingIds.isTooLong(value)) {
+            throw invalidFifoSendParameter(message, inBatch);
         }
         throw new AwsException("InvalidParameterValue", message, 400);
     }
