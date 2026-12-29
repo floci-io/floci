@@ -339,6 +339,68 @@ class RamIntegrationTest {
         assertShareVisibility(ouShareArn, "666666666666", false);
     }
 
+    /**
+     * EnableSharingWithAwsOrganization is the management account's call, and it covers the shares
+     * every member owns: one member shares a transit gateway with another (the hub-and-spoke flow),
+     * which sees it with no invitation to accept.
+     */
+    @Test
+    void organizationSharingEnabledByTheManagementAccountCoversSharesBetweenMembers() {
+        String management = "555555555555";
+        String organizationId =
+            organizations(management, "CreateOrganization", "{\"FeatureSet\":\"ALL\"}")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+            .extract().path("Organization.Id");
+        String hub = createMember(management, "RamHub", organizationId);
+        String spoke = createMember(management, "RamSpoke", organizationId);
+
+        given()
+            .header("Authorization", authFor(management))
+        .when()
+            .post("/enablesharingwithawsorganization")
+        .then()
+            .statusCode(200);
+
+        String shareArn =
+            given()
+                .contentType("application/json")
+                .header("Authorization", authFor(hub))
+                .body(("{\"name\":\"member-tgw-share\",\"principals\":[\"%s\"],"
+                        + "\"resourceArns\":[\"arn:aws:ec2:us-east-1:%s:transit-gateway/tgw-hub\"]}")
+                        .formatted(spoke, hub))
+            .when()
+                .post("/createresourceshare")
+            .then()
+                .statusCode(200)
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", authFor(spoke))
+            .body("{}")
+        .when()
+            .post("/getresourceshareinvitations")
+        .then()
+            .statusCode(200)
+            .body("resourceShareInvitations.size()", equalTo(0));
+        assertShareVisibility(shareArn, spoke, true);
+        assertShareVisibility(shareArn, "666666666666", false);
+    }
+
+    private static String createMember(String management, String name, String organizationId) {
+        return organizations(management, "CreateAccount",
+                    "{\"Email\":\"%s-%s@example.com\",\"AccountName\":\"%s\"}"
+                            .formatted(name.toLowerCase(), organizationId, name))
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+            .extract().path("CreateAccountStatus.AccountId");
+    }
+
     private static void assertShareVisibility(String shareArn, String caller, boolean visible) {
         given()
             .contentType("application/json")

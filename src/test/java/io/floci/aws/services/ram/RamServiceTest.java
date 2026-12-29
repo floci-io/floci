@@ -743,6 +743,60 @@ class RamServiceTest {
         assertTrue(service.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1").isEmpty());
     }
 
+    /**
+     * Only the management account can call EnableSharingWithAwsOrganization, and the setting then
+     * covers the shares of every member: a member's share reaches another member without an
+     * invitation, and an account outside the organization is still invited.
+     */
+    @Test
+    void organizationSharingEnabledByTheManagementAccountCoversSharesOfMembers() {
+        String management = "999999999999";
+        String outsider = "888888888888";
+        OrganizationsService organizations = mock(OrganizationsService.class);
+        Organization organization = new Organization();
+        organization.setId("o-abc123");
+        organization.setMasterAccountId(management);
+        when(organizations.describeOrganization(anyString())).thenReturn(organization);
+        when(organizations.describeOrganization(outsider)).thenThrow(new AwsException(
+                "AWSOrganizationsNotInUseException", "Your account is not a member of an organization.", 400));
+        RamService organizationService = new RamService(new SharedStorageFactory(), organizations);
+        organizationService.initializeStorage();
+        organizationService.enableSharingWithAwsOrganization(management);
+
+        ResourceShare share = organizationService.createResourceShare(
+                "member-share", List.of(ACCEPTER, outsider), List.of(TGW_ARN), true, "us-east-1", OWNER);
+
+        assertTrue(organizationService.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .isEmpty(), "a member of the owner's organization gets no invitation");
+        assertEquals(List.of(share.getResourceShareArn()),
+                organizationService.getResourceShares(ACCEPTER, "OTHER-ACCOUNTS", "us-east-1").stream()
+                        .map(ResourceShare::getResourceShareArn).toList());
+        assertEquals(1, organizationService.listResources(ACCEPTER, "OTHER-ACCOUNTS", List.of(), "us-east-1").size(),
+                "the member reaches the shared resource without accepting anything");
+        List<ResourceShareInvitation> outsiderInvitations =
+                organizationService.getResourceShareInvitations(outsider, List.of(), List.of(), "us-east-1");
+        assertEquals(1, outsiderInvitations.size(), "an account outside the organization is still invited");
+        assertEquals("PENDING", outsiderInvitations.getFirst().status());
+    }
+
+    @Test
+    void organizationSharingEnabledOnlyInAMembersOwnSettingDoesNotCoverItsShares() {
+        OrganizationsService organizations = mock(OrganizationsService.class);
+        Organization organization = new Organization();
+        organization.setId("o-abc123");
+        organization.setMasterAccountId("999999999999");
+        when(organizations.describeOrganization(anyString())).thenReturn(organization);
+        RamService organizationService = new RamService(new SharedStorageFactory(), organizations);
+        organizationService.initializeStorage();
+        organizationService.enableSharingWithAwsOrganization(OWNER);
+
+        organizationService.createResourceShare(
+                "member-share", List.of(ACCEPTER), List.of(TGW_ARN), false, "us-east-1", OWNER);
+
+        assertEquals(1, organizationService.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
+                .size(), "the organization's setting is the management account's, not the owner's");
+    }
+
     @Test
     void associatingNewAccountPrincipalCreatesInvitationButReassociatingExistingOneDoesNot() {
         ResourceShare share = service.createResourceShare(

@@ -301,15 +301,18 @@ public class RamService implements StoredResourceArns {
      * was REJECTED gets invited again, same as real AWS re-sharing after a rejection.
      */
     private void inviteAccountPrincipals(ResourceShare share, List<String> principals) {
-        if (isSharingWithOrganizationEnabled(share.getOwningAccountId())) {
-            return;
-        }
+        boolean organizationSharing = isOrganizationSharingEnabledFor(share.getOwningAccountId());
         // Serializes the live-invitation check against the insert: two concurrent
         // AssociateResourceShare calls for the same principal must not both observe "no
         // live invitation" and both create one.
         synchronized (this) {
             for (String principal : principals) {
                 if (!ACCOUNT_ID_PRINCIPAL.matcher(principal).matches()) {
+                    continue;
+                }
+                // Organization sharing only covers accounts of the owner's organization: an
+                // external account still gets an invitation.
+                if (organizationSharing && isMemberOfSameOrganization(share.getOwningAccountId(), principal)) {
                     continue;
                 }
                 boolean live = allInvitations().stream()
@@ -495,7 +498,7 @@ public class RamService implements StoredResourceArns {
                 .anyMatch(invitation -> invitation.resourceShareArn().equals(share.getResourceShareArn())
                         && invitation.receiverAccountId().equals(accountId)
                         && "ACCEPTED".equals(invitation.status()));
-        return accepted || isSharingWithOrganizationEnabled(share.getOwningAccountId())
+        return accepted || isOrganizationSharingEnabledFor(share.getOwningAccountId())
                 && isMemberOfSameOrganization(share.getOwningAccountId(), accountId);
     }
 
@@ -858,7 +861,7 @@ public class RamService implements StoredResourceArns {
             }
             // Organization sharing auto-accepts account principals without persisting an
             // invitation. Restrict that path to the owner's organization, never any organization.
-            return isSharingWithOrganizationEnabled(share.getOwningAccountId())
+            return isOrganizationSharingEnabledFor(share.getOwningAccountId())
                     && isMemberOfSameOrganization(share.getOwningAccountId(), callerAccountId);
         }
 
@@ -897,6 +900,19 @@ public class RamService implements StoredResourceArns {
         } catch (AwsException e) {
             return false;
         }
+    }
+
+    /**
+     * Organization sharing is one setting of the whole organization: only its management account
+     * can turn it on (EnableSharingWithAwsOrganization), and it then covers the shares of every
+     * member. A share owner outside an organization falls back to its own setting.
+     */
+    private boolean isOrganizationSharingEnabledFor(String ownerAccountId) {
+        Organization organization = findOrganizationForCaller(ownerAccountId);
+        String settingAccountId = organization != null && organization.getMasterAccountId() != null
+                ? organization.getMasterAccountId()
+                : ownerAccountId;
+        return isSharingWithOrganizationEnabled(settingAccountId);
     }
 
     private boolean isMemberOfSameOrganization(String ownerAccountId, String callerAccountId) {
