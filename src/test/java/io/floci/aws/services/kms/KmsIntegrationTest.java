@@ -74,7 +74,8 @@ class KmsIntegrationTest {
     /** As above, for a KeyPairSpec. */
     private static final String KEY_PAIR_SPEC_REFUSED = "' at 'keyPairSpec' failed to satisfy constraint: "
             + "Member must satisfy enum value set: [RSA_2048, RSA_3072, RSA_4096, ECC_NIST_P256, ECC_NIST_P384, "
-            + "ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519, ML_KEM_512, ML_KEM_768, ML_KEM_1024]";
+            + "ECC_NIST_P521, ECC_SECG_P256K1, SM2, ECC_NIST_EDWARDS25519, ML_KEM_512, ML_KEM_768, ML_KEM_1024, "
+            + "ML_DSA_44, ML_DSA_65, ML_DSA_87]";
     /** Reads JSON numbers as exact decimals rather than floats. */
     private static final JsonPathConfig EXACT_NUMBERS = new JsonPathConfig(JsonPathConfig.NumberReturnType.BIG_DECIMAL);
 

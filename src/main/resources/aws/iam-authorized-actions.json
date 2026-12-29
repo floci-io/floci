@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-28",
+    "retrieved": "2026-12-29",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -344,6 +344,11 @@
       "UpdatePackageScope": "es:UpdatePackageScope",
       "UpdateScheduledAction": "es:UpdateScheduledAction",
       "UpdateVpcEndpoint": "es:UpdateVpcEndpoint"
+    },
+    "q": {
+      "DeleteProfile": "codewhisperer:DeleteProfile",
+      "ListProfiles": "codewhisperer:ListProfiles",
+      "UpdateProfile": "codewhisperer:UpdateProfile"
     },
     "qapps": {
       "CreatePresignedUrl": "qapps:ImportDocument"
@@ -4846,9 +4851,6 @@
     },
     "codeguru-reviewer": {
       "UntagResource": "codeguru-reviewer:UnTagResource"
-    },
-    "lookoutequipment": {
-      "DescribeLabel": "lookoutequipment:Describelabel"
     },
     "memorydb": {
       "CreateACL": "memorydb:CreateAcl",
@@ -12142,6 +12144,7 @@
     "kinesis-video-signaling": "kinesisvideo",
     "kinesis-video-webrtc-storage": "kinesisvideo",
     "kinesisanalyticsv2": "kinesisanalytics",
+    "kiro-admin": "q",
     "lambda-core": "lambda",
     "lambda-microvms": "lambda",
     "lambda-web": "lambda",
