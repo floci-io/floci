@@ -26,6 +26,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -423,6 +424,94 @@ class DynamoDbPointInTimeRecoveryTest {
         });
 
         assertEquals(Set.of(), store.keys());
+    }
+
+    @Test
+    void changesBetweenLeavesNoHistoryBehindWhenTheTableIsDroppedDuringTheExport() {
+        table.setPointInTimeRecoveryEnabled(true);
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
+        Instant from = clock.instant();
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        live.put("k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        live.put("k", item("B"));
+
+        List<ItemChange> changes = capped.changesBetween(ACCOUNT, TABLE_KEY, live, from, from.plusSeconds(60),
+                (itemKey, read) -> {
+                    clock.advance(Duration.ofSeconds(1));
+                    capped.recordItem(ACCOUNT, TABLE_KEY, table, itemKey, live.get(itemKey));
+                    capped.drop(ACCOUNT, TABLE_KEY);
+                    return read.get();
+                });
+
+        assertEquals(1, changes.size());
+        assertNull(changes.getFirst().oldItem());
+        assertEquals(item("B"), changes.getFirst().newItem());
+        assertEquals(Set.of(), store.keys());
+    }
+
+    @Test
+    void itemsAtTheCurrentTimeRightAfterATrimInTheSameSecond() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        live.put("k", item("A"));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        live.put("k", item("B"));
+        Instant now = clock.instant();
+
+        assertTrue(now.isBefore(capped.window(ACCOUNT, TABLE_KEY, table).earliest()));
+        assertEquals(List.of(item("B")), capped.itemsAt(ACCOUNT, TABLE_KEY, live, now, (itemKey, read) -> read.get()));
+    }
+
+    @Test
+    void historyStaysUnderTheCapHoweverManyWritesArrive() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        long cap = 20 * oneChangeBytes();
+        DynamoDbPointInTimeRecovery capped =
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), cap, clock);
+        JsonNode medium = item("x".repeat(3_000));
+        for (int i = 0; i < 5_000; i++) {
+            JsonNode oldItem = switch (i % 3) {
+                case 0 -> null;
+                case 1 -> item("A");
+                default -> medium;
+            };
+            capped.recordItem(ACCOUNT, TABLE_KEY, table, "k" + i % 7, oldItem);
+
+            long bytes = store.keys().stream()
+                    .map(key -> store.get(key).orElseThrow())
+                    .mapToLong(change -> DynamoDbItemSize.calculateItemSize(change.getOldItem())
+                            + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES)
+                    .sum();
+            assertTrue(bytes <= cap, "after write " + i + ": " + bytes + " bytes");
+        }
+        assertTrue(store.keys().size() < 20, "stored changes: " + store.keys().size());
+        assertTrue(store.keys().contains(TABLE_KEY + "#4999"));
+    }
+
+    @Test
+    void historyStartedAgainAfterADropForgetsTheTrimmedBound() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
+        clock.advance(Duration.ofSeconds(5));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        assertEquals(secondAfter(firstWrite), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+
+        capped.drop(ACCOUNT, TABLE_KEY);
+        Instant enabledAgain = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        table.setPointInTimeRecoveryStartDateTime(enabledAgain);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+
+        assertTrue(enabledAgain.isBefore(secondAfter(firstWrite)));
+        assertEquals(enabledAgain, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(Set.of(TABLE_KEY + "#0"), store.keys());
     }
 
     @Test

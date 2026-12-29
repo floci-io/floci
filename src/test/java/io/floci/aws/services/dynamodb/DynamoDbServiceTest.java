@@ -6166,6 +6166,48 @@ class DynamoDbServiceTest {
         assertEquals(List.of("u1", "u2", "u3"), userIds(latest));
     }
 
+    @Test
+    void pointInTimeTrimmedHistorySurvivesARestart(@TempDir Path dir) {
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        Path historyFile = dir.resolve("dynamodb-point-in-time.json");
+        TypeReference<Map<String, PointInTimeChange>> historyType = new TypeReference<>() {};
+        Instant firstWrite = trimFirstOfThreeWrites(tables, items, new PersistentStorage<>(historyFile, historyType),
+                Duration.ofSeconds(1));
+
+        PersistentStorage<String, PointInTimeChange> reloaded = new PersistentStorage<>(historyFile, historyType);
+        reloaded.load();
+        DynamoDbService restarted = pointInTimeService(tables, items, new InMemoryStorage<>(), reloaded, 300);
+        DynamoDbPointInTimeRecovery.RestoreWindow window =
+                restarted.describeContinuousBackups("Users", "us-east-1").window();
+
+        assertEquals(Set.of("us-east-1::Users#1", "us-east-1::Users#2"), reloaded.keys());
+        assertEquals(firstWrite.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), window.earliest());
+        assertEquals(List.of("u1"), userIds(restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false,
+                window.earliest())));
+        assertThrows(AwsException.class, () -> restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false,
+                window.earliest().minusMillis(1)));
+    }
+
+    @Test
+    void exportOfTheCurrentTimeRightAfterAHistoryTrimInTheSameSecond() {
+        S3Service s3 = exportBucket();
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
+        DynamoDbService svc = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
+                mapper, 0, 0, 0, clock, Runnable::run);
+
+        assertTrue(clock.instant().isBefore(svc.describeContinuousBackups("Users", "us-east-1").window().earliest()));
+        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null,
+                "us-east-1", UNCHECKED_CALLER).getExportArn();
+        ExportDescription described = svc.describeExport(exportArn);
+        assertEquals("COMPLETED", described.getExportStatus());
+        assertEquals(3L, described.getItemCount());
+    }
+
     /** Puts u1, u2 and u3, then loads their history under a cap of two changes, which drops the first. */
     private Instant trimFirstOfThreeWrites(StorageBackend<String, TableDefinition> tables,
                                            StorageBackend<String, Map<String, JsonNode>> items,
