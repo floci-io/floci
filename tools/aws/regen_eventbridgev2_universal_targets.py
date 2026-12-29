@@ -117,6 +117,8 @@ def service_name(service_id: str) -> str:
 # SDK class has ends in `Value`, as DefaultNamingStrategy of aws-sdk-java-v2 says. RENAMED holds the members of
 # requests that the `customization.config` of a service renames, in
 # https://github.com/aws/aws-sdk-java-v2/tree/master/services/<service>/src/main/resources/codegen-resources
+# S3 is left out. Its copy requests rename Bucket and Key to DestinationBucket and DestinationKey but keep the old names
+# as deprecated, and AWS still asks for the old ones.
 # ---------------------------------------------------------------------------------------------------------------------
 RESERVED_WORDS = frozenset(
     "abstract assert boolean break byte case catch char class const continue default do double else enum extends false "
