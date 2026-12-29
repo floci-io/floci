@@ -151,19 +151,19 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // A number set is read in full before its members are compared by value.
+    // A number set without a null is read in full before its members are compared by value.
     private static String setProblem(String setType, JsonNode members) {
         if (members.isEmpty()) {
             return emptySetProblem(setType);
         }
         if ("NS".equals(setType)) {
+            if (holdsNull(members)) {
+                DynamoDbNumberUtils.requireNumberSetInReadOrder(members);
+            }
             for (JsonNode member : members) {
                 String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
-                }
-                if (member.isNull()) {
-                    return nullMemberProblem(setType);
                 }
             }
         } else if (holdsNull(members)) {

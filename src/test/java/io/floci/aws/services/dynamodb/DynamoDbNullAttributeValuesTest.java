@@ -70,6 +70,11 @@ class DynamoDbNullAttributeValuesTest {
             PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"SS":[null,"a","a"]}},"ReturnValues":"X"} | 1 validation error detected: Value 'X' at 'returnValues' failed to satisfy constraint: Member must satisfy enum value set: [ALL_NEW, UPDATED_OLD, ALL_OLD, NONE, UPDATED_NEW]
             PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"NS":["abc",null]}}} | The parameter cannot be converted to a numeric value: abc
             PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"NS":[null,"abc"]}}} | One or more parameter values were invalid: Numeric sets may not contain null
+            PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"NS":["1","1.0",null]}}} | Input collection contains duplicates
+            PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"NS":["1",null,"1"]}}} | One or more parameter values were invalid: Numeric sets may not contain null
+            PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"NS":["",null]}}} | The parameter cannot be converted to a numeric value
+            Scan | {"TableName":"Missing","FilterExpression":"a = :p","ExpressionAttributeValues":{":p":{"NS":["1","1",null]}}} | ExpressionAttributeValues contains invalid value: Input collection contains duplicates for key :p
+            Scan | {"TableName":"Missing","ExclusiveStartKey":{"pk":A,"b":{"NS":["1","1",null]}}} | Input collection contains duplicates
             ExecuteStatement | {"Statement":"SELECT * FROM \\"Missing\\" WHERE pk = ?","Parameters":[{"NS":["1",null]}]} | One or more parameter values were invalid: Numeric sets may not contain null
             PutItem | {"TableName":"Missing","Item":{"pk":A,"b":{"BS":["AA==","AA==",null]}}} | One or more parameter values were invalid: Binary sets may not contain null or empty values
             ExecuteStatement | {"Statement":"SELECT * FROM \\"Missing\\" WHERE pk = ?","Parameters":[{"BS":["AA==",null]}]} | One or more parameter values were invalid: Binary sets may not contain null or empty values

@@ -5548,7 +5548,7 @@ public class NativeDynamoDbJsonHandler {
         if (value.has("N")) {
             DynamoDbNumberUtils.requirePartiQLParameterNumber(JsonNodes.asText(value.get("N")));
         } else if (value.has("NS")) {
-            DynamoDbNumberUtils.requirePartiQLParameterNumberSet(value.get("NS"));
+            DynamoDbNumberUtils.requireNumberSetInReadOrder(value.get("NS"));
         }
         switch (DynamoDbAttributeValueValidator.typeOf(value)) {
             case "M" -> requirePartiQLMembers(value.get("M"), level + 1);
