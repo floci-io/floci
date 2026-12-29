@@ -21,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -740,11 +741,10 @@ class SnsCfnProvisionerTest {
         verify(sns).unsubscribe("arn:prior", REGION);
     }
 
-    // The subscription an update removed cannot be recreated from a snapshot of attributes, so the rollback
-    // puts the attributes back and reports false, which leaves the subscription to the engine's replay of
-    // the previous properties.
+    // Catches: a subscriber the update removed stayed away after the rollback, as the snapshot only said that
+    // there had been one.
     @Test
-    void anUpdateThatRemovedAnInlineSubscriptionLeavesItsReturnToTheReplay() {
+    void rollingBackAnUpdateThatRemovedAnInlineSubscriptionSubscribesItsEndpointAgain() {
         Topic live = topic(TOPIC_ARN);
         live.getAttributes().put("MaximumMessageSize", "1024");
         when(sns.createTopic(eq("events"), anyMap(), anyMap(), eq(REGION))).thenReturn(live);
@@ -764,9 +764,29 @@ class SnsCfnProvisionerTest {
                 """), new ProvisionContext(engine, REGION, "000000000000", "my-stack", TOPIC_ARN));
         verify(sns).unsubscribe("arn:old", REGION);
 
-        assertFalse(provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollbackUpdate(resource));
 
         verify(sns).setTopicAttributes(TOPIC_ARN, "MaximumMessageSize", "1024", REGION);
+        verify(sns).subscribe(TOPIC_ARN, "sqs", "arn:queue", REGION, Map.of());
+        assertEquals("true", resource.getAttributes().get("__FlociInlineSubscription:arn:prior"));
+    }
+
+    // A stack that an earlier version paused holds a snapshot without the endpoint, so the rollback has to
+    // report the topic as not rolled back.
+    @Test
+    void aStoredSnapshotThatNamesNoRemovedSubscriptionDoesNotCountAsRolledBack() {
+        when(sns.topicExists(TOPIC_ARN, REGION)).thenReturn(true);
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Topic");
+        resource.setResourceType("AWS::SNS::Topic");
+        resource.setPhysicalId(TOPIC_ARN);
+        resource.setAttributes(new HashMap<>(Map.of(CfnRollback.SNS_ADOPTED_TOPIC_UPDATE_SNAPSHOT_ATTR, """
+                {"removedSubscription":true,"topicArn":"%s","region":"%s","attributes":{"DisplayName":"before"}}
+                """.formatted(TOPIC_ARN, REGION))));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setTopicAttributes(TOPIC_ARN, "DisplayName", "before", REGION);
     }
 
     @Test
@@ -1024,6 +1044,54 @@ class SnsCfnProvisionerTest {
         assertEquals("InvalidParameter", error.getErrorCode());
         assertEquals("arn:prior", resource.getPhysicalId());
         verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RawMessageDelivery"), anyString(), anyString());
+    }
+
+    // Catches: settings that only the failed update declared stayed when the rollback did not know that
+    // update's properties, as after RollbackStack.
+    @Test
+    void rollingBackASubscriptionUpdateGivesBackEachAttributeItWrote() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION)).thenReturn(Map.of("RawMessageDelivery", "true"));
+        // As SetSubscriptionAttributes without an AttributeValue stores it.
+        Subscription stored = subscription("arn:prior");
+        stored.getAttributes().put("FilterPolicy", null);
+        when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
+        StackResource resource = existingSubscription();
+        provisioner.provision(resource, props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":false,
+                 "FilterPolicy":{"kind":["updated"]},"FilterPolicyScope":"MessageBody"}
+                """), subscriptionUpdate(null));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+
+        verify(sns).setSubscriptionAttribute("arn:prior", "RawMessageDelivery", "true", REGION);
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageAttributes", REGION);
+        verify(sns, never()).setSubscriptionAttribute(anyString(), eq("RedrivePolicy"), anyString(), anyString());
+        assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
+    }
+
+    // Catches: an update refused at its dead-letter queue left the filter policy and the scope it had written
+    // before, and the rollback took the subscription for unchanged. SNS does not report the stored scope.
+    @Test
+    void aSubscriptionUpdateRefusedHalfwayTakesBackWhatItWrote() {
+        when(sns.getSubscriptionAttributes("arn:prior", REGION)).thenReturn(Map.of("RawMessageDelivery", "false"));
+        Subscription stored = subscription("arn:prior");
+        stored.getAttributes().put("FilterPolicyScope", "MessageBody");
+        when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
+        doThrow(new AwsException("InvalidParameter", "Invalid parameter: RedrivePolicy", 400)).when(sns)
+                .setSubscriptionAttribute(eq("arn:prior"), eq("RedrivePolicy"), anyString(), eq(REGION));
+        StackResource resource = existingSubscription();
+
+        JsonNode refused = props("""
+                {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
+                 "FilterPolicyScope":"MessageAttributes","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
+                """);
+        assertRefused("InvalidParameter", "Invalid parameter: RedrivePolicy",
+                () -> provisioner.provision(resource, refused, subscriptionUpdate(null)));
+
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "", REGION);
+        verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
+        assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
     }
 
     private static StackResource existingSubscription() {
