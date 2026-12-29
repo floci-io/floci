@@ -15,6 +15,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -77,6 +78,10 @@ class ElbV2LambdaTargetDataPlaneIntegrationTest {
                 "    if event.get(\"path\") == \"/forwarded-headers\":\n" +
                 "        names = [\"x-forwarded-for\", \"x-forwarded-proto\", \"x-forwarded-port\"]\n" +
                 "        return {\"statusCode\": 200, \"body\": \"|\".join(event[\"headers\"].get(n, \"\") for n in names)}\n" +
+                "    if event.get(\"path\") == \"/multi-value-response\":\n" +
+                "        return {\"statusCode\": 200, \"headers\": {\"X-Repeat\": \"single\"}, " +
+                "\"multiValueHeaders\": {\"Set-Cookie\": [\"a=1\", \"b=2\"], " +
+                "\"X-Repeat\": [\"first\", \"second\"]}}\n" +
                 "    return {\"statusCode\": 200, \"body\": \"ok\"}\n"
             ).getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
@@ -300,6 +305,31 @@ class ElbV2LambdaTargetDataPlaneIntegrationTest {
             .then()
                 .statusCode(200)
                 .body(equalTo("198.51.100.7, 127.0.0.1|http|" + LISTENER_PORT));
+    }
+
+    @Test
+    @Order(12)
+    void lambdaMultiValueResponsePreservesAllHeaderValues() {
+        given()
+                .formParam("Action", "ModifyTargetGroupAttributes")
+                .formParam("TargetGroupArn", tgArn)
+                .formParam("Attributes.member.1.Key", "lambda.multi_value_headers.enabled")
+                .formParam("Attributes.member.1.Value", "true")
+                .header("Authorization", AUTH)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+
+        Response response = listenerRequest(lbDnsName)
+            .when()
+                .get("/multi-value-response")
+            .then()
+                .statusCode(200)
+                .extract().response();
+
+        assertEquals(List.of("a=1", "b=2"), response.getHeaders().getValues("Set-Cookie"));
+        assertEquals(List.of("first", "second"), response.getHeaders().getValues("X-Repeat"));
     }
 
     /**
