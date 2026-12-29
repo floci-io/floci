@@ -189,6 +189,7 @@ public class AmplifySiteController {
                          InputStream body) {
         try {
             Reply reply = proxy.ask(() -> compute.serverOf(wanted.job(), wanted.compute(),
+                            AmplifyService.computeRole(branch),
                             () -> amplify.isDeployed(branch, wanted.job())), compute::hasExited,
                     Call.of(currentVertxRequest.getCurrent().request(), wanted.uri(), wanted.fallback() ? null : body,
                             RESPONSE_TIMEOUT));

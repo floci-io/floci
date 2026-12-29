@@ -15,6 +15,8 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RunLabelledContainers;
 import io.floci.aws.core.common.docker.StreamingDocker;
+import io.floci.aws.services.amplify.RoleCredentials.Access;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.RetryingTarCopier;
@@ -37,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -65,6 +68,7 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
     private final DockerClient streamingDockerClient;
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
+    private final RoleCredentials credentials;
     private final EmulatorConfig config;
     private final RunLabelledContainers runContainers;
     private final Map<String, Build> running = new ConcurrentHashMap<>();
@@ -72,11 +76,12 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
     @Inject
     public BuildContainers(DockerClient dockerClient, @StreamingDocker DockerClient streamingDockerClient,
                            ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                           EmulatorConfig config) {
+                           RoleCredentials credentials, EmulatorConfig config) {
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
+        this.credentials = credentials;
         this.config = config;
         this.runContainers = new RunLabelledContainers(lifecycleManager, config, "amplify", RUN_LABEL, LOG);
     }
@@ -84,6 +89,8 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
     /** One build, accepted or in progress. {@code containerId} is null until its container runs. */
     public static final class Build {
         private final String accountId;
+        // Of its session.
+        private final String owner = "amplify-build:" + UUID.randomUUID();
         private final AtomicBoolean stop = new AtomicBoolean();
         private volatile String containerId;
         // Of the worker alone.
@@ -170,21 +177,27 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
         }
     }
 
-    /** Removes the container of a build that ended, if it got one. */
+    /** Removes the container of a build that ended, if it got one, and ends its session. */
     public void remove(Build build) {
-        if (build.containerId == null) {
-            return;
-        }
         try {
-            lifecycleManager.stopAndRemove(build.containerId, null);
+            if (build.containerId != null) {
+                lifecycleManager.stopAndRemove(build.containerId, null);
+            }
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove the container {0} of an Amplify build: {1}", build.containerId,
                     e.getMessage());
+        } finally {
+            credentials.takeBack(build.owner);
         }
     }
 
-    /** Starts the container of {@code build}, whose time runs from here on: pulling the image is no part of it. */
-    public void start(Build build, String image, String resource, String region, Duration timeout) throws IOException {
+    /**
+     * Starts the container of {@code build}, whose time runs from here on: pulling the image is no part of it.
+     *
+     * @param role what the build calls AWS as, or null for one that is given no credentials
+     */
+    public void start(Build build, String image, String resource, String region, Role role, Duration timeout)
+            throws IOException {
         if (build.stop.get()) {
             throw stoppedException();
         }
@@ -192,10 +205,15 @@ public class BuildContainers implements ContainerTeardown, AccountPurgeable {
         Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels("amplify",
                 resource, build.accountId, region));
         labels.putAll(runContainers.labels());
+        Optional<String> network = config.services().amplify().dockerNetwork();
+        Access access = role == null ? new Access(List.of(), null) : credentials.give(build.owner, role,
+                build.accountId, region, containerBuilder.resolveDockerNetwork(network));
         ContainerSpec container = containerBuilder.newContainer(image)
+                .withEnv(access.environment())
+                .withLinkLocalIp(access.linkLocalAddress())
                 .withEntrypoint(List.of("sh", "-c"))
                 .withCmd(List.of("tail -f /dev/null"))
-                .withDockerNetwork(config.services().amplify().dockerNetwork())
+                .withDockerNetwork(network)
                 .withEmbeddedDns()
                 .withHostDockerInternalOnLinux()
                 .withLogRotation()

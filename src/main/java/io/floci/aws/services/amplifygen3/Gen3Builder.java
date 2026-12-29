@@ -8,6 +8,7 @@ import io.floci.aws.services.amplify.BuildContainers.Build;
 import io.floci.aws.services.amplify.BuildContainers.Log;
 import io.floci.aws.services.amplify.RepositoryClone;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
+import io.floci.aws.services.amplify.RoleCredentials;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -200,7 +201,7 @@ public class Gen3Builder {
     private void start(Build build, Gen3Deployment deployment) throws IOException {
         containers.start(build, config.services().amplifygen3().buildImage(),
                 deployment.appName() + "/" + deployment.environmentName() + "/" + deployment.id(),
-                deployment.region(), TIMEOUT);
+                deployment.region(), deployment.role() == null ? null : Gen3Servers.roleOf(deployment, null), TIMEOUT);
     }
 
     private Path build(Gen3Deployment deployment, Path work, BeforeBuild before, Preparation preparation)
@@ -238,6 +239,8 @@ public class Gen3Builder {
             throw e;
         } catch (BuildContainers.TimedOutException e) {
             throw new BuildException("BUILD_TIMEOUT", e.getMessage(), e);
+        } catch (RoleCredentials.NotAssumableException e) {
+            throw new BuildException("ROLE_NOT_ASSUMABLE", e.getMessage(), e);
         } catch (IOException e) {
             throw new BuildException("BUILD_FAILED", e.getMessage(), e);
         } finally {

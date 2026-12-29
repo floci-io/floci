@@ -2,6 +2,9 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
@@ -43,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -65,8 +69,9 @@ class Gen3BackendControllerTest {
     private final Gen3DataApi dataApi = mock(Gen3DataApi.class);
     private final Gen3Auth auth = mock(Gen3Auth.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
+    private final IamEnforcementFilter iam = mock(IamEnforcementFilter.class);
     private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth,
-            host, site, requestContext, current, new ObjectMapper());
+            host, site, iam, requestContext, current, new ObjectMapper());
 
     @BeforeEach
     void routeToTheBranch() {
@@ -141,6 +146,20 @@ class Gen3BackendControllerTest {
 
         ask("GET", "/auth/admin/list-users", Map.of("Authorization", SIGNED));
         verify(auth).answer(any(), any(), any(), any(), eq(true));
+    }
+
+    @Test
+    void aSignedRequestNeedsConnectOnTheBranch() {
+        when(iam.signedCallerRefusalWithoutResourcePolicy(eq(SIGNED), eq("amplifygen3:Connect"), eq(branch.arn()),
+                any(), isNull())).thenReturn(Optional.of(new CallerRefusal("arn", null, "no")))
+                .thenThrow(new AwsException("UnrecognizedClientException", "unknown", 403));
+
+        for (String path : List.of("/auth/admin/list-users", "/rest/notes")) {
+            Response refused = ask("GET", path, Map.of("Authorization", SIGNED));
+            assertEquals(403, refused.getStatus());
+            assertTrue(refused.getEntity().toString().contains("\"code\":\"FORBIDDEN\",\"message\":\"Forbidden\""));
+        }
+        verifyNoInteractions(auth, dataApi);
     }
 
     private void settings(String document) {

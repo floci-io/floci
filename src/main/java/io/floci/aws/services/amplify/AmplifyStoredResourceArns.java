@@ -1,7 +1,6 @@
 package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -15,12 +14,10 @@ import java.util.Optional;
 public class AmplifyStoredResourceArns implements StoredResourceArns {
 
     private final AmplifyService amplify;
-    private final RegionResolver regionResolver;
 
     @Inject
-    public AmplifyStoredResourceArns(AmplifyService amplify, RegionResolver regionResolver) {
+    public AmplifyStoredResourceArns(AmplifyService amplify) {
         this.amplify = amplify;
-        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -35,10 +32,7 @@ public class AmplifyStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Map<String, String> storedTags(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, AmplifyService.SERVICE)
-                || !AwsArnUtils.parse(arn).accountId().equals(regionResolver.getAccountId())) {
-            return Map.of();
-        }
-        return StoredResourceArns.withEmptyValues(amplify.storedTags(arn));
+        return AwsArnUtils.isArnFor(arn, AmplifyService.SERVICE)
+                ? StoredResourceArns.withEmptyValues(amplify.storedTags(arn)) : Map.of();
     }
 }

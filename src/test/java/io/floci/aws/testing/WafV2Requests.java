@@ -17,6 +17,11 @@ public final class WafV2Requests {
         return send(request(action, body).header("Authorization", EnforcementFixtures.auth("AKID", region, "wafv2")));
     }
 
+    /** As the first, sent as {@code caller}, a request that is signed. */
+    public static ValidatableResponse waf(RequestSpecification caller, String action, String body) {
+        return send(request(caller, action, body));
+    }
+
     public static ValidatableResponse listIpSets() {
         return waf("ListIPSets", "{\"Scope\":\"REGIONAL\"}").statusCode(200);
     }
@@ -60,7 +65,11 @@ public final class WafV2Requests {
     }
 
     private static RequestSpecification request(String action, String body) {
-        return given()
+        return request(given(), action, body);
+    }
+
+    private static RequestSpecification request(RequestSpecification caller, String action, String body) {
+        return caller
             .contentType("application/x-amz-json-1.1")
             .header("X-Amz-Target", "AWSWAF_20190729." + action)
             .body(body);

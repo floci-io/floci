@@ -78,6 +78,11 @@ public class AmplifyJobStore {
         compute.stopReplacedBy(job);
     }
 
+    /** Stops the servers of the app's branches that are {@code wanted}, whose compute role has changed. */
+    void stopServers(String region, String appId, Predicate<String> wanted) {
+        compute.stopOf(regionResolver.getAccountId(), region, appId, wanted);
+    }
+
     void deleteFiles(Job job) {
         String bucket = bucket(job);
         if (s3Service.ownsBucket(bucket)) {

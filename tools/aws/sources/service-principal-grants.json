@@ -10,13 +10,17 @@
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
       "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
+      "https://docs.aws.amazon.com/amplify/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/amplify/hosting/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
       "https://docs.aws.amazon.com/redshift/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/amplify/latest/userguide/toc-contents.json",
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
       "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-27",
+    "retrieved": "2026-12-29",
     "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and each statement naming no principal of a guide's page saying its service uses an IAM role, with the sentence saying so; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop, with how many roles each page of its guides says one takes and the sentence on whose role is attached to a cluster; and the IAM User Guide's sentence on the partition a role of another account is assumed within."
   },
   "grants": [
@@ -646,6 +650,741 @@
     {
       "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
       "service": "redshift.us-west-2",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "network-connectors.amplifygen3",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/add-IAM-roles.html",
+      "service": "amplifygen3",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/migrate-app.html",
+      "service": "amplifygen3",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/deploy-with-sdks.html",
+      "service": "amplify",
+      "actions": [
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-website-bucket/prefix/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/deploy-with-sdks.html",
+      "service": "amplify",
+      "actions": [
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-website-bucket/prefix/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/amplify-SSR-compute-role.html",
+      "service": "amplify",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/amplify-SSR-compute-role.html",
+      "service": "amplify",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.me-south-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.eu-south-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.ap-east-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplifybackend",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.me-south-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.eu-south-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify.ap-east-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplifybackend",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "service": "amplify",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/s3-tables-integration.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/s3-tables-integration.html",
+      "service": "systemtables.cloudwatch",
+      "actions": [
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:aws-region:123456789012:key/key-id"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/s3-tables-integration.html",
+      "service": "maintenance.s3tables",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:aws-region:123456789012:key/key-id"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-lookup-tables-kms.html",
+      "service": "logs.region",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatchLogs-Insights-Query-Encrypt.html",
+      "service": "logs.region",
+      "actions": [
+        "kms:Encrypt*",
+        "kms:Decrypt*",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-concepts.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "service": "logs.region",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "firehose",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "firehose",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "service": "delivery.logs",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/AWSLogs/123456789012/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "service": "delivery.logs",
+      "actions": [
+        "kms:GenerateDataKey"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CrossAccountSubscriptions-Lambda.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-CWL.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:log-group:my-log-group:log-stream:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-CWL.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:log-group:my-log-group/aws/vendedlogs/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html",
+      "service": "delivery.logs",
+      "actions": [
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html",
+      "service": "delivery.logs",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/AWSLogs/account-ID/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html",
+      "service": "delivery.logs",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-CloudWatchLogs.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:log-group:my-log-group:log-stream:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-CloudWatchLogs.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:log-group:my-log-group/aws/vendedlogs/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-S3.html",
+      "service": "delivery.logs",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/AWSLogs/account-ID/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-S3.html",
+      "service": "delivery.logs",
+      "actions": [
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-XRayTraces.html",
+      "service": "delivery.logs",
+      "actions": [
+        "xray:PutTraceSegments"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-XRayTraces.html",
+      "service": "delivery.logs",
+      "actions": [
+        "xray:PutTraceSegments"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStream.html",
+      "service": "firehose",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination.html",
+      "service": "logs.region",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilterFirehose-IAMrole.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStream-Account.html",
+      "service": "firehose",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination-Account.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilter-IAMrole.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Cross-Account-Log_Subscription-Update-filter.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination-Account.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilter-IAMrole-Account.html",
+      "service": "logs",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Cross-Account-Log_Subscription-Update-filter-Account.html",
+      "service": "logs",
       "actions": [
         "sts:AssumeRole"
       ],
@@ -4874,6 +5613,535 @@
         "*"
       ],
       "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "network-connectors.amplifygen3",
+      "actions": [
+        "ec2:CreateNetworkInterface"
+      ],
+      "resources": [
+        "arn:aws:ec2:<region>:<account>:subnet/*",
+        "arn:aws:ec2:<region>:<account>:security-group/*",
+        "arn:aws:ec2:<region>:<account>:network-interface/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "network-connectors.amplifygen3",
+      "actions": [
+        "ec2:DeleteNetworkInterface"
+      ],
+      "resources": [
+        "arn:aws:ec2:<region>:<account>:network-interface/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "network-connectors.amplifygen3",
+      "actions": [
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/add-IAM-roles.html",
+      "service": "amplifygen3",
+      "actions": [
+        "amplifygen3:Connect"
+      ],
+      "resources": [
+        "arn:aws:amplifygen3:<region>:<account>:app/<app>/environment/<env>/branch/*"
+      ],
+      "sources": [
+        "arn:aws:amplifygen3:us-east-1:111122223333:app/my-app/environment/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/add-IAM-roles.html",
+      "service": "amplifygen3",
+      "actions": [
+        "signin:CreateOAuth2Token"
+      ],
+      "resources": [
+        "arn:aws:signin:*:*:service-principal/amplifygen3.amazonaws.com"
+      ],
+      "sources": [
+        "arn:aws:amplifygen3:us-east-1:111122223333:app/my-app/environment/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/s3-tables-integration.html",
+      "service": "logs",
+      "actions": [
+        "logs:integrateWithS3Table"
+      ],
+      "resources": [
+        "arn:aws:logs:aws-region:123456789012:log-group:log-group-name"
+      ],
+      "sources": [
+        "arn:aws:logs:aws-region:123456789012:log-group:log-group-name"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-concepts.html",
+      "service": "logs",
+      "actions": [
+        "logs:StartQuery",
+        "logs:StopQuery",
+        "logs:GetQueryResults",
+        "logs:DescribeLogGroups"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-concepts.html",
+      "service": "logs",
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::your-scheduled-query-results-bucket/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-concepts.html",
+      "service": "logs",
+      "actions": [
+        "logs:CreateLookupTable",
+        "logs:UpdateLookupTable",
+        "logs:GetQueryResults"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "firehose",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:123456789012:stream/RootAccess"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "firehose",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket2",
+        "arn:aws:s3:::amzn-s3-demo-bucket2/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "firehose",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:account-id:deliverystream/delivery-stream-name"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:123456789012:stream/RootAccess"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket2",
+        "arn:aws:s3:::amzn-s3-demo-bucket2/*"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "service": "logs",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:account-id:deliverystream/delivery-stream-name"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "firehose",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:123456789012:stream/TestStream"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "firehose",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket2",
+        "arn:aws:s3:::amzn-s3-demo-bucket2/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "firehose",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:account-id:deliverystream/delivery-stream-name"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:123456789012:stream/TestStream"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket2",
+        "arn:aws:s3:::amzn-s3-demo-bucket2/*"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "service": "logs",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:account-id:deliverystream/delivery-stream-name"
+      ],
+      "sources": [
+        "arn:aws:logs:region:123456789012:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CrossAccountSubscriptions-Lambda.html",
+      "service": "logs.us-east-1",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-east-1:999999999999:function:RecipientFunction"
+      ],
+      "sources": [
+        "arn:aws:logs:us-east-1:999999999999:*",
+        "arn:aws:logs:us-east-1:111111111111:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "firehose:PutRecord",
+        "firehose:PutRecordBatch",
+        "firehose:ListTagsForDeliveryStream"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:GetDelivery",
+        "logs:GetDeliverySource",
+        "logs:PutDeliveryDestination",
+        "logs:GetDeliveryDestinationPolicy",
+        "logs:DeleteDeliverySource",
+        "logs:PutDeliveryDestinationPolicy",
+        "logs:CreateDelivery",
+        "logs:GetDeliveryDestination",
+        "logs:PutDeliverySource",
+        "logs:DeleteDeliveryDestination",
+        "logs:DeleteDeliveryDestinationPolicy",
+        "logs:DeleteDelivery",
+        "logs:UpdateDeliveryConfiguration"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:delivery:*",
+        "arn:aws:logs:us-east-1:111122223333:delivery-source:*",
+        "arn:aws:logs:us-east-1:111122223333:delivery-destination:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "logs:DescribeDeliveryDestinations",
+        "logs:DescribeDeliverySources",
+        "logs:DescribeDeliveries",
+        "logs:DescribeConfigurationTemplates"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "firehose:TagDeliveryStream"
+      ],
+      "resources": [
+        "arn:aws:firehose:us-east-1:111122223333:deliverystream/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "iam:CreateServiceLinkedRole"
+      ],
+      "resources": [
+        "arn:aws:iam::111122223333:role/aws-service-role/delivery.logs.amazonaws.com/AWSServiceRoleForLogDelivery"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-Firehose.html",
+      "service": "delivery.logs",
+      "actions": [
+        "firehose:PutRecord",
+        "firehose:PutRecordBatch",
+        "firehose:ListTagsForDeliveryStream"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStream.html",
+      "service": "firehose",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutObjectAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination.html",
+      "service": "logs.region",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:222222222222:deliverystream/my-delivery-stream"
+      ],
+      "sources": [
+        "arn:aws:logs:region:sourceAccountId:*",
+        "arn:aws:logs:region:recipientAccountId:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilterFirehose-IAMrole.html",
+      "service": "logs",
+      "actions": [
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:region:111111111111:log-group:LogGroupOnWhichSubscriptionFilterIsCreated:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStream-Account.html",
+      "service": "firehose",
+      "actions": [
+        "s3:AbortMultipartUpload",
+        "s3:GetBucketLocation",
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutObjectAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination-Account.html",
+      "service": "logs",
+      "actions": [
+        "firehose:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:firehose:region:222222222222:deliverystream/my-delivery-stream"
+      ],
+      "sources": [
+        "arn:aws:logs:region:sourceAccountId:*",
+        "arn:aws:logs:region:recipientAccountId:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html",
+      "service": "logs",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:999999999999:stream/RecipientStream"
+      ],
+      "sources": [
+        "arn:aws:logs:region:sourceAccountId:*",
+        "arn:aws:logs:region:recipientAccountId:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilter-IAMrole.html",
+      "service": "logs",
+      "actions": [
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:region:111111111111:log-group:LogGroupOnWhichSubscriptionFilterIsCreated:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Cross-Account-Log_Subscription-Update-filter.html",
+      "service": "logs",
+      "actions": [
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:region:111111111111:log-group:LogGroupOnWhichSubscriptionFilterIsCreated:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination-Account.html",
+      "service": "logs",
+      "actions": [
+        "kinesis:PutRecord"
+      ],
+      "resources": [
+        "arn:aws:kinesis:region:999999999999:stream/RecipientStream"
+      ],
+      "sources": [
+        "arn:aws:logs:region:sourceAccountId:*",
+        "arn:aws:logs:region:recipientAccountId:*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateSubscriptionFilter-IAMrole-Account.html",
+      "service": "logs",
+      "actions": [
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:region:111111111111:log-group:LogGroupOnWhichSubscriptionFilterIsCreated:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/Cross-Account-Log_Subscription-Update-filter-Account.html",
+      "service": "logs",
+      "actions": [
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:region:111111111111:log-group:LogGroupOnWhichSubscriptionFilterIsCreated:*"
+      ],
+      "sources": []
     }
   ],
   "awsPrincipalGrants": [
@@ -5547,6 +6815,475 @@
       ],
       "resources": [],
       "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatchLogs_Centralization.html",
+      "principals": [
+        "arn:aws:iam::<destination-account-id>:role/aws-service-role/logs-centralization.observabilityadmin.amazonaws.com/AWSServiceRoleForObservabilityAdmin_LogsCentralization"
+      ],
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": [],
+      "conditions": {
+        "StringEquals": {
+          "sts:ExternalId": "<organization-id>"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-lookup-tables-kms.html",
+      "principals": [
+        "arn:aws:iam::account-id:role/role-name"
+      ],
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "logs.region.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatchLogs-Insights-Query-Encrypt.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-s3-destination.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/my-s3-delivery-role"
+      ],
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::cross-account-bucket/prefix/*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-s3-destination.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/my-s3-delivery-role"
+      ],
+      "actions": [
+        "kms:GenerateDataKey"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": "s3.us-east-1.amazonaws.com"
+        },
+        "StringLike": {
+          "kms:EncryptionContext:aws:s3:arn": "arn:aws:s3:::my-bucket*"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/LogsAnomalyDetection-KMS.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::123456789012:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::123456789012:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::account_id:role/role_name"
+      ],
+      "actions": [
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "logs.region.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::account_id:role/role_name"
+      ],
+      "actions": [
+        "kms:Encrypt",
+        "kms:ReEncrypt*",
+        "kms:Decrypt",
+        "kms:GenerateDataKey*",
+        "kms:Describe*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": [
+            "logs.region.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "principals": [
+        "123456789012"
+      ],
+      "actions": [
+        "logs:CreateDelivery"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:delivery-destination:amzn-s3-demo-bucket"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "principals": [
+        "123456789012"
+      ],
+      "actions": [
+        "logs:CreateDelivery"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:111122223333:delivery-destination:amzn-s3-demo-bucket"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "principals": [
+        "account-ARN"
+      ],
+      "actions": [
+        "kms:GetKeyPolicy*",
+        "kms:PutKeyPolicy*",
+        "kms:DescribeKey*",
+        "kms:CreateAlias*",
+        "kms:ScheduleKeyDeletion*",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/role_name"
+      ],
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "s3:x-amz-acl": "bucket-owner-full-control"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "principals": [
+        "account-ARN"
+      ],
+      "actions": [
+        "kms:GetKeyPolicy*",
+        "kms:PutKeyPolicy*",
+        "kms:DescribeKey*",
+        "kms:CreateAlias*",
+        "kms:ScheduleKeyDeletion*",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasksConsole.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/role_name"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:123456789012:key/key-id"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "principals": [
+        "account-ARN"
+      ],
+      "actions": [
+        "kms:GetKeyPolicy*",
+        "kms:PutKeyPolicy*",
+        "kms:DescribeKey*",
+        "kms:CreateAlias*",
+        "kms:ScheduleKeyDeletion*",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/role_name"
+      ],
+      "actions": [
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::>amzn-s3-demo-bucket/*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "s3:x-amz-acl": "bucket-owner-full-control"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "principals": [
+        "account-ARN"
+      ],
+      "actions": [
+        "kms:GetKeyPolicy*",
+        "kms:PutKeyPolicy*",
+        "kms:DescribeKey*",
+        "kms:CreateAlias*",
+        "kms:ScheduleKeyDeletion*",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/role_name"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/iam-access-control-overview-cwl.html",
+      "principals": [
+        "111122223333"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:123456789012:destination:testDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination.html",
+      "principals": [
+        "111111111111"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:222222222222:destination:testFirehoseDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/ModifyDestinationMembershipFirehose.html",
+      "principals": [
+        "333333333333 "
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:222222222222:destination:testFirehoseDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination-Account.html",
+      "principals": [
+        "111111111111"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter",
+        "logs:PutAccountPolicy"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:222222222222:destination:testFirehoseDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/ModifyDestinationMembershipFirehose-Account.html",
+      "principals": [
+        "333333333333 "
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter",
+        "logs:PutAccountPolicy"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:222222222222:destination:testFirehoseDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html",
+      "principals": [
+        "111111111111"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:999999999999:destination:testDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/ModifyDestinationMembership.html",
+      "principals": [
+        "222222222222"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:999999999999:destination:testDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination-Account.html",
+      "principals": [
+        "111111111111"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter",
+        "logs:PutAccountPolicy"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:999999999999:destination:testDestination"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/ModifyDestinationMembership-Account.html",
+      "principals": [
+        "222222222222"
+      ],
+      "actions": [
+        "logs:PutSubscriptionFilter",
+        "logs:PutAccountPolicy"
+      ],
+      "resources": [
+        "arn:aws:logs:us-east-1:999999999999:destination:testDestination"
+      ],
+      "conditions": {}
     }
   ],
   "topicKeys": {
@@ -5874,6 +7611,206 @@
       "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-attach-options.html",
       "value": "account-id",
       "arn": "arn:aws:redshift-serverless:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/build-with-amplifygen3-amplify-gen2-backend.html",
+      "value": "aws",
+      "arn": "arn:aws:iam::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/security_iam_service-with-iam.html",
+      "value": "${Account}",
+      "arn": "arn:${Partition}:amplifygen3:${Region}:${Account}:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/security_iam_id-based-policy-examples.html",
+      "value": "account-id",
+      "arn": "arn:aws:iam::account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/security_iam_backend.html",
+      "value": "_account-id_",
+      "arn": "arn:aws:amplifygen3:_region_:_account-id_:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/cross-service-confused-deputy-prevention.html",
+      "value": "Account",
+      "arn": "arn:Partition:amplify:Region:Account:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-lookup-tables-kms.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_Syslog_VPCEndpointPolicies.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:Region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatchLogs-Insights-Query-Encrypt.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/scheduled-queries-concepts.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html",
+      "value": "account_id",
+      "arn": "arn:aws:iam::account_id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters.html",
+      "value": "account-id",
+      "arn": "arn:aws:firehose:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/SubscriptionFilters-AccountLevel.html",
+      "value": "account-id",
+      "arn": "arn:aws:firehose:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-vended-logs-permissions-V2.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "value": "AAAAAAAAAAAA",
+      "arn": "arn:aws:bedrock:region:AAAAAAAAAAAA:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/vended-logs-crossaccount-example.html",
+      "value": "BBBBBBBBBBBB",
+      "arn": "arn:aws:logs:region:BBBBBBBBBBBB:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/S3ExportTasks.html",
+      "value": "account-ARN",
+      "arn": "arn:aws:kms:us-east-2:account-ARN:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/cloudwatch-logs-data-protection-policies.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/mask-sensitive-log-data-accountlevel.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/mask-sensitive-log-data-start.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CrossAccountSubscriptions-Kinesis-Account.html",
+      "value": "recipient-account-id",
+      "arn": "arn:aws:logs:region:recipient-account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-S3.html",
+      "value": "source-account-id",
+      "arn": "arn:aws:logs:source-region:source-account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/AWS-logs-infrastructure-V2-S3.html",
+      "value": "source-account-id",
+      "arn": "arn:aws:logs:source-region:source-account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/example_ecs_ServiceConnect_085_section.html",
+      "value": "aws",
+      "arn": "arn:aws:iam::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/example_ecs_ServiceConnect_085_section.html",
+      "value": "${ACCOUNT_ID}",
+      "arn": "arn:aws:iam::${ACCOUNT_ID}:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/example_lambda_GettingStarted_019_section.html",
+      "value": "aws",
+      "arn": "arn:aws:iam::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/iam-access-control-overview-cwl.html",
+      "value": "account-id",
+      "arn": "arn:aws:logs:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/iam-identity-based-access-control-cwl.html",
+      "value": "account",
+      "arn": "arn:aws:logs:region:account:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination.html",
+      "value": "sourceAccountId",
+      "arn": "arn:aws:logs:region:sourceAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination.html",
+      "value": "recipientAccountId",
+      "arn": "arn:aws:logs:region:recipientAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination-Account.html",
+      "value": "sourceAccountId",
+      "arn": "arn:aws:logs:region:sourceAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateFirehoseStreamDestination-Account.html",
+      "value": "recipientAccountId",
+      "arn": "arn:aws:logs:region:recipientAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/protect-sensitive-log-data-types-credentials.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/protect-sensitive-log-data-types-device.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/protect-sensitive-log-data-types-financial.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/protect-sensitive-log-data-types-health.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/protect-sensitive-log-data-types-pii.html",
+      "value": "aws",
+      "arn": "arn:aws:dataprotection::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html",
+      "value": "sourceAccountId",
+      "arn": "arn:aws:logs:region:sourceAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination.html",
+      "value": "recipientAccountId",
+      "arn": "arn:aws:logs:region:recipientAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination-Account.html",
+      "value": "sourceAccountId",
+      "arn": "arn:aws:logs:region:sourceAccountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CreateDestination-Account.html",
+      "value": "recipientAccountId",
+      "arn": "arn:aws:logs:region:recipientAccountId:"
     }
   ],
   "regionalPrincipals": [
@@ -6501,6 +8438,42 @@
         "*"
       ],
       "sentence": "If you specify an IAM role that is associated with the cluster when running the SHOW DATABASES command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "amplifygen3",
+      "actions": [
+        "ec2:CreateNetworkInterface"
+      ],
+      "resources": [
+        "arn:aws:ec2:<region>:<account>:subnet/*",
+        "arn:aws:ec2:<region>:<account>:security-group/*",
+        "arn:aws:ec2:<region>:<account>:network-interface/*"
+      ],
+      "sentence": "An IAM role, called the operator role, that Amplify assumes to create network interfaces in your subnets."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "amplifygen3",
+      "actions": [
+        "ec2:DeleteNetworkInterface"
+      ],
+      "resources": [
+        "arn:aws:ec2:<region>:<account>:network-interface/*"
+      ],
+      "sentence": "An IAM role, called the operator role, that Amplify assumes to create network interfaces in your subnets."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+      "service": "amplifygen3",
+      "actions": [
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "An IAM role, called the operator role, that Amplify assumes to create network interfaces in your subnets."
     }
   ],
   "roleChains": [
