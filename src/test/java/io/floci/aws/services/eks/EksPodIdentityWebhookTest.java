@@ -458,6 +458,20 @@ class EksPodIdentityWebhookTest {
         assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
     }
 
+    /** An endpoint that can't be worked out costs the pod only the endpoint, not its credentials. */
+    @Test
+    void anEndpointThatFailsLeavesThePodItsCredentials() throws Exception {
+        webhook = new EksPodIdentityWebhook(eks, addons, associations, cluster -> {
+            throw new IllegalStateException("Docker is not answering");
+        }, cluster -> EksClusterManager.ServiceAccountRead.found("{\"items\":[]}"), cluster -> "eu-west-1",
+                Duration.ofMillis(500));
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
     /** A hostname URI can't parse as a host is a name: the pod still gets its credentials and the endpoint. */
     @Test
     void aHostnameUriCannotParseIsInjectedAsAName() throws Exception {

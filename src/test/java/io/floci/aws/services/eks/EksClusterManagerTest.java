@@ -6237,52 +6237,13 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void aRunningNodeNotAdoptedYetIsReadForHowItsPodsResolve() {
-            // After a restart its API server calls the webhook before the cluster is adopted. The read runs in the
-            // background, as an admission never waits on Docker; pods admitted once it is done get the answer.
-            flocisDnsServerIsUp();
+        void aNodeAdoptedWhileFlocisDnsIsDownHandsItsPodsNoName() {
+            // As the webhook's URL: decided at adoption, from what the server's address was then.
             survivingNodeStartedWith(
                     List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
                     "172.18.0.2");
-            Cluster cluster = cluster();
-            cluster.setContainerId("cid-1");
 
-            assertFalse(manager.podsResolveThroughFloci(cluster));
-            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
-                    .until(() -> manager.podsResolveThroughFloci(cluster));
-        }
-
-        @Test
-        void aNodeFoundNotToHandItsPodsFlocisDnsIsNotReadAgainForEveryPod() {
-            flocisDnsServerIsUp();
-            survivingNodeStartedWith(List.of("floci-k3s", "server"), "172.18.0.2");
-            Cluster cluster = cluster();
-            cluster.setContainerId("cid-1");
-
-            assertFalse(manager.podsResolveThroughFloci(cluster));
-            // The read inspects the node's resolvers, then its command: two inspects. Pods asking while it runs share
-            // it, and once it is done its no is kept.
-            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20)).untilAsserted(
-                    () -> verify(dockerClient, times(2)).inspectContainerCmd("cid-1"));
-            for (int i = 0; i < 5; i++) {
-                assertFalse(manager.podsResolveThroughFloci(cluster));
-            }
-
-            verify(dockerClient, times(2)).inspectContainerCmd("cid-1");
-        }
-
-        @Test
-        void aNodeAdoptedBeforeFlocisDnsWasUpAnswersOnceItIs() {
-            survivingNodeStartedWith(
-                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
-                    "172.18.0.2");
-            Cluster cluster = adoptSurvivingCluster();
-            assertFalse(manager.podsResolveThroughFloci(cluster));
-
-            flocisDnsServerIsUp();
-
-            await().atMost(Duration.ofSeconds(5)).pollInterval(Duration.ofMillis(20))
-                    .until(() -> manager.podsResolveThroughFloci(cluster));
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
         }
 
         @Test

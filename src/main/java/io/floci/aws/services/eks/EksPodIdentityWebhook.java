@@ -472,7 +472,15 @@ public class EksPodIdentityWebhook {
      * ({@link #usesClusterResolvers}), which needn't answer Floci's names.
      */
     private String endpointFor(Cluster cluster, Map<String, Object> pod) {
-        String endpoint = flociEndpoint.apply(cluster);
+        String endpoint;
+        try {
+            endpoint = flociEndpoint.apply(cluster);
+        } catch (RuntimeException e) {
+            // The credentials still go in: without them the pod has no identity at all.
+            LOG.warnv("EKS pod-identity-webhook: Floci's endpoint for cluster {0} failed: {1}; this pod gets no "
+                    + "endpoint", cluster.getName(), e.getMessage());
+            return null;
+        }
         if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
             return endpoint;
         }
