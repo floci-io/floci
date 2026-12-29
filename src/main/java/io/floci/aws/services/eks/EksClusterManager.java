@@ -353,9 +353,11 @@ public class EksClusterManager
      * with, so a yes holds; a no is not kept, as the server may only not be up yet.
      */
     private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
+    /** Containers being read for {@link #podsResolveThroughFloci}, so pods asking meanwhile share one read. */
+    private final Set<String> podResolverReads = ConcurrentHashMap.newKeySet();
     /** Containers read and found not to, each until it is read again ({@link #POD_RESOLVER_RECHECK}). */
     private final Map<String, Instant> podsNotResolvingThroughFlociUntil = new ConcurrentHashMap<>();
-    /** How long a container found not to hand its pods Floci's DNS goes unread, so admissions don't each read it. */
+    /** How long a container found not to hand its pods Floci's DNS goes unread, so admissions don't each start a read. */
     static final Duration POD_RESOLVER_RECHECK = Duration.ofSeconds(30);
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
@@ -1758,9 +1760,7 @@ public class EksClusterManager
         recordClusterNodeInstance(cluster, info.containerId());
         // The manifest written at creation names the address and certificate Floci had then.
         // Before the webhook is registered, which the API server may call at once.
-        if (survivingPodsResolveThroughFloci(info.containerId())) {
-            podsResolvingThroughFloci.add(info.containerId());
-        }
+        recordPodResolver(info.containerId(), readPodResolver(info.containerId()));
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
         applyBlockStorage(info.containerId(), cluster);
@@ -3020,9 +3020,10 @@ public class EksClusterManager
 
     /**
      * Whether the cluster's pods resolve names through Floci's embedded DNS: its k3s container hands them the
-     * resolver file naming it ({@link #podResolvConf}). A container not known to is read, so one still running from
-     * before a restart answers before it is adopted, and one adopted while the server was not up yet answers once
-     * it is.
+     * resolver file naming it ({@link #podResolvConf}). Answered from what is recorded, never by waiting on Docker,
+     * since a pod admission asks: a container not known to is read in the background, one read at a time, and
+     * answers from then on, so one still running from before a restart answers before it is adopted and one adopted
+     * while the server was not up yet answers once it is. A read that fails records nothing.
      */
     public boolean podsResolveThroughFloci(Cluster cluster) {
         String containerId = cluster == null ? null : cluster.getContainerId();
@@ -3039,13 +3040,28 @@ public class EksClusterManager
         if (unreadUntil != null && Instant.now().isBefore(unreadUntil)) {
             return false;
         }
-        if (survivingPodsResolveThroughFloci(containerId)) {
+        if (podResolverReads.add(containerId)) {
+            Thread.ofVirtual().name("eks-pod-resolver-read").start(() -> {
+                try {
+                    recordPodResolver(containerId, readPodResolver(containerId));
+                } finally {
+                    podResolverReads.remove(containerId);
+                }
+            });
+        }
+        return false;
+    }
+
+    private void recordPodResolver(String containerId, Optional<Boolean> resolves) {
+        if (resolves.isEmpty()) {
+            return;
+        }
+        if (resolves.get()) {
             podsResolvingThroughFloci.add(containerId);
             podsNotResolvingThroughFlociUntil.remove(containerId);
-            return true;
+        } else {
+            podsNotResolvingThroughFlociUntil.put(containerId, Instant.now().plus(POD_RESOLVER_RECHECK));
         }
-        podsNotResolvingThroughFlociUntil.put(containerId, Instant.now().plus(POD_RESOLVER_RECHECK));
-        return false;
     }
 
     /**
@@ -4543,21 +4559,23 @@ public class EksClusterManager
     }
 
     /**
-     * Whether an adopted node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
+     * Whether a running node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
      * file, which names the server's address the node was created with, and the node still resolves through it.
+     * Empty when the container can't be read.
      */
-    private boolean survivingPodsResolveThroughFloci(String containerId) {
-        if (!nodeResolvesThroughFloci(containerId).orElse(false)) {
-            return false;
+    private Optional<Boolean> readPodResolver(String containerId) {
+        Optional<Boolean> nodeResolves = nodeResolvesThroughFloci(containerId);
+        if (nodeResolves.isEmpty() || !nodeResolves.get()) {
+            return nodeResolves;
         }
         try {
             InspectContainerResponse inspect =
                     lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
             String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
-            return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
+            return Optional.of(cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH));
         } catch (Exception e) {
             LOG.debugv("Could not read the command of k3s container {0}: {1}", containerId, e.getMessage());
-            return false;
+            return Optional.empty();
         }
     }
 

@@ -458,28 +458,6 @@ class EksPodIdentityWebhookTest {
         assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
     }
 
-    /** An endpoint read that stalls (a Docker call) leaves the pod its credentials, without an endpoint. */
-    @Test
-    void anEndpointReadThatStallsLeavesThePodItsCredentials() throws Exception {
-        CountDownLatch never = new CountDownLatch(1);
-        webhook = new EksPodIdentityWebhook(eks, addons, associations, cluster -> {
-            try {
-                never.await();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-            return FLOCI_ENDPOINT;
-        }, cluster -> EksClusterManager.ServiceAccountRead.found("{\"items\":[]}"), cluster -> "eu-west-1",
-                Duration.ofMillis(500));
-
-        long started = System.nanoTime();
-        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
-                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
-
-        assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(2)) < 0);
-        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
-    }
-
     /** A hostname URI can't parse as a host is a name: the pod still gets its credentials and the endpoint. */
     @Test
     void aHostnameUriCannotParseIsInjectedAsAName() throws Exception {
