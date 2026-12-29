@@ -608,6 +608,17 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aSpotInstanceRequestIsCheckedOnTheSecurityGroupsItsLaunchSpecificationNamesByTheirIds() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group/";
+        // Botocore documents its `SecurityGroupIds` as "The IDs of the security groups" and the `SecurityGroups`
+        // beside them as "Not supported.", so the ids alone name its groups.
+        List<String> checked = of("ec2:RequestSpotInstances", form("Action=RequestSpotInstances"
+                + "&LaunchSpecification.ImageId=ami-1&LaunchSpecification.SecurityGroupId.1=sg-one"
+                + "&LaunchSpecification.SecurityGroupId.2=sg-two"));
+        assertTrue(checked.containsAll(List.of(prefix + "sg-one", prefix + "sg-two")), checked.toString());
+    }
+
+    @Test
     void aRuleUpdateNamingNoRuleEndsTheRulesReadAsItsHandlerStopsThere() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group-rule/";
         // A field of each rule is read rule by rule, up to the first naming none of the members read: a first rule

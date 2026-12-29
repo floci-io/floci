@@ -4675,6 +4675,18 @@ DOCUMENTED = {"pipeline": "arn:${Partition}:svc:${Region}:${Account}:pipeline/${
               "dashboard": "arn:${Partition}:svc:${Region}:${Account}:dashboard/${DashboardName}"}
 
 
+def test_a_member_documented_as_not_supported_names_nothing_beside_the_one_that_does():
+    groups = {"security-group": "arn:${Partition}:svc:${Region}:${Account}:security-group/${SecurityGroupId}"}
+    built = documented("StartLaunch", {"Spec": ("Spec", "The launch specification.")})
+    built["shapes"]["Spec"] = {"type": "structure", "members": {
+        "SecurityGroupIds": {"shape": "Strings", "documentation": "<p>The IDs of the security groups.</p>"},
+        "SecurityGroups": {"shape": "Strings", "documentation": "<p>Not supported.</p>"}}}
+    assert r.with_documented("svc:StartLaunch", ["security-group"], groups, {"svc": built}, []) == [
+        {"type": "security-group", "fill": {"SecurityGroupId": "Spec.SecurityGroupIds[]"}}]
+    # Without it, the two members named for the type are two candidates, and neither is read.
+    built["shapes"]["Spec"]["members"]["SecurityGroups"]["documentation"] = "<p>The security groups.</p>"
+    assert r.with_documented("svc:StartLaunch", ["security-group"], groups, {"svc": built}, []) == []
+
 def test_a_member_whose_documentation_names_the_type_fills_it_or_is_found_by_its_service():
     starts = {"svc": documented("StartPipelineExecution", {"name": ("String", "The name of the pipeline to start.")})}
     assert r.with_documented("svc:StartPipelineExecution", ["pipeline"], DOCUMENTED, starts, []) == [

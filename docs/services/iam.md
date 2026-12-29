@@ -689,18 +689,19 @@ exactly as it was: what an earlier version accepted still decides what it decide
 When CloudFormation renames an inline policy, Floci releases its tracked old name on
 retained principals before writing the replacement. Failed updates restore the captured
 previous policies, including historical documents saved before these limits were enforced.
-Compensation checks the current principal, document and mutation ownership before restoration.
+Compensation goes to the principal of the name and checks the document and mutation ownership before restoration.
 A later write to the same policy prevents restoration even when it writes the same document;
 nested compensations can still unwind in reverse order. Mutation ownership lasts only within
 the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
 
-When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
-policy with the document the update left. A document written since is kept and reported as a rollback
-failure, after the other principals got their previous policies back. A policy the update did not
-change is left as it is. `ContinueUpdateRollback` retries what is still owed, so a document that had
-no room because another policy used the quota returns once that room is free again.
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each policy
+with the document the update left, on the role, user or group of the name the template gives. A document
+written since is kept and reported as a rollback failure, after the other principals got their previous
+policies back. A policy the update did not change is left as it is. `ContinueUpdateRollback` retries
+what is still owed, so a document that had no room because another policy used the quota returns once
+that room is free again.
 
 ### Instance Profiles
 
@@ -2988,6 +2989,12 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.". Its launch specification's `KeyName` ("The name of the key
+pair") is not read yet: a field of a top-level structure is read by its documentation only in a launch botocore
+documents as overriding a template or given instead of one, and it documents this one as neither.
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
@@ -6854,6 +6861,29 @@ so the guard the ten share stands at eleven call sites.
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard
 standing on the duration.
+
+## IAM Identity Center roles
+
+The roles IAM Identity Center makes in an account for a permission set are protected as well. Its
+user guide gives them by their path and name prefix, "on roles on the path
+"/aws-reserved/sso.amazonaws.com/" and with the name prefix "AWSReservedSSO_"", and says a change to
+one "will result in the following error": `Cannot perform the operation on the protected role
+'<roleName>' - this role is only modifiable by AWS`. AWS's evaluation suite records that message
+under `UnmodifiableEntity`, and the operations refusing such a role are the twelve botocore's IAM
+model answers `UnmodifiableEntity` from on a `RoleName`: `AttachRolePolicy`, `DetachRolePolicy`,
+`PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `UpdateRole`, `UpdateRoleDescription`,
+`AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` and `DeleteRole`. Unlike a
+service-linked role's, the description is not carved out, as the guide carves out nothing.
+The guide's error is for "the roles which the IAM Identity Center service has created in the
+account", so only a role Identity Center made is refused: a role the account creates on that path
+with that prefix itself takes every change, and its `DeleteRole`, as any other role does.
+`src/main/resources/aws/identity-center-guide.json` holds the path, the prefix, the message, its
+code and the operations, vendored by `tools/aws/fetch_identity_center_guide.py` from every page of
+the guide with every paragraph of it naming an action, an action being one the Service Reference
+lists or an AWS managed policy names. Identity Center makes its roles on that path with that prefix,
+and changes and deletes them, which its service-linked role is allowed on them, through a path no
+IAM action reaches.
 
 ## Partitions
 

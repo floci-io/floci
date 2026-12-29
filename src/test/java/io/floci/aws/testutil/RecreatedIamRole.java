@@ -1,5 +1,6 @@
 package io.floci.aws.testutil;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 
@@ -7,10 +8,12 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * A role someone deletes and creates again under the same name, with a managed and an inline policy of
- * its own, for tests that check a stack leaves the new role as it is.
+ * its own, for tests that check a stack acts on the role its name names: AWS's handlers are given the
+ * schema's primaryIdentifier (RoleName) only.
  */
 public record RecreatedIamRole(IamService iam, String roleName, String roleId, String policyArn) {
 
@@ -29,6 +32,12 @@ public record RecreatedIamRole(IamService iam, String roleName, String roleId, S
         iam.attachRolePolicy(roleName, policyArn);
         iam.putRolePolicy(roleName, "theirs", POLICY);
         return new RecreatedIamRole(iam, roleName, role.getRoleId(), policyArn);
+    }
+
+    /** The new role is gone, and its managed policy, detached from it, is still there. */
+    public void assertDeleted() {
+        assertEquals("NoSuchEntity", assertThrows(AwsException.class, () -> iam.getRole(roleName)).getErrorCode());
+        assertEquals(0, iam.getPolicy(policyArn).getAttachmentCount());
     }
 
     public void assertUntouched() {
