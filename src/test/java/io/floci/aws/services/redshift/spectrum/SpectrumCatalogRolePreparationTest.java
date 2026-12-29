@@ -64,6 +64,20 @@ class SpectrumCatalogRolePreparationTest {
     }
 
     @Test
+    void aDataRoleChainIntoAnotherAccountNeedsTheDatabaseToExistThere() {
+        when(glue.getDatabase("analytics")).thenThrow(new AwsException("EntityNotFoundException", "gone", 400));
+        String chained = "CREATE EXTERNAL SCHEMA shared FROM DATA CATALOG DATABASE 'analytics' IAM_ROLE '"
+                + CATALOG_ROLE + "'";
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare(chained, SESSION, backend));
+
+        assertEquals("42P01", error.sqlState());
+        assertTrue(error.getMessage().contains("111122223333"), error.getMessage());
+        assertTrue(stored().isEmpty());
+    }
+
+    @Test
     void createSchemaMayCreateTheDatabaseTheCatalogRoleReads() {
         when(glue.getDatabase("analytics")).thenThrow(new AwsException("EntityNotFoundException", "gone", 400));
 

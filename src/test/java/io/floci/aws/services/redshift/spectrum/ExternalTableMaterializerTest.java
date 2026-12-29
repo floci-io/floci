@@ -163,6 +163,20 @@ class ExternalTableMaterializerTest {
     }
 
     @Test
+    void lakeFormationChecksTheCatalogRole() {
+        String catalogRole = "arn:aws:iam::" + ACCOUNT + ":role/Catalog";
+        ExternalSchemaBinding binding = new ExternalSchemaBinding(BINDING.accountId(), BINDING.clusterKey(),
+                BINDING.databaseName(), BINDING.schemaName(), BINDING.glueDatabase(), BINDING.iamRoleArn(),
+                catalogRole);
+        when(config.services().redshift().spectrumLakeFormationEnforcement()).thenReturn(true);
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        when(lakeFormation.canSelect(ACCOUNT, catalogRole, "lake", "events")).thenReturn(true);
+        assertEquals(ExternalTableMaterializer.Outcome.LOADED,
+                materializer.ensureCurrent(backend, session(false), binding, "events"));
+        verify(lakeFormation, never()).canSelect(ACCOUNT, BINDING.iamRoleArn(), "lake", "events");
+    }
+
+    @Test
     void lakeFormationRefusalDeniesWithInsufficientPrivilege() {
         when(config.services().redshift().spectrumLakeFormationEnforcement()).thenReturn(true);
         when(glue.getTable("lake", "events")).thenReturn(csvTable());

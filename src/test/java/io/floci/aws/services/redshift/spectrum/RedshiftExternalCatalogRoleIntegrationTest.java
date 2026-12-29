@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
@@ -58,7 +59,7 @@ class RedshiftExternalCatalogRoleIntegrationTest {
         assertThat(asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders")).getName(),
                 equalTo("orders"));
         assertThat(asCluster(() -> catalog.getDatabase(binding, session.roleCaller())).getName(), equalTo(database));
-        assertThat(asCluster(() -> catalog.listableTables(binding, session.roleCaller())), equalTo(List.of()));
+        assertThat(asCluster(() -> catalog.listing(binding, session.roleCaller())).tables(), equalTo(List.of()));
         assertRefused("glue:DeleteTable", () -> {
             catalog.requireMayDeleteTable(binding, session.roleCaller(), "orders");
             return null;
@@ -104,15 +105,60 @@ class RedshiftExternalCatalogRoleIntegrationTest {
         assertRefused("glue:GetTable", () -> catalog.getTable(binding, session.roleCaller(), "orders"));
     }
 
+    @Test
+    void writesLandInTheOtherAccountsCatalogAndNeedTheExactResources() {
+        String database = EnforcementFixtures.uniqueName("catalog").replace('-', '_');
+        String arn = "arn:aws:glue:us-east-1:" + CATALOG_ACCOUNT + ":";
+        List<String> actions = List.of("glue:GetDatabase", "glue:CreateDatabase", "glue:CreateTable",
+                "glue:GetPartitions", "glue:BatchCreatePartition", "glue:DeleteTable");
+        ExternalSchemaBinding binding = chainedSchema(database, EnforcementFixtures.uniqueName("catalog-last"),
+                String.join(",",
+                        EnforcementFixtures.statement("Allow", actions, arn + "catalog"),
+                        EnforcementFixtures.statement("Allow", actions, arn + "database/" + database),
+                        EnforcementFixtures.statement("Allow", actions, arn + "table/" + database + "/orders")));
+        SpectrumSession session = session(binding);
+        Partition partition = new Partition();
+        partition.setValues(List.of("2026-12-29"));
+
+        cleanup.register(() -> RequestScopes.runAs(CATALOG_ACCOUNT, () -> glue.deleteDatabase(database)));
+        asCluster(() -> {
+            catalog.createDatabase(binding, session.roleCaller());
+            catalog.createTable(binding, session.roleCaller(), table("orders"));
+            catalog.requireMayCreatePartitions(binding, session.roleCaller(), "orders", List.of(partition));
+            catalog.requireMayDeleteTable(binding, session.roleCaller(), "orders");
+            return null;
+        });
+
+        assertThat(asCluster(() -> catalog.getPartitions(binding, session.roleCaller(), "orders")),
+                equalTo(List.of()));
+        assertThat(RequestScopes.callAs(CATALOG_ACCOUNT, () -> glue.getTable(database, "orders")).getName(),
+                equalTo("orders"));
+        AwsException ownCatalog = assertThrows(AwsException.class,
+                () -> asCluster(() -> glue.getDatabase(database)));
+        assertThat(ownCatalog.getErrorCode(), equalTo("EntityNotFoundException"));
+        assertRefused("glue:CreateTable", () -> {
+            catalog.createTable(binding, session.roleCaller(), table("customers"));
+            return null;
+        });
+        assertRefused("glue:BatchCreatePartition", () -> {
+            catalog.requireMayCreatePartitions(binding, session.roleCaller(), "customers", List.of(partition));
+            return null;
+        });
+    }
+
+    private static Table table(String name) {
+        Table table = new Table();
+        table.setName(name);
+        return table;
+    }
+
     private String databaseWithTable() {
         String name = EnforcementFixtures.uniqueName("catalog").replace('-', '_');
         RequestScopes.runAs(CATALOG_ACCOUNT, () -> {
             Database database = new Database();
             database.setName(name);
             glue.createDatabase(database);
-            Table table = new Table();
-            table.setName("orders");
-            glue.createTable(name, table);
+            glue.createTable(name, table("orders"));
         });
         cleanup.register(() -> RequestScopes.runAs(CATALOG_ACCOUNT, () -> glue.deleteDatabase(name)));
         return name;
@@ -120,6 +166,10 @@ class RedshiftExternalCatalogRoleIntegrationTest {
 
     /** A schema whose catalog is read through a role of the cluster's account and then {@code lastName}. */
     private ExternalSchemaBinding chainedSchema(String database, String lastName, List<String> actions) {
+        return chainedSchema(database, lastName, EnforcementFixtures.statement("Allow", actions, "*"));
+    }
+
+    private ExternalSchemaBinding chainedSchema(String database, String lastName, String statements) {
         String lastArn = "arn:aws:iam::" + CATALOG_ACCOUNT + ":role/" + lastName;
         String first = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CLUSTER_ACCOUNT, "/",
                 EnforcementFixtures.uniqueName("catalog-first"),
@@ -127,7 +177,7 @@ class RedshiftExternalCatalogRoleIntegrationTest {
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "sts:AssumeRole", lastArn)));
         EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CATALOG_ACCOUNT, "/", lastName,
                 EnforcementFixtures.trustPolicy("{\"AWS\":\"" + first + "\"}"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", actions, "*")));
+                EnforcementFixtures.policyOf(statements));
         return new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":cluster-1", "dev", "lake", database,
                 first, first + "," + lastArn);
     }

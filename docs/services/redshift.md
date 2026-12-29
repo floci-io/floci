@@ -1073,9 +1073,11 @@ CATALOG_ROLE '<associated-role-arn>,arn:aws:iam::111122223333:role/CatalogReader
 The catalog is the one of the account that the last role reading it belongs to, so the schema above reads the
 `analytics` database of account `111122223333`. An `IAM_ROLE` chain that ends in another account reads that
 account's catalog too. To chain into another account for the data only, name a role of the cluster's own
-account as `CATALOG_ROLE`. A `CATALOG_ROLE`, or a chain, that Redshift cannot assume is refused with SQLSTATE
-`42501`. When a schema names a `CATALOG_ROLE` and its database does not exist, the statement fails with `42P01`
-unless it creates the database.
+account as `CATALOG_ROLE`. A `CATALOG_ROLE`, or a chain that reads the catalog, that Redshift cannot assume is
+refused with SQLSTATE `42501`. When a schema also names a `CATALOG_ROLE`, creating it checks only the format of
+its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a schema names a `CATALOG_ROLE` or
+reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
+creates the database.
 
 With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true` the last role also needs these Glue actions, decided by its
 identity policies, service control policies and the catalog's resource policy. A refusal is SQLSTATE `42501`.
@@ -1166,7 +1168,8 @@ matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
-table also needs a Lake Formation `SELECT` grant for the IAM role bound to its external schema. The grant can
+table also needs a Lake Formation `SELECT` grant for the role that reads its external schema's Data
+Catalog: the `CATALOG_ROLE`, or the `IAM_ROLE` when the schema names none. The grant can
 be on the table, on every table of its database (`TableWildcard`), or on the whole table through a column
 wildcard without exclusions; `ALL` also counts. A grant to `IAM_ALLOWED_PRINCIPALS` leaves the table to IAM
 alone, so only the S3 checks above apply to it, as in AWS's IAM-only and hybrid modes. Floci's Glue never

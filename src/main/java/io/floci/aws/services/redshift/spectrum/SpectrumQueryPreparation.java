@@ -811,6 +811,7 @@ public class SpectrumQueryPreparation {
         }
         List<Partition> requested = statement.partitions().stream()
                 .map(spec -> GlueTableBuilder.toGluePartition(table, spec)).toList();
+        glue.requireMayCreatePartitions(binding, session.roleCaller(), statement.tableName(), requested);
         Set<List<String>> values = new HashSet<>();
         List<Partition> registered = glue.unchecked(binding,
                 catalog -> catalog.getPartitions(binding.glueDatabase(), statement.tableName()));
@@ -826,9 +827,6 @@ public class SpectrumQueryPreparation {
             }
         }
         requireSchemaOwner(backend, binding.schemaName());
-        if (!additions.isEmpty()) {
-            glue.requireMayCreatePartitions(binding, session.roleCaller(), statement.tableName(), additions);
-        }
         List<Partition> created = new ArrayList<>();
         try {
             for (Partition partition : additions) {
@@ -955,8 +953,9 @@ public class SpectrumQueryPreparation {
                 throw exception;
             }
             if (!schema.createDatabaseIfNotExists()) {
-                if (schema.catalogRoleArn() != null) {
-                    throw exception;
+                if (schema.catalogRoleArn() != null || !binding.catalogAccountId().equals(session.accountId())) {
+                    throw new SpectrumSqlException("42P01", "Database " + schema.glueDatabase()
+                            + " does not exist in the Data Catalog of account " + binding.catalogAccountId());
                 }
                 // Preserve the legacy catalog path for schemas without a Glue database.
                 return false;

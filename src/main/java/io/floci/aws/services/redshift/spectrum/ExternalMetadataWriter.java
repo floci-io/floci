@@ -45,12 +45,8 @@ public class ExternalMetadataWriter {
 
     /** Lists what the schema's role may list, so the views show no table or partition it may not. */
     public void refresh(BackendSql backend, RedshiftRoleCaller caller, ExternalSchemaBinding binding) {
-        List<Table> tables = catalog.listableTables(binding, caller);
-        Map<String, List<Partition>> partitions = new LinkedHashMap<>();
-        for (Table table : tables) {
-            partitions.put(table.getName(), catalog.listablePartitions(binding, caller, table.getName()));
-        }
-        run(backend, refreshSql(binding, tables, partitions), false);
+        ExternalGlueCatalog.Listing listing = catalog.listing(binding, caller);
+        run(backend, refreshSql(binding, listing.tables(), listing.partitions()), false);
     }
 
     public void refreshKinesis(BackendSql backend, KinesisSchemaBinding binding) {

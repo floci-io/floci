@@ -727,7 +727,9 @@ public class ExternalTableMaterializer {
         if (!config.services().redshift().spectrumLakeFormationEnforcement()) {
             return;
         }
-        if (!lakeFormation.canSelect(binding.catalogAccountId(), binding.iamRoleArn(), binding.glueDatabase(), glueTable)) {
+        // The catalog role authorizes to the Data Catalog. A chain matches no grant: AWS takes none with Lake Formation.
+        if (!lakeFormation.canSelect(binding.catalogAccountId(), binding.catalogAccessRoleArn(),
+                binding.glueDatabase(), glueTable)) {
             throw new SpectrumSqlException(SQLSTATE_INSUFFICIENT_PRIVILEGE,
                     "Insufficient Lake Formation permission(s) on external table \"" + label + "\"");
         }

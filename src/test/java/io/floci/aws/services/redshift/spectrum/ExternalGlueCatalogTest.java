@@ -16,7 +16,9 @@ import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -93,6 +96,21 @@ class ExternalGlueCatalogTest {
     }
 
     @Test
+    void theRequestNamesTheDatabaseAndTableAsGlueStoresThem() {
+        enforce();
+        ExternalSchemaBinding mixedCase = new ExternalSchemaBinding(ACCOUNT, ACCOUNT + ":c", "dev", "lake", "Sales",
+                ROLE, CATALOG_ROLE);
+
+        catalog.getTable(mixedCase, CALLER, "Orders");
+
+        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
+        verify(roleAccess).requestRefusal(eq(CATALOG_ROLE), eq("glue:GetTable"), request.capture(), any(), any(),
+                any());
+        assertEquals("sales", request.getValue().body().path("DatabaseName").asString());
+        assertEquals("orders", request.getValue().body().path("Name").asString());
+    }
+
+    @Test
     void withEnforcementTheDataRoleMakesTheRequestOfASchemaWithoutACatalogRole() {
         enforce();
 
@@ -123,16 +141,46 @@ class ExternalGlueCatalogTest {
     void listingShowsNothingToARoleThatMayNotList() {
         enforce();
         Partition partition = new Partition();
-        when(glue.getTables("sales")).thenReturn(List.of(new Table()));
+        listTables("orders");
         when(glue.getPartitions("sales", "orders")).thenReturn(List.of(partition));
 
-        assertEquals(1, catalog.listableTables(binding(CATALOG_ROLE), CALLER).size());
-        assertEquals(List.of(partition), catalog.listablePartitions(binding(CATALOG_ROLE), CALLER, "orders"));
+        ExternalGlueCatalog.Listing listing = catalog.listing(binding(CATALOG_ROLE), CALLER);
+        assertEquals(1, listing.tables().size());
+        assertEquals(Map.of("orders", List.of(partition)), listing.partitions());
+
+        refuse("glue:GetPartitions");
+        ExternalGlueCatalog.Listing withoutPartitions = catalog.listing(binding(CATALOG_ROLE), CALLER);
+        assertEquals(1, withoutPartitions.tables().size());
+        assertEquals(Map.of("orders", List.of()), withoutPartitions.partitions());
 
         refuse("glue:GetTables");
-        refuse("glue:GetPartitions");
-        assertEquals(List.of(), catalog.listableTables(binding(CATALOG_ROLE), CALLER));
-        assertEquals(List.of(), catalog.listablePartitions(binding(CATALOG_ROLE), CALLER, "orders"));
+        assertEquals(List.of(), catalog.listing(binding(CATALOG_ROLE), CALLER).tables());
+    }
+
+    @Test
+    void listingVerifiesTheRoleOnceHoweverManyTablesThereAre() {
+        enforce();
+        listTables("orders", "customers", "returns");
+
+        catalog.listing(binding(CATALOG_ROLE), CALLER);
+
+        verify(iam, times(1)).findRole(ACCOUNT, "Catalog");
+        verify(roleAccess, times(3)).requestRefusal(any(), eq("glue:GetPartitions"), any(), any(), any(), any());
+    }
+
+    @Test
+    void listingShowsNothingWhenTheRoleCannotBeAssumed() {
+        assertEquals(List.of(), catalog.listing(binding(CATALOG_ROLE), caller(ROLE)).tables());
+        verifyNoInteractions(glue);
+    }
+
+    private void listTables(String... names) {
+        List<Table> tables = Stream.of(names).map(name -> {
+            Table table = new Table();
+            table.setName(name);
+            return table;
+        }).toList();
+        when(glue.getTables("sales")).thenReturn(tables);
     }
 
     private void enforce() {
