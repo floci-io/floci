@@ -12,8 +12,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.util.List;
 import java.util.Map;
 
-import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -23,8 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /** A member of a Secrets Manager request that is sent as null is one left out. */
 @QuarkusTest
 class SecretsManagerNullMembersIntegrationTest {
-
-    private static final String AUTH = auth("318273645505", "us-east-1", "secretsmanager");
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -75,7 +72,8 @@ class SecretsManagerNullMembersIntegrationTest {
 
     @Test
     void aNullIsNoValueForASecret() {
-        send("PutSecretValue", "{\"SecretId\": \"nulls\", \"SecretString\": null}").statusCode(400)
+        awsAction("secretsmanager", "PutSecretValue", "{\"SecretId\": \"nulls\", \"SecretString\": null}")
+                .then().statusCode(400)
                 .body("__type", containsString("InvalidParameterException"));
 
         assertEquals("first", value("{\"SecretId\": \"nulls\"}").get("SecretString"));
@@ -86,11 +84,6 @@ class SecretsManagerNullMembersIntegrationTest {
     }
 
     private static ValidatableResponse secret(String action, String body) {
-        return send(action, body).statusCode(200);
-    }
-
-    private static ValidatableResponse send(String action, String body) {
-        return given().header("Authorization", AUTH).header("X-Amz-Target", "secretsmanager." + action)
-                .contentType("application/x-amz-json-1.1").body(body).when().post("/").then();
+        return awsAction("secretsmanager", action, body).then().statusCode(200);
     }
 }
