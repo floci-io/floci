@@ -3,7 +3,11 @@ AWS::Amplify::Branch	Arn	AppId,Backend,BasicAuthConfig,BranchName,BuildSpec,Comp
 AWS::Amplify::Domain	Arn,Certificate,CertificateRecord,DomainStatus,StatusReason,UpdateStatus	AppId,AutoSubDomainCreationPatterns,AutoSubDomainIAMRole,CertificateSettings,DomainName,EnableAutoSubDomain,SubDomainSettings
 AWS::Amplify::Webhook	Arn,WebhookId,WebhookUrl	AppId,BranchName,Description,Tags
 AWS::AmplifyGen3::App	AppArn,CreatedAt	AppName,Backend,PreviewEnvironment,ProductionEnvironment,SourceConfig,Tags,Web
+AWS::AmplifyGen3::DomainAssociation	CreatedAt,DomainAssociationArn	AppName,DnsManagementType,DomainName,Routing,Tags
 AWS::AmplifyGen3::Environment	CreatedAt,EnvironmentArn,Type	AppName,Backend,EnvironmentName,EnvironmentRoleArn,EnvironmentRolePermissionMode,EnvironmentVariables,GradualRolloutConfig,NetworkConfig,SourceConfig,Tags,WafLogConfigs,Web
+AWS::AmplifyGen3::IntegrationConfiguration	CreatedAt,IntegrationArn	EnvironmentVariables,IntegrationName,IntegrationTypeId,ResourceConfiguration,Tags
+AWS::AmplifyGen3::IntegrationConnection	ConnectionId,CreatedAt,IntegrationName	EnvironmentArn,IntegrationArn
+AWS::AmplifyGen3::NetworkConnector	CreatedAt,NetworkConnectorArn	NetworkConnectorName,NetworkConnectorRoleArn,SecurityGroupIds,SubnetIds,Tags
 AWS::AmplifyUIBuilder::Component	CreatedAt,Id,ModifiedAt	AppId,BindingProperties,Children,CollectionProperties,ComponentType,EnvironmentName,Events,Name,Overrides,Properties,SchemaVersion,SourceId,Tags,Variants
 AWS::AmplifyUIBuilder::Form	Id	AppId,Cta,DataType,EnvironmentName,Fields,FormActionType,LabelDecorator,Name,SchemaVersion,SectionalElements,Style,Tags
 AWS::AmplifyUIBuilder::Theme	CreatedAt,Id,ModifiedAt	AppId,EnvironmentName,Name,Overrides,Tags,Values
@@ -216,6 +220,7 @@ AWS::Redshift::ClusterParameterGroup		Description,ParameterGroupFamily,Parameter
 AWS::Redshift::ClusterSecurityGroup	Id	Description,Tags
 AWS::Redshift::ClusterSubnetGroup	ClusterSubnetGroupName	Description,SubnetIds,Tags
 AWS::Redshift::EventSubscription	CustSubscriptionId,CustomerAwsId,EventCategoriesList,SourceIdsList,Status,SubscriptionCreationTime	Enabled,EventCategories,Severity,SnsTopicArn,SourceIds,SourceType,SubscriptionName,Tags
+AWS::Redshift::Integration	CreateTime,IntegrationArn	AdditionalEncryptionContext,IntegrationName,KMSKeyId,SourceArn,Tags,TargetArn
 AWS::Redshift::ScheduledAction	NextInvocations,State	Enable,EndTime,IamRole,Schedule,ScheduledActionDescription,ScheduledActionName,StartTime,TargetAction
 AWS::RedshiftServerless::Namespace	Namespace	AdminPasswordSecretKmsKeyId,AdminUserPassword,AdminUsername,DbName,DefaultIamRoleArn,FinalSnapshotName,FinalSnapshotRetentionPeriod,IamRoles,KmsKeyId,LogExports,ManageAdminPassword,NamespaceName,NamespaceResourcePolicy,RedshiftIdcApplicationArn,SnapshotCopyConfigurations,SystemTableIntegration,Tags
 AWS::RedshiftServerless::Workgroup		BaseCapacity,ConfigParameters,EnhancedVpcRouting,MaxCapacity,NamespaceName,Port,PricePerformanceTarget,PubliclyAccessible,RecoveryPointId,SecurityGroupIds,SnapshotArn,SnapshotName,SnapshotOwnerAccount,SubnetIds,Tags,TrackName,Workgroup,WorkgroupName
@@ -229,7 +234,7 @@ AWS::S3Tables::Namespace		Namespace,TableBucketARN
 AWS::S3Tables::TableBucket	TableBucketARN	EncryptionConfiguration,LoggingConfiguration,MetricsConfiguration,ReplicationConfiguration,StorageClassConfiguration,TableBucketName,Tags,UnreferencedFileRemoval
 AWS::S3Vectors::Index	CreationTime,IndexArn	DataType,Dimension,DistanceMetric,EncryptionConfiguration,IndexName,MetadataConfiguration,Tags,VectorBucketArn,VectorBucketName
 AWS::S3Vectors::VectorBucket	CreationTime,VectorBucketArn	EncryptionConfiguration,LoggingConfiguration,Tags,VectorBucketName
-AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
+AWS::SES::ConfigurationSet		ArchivingOptions,ContactListOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName

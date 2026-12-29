@@ -1,6 +1,7 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -9,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -17,12 +20,17 @@ import java.util.Map;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
+import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class SchedulerUniversalSdkActionIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String PUBLIC_KEY =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHJCszOHaI9X/yGLtjn22f0hO6VPMQDVtctkym6FJH1W";
 
     @Inject
     ScheduleInvoker scheduleInvoker;
@@ -34,11 +42,16 @@ class SchedulerUniversalSdkActionIntegrationTest {
     SqsService sqsService;
 
     @Inject
+    SnsService snsService;
+
+    @Inject
     EmulatorConfig config;
 
     private SchedulerTestHarness harness;
     private final List<String> tables = new ArrayList<>();
     private final List<String> apis = new ArrayList<>();
+    private final List<String> topics = new ArrayList<>();
+    private final List<String> keyPairs = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -51,6 +64,8 @@ class SchedulerUniversalSdkActionIntegrationTest {
         harness.cleanUp();
         tables.forEach(table -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}"));
         apis.forEach(api -> given().when().delete("/restapis/" + api));
+        topics.forEach(topic -> snsService.deleteTopic(topic, REGION));
+        keyPairs.forEach(key -> ec2("DeleteKeyPair", ACCOUNT, REGION).formParam("KeyName", key).when().post("/"));
     }
 
     @Test
@@ -111,6 +126,53 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 message.getMessageAttributes().get("ERROR_CODE").getStringValue());
         assertEquals("Unexpected error occurred while processing the request.",
                 message.getMessageAttributes().get("ERROR_MESSAGE").getStringValue());
+    }
+
+    @Test
+    void aQueryActionIsCalledThroughItsForm() {
+        String topic = uniqueName("usdk-topic");
+        String topicArn = "arn:aws:sns:" + REGION + ":" + ACCOUNT + ":" + topic;
+        topics.add(topicArn);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:sns:createTopic", """
+                {"Name":"%s","Attributes":{"DisplayName":"a & b"},"Tags":[{"Key":"t","Value":"v"}]}""".formatted(topic),
+                null);
+
+        assertEquals("a & b", snsService.getTopicAttributes(topicArn, REGION).get("DisplayName"));
+        assertEquals(Map.of("t", "v"), snsService.listTagsForResource(topicArn, REGION));
+    }
+
+    @Test
+    void anEc2ActionIsCalledThroughItsForm() {
+        String key = uniqueName("usdk-key");
+        keyPairs.add(key);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:ec2:importKeyPair", """
+                {"KeyName":"%s",
+                 "PublicKeyMaterial":"%s",
+                 "TagSpecifications":[{"ResourceType":"key-pair","Tags":[{"Key":"n","Value":"v"}]}]}"""
+                .formatted(key, PUBLIC_KEY), null);
+
+        ec2("DescribeKeyPairs", ACCOUNT, REGION).formParam("KeyName.1", key).when().post("/").then().statusCode(200)
+                .body("DescribeKeyPairsResponse.keySet.item.keyType", equalTo("ed25519"))
+                .body("DescribeKeyPairsResponse.keySet.item.tagSet.item.value", equalTo("v"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "iam:deleteUser | {\"UserName\":\"usdk-missing\"} | NoSuchEntity",
+            "sns:setTopicAttributes | {\"TopicArn\":\"arn:aws:sns:us-east-1:000000000000:usdk-missing\","
+                    + "\"AttributeName\":\"DisplayName\",\"AttributeValue\":\"x\"} | NotFound",
+            "ec2:startInstances | {\"InstanceIds\":[\"i-0123456789abcdef0\"]} | InvalidInstanceID.NotFound",
+            "rds:startDBInstance | {\"DbInstanceIdentifier\":\"usdk-missing\"} | DBInstanceNotFound"})
+    void theCodeInAnXmlErrorGoesToTheDeadLetterQueue(String action, String input, String code) {
+        String dlqName = uniqueName("usdk-xml-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:" + action, input, dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals(code, message.getMessageAttributes().get("ERROR_CODE").getStringValue());
     }
 
     @Test

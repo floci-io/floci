@@ -29,6 +29,7 @@ import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -492,7 +493,7 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "logging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLogging"), authorization);
-                s3Service.putBucketLogging(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketLogging(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "policy")) {
@@ -503,22 +504,21 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "cors")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketCors"), authorization);
-                s3Service.putBucketCors(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketCors(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "lifecycle")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLifecycleConfiguration"),
                         authorization);
                 String requestedSize = httpHeaders.getHeaderString("x-amz-transition-default-minimum-object-size");
-                String storedSize = s3Service.putBucketLifecycle(bucket,
-                        new String(body, StandardCharsets.UTF_8), requestedSize);
+                String storedSize = s3Service.putBucketLifecycle(bucket, xmlBody(body), requestedSize);
                 return Response.ok()
                         .header("x-amz-transition-default-minimum-object-size", storedSize)
                         .build();
             }
             if (hasQueryParam(uriInfo, "acl")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketAcl"), authorization);
-                s3Service.putBucketAcl(bucket, new String(body, StandardCharsets.UTF_8),
+                s3Service.putBucketAcl(bucket, xmlBody(body),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -536,7 +536,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                String configuration = new String(body, StandardCharsets.UTF_8);
+                String configuration = xmlBody(body);
                 if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
                     throw malformedXml();
                 }
@@ -552,7 +552,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "requestPayment")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketRequestPayment"),
                         authorization);
-                s3Service.putBucketRequestPayment(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketRequestPayment(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "accelerate")) {
@@ -1072,9 +1072,10 @@ public class S3Controller {
             }
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
-                String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
+                byte[] retentionBody = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
                         "PutObjectRetention"), authorization, null);
+                String retention = xmlBody(retentionBody);
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -1100,8 +1101,7 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
                         "PutObjectAcl"), authorization, null);
-                s3Service.putObjectAcl(bucket, key, versionId,
-                        new String(readWholeBody(body), StandardCharsets.UTF_8),
+                s3Service.putObjectAcl(bucket, key, versionId, xmlBody(readWholeBody(body)),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -2066,7 +2066,8 @@ public class S3Controller {
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
         String xml = new String(body, StandardCharsets.UTF_8);
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        if (entries.isEmpty()) {
+        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
+        if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed.", 400);
         }
@@ -2464,11 +2465,15 @@ public class S3Controller {
     private record CompletedPart(int partNumber, String eTag, S3Checksum checksum) {}
 
     private List<CompletedPart> parseCompleteMultipartBody(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            throw emptyCompleteMultipartXml();
+        }
+        // The extraction keeps the parts read before a parse error, so a cut-off body is refused here.
+        if (xml.isBlank() || XmlBodies.isMalformed(xml)) {
+            throw malformedCompleteMultipartXml();
+        }
         List<Map<String, String>> parts = XmlParser.extractGroups(xml, "Part");
         if (parts.isEmpty()) {
-            if (xml == null || xml.isEmpty()) {
-                throw emptyCompleteMultipartXml();
-            }
             if (!"CompleteMultipartUpload".equals(XmlParser.rootElementName(xml))) {
                 throw malformedCompleteMultipartXml();
             }
@@ -2521,7 +2526,7 @@ public class S3Controller {
     // --- Versioning Operations ---
 
     private Response handlePutBucketVersioning(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
             throw new AwsException("MalformedXML",
@@ -3126,7 +3131,7 @@ public class S3Controller {
     // --- Bucket Tagging ---
 
     private Response handlePutBucketTagging(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
@@ -3513,7 +3518,7 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         String daysStr = XmlParser.extractFirst(xml, "Days", null);
         String yearsStr = XmlParser.extractFirst(xml, "Years", null);
@@ -3588,7 +3593,7 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
             return xmlErrorResponse(new AwsException("MalformedXML",
@@ -5475,7 +5480,7 @@ public class S3Controller {
     }
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
         if (children.contains("RedirectAllRequestsTo")) {
             s3Service.putBucketWebsite(bucket, redirectAllConfiguration(body, xml, children));
@@ -6370,6 +6375,18 @@ public class S3Controller {
             }
         }
         return configuration;
+    }
+
+    /**
+     * The text of a request's XML body, refused as {@code MalformedXML} when it is not well-formed as a whole: read
+     * element by element, a cut-off body gives the elements before the cut. An empty body is the caller's to judge.
+     */
+    private static String xmlBody(byte[] body) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        if (XmlBodies.isMalformed(xml)) {
+            throw malformedXml();
+        }
+        return xml;
     }
 
     private static AwsException malformedXml() {

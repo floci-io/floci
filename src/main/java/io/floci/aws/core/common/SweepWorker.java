@@ -124,6 +124,16 @@ public final class SweepWorker {
         }
     }
 
+    /** Runs {@code action} while no sweep runs: it waits for a running one, and the next waits for it. */
+    public void betweenSweeps(Runnable action) {
+        sweepLock.lock();
+        try {
+            action.run();
+        } finally {
+            sweepLock.unlock();
+        }
+    }
+
     /** Stops new sweeps and waits for a running one, so it cannot write into storage that reset is about to clear. */
     public void pause() {
         paused = true;

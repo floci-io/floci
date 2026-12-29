@@ -142,12 +142,13 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyClusterParameterGroup` | Update parameter values on a group |
 | `ResetClusterParameterGroup` | Reset selected parameters or all parameters to the emulated defaults |
 | `DeleteClusterParameterGroup` | Remove a parameter group |
-| `CreateTags` | Add or overwrite tags on a cluster, snapshot, subnet group, parameter group, snapshot copy grant or snapshot schedule |
+| `CreateTags` | Add or overwrite tags on a cluster, snapshot, subnet group, parameter group, snapshot copy grant, snapshot schedule or integration |
 | `DeleteTags` | Remove tags by key from a resource |
 | `DescribeTags` | List tagged resources and their tags |
 | `CreateClusterSubnetGroup` | Register a cluster subnet group (metadata only) |
 | `CreateIntegration` | Create a DynamoDB zero-ETL integration from a table (or a stream) to a Redshift Serverless namespace (or a provisioned cluster). Accepts `Description`, `KMSKeyId`, `AdditionalEncryptionContext` and `TagList` |
 | `DescribeIntegrations` | List integrations with `Filters`, `MaxRecords` and `Marker` pagination, or the one an `IntegrationArn` names |
+| `ModifyIntegration` | Rename an integration or change its `Description`; a member the request leaves out keeps its value |
 | `DeleteIntegration` | Remove a zero-ETL integration |
 | `PutResourcePolicy` | Set the resource policy of a Redshift Serverless namespace or a provisioned cluster, see [Resource policies](#resource-policies) |
 | `GetResourcePolicy` | Return the resource policy of a namespace or cluster |
@@ -496,6 +497,18 @@ See AWS's [string functions](https://docs.aws.amazon.com/redshift/latest/dg/Stri
 [hash functions](https://docs.aws.amazon.com/redshift/latest/dg/hash-functions.html), and
 [JSON functions](https://docs.aws.amazon.com/redshift/latest/dg/json-functions.html).
 
+## Conditional expressions
+
+The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESCE` and `CASE` expressions, preserving native type resolution and short-circuit evaluation:
+
+| Expression | Rewrite | Notes |
+| --- | --- | --- |
+| `NVL(a, b, ...)` | `COALESCE(a, b, ...)` | Requires at least 2 arguments. |
+| `NVL2(expr, not_null, is_null)` | `(CASE WHEN (expr) IS NOT NULL THEN (not_null) ELSE (is_null) END)` | Requires exactly 3 arguments. When `not_null` is a string literal or an explicit cast to a character type, `is_null` is cast to `VARCHAR`, as Redshift does. A character column mixed with a numeric `is_null` needs an explicit cast. |
+| `DECODE(expr, search, result, ..., [default])` | `(CASE WHEN (expr) IS NOT DISTINCT FROM (search) THEN (result) ... ELSE (default or NULL) END)` | Treats two `NULL` values as equal. Two-argument `decode(text, text)` stays PostgreSQL's built-in binary decoder. |
+
+Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
+
 ## Cross-region snapshot copy
 
 `EnableSnapshotCopy` makes a background sweep (`FLOCI_SERVICES_REDSHIFT_SNAPSHOT_COPY_SWEEP_INTERVAL_SECONDS`, 60 by default) copy the cluster's snapshots to the destination Region.
@@ -694,6 +707,36 @@ The integration is `active` as soon as it is created, where AWS reports `creatin
 automatic ingestion for matching [COPY JOB](#copy-job) definitions. Integration creation does not check
 the bucket notification policy, namespace resource policy or existing bucket notifications. Loading still
 checks the job's IAM role and S3 access. Manual `COPY JOB RUN` works independently of the integration.
+
+### Renaming and tagging
+
+`ModifyIntegration` takes the integration's ARN and a new `IntegrationName`, a new `Description`, or
+both. A name another integration of the Region already has is refused with
+`IntegrationAlreadyExistsFault`, and an ARN that names no integration with `IntegrationNotFoundFault`.
+The change is applied within the call: the integration is modified in whatever state it is in and
+never reports `modifying`, and replication carries on under the new name.
+
+`CreateTags`, `DeleteTags` and `DescribeTags` take an integration's ARN, and `DescribeTags` lists
+integrations under the resource type `integration`.
+
+### CloudFormation
+
+`AWS::Redshift::Integration` creates a real integration, DynamoDB zero-ETL or S3 event. `Ref` returns
+its ARN; `Fn::GetAtt` supports `IntegrationArn` and `CreateTime`. A template that gives no
+`IntegrationName` gets a generated one. Changing `IntegrationName` renames the integration through
+`ModifyIntegration`, and a template that drops the name keeps the one the integration has. `Tags`
+update in place, keeping tags added outside the stack. Changing `SourceArn`, `TargetArn`, `KMSKeyId`
+or `AdditionalEncryptionContext` replaces the integration: the new one is created first and the old
+one deleted once the update commits. The old integration is still there when the new one is created,
+so two replacements fail and leave the stack as it was. One that keeps a name the template gives fails
+with `IntegrationAlreadyExistsFault`. One of an S3 event integration that changes only `KMSKeyId` or
+`AdditionalEncryptionContext` fails with `IntegrationConflictOperationFault`, since the old
+integration still joins that bucket to that target. A failed stack update puts the name and the tags
+back, and stack deletion removes the integration. The resource is complete as soon as the integration is created,
+where AWS waits for it to become `active`. `CreateTime` is written as the resource handler AWS
+publishes writes it, `2026-12-28T22:07:37.000049Z` for a time 49 ms into the second. The properties
+and attributes follow the
+[CloudFormation resource schema](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-redshift-integration.html).
 
 ### Resource policies
 

@@ -91,7 +91,7 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
         String type = r.getResourceType();
         refuseReadOnly(type, props);
         ObjectNode body = (ObjectNode) CfnPropertyTypes.readValidated(type, props, ctx.engine());
-        Map<String, String> tags = tags(body);
+        Map<String, String> tags = tags(body.path("Tags"));
         // A stack from before these types had a provisioner holds a stub here, which names nothing.
         if (ctx.isUpdate() && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), r.getAttributes())
                 && !ctx.changes(type, props).requiresReplacement()) {
@@ -248,16 +248,16 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
         LOG_GROUPS.forEach(path -> CfnExceptions.refuseReadOnly(environment.at(path), List.of("LogGroupArn")));
     }
 
-    private static Map<String, String> tags(ObjectNode body) {
+    static Map<String, String> tags(JsonNode list) {
         Map<String, String> tags = new HashMap<>();
-        for (JsonNode tag : body.path("Tags")) {
+        for (JsonNode tag : list) {
             tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")));
         }
         return ReservedTags.stripReservedTags(tags);
     }
 
     /** What {@code call} answers, with the service's refusals told as CloudFormation tells them. */
-    private static <T> T handled(String type, String identifier, Supplier<T> call) {
+    static <T> T handled(String type, String identifier, Supplier<T> call) {
         try {
             return call.get();
         } catch (AwsException e) {
@@ -304,7 +304,7 @@ public class AmplifyGen3CfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private static String dateTime(double epochSeconds) {
+    static String dateTime(double epochSeconds) {
         return Instant.ofEpochMilli(EpochSeconds.toMillis(epochSeconds)).toString();
     }
 

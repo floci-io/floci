@@ -1,6 +1,8 @@
 package io.floci.aws.core.common;
 
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.POJONode;
 
 import java.math.BigDecimal;
@@ -65,6 +67,28 @@ public final class JsonNodes {
         Map<String, String> texts = new LinkedHashMap<>();
         object.properties().forEach(member -> texts.put(member.getKey(), asText(member.getValue())));
         return texts;
+    }
+
+    /**
+     * A copy of {@code node} without the null members of the objects in it, which is how a server of AWS's JSON
+     * protocols reads a structure: "Null structure values are dropped" (Smithy's protocol tests). A null in a list stays.
+     */
+    public static JsonNode withoutNulls(JsonNode node) {
+        if (node instanceof ObjectNode object) {
+            ObjectNode kept = object.objectNode();
+            object.properties().forEach(member -> {
+                if (!member.getValue().isNull()) {
+                    kept.set(member.getKey(), withoutNulls(member.getValue()));
+                }
+            });
+            return kept;
+        }
+        if (node instanceof ArrayNode array) {
+            ArrayNode kept = array.arrayNode();
+            array.forEach(item -> kept.add(withoutNulls(item)));
+            return kept;
+        }
+        return node;
     }
 
     /** Jackson 2's {@code intValue()}: a number cast to {@code int}, {@code 0} for anything else. */

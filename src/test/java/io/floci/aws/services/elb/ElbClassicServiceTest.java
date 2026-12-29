@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -16,6 +17,8 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -23,9 +26,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -391,6 +398,45 @@ class ElbClassicServiceTest {
         assertEquals("ValidationError", e.getErrorCode());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void describeAllFinishesWithTheMembershipItStartedWith(boolean restored) {
+        ClassicLoadBalancer lb = create("my-elb");
+        List<String> initial = List.of("i-1", "i-2");
+        if (restored) {
+            lb.setInstanceIds(new ArrayList<>(initial));
+        } else {
+            service.registerInstances(REGION, "my-elb", initial);
+        }
+        when(healthChecker.getHealth(lb, "i-1")).thenAnswer(invocation -> {
+            service.deregisterInstances(REGION, "my-elb", List.of("i-2"));
+            service.registerInstances(REGION, "my-elb", List.of("i-3"));
+            return ElbClassicHealthChecker.InstanceHealth.inService();
+        });
+
+        assertEquals(initial, List.copyOf(service.describeInstanceHealth(REGION, "my-elb", List.of()).keySet()));
+        assertEquals(List.of("i-1", "i-3"), lb.getInstanceIds());
+    }
+
+    @Test
+    void concurrentRegistrationsReturnEachInstanceOnce() throws Exception {
+        ClassicLoadBalancer lb = create("my-elb");
+        List<String> ids = IntStream.range(0, 256).mapToObj(i -> "i-" + i).toList();
+        CyclicBarrier start = new CyclicBarrier(2);
+        Callable<List<String>> register = () -> {
+            start.await(10, TimeUnit.SECONDS);
+            return service.registerInstances(REGION, "my-elb", ids);
+        };
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<List<String>> first = pool.submit(register);
+            Future<List<String>> second = pool.submit(register);
+            assertEquals(ids, first.get(10, TimeUnit.SECONDS));
+            assertEquals(ids, second.get(10, TimeUnit.SECONDS));
+        }
+        assertEquals(ids, lb.getInstanceIds());
+    }
+
     @Test
     void registerAndDeregisterInstancesAreIdempotent() {
         ClassicLoadBalancer lb = create("my-elb");
@@ -401,7 +447,23 @@ class ElbClassicServiceTest {
     }
 
     @Test
-    void describeInstanceHealthRejectsAnInstanceThatIsNotRegistered() {
+    void healthOmitsTerminatedInstancesEvenWhenNamed() {
+        ClassicLoadBalancer lb = create("my-elb");
+        lb.setAccountId(DEFAULT_ACCOUNT);
+        // CDI's Instance is also used by the storage fixture in this class.
+        io.floci.aws.services.ec2.model.Instance terminated = new io.floci.aws.services.ec2.model.Instance();
+        terminated.setState(InstanceState.terminated());
+        when(ec2Service.findInstanceForAccount(DEFAULT_ACCOUNT, REGION, "i-terminated"))
+                .thenReturn(Optional.of(terminated));
+        service.registerInstances(REGION, "my-elb", List.of("i-terminated"));
+
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of()).isEmpty());
+        service.deregisterInstances(REGION, "my-elb", List.of("i-terminated"));
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of("i-terminated")).isEmpty());
+    }
+
+    @Test
+    void describeInstanceHealthRejectsAnUnknownInstance() {
         create("my-elb");
         AwsException e = assertThrows(AwsException.class,
                 () -> service.describeInstanceHealth(REGION, "my-elb", List.of("i-unknown")));

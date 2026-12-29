@@ -5,21 +5,25 @@ import com.sun.net.httpserver.HttpHandler;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.amplify.AmplifyCompute.Server;
 import io.floci.aws.services.amplify.AmplifyDeployManifest.Compute;
 import io.floci.aws.services.amplify.AmplifyService.HostedApp;
 import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
 import io.floci.aws.services.amplify.AmplifySite.Answer;
 import io.floci.aws.services.amplify.AmplifySite.ServerCall;
 import io.floci.aws.services.amplify.AmplifySiteFilter.Visit;
+import io.floci.aws.services.amplify.SiteServers.Server;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.Branch;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.aws.testing.ParallelLocks;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.core.AsyncResult;
+import io.vertx.core.Future;
+import io.vertx.core.Handler;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
+import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.ext.web.RoutingContext;
@@ -32,6 +36,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -62,7 +67,7 @@ class AmplifySiteControllerTest {
 
     @ParameterizedTest
     @ValueSource(ints = {500, 503})
-    void visitThatFailsIsRecordedWithTheStatusItIsAnsweredWith(int status) {
+    void visitThatFailsIsRecordedAsItIsAnswered(int status) {
         RuntimeException failure = status == 500 ? new IllegalStateException("disk")
                 : new AwsException("SlowDown", "Reduce your request rate.", status);
         App app = new App();
@@ -75,19 +80,31 @@ class AmplifySiteControllerTest {
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.remoteAddress()).thenReturn(SocketAddress.inetSocketAddress(5000, "192.0.2.1"));
         when(request.method()).thenReturn(HttpMethod.GET);
+        when(request.version()).thenReturn(HttpVersion.HTTP_1_0);
+        HttpServerResponse response = mock(HttpServerResponse.class);
+        when(response.getStatusCode()).thenReturn(status);
+        when(response.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap().add("Content-Type", "text/plain"));
+        when(response.bytesWritten()).thenReturn(12L);
         RoutingContext context = mock(RoutingContext.class);
+        when(context.response()).thenReturn(response);
         when(context.get(AmplifySiteFilter.VISIT_KEY)).thenReturn(visit);
         when(context.request()).thenReturn(request);
         CurrentVertxRequest current = mock(CurrentVertxRequest.class);
         when(current.getCurrent()).thenReturn(context);
         AmplifyVisits visits = new AmplifyVisits();
         AmplifySiteController controller = new AmplifySiteController(site, mock(AmplifySiteFiles.class), visits,
-                mock(AmplifyCompute.class), mock(AmplifyComputeProxy.class), mock(AmplifyService.class), current);
+                mock(AmplifyCompute.class), mock(SiteServerProxy.class), mock(AmplifyService.class), current);
 
         assertSame(failure, assertThrows(RuntimeException.class, () -> controller.get(mock(HttpHeaders.class),
                 InputStream.nullInputStream())));
-        assertEquals(List.of(status), visits.between(app, Optional.empty(), Instant.EPOCH, Instant.now()).stream()
-                .map(AmplifyVisits.Visited::status).toList());
+        assertEquals(List.of(), visits.between(app, Optional.empty(), Instant.EPOCH, Instant.now()));
+        ArgumentCaptor<Handler<AsyncResult<Void>>> ended = ArgumentCaptor.captor();
+        verify(context).addEndHandler(ended.capture());
+        ended.getValue().handle(Future.succeededFuture());
+        assertEquals(List.of("192.0.2.1:5000 HTTP/1.0 " + status + " 12 text/plain"), visits.between(app,
+                Optional.empty(), Instant.EPOCH, Instant.now()).stream().map(visited -> visited.clientIp() + ":"
+                        + visited.clientPort() + " " + visited.httpVersion() + " " + visited.status() + " "
+                        + visited.bytes() + " " + visited.contentType()).toList());
     }
 
     @Test
@@ -121,11 +138,9 @@ class AmplifySiteControllerTest {
             assertEquals(List.of("a=1", "b=2"), response.getHeaders().get("Set-Cookie"));
             assertEquals("site 201", response.getHeaderString("X-Custom"));
             assertNull(response.getHeaderString("Transfer-Encoding"));
-            assertEquals(List.of(), visitor.visited());
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             ((StreamingOutput) response.getEntity()).write(body);
             assertEquals("made", body.toString(StandardCharsets.UTF_8));
-            assertEquals(List.of("201 4"), visitor.visited());
         } finally {
             server.stop(0);
         }
@@ -205,7 +220,6 @@ class AmplifySiteControllerTest {
     private static final class Visitor {
         private final AmplifyCompute compute = mock(AmplifyCompute.class);
         private final HttpServerRequest request = mock(HttpServerRequest.class);
-        private final AmplifyVisits visits = new AmplifyVisits();
         private final App app = new App();
         private final AmplifySiteController controller;
 
@@ -235,17 +249,12 @@ class AmplifySiteControllerTest {
             when(context.request()).thenReturn(request);
             CurrentVertxRequest current = mock(CurrentVertxRequest.class);
             when(current.getCurrent()).thenReturn(context);
-            controller = new AmplifySiteController(site, mock(AmplifySiteFiles.class), visits, compute,
-                    new AmplifyComputeProxy(), mock(AmplifyService.class), current);
+            controller = new AmplifySiteController(site, mock(AmplifySiteFiles.class), new AmplifyVisits(),
+                    compute, new SiteServerProxy(), mock(AmplifyService.class), current);
         }
 
         private HttpHeaders headers() {
             return mock(HttpHeaders.class);
-        }
-
-        private List<String> visited() {
-            return visits.between(app, Optional.empty(), Instant.EPOCH, Instant.now()).stream()
-                    .map(visited -> visited.status() + " " + visited.bytes()).toList();
         }
     }
 }

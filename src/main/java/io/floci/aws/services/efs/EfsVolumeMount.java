@@ -1,8 +1,5 @@
 package io.floci.aws.services.efs;
 
-import com.github.dockerjava.api.model.Mount;
-import com.github.dockerjava.api.model.MountType;
-import com.github.dockerjava.api.model.VolumeOptions;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -60,9 +57,7 @@ public final class EfsVolumeMount {
                     efsCfg.ownerUid(), efsCfg.ownerGid(), efsCfg.rootPermissions(), efsCfg.initImage());
         }
         if (lambda && creation != null) {
-            specBuilder.withMount(new Mount().withType(MountType.VOLUME).withSource(volumeName)
-                    .withTarget(mountPath).withReadOnly(readOnly)
-                    .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
+            specBuilder.withPreparedVolume(volumeName, mountPath, readOnly);
         } else {
             specBuilder.withNamedVolume(volumeName, mountPath, readOnly);
         }

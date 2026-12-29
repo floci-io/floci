@@ -97,7 +97,9 @@ public class EcsJsonHandler {
         return handle(action, request, region, null);
     }
 
-    public Response handle(String action, JsonNode request, String region, URI requestBaseUri) {
+    /** Handles {@code sent} without its nulls: a null member is one the caller left out. */
+    public Response handle(String action, JsonNode sent, String region, URI requestBaseUri) {
+        JsonNode request = JsonNodes.withoutNulls(sent);
         return switch (action) {
             // Clusters
             case "CreateCluster" -> handleCreateCluster(request, region);

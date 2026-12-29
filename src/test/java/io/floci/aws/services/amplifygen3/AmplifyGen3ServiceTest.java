@@ -2,6 +2,7 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
+import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,12 +42,15 @@ class AmplifyGen3ServiceTest {
 
     private CloudWatchLogsService logs;
     private AmplifyGen3Service service;
+    private Gen3ConnectStore connect;
 
     @BeforeEach
     void setUp() {
         logs = mock(CloudWatchLogsService.class);
-        service = AmplifyGen3TestService.create("000000000000", REGION, logs,
-                Clock.fixed(Instant.parse("2026-12-28T00:00:00Z"), ZoneOffset.UTC));
+        AmplifyGen3TestService services = AmplifyGen3TestService.create("000000000000", REGION, logs,
+                Clock.fixed(Instant.parse("2026-12-28T00:00:00Z"), ZoneOffset.UTC), 0);
+        service = services.gen3();
+        connect = services.connect();
     }
 
     @Test
@@ -108,6 +112,8 @@ class AmplifyGen3ServiceTest {
     void onlyAnEmptyConnectorArnDisconnectsTheNetwork() {
         create("shop", "");
         String connector = "arn:aws:amplifygen3:us-east-1:000000000000:network-connector/vpc";
+        connect.put(new Gen3NetworkConnector(REGION, "vpc", connector, List.of("subnet-1"), List.of("sg-1"), ROLE,
+                List.of(), 1, null, Map.of()));
         String update = "{\"NetworkConfig\":{\"BuildNetworkConnectorArn\":%s}}";
         for (String kept : List.of("\"" + connector + "\"", "null")) {
             assertEquals(json("{\"BuildNetworkConnectorArn\":\"" + connector + "\"}"), service.updateEnvironment(

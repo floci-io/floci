@@ -1041,6 +1041,33 @@ class KmsServiceTest {
     }
 
     @Test
+    void deletingAPrimaryKeyWaitsForItsReplicas() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        String keyId = primary.getKeyId();
+        kmsService.replicateKey(keyId, null, null, Map.of(), "us-west-2", REGION);
+        kmsService.scheduleKeyDeletion(keyId, 7, "us-west-2");
+        assertEquals("PendingDeletion", kmsService.describeKey(keyId, "us-west-2").getKeyState());
+
+        kmsService.scheduleKeyDeletion(keyId, 10, REGION);
+
+        KmsKey waiting = kmsService.describeKey(keyId, REGION);
+        assertEquals("PendingReplicaDeletion", waiting.getKeyState());
+        assertEquals(0, waiting.getDeletionDate());
+        assertEquals(10, waiting.getPendingDeletionWindowInDays());
+        AwsException refused = assertThrows(AwsException.class, () ->
+                kmsService.encrypt(keyId, "data".getBytes(StandardCharsets.UTF_8), REGION));
+        assertEquals("KMSInvalidStateException", refused.getErrorCode());
+        assertEquals(primary.getArn() + " is pending replica deletion.", refused.getMessage());
+
+        kmsService.cancelKeyDeletion(keyId, REGION);
+
+        KmsKey restored = kmsService.describeKey(keyId, REGION);
+        assertEquals("Enabled", restored.getKeyState());
+        assertNull(restored.getPendingDeletionWindowInDays());
+    }
+
+    @Test
     void cancelKeyDeletion() {
         KmsKey key = kmsService.createKey(null, REGION);
         kmsService.scheduleKeyDeletion(key.getKeyId(), 7, REGION);

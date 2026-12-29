@@ -106,7 +106,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
     }
 
     /** AWS reads the text of a blob as its bytes, where an AWS JSON protocol carries them in base64. */
-    private static JsonNode base64(JsonNode value) {
+    static JsonNode base64(JsonNode value) {
         if (!value.isString()) {
             return value;
         }

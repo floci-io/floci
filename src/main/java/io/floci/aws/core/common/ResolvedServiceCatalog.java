@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
+import io.floci.aws.services.amazonmq.AmazonMqConfigurationController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
 import io.floci.aws.services.amplify.AmplifyController;
 import io.floci.aws.services.amplify.AmplifySiteController;
@@ -106,8 +107,12 @@ import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
 import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
+import io.floci.aws.services.opensearch.ElasticsearchConnectionController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
+import io.floci.aws.services.opensearch.ElasticsearchPackageController;
+import io.floci.aws.services.opensearch.OpenSearchConnectionController;
 import io.floci.aws.services.opensearch.OpenSearchController;
+import io.floci.aws.services.opensearch.OpenSearchPackageController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCryptoController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyKekValidationController;
@@ -238,7 +243,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                 descriptor("mq", "amazonmq", config.services().amazonmq().enabled(), true,
                         "amazonmq", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("mq"), Set.of(), Set.of(AmazonMqController.class)),
+                        Set.of(), Set.of("mq"), Set.of(),
+                        Set.of(AmazonMqController.class, AmazonMqConfigurationController.class)),
                 descriptor("sts", "iam", config.services().iam().enabled(), false,
                         null, null, 5000L, AwsNamespaces.STS, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -456,7 +462,9 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         config.storage().services().opensearch().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("es"), Set.of(),
-                        Set.of(OpenSearchController.class, ElasticsearchController.class)),
+                        Set.of(OpenSearchController.class, ElasticsearchController.class,
+                                OpenSearchConnectionController.class, ElasticsearchConnectionController.class,
+                                OpenSearchPackageController.class, ElasticsearchPackageController.class)),
                 descriptor("ec2", "ec2", config.services().ec2().enabled(), true,
                         "ec2", storageMode(config.storage().services().ec2().mode(), config.storage().mode()),
                         5000L, AwsNamespaces.EC2, ServiceProtocol.QUERY,
@@ -1022,7 +1030,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
      * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
      * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
      */
-    Set<String> signingNames(ServiceDescriptor service) {
+    public Set<String> signingNames(ServiceDescriptor service) {
         if (service.credentialScopes().isEmpty()) {
             return Set.of(canonicalCredentialScope(service.externalKey()));
         }

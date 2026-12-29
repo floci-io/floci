@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_amplifygen3_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
     "AcceptForkPullRequestDeployment": "AcceptForkPullRequestDeploymentRequest",

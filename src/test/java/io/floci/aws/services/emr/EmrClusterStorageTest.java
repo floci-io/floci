@@ -73,9 +73,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.lang.reflect.RecordComponent;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyStore;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -86,6 +88,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -143,10 +146,12 @@ class EmrClusterStorageTest {
     private static final String HOST = "ip-10-0-0-1.ec2.internal";
     // Where a node's key store is in the certificate files copied into its container.
     private static final String KEY_STORE_ENTRY = "usr/share/aws/emr/security/conf/keystore.jks";
+    private static final String TRUST_STORE_ENTRY = "usr/share/aws/emr/security/conf/truststore.jks";
     // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
     // ports, and the role of its instance profile.
     private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
-            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
+            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, false, EmrHue.HIVE_CONF,
+            "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
     private static final ClusterStorage.JupyterHub JUPYTERHUB = new ClusterStorage.JupyterHub(
             "jupyter/scipy-notebook:hub-1.5.0", 2048, "{\"kernel_python_credentials\":{}}", null, null,
             EmrJupyterHub.INSTALL);
@@ -674,13 +679,18 @@ class EmrClusterStorageTest {
     // The archives copied into each node's container before it starts, its certificates being the zip file of
     // EmrCertificateFixtures at s3://certificates/artifacts/certs.zip, all its containers c-1.
     private List<byte[]> certificatesCopiedBeforeStart() {
+        return certificatesCopiedBeforeStart("c-1");
+    }
+
+    // The same, each node's container started as container.
+    private List<byte[]> certificatesCopiedBeforeStart(String container) {
         S3Object certificates = new S3Object("certificates", "artifacts/certs.zip",
                 EmrCertificateFixtures.certificatesZip(), "application/zip");
         when(s3.headObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
         when(s3.getObject("certificates", "artifacts/certs.zip")).thenReturn(certificates);
         when(lifecycle.createAndStart(any(), any(Consumer.class))).thenAnswer(starting -> {
-            starting.<Consumer<String>>getArgument(1).accept("c-1");
-            return new ContainerLifecycleManager.ContainerInfo("c-1", Map.of());
+            starting.<Consumer<String>>getArgument(1).accept(container);
+            return new ContainerLifecycleManager.ContainerInfo(container, Map.of());
         });
         CopyArchiveToContainerCmd copy = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
         List<byte[]> archives = new ArrayList<>();
@@ -688,7 +698,7 @@ class EmrClusterStorageTest {
             archives.add(streaming.<InputStream>getArgument(0).readAllBytes());
             return copy;
         });
-        when(docker.copyArchiveToContainerCmd("c-1")).thenReturn(copy);
+        when(docker.copyArchiveToContainerCmd(container)).thenReturn(copy);
         return archives;
     }
 
@@ -3411,8 +3421,7 @@ class EmrClusterStorageTest {
                 "  [ -z \"$FLOCI_HDFS_SITE\" ] || printf '%s\\n'"
                         + " '<configuration xmlns:xi=\"http://www.w3.org/2001/XInclude\">'  \"$FLOCI_HDFS_SITE\""
                         + " '</configuration>' > /tmp/floci-metastore-conf/hdfs-site.xml || exit",
-                "fi",
-                "exec setpriv "))
+                "  if [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then"))
                 && entrypoint.get(2).contains(
                 "cd /tmp; LOGS_DIR=/tmp/floci-hive-logs HADOOP_CONF_DIR=/tmp/floci-metastore-conf"
                         + " hive --service metastore -p 9083"
@@ -3425,6 +3434,15 @@ class EmrClusterStorageTest {
                 && entrypoint.get(2).contains("until (exec 3<>/dev/tcp/127.0.0.1/9083) 2>/dev/null; do "
                         + "[ \"$(jobs -rp | wc -l)\" = $n ] || exit 1; sleep 0.2; done; "
                         + "fi; if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then")));
+        // Where the node holds the TLS settings of the cluster's Hive, it reads them, after the image's hive-site.xml,
+        // from a copy of Hive's configuration of its own, as Hive's runs do, its hive-site still winning as --hiveconf
+        // settings.
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "  if [ -f /usr/share/aws/emr/security/conf/hive-ssl.xml ]; then",
+                EmrServerlessSparkRunner.hiveConfCopy("    ", "/tmp/floci-metastore-hive-conf", ""),
+                "  fi",
+                "fi",
+                "exec setpriv "))));
 
         // A table's location in S3 is the metastore's to look at, with S3A, so it too leaves Hive one SDK first, as
         // root, which owns Hive's lib folder.
@@ -3462,7 +3480,7 @@ class EmrClusterStorageTest {
         // No trino-exchange-manager, so no exchange manager, as on EMR.
         verify(trinoSpec, never()).withEnv(eq(EmrTrino.EXCHANGE_VARIABLE), anyString());
         verify(trinoSpec).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(EmrTrino.catalog("hive",
-                Map.of(), "localhost", "http://host.docker.internal:4566", "us-east-1")));
+                Map.of(), "localhost", false, "http://host.docker.internal:4566", "us-east-1")));
         verify(trinoSpec).withEntrypoint(List.of("/bin/bash", "-c", EmrTrino.ENTRYPOINT));
         verify(trinoSpec).withJavaTrustStore();
         verify(trinoSpec).withLabels(argThat(labels ->
@@ -3580,7 +3598,7 @@ class EmrClusterStorageTest {
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + CORE_HOST);
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + TASK_HOST);
         verify(trinoSpec, times(2)).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
-                EmrTrino.catalog("hive", Map.of(), HOST, "http://host.docker.internal:4566", "us-east-1")));
+                EmrTrino.catalog("hive", Map.of(), HOST, false, "http://host.docker.internal:4566", "us-east-1")));
         // Each with a session of its own for the cluster's role, and waited for as the coordinator is.
         verify(trinoSpec).withEnv(List.of("AWS_ACCESS_KEY_ID=ASIACOREWORKER"));
         assertFalse(stubs.asked().get(coreWorker).isEmpty());
@@ -3959,6 +3977,171 @@ class EmrClusterStorageTest {
     }
 
     // A cluster whose Trino runs up to maxWorkers workers, each container getting 1024 MB.
+    @Test
+    void trinosCoordinatorAndWorkersReachAMetastoreServingTlsTrustingThePrimaryNodesCertificateChain() {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        certificatesCopiedBeforeStart("c-6");
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        false, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        // The coordinator and each worker hold the chain of the cluster's certificates, the zip file's own, which the
+        // catalogs on the metastore trust, the coordinator's at localhost, each worker's at the primary node.
+        String chain = EmrCertificateFixtures.certificateFiles().get(EmrTlsCertificates.CERTIFICATE_CHAIN);
+        verify(trinoSpec, times(3)).withEnv(EmrQueryEngine.METASTORE_CA_VARIABLE, chain);
+        verify(trinoSpec).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(EmrTrino.catalog("hive",
+                Map.of(), "localhost", true, "http://host.docker.internal:4566", "us-east-1")));
+        verify(trinoSpec, times(2)).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
+                EmrTrino.catalog("hive", Map.of(), HOST, true, "http://host.docker.internal:4566", "us-east-1")));
+    }
+
+    @Test
+    void trinoOnAClusterWithoutCertificatesReachesItsMetastoreWithoutTlsAndNamesNoChainItHasNot() {
+        TrinoStubs trino = trinoStarts(ContainerStorageHelper.dockerName(config, "emr-j-1-trino"));
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-6", Map.of()),
+                new ContainerLifecycleManager.ContainerInfo("t-1", Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        false, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, null, NOT_STOPPED);
+
+        // Its catalogs name no certificate file the container would not hold, which Trino would not start without.
+        verify(trino.spec(), never()).withEnv(eq(EmrQueryEngine.METASTORE_CA_VARIABLE), anyString());
+        verify(trino.spec()).withEnv(EmrTrino.CATALOG_PREFIX + "hive", EmrQueryEngine.properties(
+                EmrTrino.catalog("hive", Map.of(), "localhost", false, "http://host.docker.internal:4566",
+                        "us-east-1")));
+    }
+
+    @Test
+    void trinosNodesServeHttpsAloneOnEmrsPortWithThePrimaryNodesKeyStoresCopiedInBeforeEachStarts() throws Exception {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        ClusterStorage.Yarn yarn = TWO_NODES.withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), false,
+                        true, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        // Its port, EMR's for HTTPS, on the primary node's container, whose network the coordinator shares.
+        verify(spec).withLoopbackPortBinding(8446, 0);
+        verify(spec, never()).withLoopbackPortBinding(8889, 0);
+        // The primary node's files, then each core and task node's, and the coordinator's and each worker's: the
+        // primary node's key store and trust store alone, in EMR's folder.
+        Map<String, byte[]> primary = untar(archives.get(0));
+        List<Map<String, byte[]>> engines = new ArrayList<>();
+        for (byte[] archive : archives) {
+            Map<String, byte[]> files = untar(archive);
+            if (!files.containsKey("emr/")) {
+                engines.add(files);
+            }
+        }
+        assertEquals(List.of(3, 6), List.of(engines.size(), archives.size()));
+        for (Map<String, byte[]> engine : engines) {
+            assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", KEY_STORE_ENTRY,
+                    TRUST_STORE_ENTRY), new ArrayList<>(engine.keySet()));
+            assertArrayEquals(primary.get(KEY_STORE_ENTRY), engine.get(KEY_STORE_ENTRY));
+            assertArrayEquals(primary.get(TRUST_STORE_ENTRY), engine.get(TRUST_STORE_ENTRY));
+        }
+        // Every node serves HTTPS alone with them and reaches the others so, finding the coordinator at the primary
+        // node's name, under the stores' own passwords.
+        ArgumentCaptor<String> configs = ArgumentCaptor.forClass(String.class);
+        verify(trinoSpec, times(3)).withEnv(eq(EmrTrino.CONFIG_VARIABLE), configs.capture());
+        String coordinator = configs.getAllValues().get(0);
+        Properties settings = new Properties();
+        settings.load(new StringReader(coordinator));
+        String keyPassword = settings.getProperty("http-server.https.keystore.key");
+        String trustPassword = settings.getProperty("internal-communication.https.truststore.key");
+        KeyStore keys = KeyStore.getInstance("JKS");
+        keys.load(new ByteArrayInputStream(primary.get(KEY_STORE_ENTRY)), keyPassword.toCharArray());
+        assertNotNull(keys.getKey("emr", keyPassword.toCharArray()));
+        KeyStore.getInstance("JKS").load(new ByteArrayInputStream(primary.get(TRUST_STORE_ENTRY)),
+                trustPassword.toCharArray());
+        Map<String, String> tls = EmrTrino.ENGINE.tls(HOST, 8446, new EmrTlsCertificates.Stores(new byte[0],
+                new byte[0], Map.of(), Map.of(), "", "", keyPassword, trustPassword));
+        assertTrue(withSecret(EmrQueryEngine.properties(EmrTrino.ENGINE.config(tls, true, "SECRET")), coordinator),
+                coordinator);
+        String worker = EmrQueryEngine.properties(EmrTrino.ENGINE.workerConfig(tls, HOST, 8446,
+                secretIn(coordinator)));
+        assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
+        // The coordinator reached at the primary node's name too, which the certificates are for.
+        verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + HOST);
+    }
+
+    @Test
+    void prestosCoordinatorServesHttpsAloneWithThePrimaryNodesStoresUnderPrestosOwnSettings() throws Exception {
+        String prestoName = ContainerStorageHelper.dockerName(config, "emr-j-1-presto");
+        TrinoStubs presto = engineStarts(prestoName, "prestodb/presto:0.287");
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrPresto.ENGINE, "prestodb/presto:0.287", 2048, Map.of(),
+                        false, true, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 0, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        verify(spec).withLoopbackPortBinding(8446, 0);
+        verify(spec, never()).withLoopbackPortBinding(8889, 0);
+        // The primary node's files, then the coordinator's: the primary node's key store and trust store alone.
+        assertEquals(2, archives.size());
+        Map<String, byte[]> primary = untar(archives.get(0));
+        Map<String, byte[]> coordinator = untar(archives.get(1));
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/", KEY_STORE_ENTRY,
+                TRUST_STORE_ENTRY), new ArrayList<>(coordinator.keySet()));
+        assertArrayEquals(primary.get(TRUST_STORE_ENTRY), coordinator.get(TRUST_STORE_ENTRY));
+        // PrestoDB's own names for the trust store, which it would not start with Trino's, opening the stores.
+        ArgumentCaptor<String> configs = ArgumentCaptor.forClass(String.class);
+        verify(presto.spec()).withEnv(eq(EmrQueryEngine.CONFIG_VARIABLE), configs.capture());
+        Properties settings = new Properties();
+        settings.load(new StringReader(configs.getValue()));
+        String keyPassword = settings.getProperty("http-server.https.keystore.key");
+        String trustPassword = settings.getProperty("internal-communication.https.trust-store-password");
+        KeyStore.getInstance("JKS").load(new ByteArrayInputStream(primary.get(TRUST_STORE_ENTRY)),
+                trustPassword.toCharArray());
+        assertEquals(EmrQueryEngine.properties(EmrPresto.ENGINE.config(EmrPresto.ENGINE.tls(HOST, 8446,
+                new EmrTlsCertificates.Stores(new byte[0], new byte[0], Map.of(), Map.of(), "", "", keyPassword,
+                        trustPassword)), false, "unused")), configs.getValue());
+        verify(presto.spec()).withEnv(EmrQueryEngine.NODE_VARIABLE, "node.internal-address=" + HOST);
+    }
+
+    @Test
+    void theClustersOwnTrinoConfigComesAfterTheSettingsThatServeHttps() throws Exception {
+        WorkerStubs stubs = trinoAndWorkersStart();
+        certificatesCopiedBeforeStart("c-6");
+        ClusterStorage.Yarn yarn = new ClusterStorage.Yarn(4096, 4).withTls(new ClusterStorage.Tls(
+                "arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), false,
+                        true, Map.of("http-server.https.port", "9443", "query.max-memory", "1GB"), Map.of(),
+                        Map.of(), Map.of(), null, Map.of(), null, 4, 1024, null));
+
+        ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", metastore, () -> yarn,
+                NOT_STOPPED);
+
+        // Its HTTPS port of its own, the one published, the coordinator found at it, and its settings after Floci's.
+        verify(spec).withLoopbackPortBinding(9443, 0);
+        ArgumentCaptor<String> config = ArgumentCaptor.forClass(String.class);
+        verify(stubs.trino().spec()).withEnv(eq(EmrTrino.CONFIG_VARIABLE), config.capture());
+        Properties settings = new Properties();
+        settings.load(new StringReader(config.getValue()));
+        assertEquals("9443", settings.getProperty("http-server.https.port"));
+        assertEquals("https://" + HOST + ":9443", settings.getProperty("discovery.uri"));
+        List<String> lines = List.of(config.getValue().split("\n"));
+        assertEquals("query.max-memory=1GB", lines.get(lines.size() - 1));
+    }
+
     private static ClusterStorage.HiveMetastore trinoWithWorkers(int maxWorkers) {
         return new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r", Map.of(),
                 new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), Map.of(),
@@ -4281,7 +4464,7 @@ class EmrClusterStorageTest {
         // database on the volume, and S3 through Floci at the address the node reaches it at, with the account's
         // credentials where IAM holds no such role, then the cluster's.
         verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, true, false, false, false, 8998,
-                11000, 10000, new EmrHue.S3("us-east-1", "http://floci:4566", ACCOUNT_CREDENTIALS)));
+                11000, 10000, false, new EmrHue.S3("us-east-1", "http://floci:4566", ACCOUNT_CREDENTIALS)));
         verify(hueSpec).withEnv(EmrHue.CLUSTER_INI_VARIABLE, HUE.clusterIni());
         verify(hueSpec).withLabels(argThat(labels ->
                 EmrHue.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
@@ -4483,7 +4666,7 @@ class EmrClusterStorageTest {
         storage.hdfs("j-1", "123456789012", "eu-west-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
 
         verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, false, false, false, false, 8998,
-                11000, 10000, new EmrHue.S3("eu-west-1", "http://floci:4566", session)));
+                11000, 10000, false, new EmrHue.S3("eu-west-1", "http://floci:4566", session)));
         verify(roleCredentials, never()).unregister(anyString(), anyString());
 
         storage.remove("j-1");
@@ -4532,7 +4715,7 @@ class EmrClusterStorageTest {
 
         // Asked for as it was, by settings read again: kept.
         ClusterStorage.Hue same = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), HUE.clusterIni(),
-                HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), HUE.role());
+                HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), false, HUE.hiveConf(), HUE.role());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(same)), NOT_STOPPED);
         verify(lifecycle, times(2)).createAndStart(any());
@@ -4540,8 +4723,8 @@ class EmrClusterStorageTest {
 
         // A reconfiguration of its primary node gives its hue-ini another time zone.
         ClusterStorage.Hue reconfigured = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(),
-                "[desktop]\ntime_zone=Europe/Madrid\n", HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(),
-                HUE.role());
+                "[desktop]\ntime_zone=Europe/Madrid\n", HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), false,
+                HUE.hiveConf(), HUE.role());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(reconfigured)), NOT_STOPPED);
 

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
+import io.floci.aws.core.common.CacheIdentifiers;
 import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -2522,7 +2523,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         } catch (AwsException e) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
@@ -3817,11 +3818,9 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * drops the suffix and is a 404. Both are declared that way in the service model.
      */
     private static void validateSubnetGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheSubnetGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheSubnetGroupName"), 400);
         }
     }
 
@@ -3938,14 +3937,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7", "valkey7", "valkey8", "valkey9");
 
     /**
-     * Names begin with a letter and hold only letters, digits and single interior hyphens. AWS
-     * applies this to deletes as well as creates, which is why a {@code default.*} group cannot be
-     * deleted: the dot fails this rule before anything looks the group up.
-     */
-    private static final Pattern PARAMETER_GROUP_NAME =
-            Pattern.compile("^[a-zA-Z][a-zA-Z0-9]*(-[a-zA-Z0-9]+)*$");
-
-    /**
      * The {@code default.*} groups AWS publishes. Derived rather than stored: nothing can modify or
      * delete them, so persisting them would only add records to migrate, a writer to race, and an
      * install predating this that needs backfilling.
@@ -3963,12 +3954,14 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         return defaults;
     }
 
+    /**
+     * AWS applies the identifier rule to deletes as well as creates, which is why a {@code default.*}
+     * group cannot be deleted: the dot fails this rule before anything looks the group up.
+     */
     private static void validateParameterGroupName(String name) {
-        if (name == null || name.isBlank() || !PARAMETER_GROUP_NAME.matcher(name).matches()) {
+        if (name == null || name.isBlank() || !CacheIdentifiers.isValid(name)) {
             throw new AwsException("InvalidParameterValue",
-                    "The parameter CacheParameterGroupName is not a valid identifier. Identifiers must "
-                            + "begin with a letter; must contain only ASCII letters, digits, and hyphens; "
-                            + "and must not end with a hyphen or contain two consecutive hyphens.", 400);
+                    CacheIdentifiers.refusal("CacheParameterGroupName"), 400);
         }
     }
 

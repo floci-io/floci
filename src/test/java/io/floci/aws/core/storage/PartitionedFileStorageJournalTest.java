@@ -206,14 +206,18 @@ class PartitionedFileStorageJournalTest {
         }
     }
 
-    @Test
-    void withoutTheRefusedJournalTheStoreHoldsItsFiles() throws Exception {
+    @ParameterizedTest
+    @EnumSource(PartitionedFileStorage.Mode.class)
+    void withoutTheRefusedJournalTheStoreHoldsItsFiles(PartitionedFileStorage.Mode mode) throws Exception {
         PartitionedFileStorage<String> crashed = open(1);
         crashed.putEntry("table", "a", "1");
         crashed.flush();
         crashed.putEntry("table", "b", "2");
         Files.write(journal(), new byte[] {0x7F}, StandardOpenOption.APPEND);
-        assertThrows(StorageException.class, create(1, PartitionedFileStorage.Mode.JOURNAL)::load);
+        PartitionedFileStorage<String> refused = create(1, mode);
+        assertThrows(StorageException.class, refused::load);
+        refused.flush();
+        refused.shutdown();
 
         Files.move(journal(), tempDir.resolve("moved-away"));
 

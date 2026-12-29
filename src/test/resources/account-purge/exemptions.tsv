@@ -44,7 +44,6 @@ services.codeartifact.PypiserverSidecarManager	to do: PyPI repository containers
 services.codeartifact.ReposiliteSidecarManager	to do: the artifacts of its repositories in the shared Reposilite container
 services.codeartifact.VerdaccioSidecarManager	to do: npm repository containers
 services.codebuild.CodeBuildRunner	to do: build containers
-services.controlcatalog.ControlCatalogService	no account state: the control catalog, the same for every account
 services.detective.DetectiveService	storage only
 services.dlm.DlmService	storage only
 services.dms.DmsService	to do: running replication tasks
@@ -174,6 +173,9 @@ services.sagemaker.SageMakerEndpointManager	to do: endpoint containers
 services.sagemaker.SageMakerTrainingRunner	to do: training containers
 services.scheduler.ScheduleDispatcher	to do: schedule deliveries waiting for a retry
 services.secretsmanager.SecretsManagerEventPublisher	to do: events waiting for delivery
+services.securityhub.ActionTargetService	storage only
+services.securityhub.AutomationRuleService	storage only
+services.securityhub.InsightService	storage only
 services.securityhub.SecurityHubFindingsService	storage only
 services.securityhub.SecurityHubService	storage only
 services.servicequotas.QuotaMonitoringService	storage only

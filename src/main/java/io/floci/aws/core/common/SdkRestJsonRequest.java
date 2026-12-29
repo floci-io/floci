@@ -148,7 +148,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         return value.isArray() ? value.valueStream().toList() : List.of(value);
     }
 
-    private static String parameter(String name, String value) {
+    static String parameter(String name, String value) {
         return SigV4Canonicalization.uriEncode(name) + "=" + SigV4Canonicalization.uriEncode(value);
     }
 
@@ -168,8 +168,11 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         return shapes.path(shape).path("type").stringValue(shape);
     }
 
-    /** The text of a scalar outside the body, where a timestamp takes the format of its place unless its shape names one. */
-    private static String text(JsonNode shapes, String shape, JsonNode value, String timestampFormat) {
+    /**
+     * The text of a scalar in a path, a query string, a header or a form. A timestamp takes {@code timestampFormat}
+     * unless its shape names one.
+     */
+    static String text(JsonNode shapes, String shape, JsonNode value, String timestampFormat) {
         Optional<Instant> time = "timestamp".equals(type(shapes, shape))
                 ? SdkJsonRequest.instant(value) : Optional.empty();
         return time.map(instant -> switch (shapes.path(shape).path("timestampFormat").stringValue(timestampFormat)) {
@@ -179,7 +182,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         }).orElseGet(() -> plain(value));
     }
 
-    private static String plain(JsonNode value) {
+    static String plain(JsonNode value) {
         return value.isString() ? value.stringValue() : value.toString();
     }
 

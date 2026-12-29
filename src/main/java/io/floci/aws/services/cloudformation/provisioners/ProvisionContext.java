@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -284,6 +285,49 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
     private static String resolveOptionalWritten(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         String value = resolveOptional(props, name, engine);
         return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
+    }
+
+    /**
+     * Resolves a property the resource type requires. One that is absent, or resolves blank, is a
+     * ValidationError that names the type and the property.
+     */
+    public String resolveRequired(JsonNode props, String name, String resourceType) {
+        String value = resolveOptional(props, name);
+        if (value == null || value.isBlank()) {
+            throw new AwsException("ValidationError", resourceType + " requires " + name, 400);
+        }
+        return value;
+    }
+
+    /**
+     * Resolves a map-of-strings property in template order, or null when it is absent or resolves to
+     * {@code AWS::NoValue}. A member that resolves to {@code AWS::NoValue} is left out, as
+     * CloudFormation leaves it out. A property that is not an object, or a member that is not a
+     * scalar, is a ValidationError that names the type and the property.
+     */
+    public Map<String, String> resolveStringMap(JsonNode props, String name, String resourceType) {
+        if (props == null || !props.has(name) || props.get(name).isNull()) {
+            return null;
+        }
+        JsonNode resolved = engine.resolveNodeOmittingNoValue(props.get(name));
+        if (resolved != null && resolved.isMissingNode()) {
+            return null;
+        }
+        if (resolved == null || !resolved.isObject()) {
+            throw notAStringMap(name, resourceType);
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> member : resolved.properties()) {
+            if (!member.getValue().isValueNode() || member.getValue().isNull()) {
+                throw notAStringMap(name, resourceType);
+            }
+            values.put(member.getKey(), JsonNodes.asText(member.getValue()));
+        }
+        return values;
+    }
+
+    private static AwsException notAStringMap(String name, String resourceType) {
+        return new AwsException("ValidationError", resourceType + " " + name + " must be a map of strings", 400);
     }
 
     /**

@@ -1376,7 +1376,7 @@ public class BedrockService implements ResourceProvider {
             LOG.debugv("Rejecting Bedrock guardrail kmsKeyId {0}: {1}", kmsKeyId, e.getMessage());
             throw kmsKeyNotUsable(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotUsable(kmsKeyId);
         }
         return key.getArn();

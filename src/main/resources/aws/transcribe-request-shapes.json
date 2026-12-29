@@ -1,0 +1,432 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_transcribe_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateMedicalVocabulary": "CreateMedicalVocabularyRequest",
+    "CreateVocabulary": "CreateVocabularyRequest",
+    "CreateVocabularyFilter": "CreateVocabularyFilterRequest",
+    "DeleteMedicalVocabulary": "DeleteMedicalVocabularyRequest",
+    "DeleteVocabulary": "DeleteVocabularyRequest",
+    "DeleteVocabularyFilter": "DeleteVocabularyFilterRequest",
+    "GetMedicalVocabulary": "GetMedicalVocabularyRequest",
+    "GetVocabulary": "GetVocabularyRequest",
+    "GetVocabularyFilter": "GetVocabularyFilterRequest",
+    "ListMedicalVocabularies": "ListMedicalVocabulariesRequest",
+    "ListVocabularies": "ListVocabulariesRequest",
+    "ListVocabularyFilters": "ListVocabularyFiltersRequest",
+    "UpdateMedicalVocabulary": "UpdateMedicalVocabularyRequest",
+    "UpdateVocabulary": "UpdateVocabularyRequest",
+    "UpdateVocabularyFilter": "UpdateVocabularyFilterRequest"
+  },
+  "shapes": {
+    "CreateMedicalVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName",
+        "LanguageCode",
+        "VocabularyFileUri"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName",
+        "LanguageCode": "LanguageCode",
+        "VocabularyFileUri": "Uri",
+        "Tags": "TagList"
+      }
+    },
+    "CreateVocabularyFilterRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyFilterName",
+        "LanguageCode"
+      ],
+      "members": {
+        "VocabularyFilterName": "VocabularyFilterName",
+        "LanguageCode": "LanguageCode",
+        "Words": "Words",
+        "VocabularyFilterFileUri": "Uri",
+        "Tags": "TagList",
+        "DataAccessRoleArn": "DataAccessRoleArn",
+        "EncryptionConfiguration": "EncryptionConfiguration"
+      }
+    },
+    "CreateVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName",
+        "LanguageCode"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName",
+        "LanguageCode": "LanguageCode",
+        "Phrases": "Phrases",
+        "VocabularyFileUri": "Uri",
+        "Tags": "TagList",
+        "DataAccessRoleArn": "DataAccessRoleArn",
+        "EncryptionConfiguration": "EncryptionConfiguration"
+      }
+    },
+    "DataAccessRoleArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov|aws-iso-{0,1}[a-z]{0,1}):iam::[0-9]{0,63}:role/[A-Za-z0-9:_/+=,@.-]{0,1024}$"
+    },
+    "DeleteMedicalVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName"
+      }
+    },
+    "DeleteVocabularyFilterRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyFilterName"
+      ],
+      "members": {
+        "VocabularyFilterName": "VocabularyFilterName"
+      }
+    },
+    "DeleteVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName"
+      }
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "required": [
+        "KMSKey"
+      ],
+      "members": {
+        "KMSEncryptionContext": "KMSEncryptionContextMap",
+        "KMSKey": "KMSKeyId"
+      }
+    },
+    "GetMedicalVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName"
+      }
+    },
+    "GetVocabularyFilterRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyFilterName"
+      ],
+      "members": {
+        "VocabularyFilterName": "VocabularyFilterName"
+      }
+    },
+    "GetVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName"
+      }
+    },
+    "KMSEncryptionContextMap": {
+      "type": "map",
+      "min": 1,
+      "max": 10,
+      "key": "PrintableNonEmptyString",
+      "value": "PrintableNonEmptyString"
+    },
+    "KMSKeyId": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,2048}$"
+    },
+    "LanguageCode": {
+      "type": "string",
+      "enum": [
+        "af-ZA",
+        "ar-AE",
+        "ar-SA",
+        "am-ET",
+        "cy-GB",
+        "da-DK",
+        "de-CH",
+        "de-DE",
+        "en-AB",
+        "en-AU",
+        "en-GB",
+        "en-IE",
+        "en-IN",
+        "en-US",
+        "en-WL",
+        "es-ES",
+        "es-MX",
+        "es-US",
+        "fa-AF",
+        "fa-IR",
+        "fr-CA",
+        "fr-FR",
+        "ga-IE",
+        "gd-GB",
+        "he-IL",
+        "hi-IN",
+        "ht-HT",
+        "id-ID",
+        "it-IT",
+        "ja-JP",
+        "jv-ID",
+        "km-KH",
+        "ko-KR",
+        "my-MM",
+        "ms-MY",
+        "nl-NL",
+        "pt-BR",
+        "pt-PT",
+        "ru-RU",
+        "ta-IN",
+        "te-IN",
+        "tr-TR",
+        "zh-CN",
+        "zh-TW",
+        "th-TH",
+        "en-ZA",
+        "en-NZ",
+        "vi-VN",
+        "sv-SE",
+        "ab-GE",
+        "ast-ES",
+        "az-AZ",
+        "ba-RU",
+        "be-BY",
+        "bg-BG",
+        "bn-IN",
+        "bs-BA",
+        "ca-ES",
+        "ckb-IQ",
+        "ckb-IR",
+        "cs-CZ",
+        "cy-WL",
+        "el-GR",
+        "et-EE",
+        "et-ET",
+        "eu-ES",
+        "fi-FI",
+        "gl-ES",
+        "gu-IN",
+        "ha-NG",
+        "hr-HR",
+        "hu-HU",
+        "hy-AM",
+        "is-IS",
+        "ka-GE",
+        "kab-DZ",
+        "kk-KZ",
+        "kn-IN",
+        "ky-KG",
+        "lg-IN",
+        "lt-LT",
+        "lv-LV",
+        "mhr-RU",
+        "mi-NZ",
+        "mk-MK",
+        "ml-IN",
+        "mn-MN",
+        "mr-IN",
+        "mt-MT",
+        "no-NO",
+        "ne-NP",
+        "or-IN",
+        "pa-IN",
+        "pl-PL",
+        "ps-AF",
+        "ro-RO",
+        "rw-RW",
+        "si-LK",
+        "sk-SK",
+        "sl-SI",
+        "so-SO",
+        "sq-AL",
+        "sr-RS",
+        "su-ID",
+        "sw-BI",
+        "sw-KE",
+        "sw-RW",
+        "sw-TZ",
+        "sw-UG",
+        "tl-PH",
+        "tt-RU",
+        "ug-CN",
+        "uk-UA",
+        "uz-UZ",
+        "wo-SN",
+        "zh-HK",
+        "zu-ZA"
+      ]
+    },
+    "ListMedicalVocabulariesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "StateEquals": "VocabularyState",
+        "NameContains": "VocabularyName"
+      }
+    },
+    "ListVocabulariesRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "StateEquals": "VocabularyState",
+        "NameContains": "VocabularyName"
+      }
+    },
+    "ListVocabularyFiltersRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "NameContains": "VocabularyFilterName"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string",
+      "max": 8192,
+      "pattern": ".+"
+    },
+    "Phrase": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": ".+"
+    },
+    "Phrases": {
+      "type": "list",
+      "member": "Phrase"
+    },
+    "PrintableNonEmptyString": {
+      "type": "string",
+      "min": 1,
+      "max": 2000,
+      "pattern": "^[\\x20-\\x7E]+$"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagList": {
+      "type": "list",
+      "min": 1,
+      "max": 200,
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "UpdateMedicalVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName",
+        "LanguageCode",
+        "VocabularyFileUri"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName",
+        "LanguageCode": "LanguageCode",
+        "VocabularyFileUri": "Uri"
+      }
+    },
+    "UpdateVocabularyFilterRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyFilterName"
+      ],
+      "members": {
+        "VocabularyFilterName": "VocabularyFilterName",
+        "Words": "Words",
+        "VocabularyFilterFileUri": "Uri",
+        "DataAccessRoleArn": "DataAccessRoleArn",
+        "EncryptionConfiguration": "EncryptionConfiguration"
+      }
+    },
+    "UpdateVocabularyRequest": {
+      "type": "structure",
+      "required": [
+        "VocabularyName",
+        "LanguageCode"
+      ],
+      "members": {
+        "VocabularyName": "VocabularyName",
+        "LanguageCode": "LanguageCode",
+        "Phrases": "Phrases",
+        "VocabularyFileUri": "Uri",
+        "DataAccessRoleArn": "DataAccessRoleArn",
+        "EncryptionConfiguration": "EncryptionConfiguration"
+      }
+    },
+    "Uri": {
+      "type": "string",
+      "min": 1,
+      "max": 2000,
+      "pattern": "(s3://|http(s*)://).+"
+    },
+    "VocabularyFilterName": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "pattern": "^[0-9a-zA-Z._-]+"
+    },
+    "VocabularyName": {
+      "type": "string",
+      "min": 1,
+      "max": 200,
+      "pattern": "^[0-9a-zA-Z._-]+"
+    },
+    "VocabularyState": {
+      "type": "string",
+      "enum": [
+        "PENDING",
+        "READY",
+        "FAILED"
+      ]
+    },
+    "Word": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "Words": {
+      "type": "list",
+      "min": 1,
+      "member": "Word"
+    }
+  }
+}

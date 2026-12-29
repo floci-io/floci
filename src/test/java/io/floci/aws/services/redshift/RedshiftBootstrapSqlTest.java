@@ -282,6 +282,14 @@ class RedshiftBootstrapSqlTest {
     }
 
     @Test
+    void definesTheDecodeHelperOnceAndGrantsItToPublic() throws IOException {
+        String sql = bootstrap();
+
+        assertEquals(1, count(sql, "CREATE OR REPLACE FUNCTION floci_internal.decode_index(candidates anyarray)"));
+        assertEquals(1, count(sql, "GRANT EXECUTE ON FUNCTION floci_internal.decode_index(anyarray) TO PUBLIC;"));
+    }
+
+    @Test
     void putsStringHashAndJsonSectionAfterGrantsAndGrantsItsHelpersToPublic() throws IOException {
         String sql = bootstrap();
         int section = sql.indexOf("-- 22. String, hash, and JSON text functions");
