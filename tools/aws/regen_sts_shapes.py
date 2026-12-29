@@ -22,6 +22,11 @@ and whether the operation itself takes long-term credentials alone:
 `sessionNamespaces` gives the namespaces those sentences' IAM and AWS STS operations are authorized under: the signing
 name of botocore's IAM model, and of its STS model.
 
+`policyArnLimits` gives, by operation, the request member naming managed session policies and how many it may name, as
+the model documents that member on each operation that has it:
+
+    You can provide up to 10 managed policy ARNs.
+
 And `mfaMembers` gives, by action, the members of each request that passes MFA information, as the model documents
 them: the device as "The identification number of the MFA device ...", its code as "The value provided by the MFA
 device ...". The model gives AssumeRole's and GetSessionToken's, as the IAM User Guide has it: "the AWS STS API
@@ -122,6 +127,35 @@ def mfa_members(model: dict, document: dict) -> None:
     document["mfaMembers"] = found
 
 
+# How the model documents the number of managed session policies a request member may name.
+POLICY_ARN_LIMIT_RE = re.compile(r"\bYou can provide up to (?P<limit>\d+) managed policy ARNs\.")
+
+
+def policy_arn_limits(model: dict, document: dict) -> None:
+    """Adds `policyArnLimits` to `document`: by operation, the request member whose documentation says how many managed
+    policy ARNs it may name, and that number. Refused where a request documents two such members, or one member two
+    numbers, or no request documents one at all."""
+    found: dict[str, dict] = {}
+    for operation, spec in sorted(model["operations"].items()):
+        if "input" not in spec:
+            continue
+        members = model["shapes"][spec["input"]["shape"]].get("members", {})
+        named = {name: {int(said.group("limit")) for said in POLICY_ARN_LIMIT_RE.finditer(
+                     _text(member.get("documentation", "")))}
+                 for name, member in sorted(members.items())}
+        named = {name: limits for name, limits in named.items() if limits}
+        if not named:
+            continue
+        if len(named) != 1 or any(len(limits) != 1 for limits in named.values()):
+            raise ValueError(f"{operation}'s request documents managed policy ARN limits {named}, not one member "
+                             f"with one number")
+        member, limits = next(iter(named.items()))
+        found[operation] = {"member": member, "limit": next(iter(limits))}
+    if not found:
+        raise ValueError("botocore's STS model documents no request member naming managed policy ARNs up to a number")
+    document["policyArnLimits"] = found
+
+
 def session_namespaces(model: dict, iam_model: dict, document: dict) -> None:
     """Adds `sessionNamespaces` to `document`: the namespace the session limits' IAM operations are authorized under,
     and their STS operations', each its model's signing name."""
@@ -129,11 +163,12 @@ def session_namespaces(model: dict, iam_model: dict, document: dict) -> None:
 
 
 def readings(model: dict, document: dict) -> None:
-    """Adds the `sessionLimits` of the vendored API reference, their `sessionNamespaces` and the model's `mfaMembers` to
-    `document`."""
+    """Adds the `sessionLimits` of the vendored API reference, their `sessionNamespaces`, and the model's
+    `policyArnLimits` and `mfaMembers` to `document`."""
     vendored = json.loads(fetch_sts_session_limits.OUTPUT.read_text(encoding="utf-8"))
     session_limits(model, document, vendored["limits"])
     session_namespaces(model, request_shapes.load_model(resolve_botocore_data(None)[0], IAM_MODEL), document)
+    policy_arn_limits(model, document)
     mfa_members(model, document)
 
 
