@@ -34,6 +34,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -395,6 +396,27 @@ class AmplifyGen3IntegrationTest {
 
     private static RequestSpecification s3() {
         return given().header("Authorization", auth(ACCOUNT, "s3")).contentType("text/plain");
+    }
+
+    @Test
+    void integrationKeepsItsSecretToItself() {
+        String name = "queue-" + UUID.randomUUID().toString().substring(0, 8);
+        gen3().when().get("/integration-types").then().statusCode(200)
+                .body("IntegrationTypes.find { it.Id == 'aws:s3:bucket' }.EnvironmentVariables.Key",
+                        contains("BUCKET_NAME", "BUCKET_REGION"));
+        gen3().body("{\"IntegrationName\":\"" + name + "\",\"IntegrationTypeId\":\"custom\",\"Tags\":{\"a\":\"1\"},"
+                        + "\"EnvironmentVariables\":[{\"Key\":\"TOKEN\",\"Value\":\"hidden\",\"Type\":\"SENSITIVE\"}]}")
+                .when().post("/integration-configurations").then().statusCode(200)
+                .body("IntegrationArn", endsWith(":integration-configuration/" + name));
+        try {
+            gen3().when().get("/integration-configurations/" + name).then().statusCode(200)
+                    .body("EnvironmentVariables[0].Key", equalTo("TOKEN"))
+                    .body("EnvironmentVariables[0].Value", nullValue());
+        } finally {
+            gen3().when().delete("/integration-configurations/" + name).then().statusCode(200);
+        }
+        refused(gen3().when().get("/network-connectors/absent").then(), 404, "ResourceNotFoundException",
+                "Network connector 'absent' not found");
     }
 
     @Test

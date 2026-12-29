@@ -124,8 +124,8 @@ public class Gen3Deployments implements Resettable {
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
                 environment.arn() + "/deployment/" + id, uploadId,
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
-                request.path("Description").stringValue(null), tags, environment.variables(), Gen3Deployment.QUEUED,
-                null, null, now(), null, null, null, null, repository);
+                request.path("Description").stringValue(null), tags, gen3.deployedVariables(environment, region),
+                Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
         if (uploadId != null) {

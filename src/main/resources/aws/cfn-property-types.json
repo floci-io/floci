@@ -13,6 +13,9 @@
     "AWS::AmplifyGen3::App": "AWS::AmplifyGen3::App",
     "AWS::AmplifyGen3::DomainAssociation": "AWS::AmplifyGen3::DomainAssociation",
     "AWS::AmplifyGen3::Environment": "AWS::AmplifyGen3::Environment",
+    "AWS::AmplifyGen3::IntegrationConfiguration": "AWS::AmplifyGen3::IntegrationConfiguration",
+    "AWS::AmplifyGen3::IntegrationConnection": "AWS::AmplifyGen3::IntegrationConnection",
+    "AWS::AmplifyGen3::NetworkConnector": "AWS::AmplifyGen3::NetworkConnector",
     "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
     "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
     "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
@@ -1585,6 +1588,300 @@
       "minLength": 1,
       "maxLength": 2048,
       "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration": {
+      "type": "structure",
+      "members": {
+        "IntegrationArn": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationArn",
+        "IntegrationName": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationName",
+        "IntegrationTypeId": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationTypeId",
+        "ResourceConfiguration": "AWS::AmplifyGen3::IntegrationConfiguration/ResourceConfiguration",
+        "EnvironmentVariables": "AWS::AmplifyGen3::IntegrationConfiguration.EnvironmentVariables",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::IntegrationConfiguration.Tags"
+      },
+      "required": [
+        "IntegrationName",
+        "IntegrationTypeId"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationTypeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::IntegrationConfiguration/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration": {
+      "type": "structure",
+      "members": {
+        "RegionName": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.RegionName",
+        "ModelId": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.ModelId"
+      },
+      "required": [
+        "RegionName"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.ModelId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.RegionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z]{2}(-[a-z]+)+-\\d$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration.ResourceArn"
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration.ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration": {
+      "type": "structure",
+      "members": {
+        "ClusterArn": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.ClusterArn",
+        "DatabaseUser": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.DatabaseUser"
+      },
+      "required": [
+        "ClusterArn",
+        "DatabaseUser"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.ClusterArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.DatabaseUser": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Key",
+        "KeyOverride": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.KeyOverride",
+        "Value": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Value",
+        "Type": "String"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.KeyOverride": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/ResourceConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration",
+        "Dsql": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration",
+        "Bedrock": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration",
+        "Custom": "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration"
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketArn": "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration.BucketArn"
+      },
+      "required": [
+        "BucketArn"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Key",
+        "Value": "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConnection": {
+      "type": "structure",
+      "members": {
+        "ConnectionId": "AWS::AmplifyGen3::IntegrationConnection.ConnectionId",
+        "IntegrationArn": "AWS::AmplifyGen3::IntegrationConnection.IntegrationArn",
+        "IntegrationName": "AWS::AmplifyGen3::IntegrationConnection.IntegrationName",
+        "EnvironmentArn": "AWS::AmplifyGen3::IntegrationConnection.EnvironmentArn",
+        "CreatedAt": "String"
+      },
+      "required": [
+        "IntegrationArn",
+        "EnvironmentArn"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.ConnectionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.EnvironmentArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.IntegrationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.IntegrationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector": {
+      "type": "structure",
+      "members": {
+        "NetworkConnectorArn": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorArn",
+        "NetworkConnectorName": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorName",
+        "SubnetIds": "AWS::AmplifyGen3::NetworkConnector.SubnetIds",
+        "SecurityGroupIds": "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds",
+        "NetworkConnectorRoleArn": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorRoleArn",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::NetworkConnector.Tags"
+      },
+      "required": [
+        "NetworkConnectorName",
+        "SubnetIds",
+        "SecurityGroupIds",
+        "NetworkConnectorRoleArn"
+      ]
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorRoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds[]": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 20,
+      "pattern": "^sg-[a-z0-9]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SubnetIds": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector.SubnetIds[]",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SubnetIds[]": {
+      "type": "string",
+      "minLength": 15,
+      "maxLength": 24,
+      "pattern": "^subnet-[a-z0-9]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::NetworkConnector/Tag.Key",
+        "Value": "AWS::AmplifyGen3::NetworkConnector/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
     },
     "AWS::AmplifyUIBuilder::Component": {
       "type": "structure",
