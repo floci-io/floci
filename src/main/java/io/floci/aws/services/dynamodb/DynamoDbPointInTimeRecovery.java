@@ -40,20 +40,16 @@ final class DynamoDbPointInTimeRecovery {
 
     /** The requested time needs history that the history size cap already dropped. */
     static final class HistoryUnavailableException extends RuntimeException {
-        private final Instant earliest;
-
-        HistoryUnavailableException(Instant earliest) {
-            super("point-in-time history is only available from " + earliest);
-            this.earliest = earliest;
-        }
-
-        Instant earliest() {
-            return earliest;
+        HistoryUnavailableException(Instant historyStart) {
+            super("point-in-time history is only available from " + historyStart);
         }
     }
 
     /** {@code oldItem} or {@code newItem} is null when the item did not exist then. */
     record ItemChange(JsonNode oldItem, JsonNode newItem, Instant lastWrite) {}
+
+    /** The items of a table at {@code time}. */
+    record PointInTime(Instant time, List<JsonNode> items) {}
 
     /** The changes of one table, oldest first. */
     private static final class Changes {
@@ -236,14 +232,33 @@ final class DynamoDbPointInTimeRecovery {
      */
     List<JsonNode> itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems, Instant time,
                            BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
+        return itemsAt(accountId, storageKey, liveItems, changes -> time, underItemLock).items();
+    }
+
+    /**
+     * The items at LatestRestorableDateTime, and that time. It is picked under the history lock, so a write
+     * cannot trim the history past it before the items are read.
+     */
+    PointInTime itemsAtLatest(String accountId, String storageKey, TableDefinition table,
+                              Map<String, JsonNode> liveItems,
+                              BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
+        return itemsAt(accountId, storageKey, liveItems, changes -> window(table, changes.historyStart).latest(),
+                underItemLock);
+    }
+
+    private PointInTime itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems,
+                                Function<Changes, Instant> timeOf,
+                                BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
         Map<String, JsonNode> items = new HashMap<>(liveItems);
         Changes changes = changesByTable.computeIfAbsent(key(accountId, storageKey), ignored -> new Changes());
         Set<String> undone = new HashSet<>();
         Set<String> written = new HashSet<>();
+        Instant time;
         long seen;
         boolean reading = false;
         try {
             synchronized (changes) {
+                time = timeOf.apply(changes);
                 if (changes.historyStart != null && time.isBefore(changes.historyStart)) {
                     throw new HistoryUnavailableException(changes.historyStart);
                 }
@@ -277,7 +292,7 @@ final class DynamoDbPointInTimeRecovery {
                     items.put(itemKey, item);
                 }
             }
-            return new ArrayList<>(items.values());
+            return new PointInTime(time, new ArrayList<>(items.values()));
         } finally {
             if (reading) {
                 endRead(accountId, storageKey, changes);

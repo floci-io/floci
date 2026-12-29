@@ -6122,6 +6122,70 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void pointInTimeRestoreToTheLatestTimeAfterTheHistoryWasTrimmed() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        Instant firstWrite = trimFirstOfThreeWrites(tables, items, changes, Duration.ofSeconds(1));
+
+        DynamoDbService trimmed = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        DynamoDbPointInTimeRecovery.RestoreWindow window =
+                trimmed.describeContinuousBackups("Users", region).window();
+        DynamoDbService.PointInTimeState latest = trimmed.pointInTimeState("Users", region, region, true, null);
+
+        assertEquals(firstWrite.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), window.earliest());
+        assertEquals(window.earliest(), window.latest());
+        assertEquals(window.latest(), latest.restoreDateTime());
+        assertEquals(List.of("u1"), userIds(latest));
+        assertEquals(List.of("u1"), userIds(trimmed.pointInTimeState("Users", region, region, false,
+                window.earliest())));
+        AwsException early = assertThrows(AwsException.class, () -> trimmed.pointInTimeState("Users", region, region,
+                false, window.earliest().minusMillis(1)));
+        assertEquals("InvalidRestoreTimeException", early.getErrorCode());
+        assertTrue(early.getMessage().contains("EarliestRestorableDateTime '" + window.earliest() + "'"),
+                early.getMessage());
+    }
+
+    @Test
+    void pointInTimeRestoreToTheLatestTimeWhenTheHistoryHoldsLessThanASecond() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        Instant firstWrite = trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
+
+        DynamoDbService trimmed = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        DynamoDbPointInTimeRecovery.RestoreWindow window =
+                trimmed.describeContinuousBackups("Users", region).window();
+        DynamoDbService.PointInTimeState latest = trimmed.pointInTimeState("Users", region, region, true, null);
+
+        assertEquals(firstWrite.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), window.latest());
+        assertTrue(clock.instant().isBefore(window.latest()));
+        assertEquals(window.latest(), latest.restoreDateTime());
+        assertEquals(List.of("u1", "u2", "u3"), userIds(latest));
+    }
+
+    /** Puts u1, u2 and u3, then loads their history under a cap of two changes, which drops the first. */
+    private Instant trimFirstOfThreeWrites(StorageBackend<String, TableDefinition> tables,
+                                           StorageBackend<String, Map<String, JsonNode>> items,
+                                           StorageBackend<String, PointInTimeChange> changes,
+                                           Duration betweenWrites) {
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
+        before.updateContinuousBackups("Users", true, null, "us-east-1");
+        for (String userId : List.of("u1", "u2", "u3")) {
+            before.putItem("Users", item("userId", userId), null, null, null, "us-east-1", null);
+            clock.advance(betweenWrites);
+        }
+        Instant firstWrite = changes.get("us-east-1::Users#0").orElseThrow().getTime();
+        new DynamoDbPointInTimeRecovery(changes, "000000000000", Duration.ofMinutes(5),
+                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, clock);
+        return firstWrite;
+    }
+
+    @Test
     void pointInTimeChangesAreStoredOneByOneAndDroppedWithTheirTable() {
         String region = "us-east-1";
         StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();

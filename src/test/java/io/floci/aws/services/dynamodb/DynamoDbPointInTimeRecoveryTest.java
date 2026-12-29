@@ -330,6 +330,59 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
+    void itemsAtLatestPicksItsTimeAfterAWriteThatTrimmedTheHistoryPastAnEarlierLatest() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        live.put("k", item("A"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        Instant secondWrite = store.get(TABLE_KEY + "#1").orElseThrow().getTime();
+        live.put("k", item("B"));
+        clock.advance(Duration.ofSeconds(1));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+        live.put("k", item("C"));
+        clock.advance(Duration.ofSeconds(1));
+        DynamoDbPointInTimeRecovery.RestoreWindow before = capped.window(ACCOUNT, TABLE_KEY, table);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("C"));
+        live.put("k", item("D"));
+
+        assertEquals(before.earliest(), before.latest());
+        assertThrows(DynamoDbPointInTimeRecovery.HistoryUnavailableException.class,
+                () -> capped.itemsAt(ACCOUNT, TABLE_KEY, live, before.latest(), (itemKey, read) -> read.get()));
+        DynamoDbPointInTimeRecovery.PointInTime latest =
+                capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, live, (itemKey, read) -> read.get());
+        assertEquals(secondAfter(secondWrite), latest.time());
+        assertEquals(capped.window(ACCOUNT, TABLE_KEY, table).latest(), latest.time());
+        assertEquals(List.of(item("B")), latest.items());
+    }
+
+    @Test
+    void itemsAtLatestRestoresAheadOfTheClockWhenTheHistoryHoldsLessThanASecond() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
+        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
+        live.put("k", item("A"));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        live.put("k", item("B"));
+
+        DynamoDbPointInTimeRecovery.PointInTime latest =
+                capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, live, (itemKey, read) -> read.get());
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
+        live.put("k", item("C"));
+
+        assertEquals(secondAfter(firstWrite), latest.time());
+        assertTrue(clock.instant().isBefore(latest.time()));
+        assertEquals(List.of(item("B")), latest.items());
+        assertTrue(store.get(TABLE_KEY + "#2").orElseThrow().getTime().isAfter(latest.time()));
+        assertEquals(latest.items(), capped.itemsAt(ACCOUNT, TABLE_KEY, live, latest.time(),
+                (itemKey, read) -> read.get()));
+    }
+
+    @Test
     void itemsAtKeepsHistoryForAnActiveRestoreWhileTheHistoryIsTrimmed() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
