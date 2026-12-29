@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -141,52 +142,53 @@ public final class DynamoDbRequestShapes {
      */
     static JsonNode withoutNullMembers(String action, JsonNode request) {
         String input = Holder.MODEL.operations().get(action);
-        if (input == null || SEARCH_VECTORS.equals(action) || !holdsNullMember(input, request)) {
+        if (input == null || SEARCH_VECTORS.equals(action)
+                || !anyStructure(input, request, DynamoDbRequestShapes::holdsNullMember)) {
             return request;
         }
         JsonNode copy = request.deepCopy();
-        dropNullMembers(input, copy);
+        anyStructure(input, copy, DynamoDbRequestShapes::dropNullMembers);
         return copy;
     }
 
-    private static boolean holdsNullMember(String shapeName, JsonNode node) {
+    /** Visits the structures of a request, outermost first, until {@code visitor} answers true for one. */
+    private static boolean anyStructure(String shapeName, JsonNode node, Predicate<ObjectNode> visitor) {
         if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
             return false;
         }
         Shape shape = Holder.MODEL.shapes().get(shapeName);
         if (shape.element() != null) {
             for (JsonNode element : node) {
-                if (holdsNullMember(shape.element(), element)) {
+                if (anyStructure(shape.element(), element, visitor)) {
                     return true;
                 }
             }
             return false;
         }
+        if (node instanceof ObjectNode structure && visitor.test(structure)) {
+            return true;
+        }
         for (Map.Entry<String, JsonNode> member : node.properties()) {
             String memberShape = shape.members().get(member.getKey());
-            if (member.getValue().isNull() || memberShape != null && holdsNullMember(memberShape, member.getValue())) {
+            if (memberShape != null && anyStructure(memberShape, member.getValue(), visitor)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static void dropNullMembers(String shapeName, JsonNode node) {
-        if (!node.isContainer() || ATTRIBUTE_VALUE.equals(shapeName)) {
-            return;
+    private static boolean holdsNullMember(ObjectNode structure) {
+        for (JsonNode member : structure) {
+            if (member.isNull()) {
+                return true;
+            }
         }
-        Shape shape = Holder.MODEL.shapes().get(shapeName);
-        if (shape.element() != null) {
-            node.forEach(element -> dropNullMembers(shape.element(), element));
-        } else if (node instanceof ObjectNode structure) {
-            structure.properties().removeIf(member -> member.getValue().isNull());
-            structure.properties().forEach(member -> {
-                String memberShape = shape.members().get(member.getKey());
-                if (memberShape != null) {
-                    dropNullMembers(memberShape, member.getValue());
-                }
-            });
-        }
+        return false;
+    }
+
+    private static boolean dropNullMembers(ObjectNode structure) {
+        structure.properties().removeIf(member -> member.getValue().isNull());
+        return false;
     }
 
     /**
