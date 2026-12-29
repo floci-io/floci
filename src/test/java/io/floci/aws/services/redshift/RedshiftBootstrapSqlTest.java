@@ -73,7 +73,9 @@ class RedshiftBootstrapSqlTest {
         assertTrue(end > start);
         String view = sql.substring(start, end);
 
-        assertTrue(view.contains("m.user_name = session_user"));
+        assertTrue(view.contains("m.user_name = current_user"));
+        assertTrue(view.contains("rolname = current_user"));
+        assertFalse(view.contains("session_user"));
         assertTrue(view.contains("rolsuper"));
         assertFalse(view.contains("has_schema_privilege"));
     }

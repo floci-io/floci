@@ -332,6 +332,29 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
                 assertEquals(List.of("ml.churn"), modelNames(alice));
                 assertEquals(List.of(1), integers(alice, "SELECT count(*)::int FROM svv_ml_model_info"));
 
+                statement.execute("CREATE ROLE ml_team");
+                statement.execute("GRANT ml_team TO ml_alice");
+                statement.execute("GRANT USAGE, CREATE ON SCHEMA ml TO ml_team");
+
+                alice.execute("SET ROLE ml_team");
+                try {
+                    alice.execute(createModel("ml.team_model", "predict_team(INT) RETURNS INT", ""));
+                    assertEquals(List.of("team_model"), visibleModelNames(alice));
+                } finally {
+                    alice.execute("RESET ROLE");
+                }
+                assertEquals(List.of("churn"), visibleModelNames(alice));
+                assertEquals(List.of(0), integers(bob, "SELECT count(*)::int FROM svv_ml_model_info"));
+                assertEquals(List.of(2), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+
+                statement.execute("SET ROLE ml_bob");
+                try {
+                    assertEquals(List.of(0), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+                } finally {
+                    statement.execute("RESET ROLE");
+                }
+                assertEquals(List.of(2), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
+
                 alice.execute("DROP SCHEMA ml CASCADE");
                 assertEquals(List.of(), modelNames(alice));
             }
@@ -340,6 +363,17 @@ class RedshiftMlRemoteInferenceDockerNightlyIntegrationTest {
             statement.execute("CREATE SCHEMA ml");
             assertEquals(List.of(0), integers(statement, "SELECT count(*)::int FROM svv_ml_model_info"));
         }
+    }
+
+    private static List<String> visibleModelNames(Statement statement) throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (ResultSet rows = statement.executeQuery(
+                "SELECT trim(model_name) FROM svv_ml_model_info ORDER BY model_name")) {
+            while (rows.next()) {
+                names.add(rows.getString(1));
+            }
+        }
+        return names;
     }
 
     private static List<String> modelNames(Statement statement) throws SQLException {
