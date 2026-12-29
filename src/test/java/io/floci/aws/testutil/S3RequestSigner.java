@@ -43,9 +43,9 @@ public final class S3RequestSigner implements Filter {
     private static final String SERVICE = "s3";
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
-    /** The query parameters a presigned URL carries, lowercased: a URI holding one is already signed. */
-    private static final Set<String> PRESIGN_PARAMETERS = Set.of("x-amz-algorithm", "x-amz-credential",
-            "x-amz-date", "x-amz-expires", "x-amz-security-token", "x-amz-signedheaders", "x-amz-signature");
+    /** The query parameters a presigned URL carries: a URI holding one is already signed. */
+    private static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
+            "X-Amz-Date", "X-Amz-Expires", "X-Amz-Security-Token", "X-Amz-SignedHeaders", "X-Amz-Signature");
 
     private final String accessKeyId;
     private final String secretKey;
@@ -195,7 +195,7 @@ public final class S3RequestSigner implements Filter {
         String uriQuery = uri.getRawQuery() == null ? "" : uri.getRawQuery();
         for (String pair : uriQuery.split("&")) {
             String name = URLDecoder.decode(pair.split("=", 2)[0], StandardCharsets.UTF_8);
-            if (PRESIGN_PARAMETERS.contains(name.toLowerCase(Locale.ROOT))) {
+            if (PRESIGN_PARAMETERS.contains(name)) {
                 throw new IllegalArgumentException("already presigned, it carries " + name + ": " + uri);
             }
         }
