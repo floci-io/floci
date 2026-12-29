@@ -14778,7 +14778,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "block-device-mapping.volume-type" -> matchesFilterValue(values, catalogImage.rootVolumeType);
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> catalogImage.idsAndAliases().stream().anyMatch(id -> matchesFilterValue(values, id));
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "name" -> matchesFilterValue(values, image.getName());
             case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());
@@ -14866,7 +14866,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "description" -> matchesFilterValue(values, image.getDescription());
             case "hypervisor" -> matchesFilterValue(values, image.getHypervisor());
             case "image-id" -> matchesFilterValue(values, image.getImageId());
-            case "image-type" -> matchesFilterValue(values, "machine");
+            case "image-type" -> matchesFilterValue(values, image.getImageType());
             case "is-public" -> matchesFilterValue(values, String.valueOf(image.isPublic()));
             case "name" -> matchesFilterValue(values, image.getName());
             case "owner-alias" -> matchesFilterValue(values, image.getImageOwnerAlias());

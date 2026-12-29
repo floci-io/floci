@@ -4518,7 +4518,7 @@ public class Ec2QueryHandler {
                     .elem("imageOwnerId", img.getOwnerId())
                     .elem("isPublic", String.valueOf(img.isPublic()))
                     .elem("architecture", img.getArchitecture())
-                    .elem("imageType", "machine")
+                    .elem("imageType", img.getImageType())
                     .elem("name", img.getName())
                     .elem("description", img.getDescription())
                     .elem("rootDeviceType", img.getRootDeviceType())
