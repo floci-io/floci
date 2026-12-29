@@ -31,6 +31,12 @@ const LINKS = /^\/auth\/(verify-email|magic-link\/verify|reset-password\/[^/]+|d
 /** The errors of a link that open the backend's own page, and not the app's. */
 const LINK_ERRORS = ['INVALID_TOKEN', 'TOKEN_EXPIRED'];
 const CODE_LIFETIME_MILLIS = 120_000;
+/** The routes that start a sign-in with a provider, or the linking of one. */
+const PROVIDER_STARTS = [`${BASE_PATH}/sign-in/social`, `${BASE_PATH}/link-social`];
+/** The route a provider sends the browser back to. The library turns a form that comes there into a GET. */
+const CALLBACK = /^\/auth\/callback\/[^/]+$/;
+/** How long the library waits for a provider to send the browser back. */
+const FLOW_LIFETIME_MILLIS = 600_000;
 const ROUTE = /^\/instances\/([A-Za-z0-9-]+)(\/[^?]*)?(\?.*)?$/;
 
 const instances = new Map();
@@ -56,7 +62,8 @@ async function install() {
   const [auth, migration, plugins, node, pg] = await Promise.all([import('better-auth'),
     import('better-auth/db/migration'), import('better-auth/plugins'), import('better-auth/node'), import('pg')]);
   return { ...auth, ...migration, jwt: plugins.jwt, emailOTP: plugins.emailOTP,
-    magicLink: plugins.magicLink, toNodeHandler: node.toNodeHandler, Pool: pg.default.Pool };
+    magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth,
+    toNodeHandler: node.toNodeHandler, Pool: pg.default.Pool };
 }
 
 function trustedOrigins(own, request) {
@@ -123,7 +130,7 @@ function emails(options) {
 }
 
 async function setUp({ baseURL, secret, database, options, plugins = {} }) {
-  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, toNodeHandler, Pool } = await load();
+  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = await load();
   const send = emails(options);
   const pool = new Pool({ ...database, connectionTimeoutMillis: 10_000 });
   // One that waits in the pool when its database stops. The next query meets the error itself.
@@ -157,7 +164,8 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
     }),
     ...(plugins.magicLink ? [magicLink({ ...plugins.magicLink,
       sendMagicLink: (sent, context) => send.magicLink(sent, plugins.magicLink.disableSignUp, context) })] : []),
-    ...(plugins.emailOtp ? [emailOTP({ ...plugins.emailOtp, sendVerificationOTP: send.emailOtp })] : [])],
+    ...(plugins.emailOtp ? [emailOTP({ ...plugins.emailOtp, sendVerificationOTP: send.emailOtp })] : []),
+    ...(plugins.genericOAuth ? [genericOAuth(plugins.genericOAuth)] : [])],
   };
   try {
     await (await getMigrations(all)).runMigrations();
@@ -192,13 +200,27 @@ async function route(auth, own, request, url) {
       + '<p>The link worked. You can close this page.</p></html>', { headers: { 'content-type': 'text/html' } });
   }
   if (request.method === 'POST' && url.pathname === `${BASE_PATH}/token-mode/exchange`) {
-    return exchange(auth, await request.json().catch(() => ({})));
+    return exchange(auth, await request.json().catch(() => null) ?? {});
   }
+  if (request.method === 'POST' && url.pathname === `${BASE_PATH}/token-mode/resume`) {
+    return resume(auth, request, await request.json().catch(() => null) ?? {});
+  }
+  if (request.method === 'GET' && CALLBACK.test(url.pathname)) {
+    return await park(auth, url) ?? auth.handler(request);
+  }
+  let parks = null;
   if (request.method === 'POST') {
-    const { callbackURL } = await request.clone().json().catch(() => ({})) ?? {};
+    const { callbackURL, amplifygen3Resume } = await request.clone().json().catch(() => ({})) ?? {};
     if (isTokenMode(callbackURL) && !trustsExactly(own, callbackURL)) {
       return Response.json({ code: 'TOKEN_MODE_CALLBACK_REQUIRED',
         message: 'In token mode the callbackURL has to be on an origin that is trusted exactly.' }, { status: 400 });
+    }
+    if (PROVIDER_STARTS.includes(url.pathname) && isTokenMode(callbackURL)) {
+      if (amplifygen3Resume !== true) {
+        return Response.json({ code: 'TOKEN_MODE_RESUME_REQUIRED',
+          message: 'This client is too old to sign in with a provider in token mode.' }, { status: 400 });
+      }
+      parks = callbackURL;
     }
   }
   if (request.method === 'POST' && url.pathname === `${BASE_PATH}/change-email`) {
@@ -208,6 +230,10 @@ async function route(auth, own, request, url) {
     }
   }
   const response = await auth.handler(request);
+  if (parks) {
+    await expectCallback(auth, response, parks);
+    return response;
+  }
   const location = response.headers.get('location');
   if (request.method !== 'GET' || !location || !LINKS.test(url.pathname)) {
     return response;
@@ -224,10 +250,35 @@ function isTokenMode(url) {
   return typeof url === 'string' && URL.canParse(url) && new URL(url).searchParams.get('amplifygen3_mode') === 'token';
 }
 
-const codeIdentifier = (code) => `token-mode:${createHash('sha256').update(code).digest('hex')}`;
+/** Keeps `value` under a secret, of which only the hash is stored, until it is taken or its time is over. */
+async function keep(auth, kind, secret, value, millis) {
+  await (await auth.$context).internalAdapter.createVerificationValue({ identifier: identifier(kind, secret),
+    value: JSON.stringify(value), expiresAt: new Date(Date.now() + millis) });
+}
+
+/** What is kept under a secret, once, or null. */
+async function take(auth, kind, secret) {
+  const kept = typeof secret === 'string' && secret
+    ? await (await auth.$context).internalAdapter.consumeVerificationValue(identifier(kind, secret)) : null;
+  return kept && new Date(kept.expiresAt) >= new Date() ? JSON.parse(kept.value) : null;
+}
+
+const identifier = (kind, secret) => `token-mode-${kind}:${createHash('sha256').update(secret).digest('hex')}`;
 
 /** The answer to a link of a client in token mode: it gets a code for the cookies, on the root page of its app. */
 async function land(auth, own, response, target) {
+  toRoot(target);
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length && trustsExactly(own, target.href)) {
+    const code = randomBytes(32).toString('base64url');
+    await keep(auth, 'code', code, cookies, CODE_LIFETIME_MILLIS);
+    target.searchParams.set('amplifygen3_code', code);
+  }
+  return new Response(null, { status: 302, headers: { location: target.href } });
+}
+
+/** Has `target` lead to the root page of its app, and name no page of another site to go on to. */
+function toRoot(target) {
   const back = target.searchParams.get('amplifygen3_return');
   if (back !== null && !isPath(Buffer.from(back, 'base64url').toString('utf8'), target)) {
     target.searchParams.delete('amplifygen3_return');
@@ -235,14 +286,55 @@ async function land(auth, own, response, target) {
   if (/^https?:$/.test(target.protocol)) {
     target.pathname = '/';
   }
-  const cookies = response.headers.getSetCookie();
-  if (cookies.length && trustsExactly(own, target.href)) {
-    const code = randomBytes(32).toString('base64url');
-    await (await auth.$context).internalAdapter.createVerificationValue({ identifier: codeIdentifier(code),
-      value: JSON.stringify(cookies), expiresAt: new Date(Date.now() + CODE_LIFETIME_MILLIS) });
-    target.searchParams.set('amplifygen3_code', code);
+}
+
+/** Remembers that the client that started a flow in token mode is the one to finish it. */
+async function expectCallback(auth, response, callbackURL) {
+  const { url } = response.ok ? await response.clone().json().catch(() => ({})) ?? {} : {};
+  const state = url && URL.canParse(url) ? new URL(url).searchParams.get('state') : null;
+  if (state) {
+    await keep(auth, 'flow', state, callbackURL, FLOW_LIFETIME_MILLIS);
   }
+}
+
+/**
+ * Leaves what a provider sent back to the client that started the flow, since the browser has no cookie of it here.
+ * Gives null for a flow that is not in token mode.
+ */
+async function park(auth, url) {
+  const callbackURL = await take(auth, 'flow', url.searchParams.get('state'));
+  if (!callbackURL) {
+    return null;
+  }
+  const handle = randomBytes(32).toString('base64url');
+  await keep(auth, 'callback', handle, url.pathname + url.search, CODE_LIFETIME_MILLIS);
+  const target = new URL(callbackURL);
+  toRoot(target);
+  target.searchParams.set('amplifygen3_resume', handle);
   return new Response(null, { status: 302, headers: { location: target.href } });
+}
+
+/** Finishes the flow that a handle stands for, with the cookies of the client. */
+async function resume(auth, request, { handle }) {
+  const callback = await take(auth, 'callback', handle);
+  if (!callback) {
+    return invalidCode();
+  }
+  const headers = new Headers(request.headers);
+  ['content-type', 'content-length'].forEach((name) => headers.delete(name));
+  const response = await auth.handler(new Request(new URL(callback, request.url), { headers }));
+  const location = response.headers.get('location');
+  if (!location) {
+    return response;
+  }
+  const resumed = Response.json({ redirectTo: new URL(location, request.url).href });
+  response.headers.getSetCookie().forEach((cookie) => resumed.headers.append('set-cookie', cookie));
+  return resumed;
+}
+
+function invalidCode() {
+  return Response.json({ code: 'INVALID_CODE', message: 'The code is not valid, or has been used or has expired.' },
+    { status: 400 });
 }
 
 /** Whether the client goes on to `path`: one on the origin it has landed on. */
@@ -253,15 +345,13 @@ function isPath(path, { origin }) {
 }
 
 /** Gives the cookies that a code stands for, once. */
-async function exchange(auth, { code } = {}) {
-  const kept = typeof code === 'string' && code
-    ? await (await auth.$context).internalAdapter.consumeVerificationValue(codeIdentifier(code)) : null;
-  if (!kept || new Date(kept.expiresAt) < new Date()) {
-    return Response.json({ code: 'INVALID_CODE', message: 'The code is not valid, or has been used or has expired.' },
-      { status: 400 });
+async function exchange(auth, { code }) {
+  const cookies = await take(auth, 'code', code);
+  if (!cookies) {
+    return invalidCode();
   }
   const response = Response.json({ success: true });
-  JSON.parse(kept.value).forEach((cookie) => response.headers.append('set-cookie', cookie));
+  cookies.forEach((cookie) => response.headers.append('set-cookie', cookie));
   return response;
 }
 

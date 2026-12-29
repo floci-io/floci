@@ -22,8 +22,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -50,8 +48,6 @@ class AmplifyGen3IntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/site";
-    private static final Pattern HIDDEN_FIELD =
-            Pattern.compile("<input type=\"hidden\" name=\"([^\"]*)\" value=\"([^\"]*)\">");
 
     @Inject
     Gen3AccessLogs accessLogs;
@@ -232,24 +228,14 @@ class AmplifyGen3IntegrationTest {
         refused(gen3().when().get(provider).then(), 404, "ResourceNotFoundException",
                 "No identity provider configured for app '" + name + "'. Call PutIdentityProviderConfig first.");
         gen3().when().get("/apps/" + name + "/access-controls").then().statusCode(200).body("AccessControls", empty());
-        String pool = cognito("CreateUserPool", "{\"PoolName\":\"" + name + "\"}").getString("UserPool.Id");
-        try {
-            JsonPath client = cognito("CreateUserPoolClient", "{\"UserPoolId\":\"" + pool + "\","
-                    + "\"ClientName\":\"site\",\"GenerateSecret\":true,\"AllowedOAuthFlowsUserPoolClient\":true,"
-                    + "\"AllowedOAuthFlows\":[\"code\"],"
-                    + "\"AllowedOAuthScopes\":[\"openid\",\"email\"],\"SupportedIdentityProviders\":[\"COGNITO\"],"
-                    + "\"CallbackURLs\":[\"https://auth.amplify.app/callback\"]}");
-            cognito("AdminCreateUser", "{\"UserPoolId\":\"" + pool + "\",\"Username\":\"ann\",\"UserAttributes\":"
-                    + "[{\"Name\":\"email\",\"Value\":\"ann@example.com\"}]}");
-            cognito("AdminSetUserPassword", "{\"UserPoolId\":\"" + pool + "\",\"Username\":\"ann\","
-                    + "\"Password\":\"Perm1234!\",\"Permanent\":true}");
+        try (UserPoolOfAnn pool = UserPoolOfAnn.create(name, "https://auth.amplify.app/callback")) {
             gen3().body("{\"IdentityProviderName\":\"pool\",\"IdentityProviderConfig\":{\"Oidc\":{\"IssuerUrl\":"
-                            + "\"https://cognito-idp.us-east-1.amazonaws.com/" + pool + "\",\"ClientId\":\""
-                            + client.getString("UserPoolClient.ClientId") + "\",\"ClientSecret\":\""
-                            + client.getString("UserPoolClient.ClientSecret") + "\",\"AuthorizeRequestParams\":"
+                            + "\"https://cognito-idp.us-east-1.amazonaws.com/" + pool.id() + "\",\"ClientId\":\""
+                            + pool.clientId() + "\",\"ClientSecret\":\""
+                            + pool.clientSecret() + "\",\"AuthorizeRequestParams\":"
                             + "{\"scope\":\"openid email\"}}}}").when().put(provider)
                     .then().statusCode(200).body("Status", equalTo("ACTIVE"));
-            String authorization = given().when().get("/" + pool + "/.well-known/openid-configuration").then()
+            String authorization = given().when().get("/" + pool.id() + "/.well-known/openid-configuration").then()
                     .extract().path("authorization_endpoint");
             gen3().when().get(provider).then().statusCode(200)
                     .body("IdentityProviderConfig.Oidc.AuthorizationEndpoint", equalTo(authorization))
@@ -263,11 +249,11 @@ class AmplifyGen3IntegrationTest {
             Response refused = visit(host, "/?a=1", Map.of());
             refused.then().statusCode(302).header("Location", startsWith(authorization + "?"))
                     .header("Cache-Control", equalTo("private, no-store"));
-            Response callback = signIn(refused.getHeader("Location"));
-            String back = visit("auth.amplify.app", pathOf(callback.getHeader("Location")), Map.of()).then()
+            String callback = pool.signIn(refused.getHeader("Location"));
+            String back = visit("auth.amplify.app", UserPoolOfAnn.pathOf(callback), Map.of()).then()
                     .statusCode(303).extract().header("Location");
             assertTrue(back.startsWith("http://" + host + "/"), back);
-            Response signedIn = visit(host, pathOf(back), refused.getCookies());
+            Response signedIn = visit(host, UserPoolOfAnn.pathOf(back), refused.getCookies());
             signedIn.then().statusCode(303).header("Location", equalTo("http://" + host + "/?a=1"));
             visit(host, "/?a=1", signedIn.getCookies()).then().statusCode(200).body(equalTo("<h1>hi</h1>"))
                     .header("Cache-Control", equalTo("private, no-store"));
@@ -287,43 +273,12 @@ class AmplifyGen3IntegrationTest {
             refused(gen3().when().get(control).then(), 404, "ResourceNotFoundException",
                     "Access control is not enabled on environment 'preview' in app '" + name + "'.");
             gen3().when().delete(provider).then().statusCode(200).body("", anEmptyMap());
-        } finally {
-            cognito("DeleteUserPool", "{\"UserPoolId\":\"" + pool + "\"}");
         }
-    }
-
-    /** Signs in at the pool's page, which the location names by Floci's base URL. */
-    private static Response signIn(String location) {
-        String login = given().redirects().follow(false).urlEncodingEnabled(false).when().get(pathOf(location)).then()
-                .statusCode(302).extract().header("Location");
-        Response page = given().urlEncodingEnabled(false).when().get(pathOf(login));
-        RequestSpecification form = given().redirects().follow(false).cookies(page.getCookies());
-        Matcher field = HIDDEN_FIELD.matcher(page.asString());
-        while (field.find()) {
-            form.formParam(field.group(1), field.group(2).replace("&amp;", "&"));
-        }
-        return form.formParam("username", "ann").formParam("password", "Perm1234!").when()
-                .post("/cognito-idp/login").then().statusCode(302)
-                .header("Location", startsWith("https://auth.amplify.app/callback?")).extract().response();
     }
 
     private static Response visit(String host, String path, Map<String, String> cookies) {
         return given().header("Host", host).cookies(cookies).redirects().follow(false).urlEncodingEnabled(false)
                 .when().get(path);
-    }
-
-    private static String pathOf(String url) {
-        return url.replaceFirst("^https?://[^/]+", "");
-    }
-
-    private static JsonPath cognito(String action, String body) {
-        String type = "application/x-amz-json-1.1";
-        String answer = given().header("Authorization", auth(ACCOUNT, "cognito-idp"))
-                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + action)
-                .config(RestAssuredConfig.config().encoderConfig(EncoderConfig.encoderConfig()
-                        .encodeContentTypeAs(type, ContentType.TEXT))).contentType(type).body(body)
-                .when().post("/").then().statusCode(200).extract().asString();
-        return JsonPath.from(answer.isEmpty() ? "{}" : answer);
     }
 
     private static void visitsAreLogged(String name, String host, String digest) {

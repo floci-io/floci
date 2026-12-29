@@ -45,10 +45,11 @@ public class Gen3AuthSidecar extends FlociSidecarManager {
         return config.services().amplifygen3().authUrl();
     }
 
-    /** On the network of the databases, which it connects to. */
+    /** On the network of the databases, which it connects to, as it does to Floci's user pools. */
     @Override
     protected ContainerBuilder.Builder customize(ContainerBuilder.Builder container) {
         return container.withDockerNetwork(config.services().amplify().dockerNetwork())
+                .withHostDockerInternalOnLinux()
                 .withWorkingDir("/auth")
                 .withEntrypoint(List.of("node"))
                 .withCmd(List.of("--input-type=module", "-e", script()))
