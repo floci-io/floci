@@ -518,6 +518,14 @@ public class DockerClientProducer {
         return requireAtLeastZero(value, "floci.docker.max-concurrent-launches", "FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES");
     }
 
+    static Duration launchWait(EmulatorConfig.DockerConfig docker) {
+        int seconds = docker.launchSlotTimeoutSeconds()
+                .map(value -> requireAtLeastOne(value, "floci.docker.launch-slot-timeout-seconds",
+                        "FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS"))
+                .orElseGet(docker::connectionRequestTimeoutSeconds);
+        return Duration.ofSeconds(seconds);
+    }
+
     private static int requireAtLeastOne(int value, String setting, String envVar) {
         return requireAtLeast(1, value, setting, envVar);
     }
@@ -686,7 +694,7 @@ public class DockerClientProducer {
         if (launchSlots > 0) {
             LOG.infov("At most {0} container creates and starts run at once", launchSlots);
         }
-        Duration launchWait = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
+        Duration launchWait = launchWait(config.docker());
         usePingTransport(clientConfig);
         return newDockerClient(clientConfig,
                 wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait));
