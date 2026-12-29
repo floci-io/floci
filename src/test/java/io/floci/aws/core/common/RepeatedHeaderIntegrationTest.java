@@ -86,6 +86,7 @@ class RepeatedHeaderIntegrationTest {
             "/,                        ec2,        <Response><Errors><Error>,                 IncompleteSignature",
             "/v20180820/jobs,          s3,         /doc/2018-08-20/\"><Error>,       AuthorizationHeaderMalformed",
             "/bucket/key,              s3,         encoding=\"UTF-8\"?><Error>,      AuthorizationHeaderMalformed",
+            "/bucket/key,              s3express,  encoding=\"UTF-8\"?><Error>,      AuthorizationHeaderMalformed",
     })
     void anXmlCallerReadsTheRefusalInItsServicesXml(String path, String service, String envelope, String signatureCode)
             throws Exception {

@@ -73,7 +73,7 @@ public class RepeatedHeaderFilter implements ContainerRequestFilter {
         ClaimSignals signals = ClaimSignals.from(ctx);
         String service = SigV4CredentialScope.serviceName(IamEnforcementFilter.requestAuthorization(
                 signals.authorization(), signals.queryParameters())).orElse(null);
-        if ("s3".equals(service)) {
+        if (service != null && AccountContextFilter.S3_SIGNING_NAMES.contains(service)) {
             String s3Code = signature ? "AuthorizationHeaderMalformed" : "InvalidRequest";
             return IamActionRegistry.isS3ControlRequest(service, ctx)
                     ? IamEnforcementFilter.s3ControlXmlError(s3Code, message, 400)
