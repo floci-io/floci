@@ -2,15 +2,14 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AccessDeniedForms;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsSdkActions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.VendoredResources;
-import io.floci.aws.services.iam.AccessDeniedMessages;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -18,7 +17,7 @@ import java.util.stream.Collectors;
 /** The IAM namespace of a universal target's service, and the error that service refuses a caller with. */
 final class UniversalTargetServices {
 
-    private record Denial(String code, int status, String spelling) {
+    private record Denial(String code, int status) {
     }
 
     private static final JsonNode DATA = VendoredResources.read(
@@ -98,20 +97,9 @@ final class UniversalTargetServices {
         if (denial == null) {
             throw new IllegalArgumentException("No access denied error for the universal target service " + service);
         }
-        String worded = AccessDeniedForms.fixedMessage(service).orElseGet(() -> denial.spelling() == null ? message
-                : AccessDeniedMessages.withAction(message, action -> respell(denial.spelling(), action)));
+        String worded = AccessDeniedForms.fixedMessage(service)
+                .orElseGet(() -> AwsSdkActions.accessDeniedMessage(service, message));
         return new AwsException(denial.code(), worded, denial.status());
-    }
-
-    private static String respell(String spelling, String action) {
-        return switch (spelling) {
-            case "upper-namespace" -> {
-                int colon = action.indexOf(':');
-                yield action.substring(0, colon).toUpperCase(Locale.ROOT) + action.substring(colon);
-            }
-            case "lower" -> action.toLowerCase(Locale.ROOT);
-            default -> throw new IllegalStateException("Unknown action spelling " + spelling);
-        };
     }
 
     private static Map<String, String> namespaces(JsonNode node) {
@@ -158,8 +146,7 @@ final class UniversalTargetServices {
         Map<String, Denial> denials = new HashMap<>();
         for (Map.Entry<String, JsonNode> entry : node.properties()) {
             JsonNode denial = entry.getValue();
-            denials.put(entry.getKey(), new Denial(denial.path("code").asString(), denial.path("status").asInt(),
-                    denial.has("spelling") ? denial.path("spelling").asString() : null));
+            denials.put(entry.getKey(), new Denial(denial.path("code").asString(), denial.path("status").asInt()));
         }
         return denials;
     }

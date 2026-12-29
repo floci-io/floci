@@ -24,10 +24,10 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
     }
 
 
-def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None, prefixes=None,
-          unsupported=None, parameters=None, dead_letter="") -> dict:
-    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {},
-                   prefixes or [], unsupported or {}, parameters or {}, dead_letter)
+def build(models: dict, source: dict, scope=None, codes=None, statuses=None, spellings=None, templated=None,
+          prefixes=None, unsupported=None, parameters=None, dead_letter="") -> dict:
+    return r.build(models, source, "botocore test", scope or {}, codes or {}, statuses or {}, spellings or {},
+                   templated or {}, prefixes or [], unsupported or {}, parameters or {}, dead_letter)
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -146,6 +146,18 @@ def test_two_access_denied_exceptions_in_one_model_are_refused():
 def test_a_measured_code_fills_a_service_whose_model_has_none():
     doc = one({"sqs": SQS}, codes={"sqs": ("AccessDenied", "https://example.test/pull/1")})
     assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 400}}
+
+
+def test_a_measured_status_replaces_the_400_of_a_measured_code():
+    codes = {"sqs": ("AccessDenied", "https://example.test")}
+    doc = one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "https://example.test")})
+    assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 403}}
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (400, "https://example.test")})
+    with pytest.raises(SystemExit, match="no measured code"):
+        one({"sqs": SQS}, statuses={"sqs": (403, "https://example.test")})
+    with pytest.raises(SystemExit, match="cites no https"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "by hand")})
 
 
 def test_a_measured_code_for_a_modeled_service_is_refused():

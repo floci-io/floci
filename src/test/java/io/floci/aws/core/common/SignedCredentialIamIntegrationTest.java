@@ -46,7 +46,7 @@ class SignedCredentialIamIntegrationTest {
              SignedIamUsers.User other = SignedIamUsers.createUser(endpoint, "one-credential-")) {
             assertEquals(200, listQueues(sqsHeaders(allowed)).statusCode());
             HttpResponse<String> own = listQueues(sqsHeaders(other));
-            assertEquals(400, own.statusCode(), own.body());
+            assertEquals(403, own.statusCode(), own.body());
             assertTrue(own.body().contains("AccessDeniedException"), own.body());
 
             assertIncompleteSignature(listQueues(withAnotherParameter(allowed, "sqs", sqsHeaders(other))));

@@ -3960,7 +3960,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      *   <li>{@code application/x-www-form-urlencoded} body → AWS Query
      *       {@code <ErrorResponse>...</ErrorResponse>} (IAM/STS/EC2/SQS/SNS/...), with the code
      *       {@link #queryAccessDeniedCode} gives the service that serves the request</li>
-     *   <li>JSON 1.x: JSON with HTTP 400; REST-JSON: JSON with its modelled denial status, defaulting to HTTP 403</li>
+     *   <li>JSON 1.x: JSON with HTTP 400, or 403 for SQS; REST-JSON: JSON with its modelled denial status,
+     *       defaulting to HTTP 403</li>
      *   <li>CBOR: the request's own encoding with HTTP 403, from {@link #accessDeniedForRequest},
      *       which has the request to read it from</li>
      * </ul>
@@ -3990,9 +3991,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         return accessDeniedForRequest(action, credentialScope, ctx, resourceArn, accessDeniedMessage(action));
     }
 
-    /** As above, answering {@code message}, such as one naming the policy type that refused the request. */
+    /** As above, answering {@code refusal}, such as one naming the policy type that refused the request. */
     private Response accessDeniedForRequest(String action, String credentialScope,
-                                                 ContainerRequestContext ctx, String resourceArn, String message) {
+                                                 ContainerRequestContext ctx, String resourceArn, String refusal) {
+        String message = AwsSdkActions.accessDeniedMessage(credentialScope, refusal);
         if (ctx.getProperty(REFUSED_USE_CODE) instanceof String code) {
             return refusedUse(ctx, code, message);
         }
@@ -4052,7 +4054,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public static Response accessDeniedAnswer(String credentialScope, WireProtocol protocol, String message) {
         MediaType mediaType = protocol == WireProtocol.AWS_QUERY
                 ? MediaType.APPLICATION_FORM_URLENCODED_TYPE : MediaType.APPLICATION_JSON_TYPE;
-        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message,
+        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false,
+                AwsSdkActions.accessDeniedMessage(credentialScope, message),
                 IamActionRegistry.accessDeniedStatus(credentialScope, 403));
     }
 
@@ -4071,7 +4074,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 || ProtocolErrorResponses.isFormEncoded(requestMediaType)) {
             return queryXmlError(queryAccessDeniedCode(credentialScope), message);
         }
-        return jsonAccessDenied(message, jsonAccessDeniedStatus(protocol, restStatus));
+        return jsonAccessDenied(message, jsonAccessDeniedStatus(credentialScope, protocol, restStatus));
     }
 
     /**
@@ -4079,13 +4082,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@link #filter} answers one its caller may not make.
      */
     static int accessDeniedStatus(String credentialScope, ContainerRequestContext ctx) {
-        return jsonAccessDeniedStatus(claimedProtocol(ctx),
+        return jsonAccessDeniedStatus(credentialScope, claimedProtocol(ctx),
                 IamActionRegistry.accessDeniedStatus(credentialScope, ctx, 403));
     }
 
-    /** HTTP 400 for a JSON 1.x request, and {@code restStatus}, the service's modelled denial status, for others. */
-    private static int jsonAccessDeniedStatus(WireProtocol protocol, int restStatus) {
-        return protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1 ? 400 : restStatus;
+    /**
+     * HTTP 400, or 403 for SQS, for a JSON 1.x request, and {@code restStatus}, the service's modelled denial status,
+     * for others.
+     */
+    private static int jsonAccessDeniedStatus(String credentialScope, WireProtocol protocol, int restStatus) {
+        boolean json = protocol == WireProtocol.AWS_JSON_1_0 || protocol == WireProtocol.AWS_JSON_1_1;
+        return json ? AwsSdkActions.jsonDeniedStatus(credentialScope) : restStatus;
     }
 
     /**

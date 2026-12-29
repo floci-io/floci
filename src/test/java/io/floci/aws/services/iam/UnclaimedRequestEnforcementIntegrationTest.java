@@ -133,9 +133,9 @@ class UnclaimedRequestEnforcementIntegrationTest {
 
         listQueues(lister).then().statusCode(200);
         listQueues(other).then()
-                .statusCode(400)
+                .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body("message", containsString("sqs:ListQueues"));
+                .body("message", containsString("sqs:listqueues"));
     }
 
     @Test

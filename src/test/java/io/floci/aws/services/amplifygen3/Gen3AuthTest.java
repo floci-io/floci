@@ -237,10 +237,23 @@ class Gen3AuthTest {
         assertTrue(unavailable.getEntity().toString().contains("DATABASE_UNAVAILABLE"));
     }
 
+    @Test
+    void onlyFlociSaysThatARequestWasSigned() {
+        ask(branch, Map.of("X-Signed", "true"));
+        assertNull(header("X-signed"));
+
+        ask(branch, Map.of(), true);
+        assertEquals(List.of("true"), header("X-signed"));
+    }
+
     private Response ask(Gen3Branch asked, Map<String, String> headers) {
+        return ask(asked, headers, false);
+    }
+
+    private Response ask(Gen3Branch asked, Map<String, String> headers, boolean signed) {
         return auth.answer(asked, new Call("GET", "b1.amplify-backend.floci.test", "/auth/get-session?a=b",
                 List.copyOf(headers.entrySet()), null, -1, Duration.ofSeconds(10)), null,
-                List.of("https://shop.amplify.app")).build();
+                List.of("https://shop.amplify.app"), signed).build();
     }
 
     private List<String> header(String name) {

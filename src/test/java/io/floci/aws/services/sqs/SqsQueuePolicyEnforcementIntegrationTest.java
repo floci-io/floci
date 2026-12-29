@@ -93,7 +93,7 @@ class SqsQueuePolicyEnforcementIntegrationTest {
         ownerRequest(allowed, queue, "").statusCode(200).body(containsString(queue.url()));
         jsonOwnerRequest(allowed, queueName(queue), "").statusCode(200).body("QueueUrl", is(queue.url()));
         ownerRequest(denied, queue, "").statusCode(403);
-        jsonOwnerRequest(denied, queueName(queue), "").statusCode(400).body("__type", is("AccessDeniedException"));
+        jsonOwnerRequest(denied, queueName(queue), "").statusCode(403).body("__type", is("AccessDeniedException"));
     }
 
     @Test

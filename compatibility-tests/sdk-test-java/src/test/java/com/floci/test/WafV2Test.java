@@ -112,6 +112,14 @@ class WafV2Test {
         GetWebAclResponse byArn = waf.getWebACL(r -> r.arn(aclArn));
         assertThat(byArn.webACL()).isEqualTo(resp.webACL());
         assertThat(byArn.lockToken()).isEqualTo(aclLockToken);
+
+        assertThatThrownBy(() -> waf.getWebACL(r -> r.arn(ipSetArn)))
+                .isInstanceOfSatisfying(Wafv2Exception.class, error -> {
+                    assertThat(error.statusCode()).isEqualTo(400);
+                    assertThat(error.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+                    assertThat(error.awsErrorDetails().errorMessage())
+                            .isEqualTo("Invalid ARN provided for GetWebACLRequest " + ipSetArn);
+                });
     }
 
     @Test

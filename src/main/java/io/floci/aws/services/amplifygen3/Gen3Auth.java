@@ -52,9 +52,10 @@ public class Gen3Auth {
     /** Answers with the cookies to keep, a JSON array of {@code Set-Cookie} lines. */
     static final String SET_SESSION = "X-AmplifyGen3-Set-Session";
     private static final String TRUSTED = "x-trusted-origins";
+    private static final String SIGNED = "x-signed";
     /** The sidecar's, on an answer to a request that ran nothing. */
     private static final String INSTANCE = "x-instance";
-    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED);
+    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED, SIGNED);
     // The first installs Better Auth.
     private static final Duration SET_UP_TIMEOUT = Duration.ofMinutes(3);
     private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(30);
@@ -104,8 +105,10 @@ public class Gen3Auth {
      * @param call    the request, with its whole path
      * @param body    its whole body, or null for none
      * @param trusted the origins it names that are sites of the environment
+     * @param signed  whether AWS credentials signed it, so that it may ask as an admin
      */
-    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, List<String> trusted) {
+    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, List<String> trusted,
+                                    boolean signed) {
         Optional<String> unsupported = Gen3AuthEmails.unsupported(call.headers());
         if (unsupported.isPresent()) {
             return Gen3DataApi.error(400, "UNSUPPORTED_LOCALE",
@@ -131,6 +134,9 @@ public class Gen3Auth {
         }
         if (!trusted.isEmpty()) {
             headers.add(Map.entry(TRUSTED, array(trusted)));
+        }
+        if (signed) {
+            headers.add(Map.entry(SIGNED, "true"));
         }
         try {
             Reply reply = emails.send(branch, call.headers(), ask(branch, new Call(call.method(), call.host(),

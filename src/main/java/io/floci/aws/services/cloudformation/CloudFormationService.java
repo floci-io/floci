@@ -705,8 +705,9 @@ public class CloudFormationService implements ResourceProvider {
      * {@code CreateStack}/{@code UpdateStack}/StackSet deployment create internally and execute
      * immediately.
      *
-     * <p>An explicit change set keeps the S3 snippets used in its preview. A CREATE change set can attach to a
-     * stack already sitting in {@code REVIEW_IN_PROGRESS}, because that status means "a CREATE
+     * <p>An explicit change set, and the implicit change set of a create, keeps the S3 snippets used
+     * to prepare its processed template. A CREATE change set can attach to a stack already sitting
+     * in {@code REVIEW_IN_PROGRESS}, because that status means "a CREATE
      * change set was created here and nobody has executed it yet" - the stack is a placeholder, not
      * a deployment. {@code aws cloudformation deploy} and SAM rely on this: {@code has_stack} in the
      * AWS CLI's deployer treats a {@code REVIEW_IN_PROGRESS} stack as nonexistent and sends a second
@@ -797,12 +798,18 @@ public class CloudFormationService implements ResourceProvider {
         String preflightStackId = identity != null ? identity.getStackId()
                 : createdStackId != null ? createdStackId : "";
 
-        ChangeSetIncludes includes = explicitChangeSet
-                ? captureChangeSetIncludes(submitted, parameters, region, accountId, preflightStackName, preflightStackId)
+        // Explicit change sets and the implicit change set a CreateStack runs both prepare what the
+        // stack will deploy, so Processed is the transformed body while an execution waits for a
+        // worker. An implicit update records what it deployed once it executes instead.
+        boolean prepareProcessedTemplate = explicitChangeSet || isCreateType;
+        ChangeSetIncludes includes = prepareProcessedTemplate
+                ? RequestScopes.callAs(accountId, region, () -> captureChangeSetIncludes(
+                        submitted, parameters, region, accountId, preflightStackName, preflightStackId))
                 : ChangeSetIncludes.NONE;
         String previewBody = includes.body() != null ? includes.body() : resolvedTemplate;
         SamPreflight sam = includes.failureReason() != null ? new SamPreflight(includes.failureReason(), null)
-                : samTransformPreflight(stackName, previewBody, parameters, region);
+                : RequestScopes.callAs(accountId, region,
+                        () -> samTransformPreflight(stackName, previewBody, parameters, region));
         String transformFailure = sam.failureReason();
 
         // Reject an unresolvable or circular dependency graph up front, before any stack state is
@@ -852,7 +859,7 @@ public class CloudFormationService implements ResourceProvider {
         ChangeSet[] created = new ChangeSet[1];
         boolean[] unchanged = new boolean[1];
         Stack stack = stacks.compute(stackKey(accountId, canonicalStackName, region), (k, existing) -> {
-            if (existing != named && !includes.equals(ChangeSetIncludes.NONE)) {
+            if (explicitChangeSet && existing != named && !includes.equals(ChangeSetIncludes.NONE)) {
                 // The stack changed while reading S3. Resolve any AWS::StackId in the location again.
                 return existing;
             }
@@ -929,9 +936,8 @@ public class CloudFormationService implements ResourceProvider {
             } else {
                 cs.setStatus("CREATE_COMPLETE");
                 cs.setExecutionStatus("AVAILABLE");
-                // An implicit change set has not merged its includes yet; it records what it
-                // deployed once it executes.
-                if (explicitChangeSet) {
+                // An implicit update records what it deployed once it executes.
+                if (prepareProcessedTemplate) {
                     cs.setProcessedTemplateBody(sam.expanded() != null
                             ? objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(sam.expanded())
                             : previewBody);
@@ -2284,7 +2290,7 @@ public class CloudFormationService implements ResourceProvider {
                                          List<StackEvent> events,
                                          Map<String, ChangeSet> changeSets,
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
-                                         String stackPolicyBody, String originalTemplateBody,
+                                         String stackPolicyBody, String templateBody, String originalTemplateBody,
                                          boolean rollbackDisabled, String roleArn,
                                          HandlerPrincipal handlerPrincipal) {}
 
@@ -2341,6 +2347,9 @@ public class CloudFormationService implements ResourceProvider {
                 // The stack has its template once CreateStack answers, as GetTemplate and GetTemplateSummary read
                 // it on AWS, not only once its creation starts, which waits for a free operation thread.
                 existing.setOriginalTemplateBody(cs.getTemplateBody());
+                existing.setTemplateBody(cs.getProcessedTemplateBody() != null
+                        ? cs.getProcessedTemplateBody()
+                        : cs.getTemplateBody());
             }
             if (isCreate && disableRollback) {
                 existing.setOnFailure("DO_NOTHING");
@@ -2824,8 +2833,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         return new StackMutationSnapshot(stack.getStatus(), stack.getStatusReason(), stack.getLastUpdatedTime(),
                 stack.eventsSnapshot(), stack.changeSetsSnapshot(), states, stack.getStackPolicyBody(),
-                stack.getOriginalTemplateBody(), stack.isRollbackDisabled(), stack.getRoleArn(),
-                stack.getHandlerPrincipal());
+                stack.getTemplateBody(), stack.getOriginalTemplateBody(), stack.isRollbackDisabled(),
+                stack.getRoleArn(), stack.getHandlerPrincipal());
     }
 
     private void restore(Stack stack, StackMutationSnapshot snapshot) {
@@ -2836,6 +2845,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setStatus(snapshot.status());
         stack.setLastUpdatedTime(snapshot.lastUpdatedTime());
         stack.setStackPolicyBody(snapshot.stackPolicyBody());
+        stack.setTemplateBody(snapshot.templateBody());
         stack.setOriginalTemplateBody(snapshot.originalTemplateBody());
         stack.setRollbackDisabled(snapshot.rollbackDisabled());
         stack.setRoleArn(snapshot.roleArn());
@@ -2894,7 +2904,8 @@ public class CloudFormationService implements ResourceProvider {
             return changeSetTemplate(stackName, changeSetName, stage, region);
         }
         Stack stack = getStackOrThrow(stackName, region);
-        // Processed is the SAM/AWS::Include-expanded form templateBody holds after executeTemplate.
+        // Processed is the SAM/AWS::Include-expanded form templateBody holds once creation is
+        // claimed (and updated by executeTemplate).
         // Original (also the default, matching real AWS) is the template exactly as the caller
         // submitted it. originalTemplateBody is only absent for stacks persisted by a floci version
         // predating this field, hence the fallback to templateBody; getTemplateSummary reads the

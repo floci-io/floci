@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.glue.model.DatabaseAttributes;
 import software.amazon.awssdk.services.glue.model.GetDatabasesResponse;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -68,8 +69,11 @@ class GlueDatabasesPaginationIntegrationTest {
         String account = "741648700615";
         GlueCatalogFixtures.withCatalog(account, "attributes_a_", (client, first) ->
                 GlueCatalogFixtures.withCatalog(account, "attributes_b_", (sameAccount, second) -> {
+                    Instant created = client.getDatabase(request -> request.name(second)).database().createTime();
+                    assertNotNull(created);
                     client.updateDatabase(request -> request.name(second).databaseInput(input -> input.name(second)
                             .description("left out").parameters(Map.of("left", "out"))));
+                    assertEquals(created, client.getDatabase(request -> request.name(second)).database().createTime());
                     Database named = Database.builder().catalogId(account)
                             .createTableDefaultPermissions(List.of()).build();
 

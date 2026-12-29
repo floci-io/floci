@@ -4,7 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -21,15 +20,6 @@ final class DynamoDbLegacyWriteEntries {
     private static final List<String> ADD_TYPES = List.of("N", "SS", "NS", "BS", "L");
 
     private DynamoDbLegacyWriteEntries() {}
-
-    // DynamoDB reads a null member of an entry as an absent one.
-    static void dropNullMembers(JsonNode entries) {
-        for (JsonNode entry : entries) {
-            if (entry instanceof ObjectNode object) {
-                object.properties().removeIf(member -> member.getValue().isNull());
-            }
-        }
-    }
 
     // DynamoDB checks which members every entry holds before it reads the first value.
     static void requireValidExpected(JsonNode expected) {
