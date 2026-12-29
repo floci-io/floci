@@ -957,7 +957,9 @@ public class KmsJsonHandler {
         KmsKey key = service.describeKey(keyId, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("KeyId", key.getArn());
-        response.put("DeletionDate", key.getDeletionDate());
+        if (key.getDeletionDate() > 0) {
+            response.put("DeletionDate", key.getDeletionDate());
+        }
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
@@ -1320,6 +1322,9 @@ public class KmsJsonHandler {
         addAlgorithms(k, keyMetadata);
         if (k.getDeletionDate() > 0) {
             keyMetadata.put("DeletionDate", k.getDeletionDate());
+        }
+        if (k.getPendingDeletionWindowInDays() != null) {
+            keyMetadata.put("PendingDeletionWindowInDays", k.getPendingDeletionWindowInDays());
         }
         return keyMetadata;
     }

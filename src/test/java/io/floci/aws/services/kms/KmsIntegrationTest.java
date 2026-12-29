@@ -790,6 +790,25 @@ class KmsIntegrationTest {
     }
 
     @Test
+    void aPrimaryKeyWithAReplicaAnswersNoDeletionDate() {
+        String keyId = kms("us-east-1", "CreateKey", "{\"MultiRegion\":true}")
+                .statusCode(200).extract().path("KeyMetadata.KeyId");
+        kms("us-east-1", "ReplicateKey", "{\"KeyId\":\"" + keyId + "\",\"ReplicaRegion\":\"us-west-2\"}")
+                .statusCode(200);
+
+        kms("us-east-1", "ScheduleKeyDeletion", "{\"KeyId\":\"" + keyId + "\",\"PendingWindowInDays\":7}")
+                .statusCode(200)
+                .body("KeyState", equalTo("PendingReplicaDeletion"))
+                .body("PendingWindowInDays", equalTo(7))
+                .body("$", not(hasKey("DeletionDate")));
+        kms("us-east-1", "DescribeKey", "{\"KeyId\":\"" + keyId + "\"}")
+                .statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("PendingReplicaDeletion"))
+                .body("KeyMetadata.PendingDeletionWindowInDays", equalTo(7))
+                .body("KeyMetadata", not(hasKey("DeletionDate")));
+    }
+
+    @Test
     void enableKeyOnPendingDeletionKeyFails() {
         String keyId = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")

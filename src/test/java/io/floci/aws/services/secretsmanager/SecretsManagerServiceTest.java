@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
@@ -1515,12 +1516,13 @@ class SecretsManagerServiceTest {
         assertEquals("EncryptionFailure", ex.getErrorCode());
     }
 
-    @Test
-    void createSecretRejectsAKmsKeyPendingDeletion() {
+    @ParameterizedTest
+    @ValueSource(strings = {"PendingDeletion", "PendingReplicaDeletion"})
+    void createSecretRejectsAKmsKeyPendingDeletion(String keyState) {
         KmsService kms = Mockito.mock(KmsService.class);
         Mockito.when(kms.describeKey(ArgumentMatchers.anyString(),
                         ArgumentMatchers.anyString()))
-                .thenReturn(kmsKey(true, "PendingDeletion"));
+                .thenReturn(kmsKey(true, keyState));
 
         AwsException ex = assertThrows(AwsException.class, () -> serviceWithKms(kms)
                 .createSecret("kms-secret", "v1", null, null, "doomed-key", null, REGION));
