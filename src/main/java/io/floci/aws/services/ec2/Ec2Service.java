@@ -22942,11 +22942,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Topology lock first, the order a launch takes them: reconciling a gone host takes it inside.
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
-                NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-                if (isTaken(ni)) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
-                }
+                NetworkInterface ni = requireDeletableNetworkInterface(region, networkInterfaceId);
                 releaseInterfaceAddresses(region, networkInterfaceId, true);
                 networkInterfaces.delete(key(region, networkInterfaceId));
                 removeTags(region, networkInterfaceId);
@@ -23453,10 +23449,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return volumes.get(storeKey);
     }
 
+    private NetworkInterface requireDeletableNetworkInterface(String region, String networkInterfaceId) {
+        NetworkInterface stored = getNetworkInterface(region, networkInterfaceId);
+        if (stored != null) {
+            NetworkInterface current = releaseIfHostIsGone(region, stored);
+            if (!isTaken(current)) {
+                return current;
+            }
+        } else {
+            // RunInstances keeps a launch-created interface on the instance until it needs a standalone record.
+            InstanceNetworkInterface attached = networkInterfaceId == null ? null
+                    : interfaceHost(region, networkInterfaceId)
+                            .map(host -> instanceCopy(host, networkInterfaceId)).orElse(null);
+            if (attached == null || (attached.getOwnerId() != null
+                    && !callerAccountId().equals(attached.getOwnerId()))) {
+                throw networkInterfaceNotFound(networkInterfaceId);
+            }
+        }
+        throw new AwsException("InvalidParameterValue",
+                "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
+    }
+
+    private static AwsException networkInterfaceNotFound(String networkInterfaceId) {
+        return new AwsException("InvalidNetworkInterfaceID.NotFound",
+                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+    }
+
     private NetworkInterface requireStandaloneNetworkInterface(String region, String networkInterfaceId) {
-        NetworkInterface ni = networkInterfaces.get(key(region, networkInterfaceId)).orElseThrow(() ->
-                new AwsException("InvalidNetworkInterfaceID.NotFound",
-                        "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
+        NetworkInterface ni = networkInterfaces.get(key(region, networkInterfaceId))
+                .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
         return releaseIfHostIsGone(region, ni);
     }
 
