@@ -13,7 +13,7 @@ name is its operation's with the first letter lower-cased.
 A required member has the name the AWS SDK for Java gives it. The first letter is upper-cased, and of the capitals that
 open a name only the first and the one that starts the next word are kept. A name that is a word of Java or a method of
 every SDK class ends in `Value`, and `RENAMED` gives the members a service's SDK renames. The members are in the order
-of the input shape's `required` list. A payload the SDK streams comes last, also where the model does not require it.
+of the input shape's `required` list. A payload the SDK streams is added at the end where the model does not require it.
 
 The document also gives each service's IAM namespace, its model's signing name (`signingName`, else `endpointPrefix`)
 through the `scopeNamespaces` of src/main/resources/aws/iam-authorized-actions.json, and what the service answers a
