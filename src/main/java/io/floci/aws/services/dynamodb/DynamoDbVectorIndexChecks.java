@@ -93,10 +93,8 @@ final class DynamoDbVectorIndexChecks {
                 projected.add(JsonNodes.asText(element.path("AttributeName")));
             }
         }
-        if (MAX_PROJECTED_ATTRIBUTES < projected.size()) {
-            throw invalidParameter("Number of projected attributes for a vector index exceeds limit of "
-                    + MAX_PROJECTED_ATTRIBUTES + ", number of projected attributes:" + projected.size());
-        }
+        DynamoDbCreateTableChecks.requireProjectedAttributesWithin(MAX_PROJECTED_ATTRIBUTES, "for a vector index",
+                projected.size());
         return projected.size();
     }
 

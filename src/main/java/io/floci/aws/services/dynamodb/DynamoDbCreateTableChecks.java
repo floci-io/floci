@@ -84,9 +84,13 @@ final class DynamoDbCreateTableChecks {
             projectedAttributes += DynamoDbVectorIndexChecks.requireValidProjection(index);
         }
         DynamoDbVectorIndexChecks.requireUndefined(dimensions.keySet(), definitions);
-        if (MAX_PROJECTED_ATTRIBUTES < projectedAttributes) {
-            throw invalidParameter("Number of projected attributes in all indexes exceeds limit of "
-                    + MAX_PROJECTED_ATTRIBUTES + ", number of projected attributes:" + projectedAttributes);
+        requireProjectedAttributesWithin(MAX_PROJECTED_ATTRIBUTES, "in all indexes", projectedAttributes);
+    }
+
+    static void requireProjectedAttributesWithin(int limit, String scope, int attributes) {
+        if (limit < attributes) {
+            throw invalidParameter("Number of projected attributes " + scope + " exceeds limit of " + limit
+                    + ", number of projected attributes:" + attributes);
         }
     }
 
