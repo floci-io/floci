@@ -12,10 +12,8 @@ import java.util.stream.Stream;
 import static io.floci.aws.testing.CfnStackWaits.awaitStatus;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -447,10 +445,8 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         ruleOfObject.put("other/twenty-one,21,", "large");
         ruleOfObject.forEach((object, rule) -> {
             String[] keySizeTags = object.split(",", -1);
-            given().header("x-amz-tagging", keySizeTags[2]).body("x".repeat(Integer.parseInt(keySizeTags[1])))
-                    .when().put("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200);
-            given().when().head("/" + bucket + "/" + keySizeTags[0]).then().statusCode(200)
-                    .header("x-amz-expiration", rule == null ? nullValue() : endsWith("rule-id=\"" + rule + "\""));
+            int size = Integer.parseInt(keySizeTags[1]);
+            assertEquals(rule, expiringRule(bucket, keySizeTags[0], size, keySizeTags[2]), object);
         });
     }
 
@@ -473,13 +469,14 @@ class CloudFormationS3BucketPropertiesIntegrationTest {
         awaitStatus(stackId, "CREATE_COMPLETE");
 
         assertEquals("size: null, tag: null, all: all", Stream.of("size", "tag", "all")
-                .map(prefix -> prefix + ": " + expiringRule(bucket, prefix + "/object"))
+                .map(prefix -> prefix + ": " + expiringRule(bucket, prefix + "/object", 5, ""))
                 .collect(Collectors.joining(", ")));
     }
 
-    /** The id of the lifecycle rule that expires a new object, or null for none. */
-    private static String expiringRule(String bucket, String key) {
-        given().body("12345").when().put("/" + bucket + "/" + key).then().statusCode(200);
+    /** The id of the lifecycle rule that expires a new object of {@code size} bytes, or null for none. */
+    private static String expiringRule(String bucket, String key, int size, String tagging) {
+        given().header("x-amz-tagging", tagging).body("x".repeat(size))
+                .when().put("/" + bucket + "/" + key).then().statusCode(200);
         String expiration = given().when().head("/" + bucket + "/" + key).then().statusCode(200)
                 .extract().header("x-amz-expiration");
         return expiration == null ? null : expiration.replaceFirst(".*rule-id=\"(.*)\"$", "$1");
