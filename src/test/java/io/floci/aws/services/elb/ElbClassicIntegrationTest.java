@@ -1,17 +1,26 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
+import software.amazon.awssdk.services.elasticloadbalancing.model.Instance;
+import software.amazon.awssdk.services.elasticloadbalancing.model.InstanceState;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -282,7 +291,34 @@ class ElbClassicIntegrationTest {
 
     @Test
     @Order(10)
-    void describeInstanceHealthRejectsAnUnregisteredInstance() {
+    void namedDeregisteredInstanceIsOutOfServiceAndAbsentFromTheUnfilteredList() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+             ElasticLoadBalancingClient elb = AwsTestClients.create(
+                     ElasticLoadBalancingClient.builder(), "test", Region.US_EAST_1)) {
+            String id = ec2.runInstances(r -> r.imageId("ami-test").instanceType("t3.micro").minCount(1).maxCount(1))
+                    .instances().getFirst().instanceId();
+            Instance instance = Instance.builder().instanceId(id).build();
+            try {
+                elb.registerInstancesWithLoadBalancer(r -> r.loadBalancerName(LB).instances(instance));
+                elb.deregisterInstancesFromLoadBalancer(r -> r.loadBalancerName(LB).instances(instance));
+
+                List<InstanceState> states = elb.describeInstanceHealth(r -> r.loadBalancerName(LB)
+                        .instances(instance)).instanceStates();
+                assertEquals(1, states.size());
+                assertEquals(id, states.getFirst().instanceId());
+                assertEquals("OutOfService", states.getFirst().state());
+                assertEquals("Instance is not currently registered with the LoadBalancer.",
+                        states.getFirst().description());
+                assertTrue(elb.describeInstanceHealth(r -> r.loadBalancerName(LB)).instanceStates().isEmpty());
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(id));
+            }
+        }
+    }
+
+    @Test
+    @Order(10)
+    void describeInstanceHealthRejectsAnUnknownInstance() {
         given()
                 .formParam("Action", "DescribeInstanceHealth")
                 .formParam("Version", V1)

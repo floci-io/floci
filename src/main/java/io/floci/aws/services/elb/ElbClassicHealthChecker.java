@@ -50,6 +50,10 @@ public class ElbClassicHealthChecker implements Resettable {
                     "Instance registration is still in progress.");
         }
 
+        static InstanceHealth notRegistered() {
+            return new InstanceHealth("OutOfService", null, "Instance is not currently registered with the LoadBalancer.");
+        }
+
         static InstanceHealth failedChecks() {
             return new InstanceHealth("OutOfService", "Instance",
                     "Instance has failed at least the UnhealthyThreshold number of health checks "
