@@ -88,7 +88,7 @@ MEASURED_CODES = {
 MEASURED_STATUSES = {
     "sqs": (403, (
         "8 JSON actions called as a role without policies, measured on 2026-12-28 in us-east-1, "
-        "https://github.com/floci-io/floci/pull/0")),
+        "https://github.com/floci-io/floci/pull/12857")),
 }
 MEASURED_SPELLINGS = {
     "sns": ("SNS:TagResource", _DLQ_EVIDENCE.format("sns:tagResource target, and SNS:Publish for sns:publish)")),
