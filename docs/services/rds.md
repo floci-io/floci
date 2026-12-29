@@ -371,6 +371,8 @@ Instance DB parameter groups also include the read-only `default.<family>` group
 every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
 resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
 `InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+An instance created without a parameter group reports the AWS family name, for example `default.mysql8.0`,
+`default.postgres16`, `default.oracle-ee-19`, `default.sqlserver-se-15.0` and `default.db2-ae-11.5`.
 
 ## Cluster parameter groups
 
