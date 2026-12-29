@@ -30,6 +30,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.UnknownHostException;
@@ -39,10 +40,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.function.IntSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -77,12 +74,17 @@ public class Gen3OidcClient {
         this.config = config;
         this.port = port;
         this.objectMapper = objectMapper;
+        this.client = httpClient(config);
+    }
+
+    /** A client that trusts what {@code config} says and follows no redirect. */
+    static CloseableHttpClient httpClient(EmulatorConfig config) {
         PoolingHttpClientConnectionManagerBuilder connections = PoolingHttpClientConnectionManagerBuilder.create()
                 .setDnsResolver(new ValidatingDnsResolver(SystemDefaultDnsResolver.INSTANCE,
                         Gen3OidcClient::refuseMetadata));
         ContainerCaBundle.sslContext(config).ifPresent(trusted -> connections.setTlsSocketStrategy(
                 ClientTlsStrategyBuilder.create().setSslContext(trusted).buildClassic()));
-        this.client = HttpClients.custom().setConnectionManager(connections.build()).disableRedirectHandling()
+        return HttpClients.custom().setConnectionManager(connections.build()).disableRedirectHandling()
                 .disableAutomaticRetries().disableCookieManagement().build();
     }
 
@@ -179,35 +181,23 @@ public class Gen3OidcClient {
 
     private JsonNode send(HttpUriRequestBase request, Duration timeout) throws ProviderException {
         request.setHeader(HttpHeaders.ACCEPT, "application/json");
-        FutureTask<JsonNode> exchange = new FutureTask<>(() -> client.execute(request, response -> {
-            byte[] body = response.getEntity() == null ? new byte[0]
-                    : response.getEntity().getContent().readNBytes(MAX_BYTES);
-            if (response.getCode() != 200) {
-                throw new IOException("it answered with the status " + response.getCode());
-            }
-            return objectMapper.readTree(body);
-        }));
-        // The client has a limit for each wait only, and none for looking up the host.
-        Thread.ofVirtual().start(exchange);
         try {
-            JsonNode answer = exchange.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            JsonNode answer = Gen3HttpExchange.within(timeout, request, () -> client.execute(request, response -> {
+                byte[] body = response.getEntity() == null ? new byte[0]
+                        : response.getEntity().getContent().readNBytes(MAX_BYTES);
+                if (response.getCode() != 200) {
+                    throw new IOException("it answered with the status " + response.getCode());
+                }
+                return objectMapper.readTree(body);
+            }));
             if (answer.isObject()) {
                 return answer;
             }
             throw new ProviderException("The identity provider did not answer with a JSON object.");
-        } catch (TimeoutException e) {
-            request.cancel();
+        } catch (SocketTimeoutException e) {
             throw new ProviderException("The identity provider did not answer in time.");
-        } catch (InterruptedException e) {
-            request.cancel();
-            Thread.currentThread().interrupt();
-            throw new ProviderException("The request to the identity provider was interrupted.");
-        } catch (ExecutionException e) {
-            if (!(e.getCause() instanceof IOException) && !(e.getCause() instanceof JacksonException)) {
-                throw new IllegalStateException(e.getCause());
-            }
-            LOG.debugv("No answer from the identity provider at {0}: {1}", request.getAuthority(),
-                    e.getCause().getMessage());
+        } catch (IOException | JacksonException e) {
+            LOG.debugv("No answer from the identity provider at {0}: {1}", request.getAuthority(), e.getMessage());
             throw new ProviderException("The identity provider refused the request or could not be reached.");
         }
     }
