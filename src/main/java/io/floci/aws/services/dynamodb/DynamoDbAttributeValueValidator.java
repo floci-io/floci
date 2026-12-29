@@ -37,24 +37,6 @@ final class DynamoDbAttributeValueValidator {
 
     private DynamoDbAttributeValueValidator() {}
 
-    // DynamoDB reads the values of a request member in order and refuses the first one it cannot store.
-    static void requireStorable(JsonNode values, String prefix) {
-        String problem = firstProblem(values);
-        if (problem != null) {
-            throw validationEx(prefix + problem);
-        }
-    }
-
-    private static String firstProblem(JsonNode values) {
-        for (JsonNode value : values) {
-            String problem = problemOf(value);
-            if (problem != null) {
-                return problem;
-            }
-        }
-        return null;
-    }
-
     // DynamoDB reads a NULL flag written as a string in any case.
     static boolean hasFalseNull(JsonNode value) {
         JsonNode flag = value.get("NULL");
@@ -62,15 +44,6 @@ final class DynamoDbAttributeValueValidator {
             return false;
         }
         return flag.isString() ? !"true".equalsIgnoreCase(flag.stringValue(null)) : !JsonNodes.asBoolean(flag, false);
-    }
-
-    private static String problemOf(JsonNode value) {
-        String problem = ownProblem(value);
-        if (problem != null) {
-            return problem;
-        }
-        problem = firstProblem(value.path("L"));
-        return problem != null ? problem : firstProblem(value.path("M"));
     }
 
     private static String ownProblem(JsonNode value) {
@@ -274,17 +247,8 @@ final class DynamoDbAttributeValueValidator {
 
     // AWS counts a top-level attribute as level 1 and allows a leaf down to level 32.
     static void requireNestingWithinLimit(JsonNode attributes) {
-        requireNestingWithinLimit(attributes, true);
-    }
-
-    // Batch and transact writes report the limit without the validation envelope.
-    static void requireNestingWithinLimit(JsonNode attributes, boolean inValidationEnvelope) {
-        requireNestingWithin(attributes, MAX_NESTING_LEVELS, inValidationEnvelope);
-    }
-
-    private static void requireNestingWithin(JsonNode attributes, int maxLevels, boolean inValidationEnvelope) {
-        if (!nestingWithin(attributes, maxLevels)) {
-            throw validationEx((inValidationEnvelope ? "1 validation error detected: " : "") + NESTED_BEYOND_LIMIT);
+        if (!nestingWithinLimit(attributes)) {
+            throw validationEx(NESTED_BEYOND_LIMIT);
         }
     }
 
