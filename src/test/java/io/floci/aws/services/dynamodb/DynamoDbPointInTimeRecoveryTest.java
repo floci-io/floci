@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -67,7 +68,7 @@ class DynamoDbPointInTimeRecoveryTest {
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
 
         assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
-        assertEquals(firstWrite.plusMillis(1), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(secondAfter(firstWrite), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
     }
 
     @Test
@@ -85,7 +86,7 @@ class DynamoDbPointInTimeRecoveryTest {
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
         live.put("k", item("C"));
 
-        Instant earliest = firstWrite.plusMillis(1);
+        Instant earliest = secondAfter(firstWrite);
         assertEquals(earliest, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
         assertEquals(List.of(item("A")), capped.itemsAt(ACCOUNT, TABLE_KEY, live, earliest,
                 (itemKey, read) -> read.get()));
@@ -106,7 +107,7 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery reloaded = cappedRecovery(store, 2);
 
         assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), store.keys());
-        assertEquals(firstWrite.plusMillis(1), reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(secondAfter(firstWrite), reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
     }
 
     @Test
@@ -123,7 +124,7 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
 
         assertEquals(Set.of(TABLE_KEY + "#3", TABLE_KEY + "#4"), store.keys());
-        assertEquals(thirdWrite.plusMillis(1), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(secondAfter(thirdWrite), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
     }
 
     @Test
@@ -277,12 +278,36 @@ class DynamoDbPointInTimeRecoveryTest {
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
 
         Instant earliest = capped.window(ACCOUNT, TABLE_KEY, table).earliest();
-        assertEquals(boundary.plusMillis(1), earliest);
+        assertEquals(secondAfter(boundary), earliest);
         assertThrows(DynamoDbPointInTimeRecovery.HistoryUnavailableException.class,
-                () -> capped.changesBetween(ACCOUNT, TABLE_KEY, live, earliest.minusMillis(1),
+                () -> capped.changesBetween(ACCOUNT, TABLE_KEY, live, boundary,
                         earliest.plusSeconds(60), (itemKey, read) -> read.get()));
+        assertEquals(1, capped.changesBetween(ACCOUNT, TABLE_KEY, live, boundary.plusMillis(1),
+                earliest.plusSeconds(60), (itemKey, read) -> read.get()).size());
         assertEquals(1, capped.changesBetween(ACCOUNT, TABLE_KEY, live, earliest,
                 earliest.plusSeconds(60), (itemKey, read) -> read.get()).size());
+    }
+
+    @Test
+    void windowRoundsTheTrimmedBoundUpToTheNextWholeSecond() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(Instant.parse("2026-01-01T00:00:00Z"));
+        clock.advance(Duration.ofMinutes(1));
+        for (String lastDropped : List.of("00:00:05Z", "00:00:05.001Z", "00:00:05.500Z", "00:00:05.999Z")) {
+            StorageBackend<String, PointInTimeChange> history = new InMemoryStorage<>();
+            Instant dropped = Instant.parse("2026-01-01T" + lastDropped);
+            history.put(TABLE_KEY + "#0", new PointInTimeChange(0, dropped, "k", item("A")));
+            history.put(TABLE_KEY + "#1", new PointInTimeChange(1, dropped.plusSeconds(10), "k", item("A")));
+            history.put(TABLE_KEY + "#2", new PointInTimeChange(2, dropped.plusSeconds(20), "k", item("A")));
+
+            DynamoDbPointInTimeRecovery reloaded = cappedRecovery(history, 2);
+
+            assertEquals(Set.of(TABLE_KEY + "#1", TABLE_KEY + "#2"), history.keys(), lastDropped);
+            assertEquals(dropped.plusMillis(1),
+                    history.get(TABLE_KEY + "#2").orElseThrow().getHistoryStartDateTime(), lastDropped);
+            assertEquals(Instant.parse("2026-01-01T00:00:06Z"),
+                    reloaded.window(ACCOUNT, TABLE_KEY, table).earliest(), lastDropped);
+        }
     }
 
     @Test
@@ -378,9 +403,14 @@ class DynamoDbPointInTimeRecoveryTest {
 
         DynamoDbPointInTimeRecovery reloaded = cappedRecovery(recording, 2);
 
-        assertEquals(lastDropped.plusMillis(1), reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertEquals(secondAfter(lastDropped), reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
         assertNotNull(recording.newestAtFirstDelete);
         assertEquals(lastDropped.plusMillis(1), recording.newestAtFirstDelete.getHistoryStartDateTime());
+    }
+
+    /** The EarliestRestorableDateTime once the change at {@code lastDropped} has been dropped. */
+    private static Instant secondAfter(Instant lastDropped) {
+        return lastDropped.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1);
     }
 
     private long oneChangeBytes() {

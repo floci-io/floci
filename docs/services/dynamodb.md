@@ -1047,7 +1047,7 @@ Deviations from AWS: a restore is done before the response is sent. The response
 
 ## Point-in-time recovery
 
-While point-in-time recovery is enabled, Floci keeps item changes of the table up to 16 MB of history. Once the history passes that cap, or a change leaves the recovery period, the oldest changes are dropped. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
+While point-in-time recovery is enabled, Floci keeps item changes of the table up to 16 MiB of history. Once the history passes that cap, or a change leaves the recovery period, the oldest changes are dropped. `RestoreTableToPointInTime` creates a new table with the items as they were at `RestoreDateTime`, or at `LatestRestorableDateTime` with `UseLatestRestorableTime`. As on AWS, the new table takes the current settings of the source table, not the settings at that time. The overrides are the same as for `RestoreTableFromBackup`, and a source in another region needs `SSESpecificationOverride`.
 
 ```bash
 aws dynamodb update-continuous-backups --table-name Users \
@@ -1057,11 +1057,13 @@ aws dynamodb restore-table-to-point-in-time --source-table-name Users \
   --target-table-name UsersAnHourAgo --restore-date-time $(($(date +%s) - 3600)) --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-`EarliestRestorableDateTime` is the time point-in-time recovery was enabled, or the start of the recovery period once that has passed, moved forward to just after the last dropped change when history is trimmed. `LatestRestorableDateTime` trails the current time by `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS`, 5 minutes by default like AWS. As on AWS, a `RestoreDateTime` after it is still accepted up to the current time. Disabling point-in-time recovery drops the change history. The history survives a restart in the persistent storage modes.
+`EarliestRestorableDateTime` is the time point-in-time recovery was enabled, or the start of the recovery period once that has passed. Once the size cap has dropped changes, it is at least the first whole second after the last dropped change. `LatestRestorableDateTime` trails the current time by `FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS`, 5 minutes by default like AWS. As on AWS, a `RestoreDateTime` after it is still accepted up to the current time. Disabling point-in-time recovery drops the change history. The history survives a restart in the persistent storage modes.
 
 Deleting a table with point-in-time recovery enabled leaves a `SYSTEM` backup named `<table>$DeletedTableBackup`. It holds the table as it was at deletion, cannot be deleted, and expires after 35 days. `ListBackups` shows it with `BackupType` `SYSTEM` or `ALL`, and `RestoreTableFromBackup` restores it.
 
 Deviations from AWS: enabling point-in-time recovery right after `CreateTable` is accepted at once. AWS sometimes refuses it for a few seconds with `ContinuousBackupsUnavailableException`. `EarliestRestorableDateTime` is rounded down to the second, as on AWS. A restore or an export at that time on AWS leaves out the writes made earlier in that second, before point-in-time recovery was enabled. Floci keeps changes only from the moment it is enabled, so it includes those writes.
+
+AWS keeps every change for the whole recovery period. Floci drops the oldest changes once a table's history passes 16 MiB, counting the size of each replaced item and 1 KiB for each change, so a table written to without pause can be restorable for only the last few seconds. The time at which the history is complete is then rounded up to the next whole second, not down, so that a restore or an export from `EarliestRestorableDateTime` misses no change. When the history holds less than a second, `EarliestRestorableDateTime` and `LatestRestorableDateTime` can be up to a second ahead of the current time. A restore or an export in progress keeps the changes written meanwhile, so the history can pass the cap until it ends.
 
 
 ## Contributor Insights

@@ -5726,9 +5726,11 @@ class DynamoDbServiceTest {
                 mapper, 0, 0, 0, clock, Runnable::run);
         Instant earliest = svc.describeContinuousBackups("Users", "us-east-1").window().earliest();
 
-        assertEquals(firstChange.plusMillis(1), earliest);
+        assertEquals(firstChange.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), earliest);
         ExportDescription export = incrementalExport(svc, "Users", earliest, earliest.plus(Duration.ofMinutes(15)));
         assertEquals("COMPLETED", svc.describeExport(export.getExportArn()).getExportStatus());
+        expectInvalidExportTime(svc, "Users", earliest.minusMillis(1), earliest.plus(Duration.ofMinutes(15)),
+                "Export period from time cannot be earlier than the Point in Time Recovery window");
     }
 
     private static void expectInvalidExportTime(DynamoDbService svc, String table, Instant from, Instant to,

@@ -60,6 +60,7 @@ final class DynamoDbPointInTimeRecovery {
         private final ArrayDeque<PointInTimeChange> list = new ArrayDeque<>();
         private long nextSequence;
         private long bytes;
+        // The history is complete from this time on: 1 ms after the last change the size cap dropped.
         private Instant historyStart;
         private int activeReaders;
         private boolean dropped;
@@ -216,9 +217,15 @@ final class DynamoDbPointInTimeRecovery {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
         if (historyStart != null) {
-            earliest = later(earliest, historyStart);
+            earliest = later(earliest, wholeSecondFrom(historyStart));
         }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
+    }
+
+    /** AWS gives EarliestRestorableDateTime in whole seconds, so a trimmed history is restorable from the next one. */
+    private static Instant wholeSecondFrom(Instant time) {
+        Instant second = time.truncatedTo(ChronoUnit.SECONDS);
+        return second.equals(time) ? time : second.plusSeconds(1);
     }
 
     /**
