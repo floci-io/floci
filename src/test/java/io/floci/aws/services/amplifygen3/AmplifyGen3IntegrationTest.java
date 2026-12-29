@@ -171,6 +171,7 @@ class AmplifyGen3IntegrationTest {
                     .header("Accept", "text/html").when().get("/").then().statusCode(200)
                     .cookie("amplify-deployment", id);
             given().when().get("/_amplifygen3-site").then().statusCode(404);
+            given().when().get("/_amplifygen3-backend").then().statusCode(404);
             customDomainsServeAndRedirect(name, gen3().when().get(aliases + "/preview").then().extract()
                     .path("AliasArn"));
             visitorsSignInWithAUserPool(name, host);

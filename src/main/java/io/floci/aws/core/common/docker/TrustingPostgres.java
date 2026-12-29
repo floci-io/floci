@@ -1,5 +1,6 @@
 package io.floci.aws.core.common.docker;
 
+import com.github.dockerjava.api.model.Container;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
@@ -105,6 +106,15 @@ public class TrustingPostgres {
             }
             throw e;
         }
+    }
+
+    /** Where other containers on the Docker network of a database that runs reach it, at PostgreSQL's port. */
+    public String networkAddress(Database database) throws SQLException {
+        String name = containerName(database.service(), database.id());
+        Container container = lifecycleManager.findByName(name)
+                .orElseThrow(() -> new SQLException("The container " + name + " does not run."));
+        return lifecycleManager.resolveContainerNetworkIp(container.getId(),
+                containerBuilder.resolveDockerNetwork(database.dockerNetwork()).orElse(null));
     }
 
     /**
