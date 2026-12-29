@@ -90,6 +90,9 @@ OpenSearch Service-managed VPC endpoints, which Terraform's `aws_opensearch_vpc_
 | `DeleteVpcEndpoint` | `DELETE /2021-01-01/opensearch/vpcEndpoints/{id}` | Delete an endpoint |
 | `ListVpcEndpoints` | `GET /2021-01-01/opensearch/vpcEndpoints` | List the Region's endpoints |
 | `ListVpcEndpointsForDomain` | `GET /2021-01-01/opensearch/domain/{name}/vpcEndpoints` | List one domain's endpoints |
+| `AuthorizeVpcEndpointAccess` | `POST /2021-01-01/opensearch/domain/{name}/authorizeVpcEndpointAccess` | Let an account or the OpenSearch UI service create endpoints for a domain in a VPC |
+| `RevokeVpcEndpointAccess` | `POST /2021-01-01/opensearch/domain/{name}/revokeVpcEndpointAccess` | Take that access away |
+| `ListVpcEndpointAccess` | `GET /2021-01-01/opensearch/domain/{name}/listVpcEndpointAccess` | List a domain's authorized principals |
 
 ### Legacy Elasticsearch Service API
 
@@ -109,6 +112,8 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `DescribeVpcEndpoints` / `UpdateVpcEndpoint` | `POST /2015-01-01/es/vpcEndpoints/describe`, `POST /2015-01-01/es/vpcEndpoints/update` |
 | `DeleteVpcEndpoint` | `DELETE /2015-01-01/es/vpcEndpoints/{id}` |
 | `ListVpcEndpointsForDomain` | `GET /2015-01-01/es/domain/{name}/vpcEndpoints` |
+| `AuthorizeVpcEndpointAccess` / `RevokeVpcEndpointAccess` | `POST /2015-01-01/es/domain/{name}/authorizeVpcEndpointAccess`, `POST /2015-01-01/es/domain/{name}/revokeVpcEndpointAccess` |
+| `ListVpcEndpointAccess` | `GET /2015-01-01/es/domain/{name}/listVpcEndpointAccess` |
 | `ListElasticsearchVersions` | `GET /2015-01-01/es/versions` |
 | `GetCompatibleElasticsearchVersions` | `GET /2015-01-01/es/compatibleVersions` |
 | `ListElasticsearchInstanceTypes` | `GET /2015-01-01/es/instanceTypes/{version}` |
@@ -119,7 +124,7 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `CancelDomainConfigChange` | `POST /2015-01-01/es/domain/{name}/config/cancel` |
 | `StartElasticsearchServiceSoftwareUpdate` / `CancelElasticsearchServiceSoftwareUpdate` | `POST /2015-01-01/es/serviceSoftwareUpdate/start`, `POST /2015-01-01/es/serviceSoftwareUpdate/cancel` |
 
-The change progress, auto-tune, upgrade history and status, cancel and software update operations answer as their [2021 stubs](#stubs-sdk-compatible-no-op-responses) do. VPC endpoints have no `EgressEnabled` here.
+The change progress, auto-tune, upgrade history and status, cancel and software update operations answer as their [2021 stubs](#stubs-sdk-compatible-no-op-responses) do. VPC endpoints have no `EgressEnabled` here, and only accounts can be authorized to create them.
 
 ### Versions & Instance Types
 
@@ -188,6 +193,8 @@ services:
     - `Endpoint` is the domain's own address, since Floci serves a domain at one address; no network interface is created.
     - A list returns every endpoint in one page, without `NextToken`. A domain name that names no domain lists nothing.
     - An unknown domain ARN on `CreateVpcEndpoint`, or the ARN of a domain in another Region, is a `ValidationException`, and an unknown id on `UpdateVpcEndpoint` or `DeleteVpcEndpoint` a `ResourceNotFoundException`, as the API reference lists for each operation. Deleting a domain does not delete its VPC endpoints.
+    - An account that a domain's owner authorized can create endpoints for that domain with its ARN. The endpoint belongs to the account that created it, and the owner sees it in `ListVpcEndpointsForDomain`. A domain takes up to 10 principals, and `PrincipalType` reads `AWS Account` or `AWS Service`, as AWS answers. Only a domain in a VPC can be authorized for.
+    - Revoking a principal leaves the endpoints it has created. Revoking the service removes it whole, whatever `ServiceOptions` names. An authorized service is only listed: Floci has no OpenSearch UI application to use it.
 - **Read by an AMP scraper:** an Amazon Managed Service for Prometheus scraper with an `openSearchConfiguration` source reads a domain's node with elasticsearch_exporter and sends its metrics to the scraper's destination under the user guide's `opensearch_` names, as the [Managed Prometheus](managed-prometheus.md#the-managed-opensearch-exporter) page describes.
 - **Domain ID format:** `{accountId}/{domainName}`
 - **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`, or, for a domain running the Security plugin, once the plugin's `/_plugins/_security/health` reports `UP`.
@@ -327,4 +334,4 @@ os_client.delete_domain(DomainName="my-search")
 - `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
-- The legacy `2015-01-01` API serves no packages, cross-cluster connections, VPC endpoint access, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.
+- The legacy `2015-01-01` API serves no packages, cross-cluster connections, reserved instances, `UpdateClone` or `DeleteElasticsearchServiceRole`.
