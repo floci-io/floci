@@ -373,6 +373,8 @@ resetting any `default.*` group is refused with `InvalidParameterValue`, deletin
 `InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
 An instance created without a parameter group reports the AWS family name, for example `default.mysql8.0`,
 `default.postgres16`, `default.oracle-ee-19`, `default.sqlserver-se-15.0` and `default.db2-ae-11.5`.
+A default group of another version family is refused on create and modify with `InvalidParameterCombination`,
+except for SQL Server, where the family is not checked.
 
 ## Cluster parameter groups
 

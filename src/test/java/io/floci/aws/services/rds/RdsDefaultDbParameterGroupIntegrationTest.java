@@ -273,11 +273,13 @@ class RdsDefaultDbParameterGroupIntegrationTest {
     @Test
     void defaultGroupOfAnotherVersionFamilyIsRefusedOnCreateAndModify() {
         try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
-            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
-                    client.createDBInstance(r -> r.dbInstanceIdentifier("family-mismatch-db").engine("mysql")
-                            .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
-                            .masterUserPassword("password123").allocatedStorage(20)
-                            .dbParameterGroupName("default.mysql8.0"))).awsErrorDetails().errorCode());
+            assertRefused(() -> client.createDBInstance(r -> r.dbInstanceIdentifier("family-mismatch-db")
+                            .engine("mysql").engineVersion("5.7.44").dbInstanceClass("db.t3.micro")
+                            .masterUsername("admin").masterUserPassword("password123").allocatedStorage(20)
+                            .dbParameterGroupName("default.mysql8.0")),
+                    "InvalidParameterCombination", "The parameter group default.mysql8.0 with DBParameterGroupFamily "
+                            + "mysql8.0 can't be used for this instance. Use a parameter group with "
+                            + "DBParameterGroupFamily mysql5.7.");
             client.createDBInstance(r -> r.dbInstanceIdentifier("family-match-db").engine("mysql")
                     .engineVersion("8.0.36").dbInstanceClass("db.t3.micro").masterUsername("admin")
                     .masterUserPassword("password123").allocatedStorage(20)
@@ -288,6 +290,40 @@ class RdsDefaultDbParameterGroupIntegrationTest {
             client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
                     .dbParameterGroupName("default.mysql8.0"));
             client.deleteDBInstance(r -> r.dbInstanceIdentifier("family-match-db").skipFinalSnapshot(true));
+        }
+    }
+
+    @Test
+    void groupOfTheNewVersionIsAcceptedAlongsideAMajorVersionUpgrade() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engine("mysql")
+                    .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                    .masterUserPassword("password123").allocatedStorage(20)
+                    .dbParameterGroupName("default.mysql5.7"));
+            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                    client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
+                            .allowMajorVersionUpgrade(true).applyImmediately(true)
+                            .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
+            client.modifyDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").engineVersion("8.0.36")
+                    .allowMajorVersionUpgrade(true).applyImmediately(true).dbParameterGroupName("default.mysql8.0"));
+            assertEquals("default.mysql8.0", client.describeDBInstances(r ->
+                    r.dbInstanceIdentifier("upgrade-pg-db")).dbInstances().get(0)
+                    .dbParameterGroups().get(0).dbParameterGroupName());
+            client.deleteDBInstance(r -> r.dbInstanceIdentifier("upgrade-pg-db").skipFinalSnapshot(true));
+        }
+    }
+
+    @Test
+    void sqlServerInstanceCanNameItsOwnDefaultGroup() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBInstance(r -> r.dbInstanceIdentifier("sqlserver-pg-db").engine("sqlserver-se")
+                    .engineVersion("15.00.4073.23.v1").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                    .masterUserPassword("password123").allocatedStorage(20)
+                    .dbParameterGroupName("default.sqlserver-se-15.0"));
+            assertEquals("default.sqlserver-se-15.0", client.describeDBInstances(r ->
+                    r.dbInstanceIdentifier("sqlserver-pg-db")).dbInstances().get(0)
+                    .dbParameterGroups().get(0).dbParameterGroupName());
+            client.deleteDBInstance(r -> r.dbInstanceIdentifier("sqlserver-pg-db").skipFinalSnapshot(true));
         }
     }
 }

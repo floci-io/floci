@@ -4845,8 +4845,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         boolean changesParameterGroup = dbParameterGroupName != null && !dbParameterGroupName.isBlank();
         if (changesParameterGroup) {
+            // a request that moves the engine to a new version names a group of that version's family
             validateInstanceParameterGroup(dbParameterGroupName, engineName(instance),
-                    instance.getEngineVersion(), effectiveRegion);
+                    isBlank(resolvedScaling.engineVersion()) ? instance.getEngineVersion()
+                            : resolvedScaling.engineVersion(), effectiveRegion);
         }
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
@@ -10464,13 +10466,34 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!normalizedFamily.startsWith(expectedPrefix)) {
             throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
         }
-        // shortcut: only a default group is held to the instance's own version family, since its
-        // family is exact; a custom group keeps the engine-prefix check. SQL Server is skipped
-        // because the family create computes for it (sqlserver15) is not AWS's (sqlserver-se-15.0).
-        if (isDefaultParameterGroupName(groupName) && !expectedPrefix.equals("sqlserver")
-                && !normalizedFamily.equals(expectedClusterParameterGroupFamily(engineParam, engineVersion))) {
-            throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
+        // SQL Server is skipped: create computes sqlserver15 where AWS uses sqlserver-se-15.0.
+        if (isDefaultParameterGroupName(groupName) && !expectedPrefix.equals("sqlserver")) {
+            String expected = expectedDefaultFamily(engineParam, engineVersion, normalizedFamily, expectedPrefix);
+            if (expected != null) {
+                throw new AwsException("InvalidParameterCombination", "The parameter group " + groupName
+                        + " with DBParameterGroupFamily " + normalizedFamily + " can't be used for this instance. "
+                        + "Use a parameter group with DBParameterGroupFamily " + expected + ".", 400);
+            }
         }
+    }
+
+    /**
+     * The instance's own family when a default group's family is not it, else null. Never answers
+     * for a version this cannot read or one the group's own version prefixes (postgres 9.6.x), so
+     * the check refuses nothing that was accepted before it.
+     */
+    private String expectedDefaultFamily(String engineParam, String engineVersion, String groupFamily,
+                                         String enginePrefix) {
+        String expected;
+        try {
+            expected = expectedClusterParameterGroupFamily(engineParam, engineVersion);
+        } catch (AwsException unreadableVersion) {
+            return null;
+        }
+        String groupVersion = groupFamily.substring(enginePrefix.length());
+        String version = engineVersion == null ? "" : engineVersion.trim();
+        boolean prefixes = version.equals(groupVersion) || version.startsWith(groupVersion + ".");
+        return groupFamily.equals(expected) || prefixes ? null : expected;
     }
 
     private String expectedFamilyPrefix(String engineParam) {
