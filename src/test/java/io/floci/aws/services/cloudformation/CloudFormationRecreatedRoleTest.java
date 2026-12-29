@@ -21,7 +21,8 @@ import static org.mockito.Mockito.spy;
 
 /**
  * The real stack engine over an {@code AWS::IAM::Role} that someone deleted and created again under
- * the same name: its resource is reported deleted, and the new role stays as it is.
+ * the same name: AWS's handlers are given the schema's primaryIdentifier (RoleName) only, so the stack
+ * deletes the role the name names now, and its resource is reported deleted.
  */
 class CloudFormationRecreatedRoleTest {
 
@@ -49,33 +50,33 @@ class CloudFormationRecreatedRoleTest {
     }
 
     @Test
-    void stackDeleteLeavesTheNewRoleAlone() throws Exception {
+    void stackDeleteDeletesTheRoleTheNameNamesNow() throws Exception {
         Stack stack = createStack();
         assertEquals("CREATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
         RecreatedIamRole recreated = RecreatedIamRole.replace(iam, "app-role");
 
         cfn.deleteStackResources(stack, REGION, ACCOUNT);
 
-        recreated.assertUntouched();
+        recreated.assertDeleted();
         assertEquals("DELETE_COMPLETE", stack.getStatus());
         assertRoleReportedDeleted(stack);
     }
 
     @Test
-    void updateThatDropsTheRoleLeavesTheNewRoleAlone() throws Exception {
+    void updateThatDropsTheRoleDeletesTheRoleTheNameNamesNow() throws Exception {
         Stack stack = createStack();
         RecreatedIamRole recreated = RecreatedIamRole.replace(iam, "app-role");
 
         deploy(cfn, "recreated-role", "UPDATE",
                 TEMPLATE.replace("\"Role\":", "\"Other\":").replace("app-role", "other-role"));
 
-        recreated.assertUntouched();
+        recreated.assertDeleted();
         assertEquals("UPDATE_COMPLETE", stack.getStatus(), stack.getStatusReason());
         assertRoleReportedDeleted(stack);
     }
 
     @Test
-    void rollbackOfAFailedCreateLeavesTheNewRoleAlone() throws Exception {
+    void rollbackOfAFailedCreateDeletesTheRoleThatHoldsTheName() throws Exception {
         AtomicReference<RecreatedIamRole> recreated = new AtomicReference<>();
         doAnswer(call -> {
             recreated.set(RecreatedIamRole.replace(iam, "app-role"));
@@ -84,7 +85,7 @@ class CloudFormationRecreatedRoleTest {
 
         Stack stack = createStack();
 
-        recreated.get().assertUntouched();
+        recreated.get().assertDeleted();
         assertEquals("ROLLBACK_COMPLETE", stack.getStatus(), stack.getStatusReason());
         assertRoleReportedDeleted(stack);
     }

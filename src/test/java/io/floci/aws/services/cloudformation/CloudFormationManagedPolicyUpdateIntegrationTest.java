@@ -80,10 +80,6 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         return stack.getResources().get(logicalId);
     }
 
-    private void forgetPolicyId(String stackName, String logicalId) throws ReflectiveOperationException {
-        stackResource(stackName, logicalId).getAttributes().remove("PolicyId");
-    }
-
     @SuppressWarnings("unchecked")
     private void markServiceLinked(String roleName) throws ReflectiveOperationException {
         Object target = iamService instanceof ClientProxy proxy
@@ -395,8 +391,9 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
     }
 
+    /** Targets go by the names the template gave: a user or group renamed since keeps the policy. */
     @Test
-    void updateDetachesRenamedUsersAndGroupsByIdentity() {
+    void updateLeavesTheUsersAndGroupsRenamedSinceTheyWereAttached() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-renamed-update-" + suffix;
         String policyName = "mp-renamed-update-" + suffix;
@@ -417,8 +414,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
-        assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
+        assertTrue(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
+        assertTrue(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
     }
 
     @Test
@@ -494,8 +491,9 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v3</DefaultVersionId>"));
     }
 
+    /** The update goes to the policy its ARN names, the type's primaryIdentifier, whatever its PolicyId. */
     @Test
-    void updateRefusesToAdoptAPolicyRecreatedUnderTheStackOwnedName() throws ReflectiveOperationException {
+    void updateGoesToThePolicyRecreatedUnderTheStackOwnedArn() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-recreate-" + suffix;
         String policyName = "mp-recreate-" + suffix;
@@ -513,9 +511,6 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         createStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:GetObject", roleName));
         assertStackStatus(stackName, "CREATE_COMPLETE");
 
-        // Simulate a stack resource persisted before PolicyId tracking existed.
-        forgetPolicyId(stackName, "SessionPolicy");
-
         // An unrelated actor deletes and recreates the policy under the same name: same ARN,
         // different PolicyId, attached to a role this stack has never heard of.
         iam("DetachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
@@ -527,11 +522,11 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
                 + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
         iam("AttachRolePolicy", "RoleName", otherRole, "PolicyArn", policyArn);
 
-        // The stack's next pass must not silently mutate the policy it no longer owns.
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject", roleName));
-        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        // The recreated policy is untouched: still v1, still only attached to its own owner's role.
+        // The policy at the ARN got the new document and the template's role; the role the stack never
+        // listed keeps it.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -541,7 +536,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v2</DefaultVersionId>"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -553,7 +548,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString(otherRole))
-            .body(not(containsString(roleName)));
+            .body(containsString(roleName));
     }
 
     private static String literalRoleManagedPolicyTemplate(String policyName, String action, String... roleNames) {
