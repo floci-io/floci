@@ -57,14 +57,14 @@ public class SdkActionCaller {
 
     private static Optional<JsonNode> written(String service, String action) {
         return SdkModels.service(service).filter(model -> SdkJsonRequest.writes(model, action)
-                || SdkRestJsonRequest.writes(model, action));
+                || SdkRestJsonRequest.writes(model, action) || SdkQueryRequest.writes(model, action));
     }
 
     /**
      * Calls {@code action} of {@code service} with {@code request}, whose members are named as the AWS SDK for Java
      * names them.
      *
-     * @return the response body
+     * @return the response body, or an empty object for a body in XML
      * @throws AwsException the error the service answered
      */
     public JsonNode call(String service, String action, JsonNode request, String region, Caller caller) {
@@ -79,12 +79,16 @@ public class SdkActionCaller {
             SdkJsonRequest call = SdkJsonRequest.of(model, action, request);
             response = send("POST", listener.resolve("/"), mapper.writeValueAsBytes(call.body()), call.headers(),
                     region, call.signingName(), caller);
+        } else if (SdkQueryRequest.writes(model, action)) {
+            SdkQueryRequest call = SdkQueryRequest.of(model, action, request);
+            response = send("POST", listener.resolve("/"), call.body(), call.headers(), region, call.signingName(),
+                    caller);
         } else {
             SdkRestJsonRequest call = SdkRestJsonRequest.of(model, action, request);
             response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
                     call.signingName(), caller);
         }
-        JsonNode answer = readJson(response.body());
+        JsonNode answer = read(response);
         if (response.statusCode() >= 300) {
             throw error(response, answer);
         }
@@ -110,15 +114,25 @@ public class SdkActionCaller {
         });
     }
 
-    private JsonNode readJson(byte[] body) {
+    private JsonNode read(HttpResponse<byte[]> response) {
+        byte[] body = response.body();
         if (body.length == 0) {
             return mapper.createObjectNode();
+        }
+        if (body[0] == '<') {
+            return response.statusCode() < 300 ? mapper.createObjectNode() : xmlError(body);
         }
         try {
             return mapper.readTree(body);
         } catch (JacksonException e) {
             return mapper.createObjectNode().put("message", new String(body, StandardCharsets.UTF_8));
         }
+    }
+
+    private JsonNode xmlError(byte[] body) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        return mapper.createObjectNode().put("code", XmlParser.extractFirst(xml, "Code", "UnknownError"))
+                .put("message", XmlParser.extractFirst(xml, "Message", ""));
     }
 
     private static AwsException error(HttpResponse<byte[]> response, JsonNode answer) {
