@@ -9030,6 +9030,74 @@ def test_a_kind_two_members_name_fails_the_generation():
         r.kind_companions([document], models)
 
 
+DISASSOCIATING = ("<p>The parameters for disassociating the local replica from the global table and retaining it as a "
+                  "standalone regional table.</p>")
+DISASSOCIATES = ("To use this operation to disassociate a local replica, you must have the "
+                 "<code>dynamodb:UpdateTable</code> and <code>dynamodb:DisassociateTableReplica</code> IAM permissions "
+                 "on the local replica. Send disassociation requests to the replica's Region.")
+
+
+def doing_document(sentence: str, documented: dict[str, str] | None = None,
+                   types: tuple[str, ...] = ("table",)) -> tuple[dict, dict]:
+    """DynamoDB's reference, listing UpdateTable as authorized by nothing, and botocore's model of its request, whose
+    documentation says `sentence` and each of whose replica updates holds a member documented as `documented` says."""
+    document = {"Name": "dynamodb", "Operations": [{"Name": "UpdateTable", "SDK": [{"Name": "dynamodb"}]}],
+                "Actions": [{"Name": "UpdateTable", "Resources": [{"Name": "table"}]},
+                            {"Name": "DisassociateTableReplica", "Resources": [{"Name": name} for name in types]}]}
+    members = {"Create": "<p>The parameters required for creating a replica for the table.</p>",
+               "Disassociate": DISASSOCIATING} if documented is None else documented
+    model = {"operations": {"UpdateTable": {
+        "input": {"shape": "In"}, "documentation": f"<p>Modifies the table.</p> <p>{sentence}</p>"}},
+        "shapes": {"String": {"type": "string"},
+                   "Action": {"type": "structure", "members": {"RegionName": {"shape": "String"}}},
+                   "Update": {"type": "structure", "members": {
+                       name: {"shape": "Action", "documentation": text} for name, text in members.items()}},
+                   "Updates": {"type": "list", "member": {"shape": "Update"}},
+                   "In": {"type": "structure", "members": {
+                       "TableName": {"shape": "String", "documentation": "<p>The name of the table.</p>"},
+                       "ReplicaUpdates": {"shape": "Updates", "documentation": "<p>A list of replica update actions "
+                                                                               "for the table.</p>"}}}}}
+    return document, {"dynamodb": model}
+
+
+def test_a_request_doing_what_a_member_is_documented_as_doing_needs_the_action_where_it_is_sent():
+    document, models = doing_document(DISASSOCIATES)
+    assert r.doing_companions([document], models) == {"dynamodb": {"UpdateTable": [
+        {"action": "dynamodb:DisassociateTableReplica", "member": "ReplicaUpdates.*.Disassociate.*",
+         "types": ["table"], "callerPolicyWhenChained": False}]}}
+    assert r.doing_companions([document], models, {"dynamodb": {"UpdateTable": [
+        {"action": "dynamodb:DisassociateTableReplica"}]}}) == {}
+
+
+@pytest.mark.parametrize("sentence", [
+    DISASSOCIATES.replace("dynamodb:UpdateTable", "dynamodb:DescribeTable"),
+    DISASSOCIATES.replace("dynamodb:DisassociateTableReplica", "iam:CreateServiceLinkedRole"),
+    DISASSOCIATES.replace("on the local replica", "on the replica's table ARN"),
+    "To use this operation to disassociate a local replica, you must have the <code>dynamodb:UpdateTable</code> IAM "
+    "permission on the local replica."])
+def test_a_sentence_on_a_doing_giving_no_second_action_where_the_request_is_sent_is_left_unread(sentence):
+    document, models = doing_document(sentence)
+    assert r.doing_companions([document], models) == {}
+
+
+@pytest.mark.parametrize("documented, types, message", [
+    ({"Create": "<p>The parameters required for creating a replica for the table.</p>"}, ("table",),
+     "which 0 members of its request are documented as doing, not one"),
+    ({"Disassociate": DISASSOCIATING, "Detach": DISASSOCIATING}, ("table",),
+     "which 2 members of its request are documented as doing, not one"),
+    (None, (), "none of the operation's resource types")])
+def test_a_doing_the_generator_cannot_place_fails_rather_than_dropping_the_check(documented, types, message):
+    document, models = doing_document(DISASSOCIATES, documented, types)
+    with pytest.raises(ValueError, match=message):
+        r.doing_companions([document], models)
+
+
+def test_the_vendored_file_has_a_disassociation_need_its_action_on_the_local_table():
+    vendored = json.loads(r.OUTPUT.read_text())["companions"]["dynamodb"]["UpdateTable"]
+    assert {"action": "dynamodb:DisassociateTableReplica", "member": "ReplicaUpdates.*.Disassociate.*",
+            "types": ["table"], "callerPolicyWhenChained": False} in vendored
+
+
 # resource_policy_actions, broker_actions, published_flag_companions: what a resource's policy may allow and what a
 # message broker checks
 

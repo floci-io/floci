@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.BillingMode;
+import software.amazon.awssdk.services.dynamodb.model.DisassociationMode;
 import software.amazon.awssdk.services.dynamodb.model.KeyType;
 import software.amazon.awssdk.services.dynamodb.model.ReplicaDescription;
 import software.amazon.awssdk.services.dynamodb.model.ReplicationGroupUpdate;
@@ -35,10 +36,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * An UpdateTable adding a replica needs, on the table in the replica's Region, the action botocore says its request
  * invokes there ("This request invokes the CreateTableReplica action in the destination Region") and the others the
  * global tables security page lists beside it ("You must have the following permissions on the table resource in the
- * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region. Each
- * user here may also create the replication role DynamoDB creates for the account's first replica, so a replica is
- * decided on its Regions whichever test made that role; {@code DynamoDbServiceLinkedRoleCreationIntegrationTest}
- * checks the role itself.
+ * Regions for the replicas to be added"); one updating a replica needs UpdateTable on the table in its Region, and
+ * one disassociating the local replica DisassociateTableReplica on the table it is sent for. Each user here may also
+ * create the replication role DynamoDB creates for the account's first replica, so a replica is decided on its
+ * Regions whichever test made that role; {@code DynamoDbServiceLinkedRoleCreationIntegrationTest} checks the role
+ * itself.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -112,6 +114,28 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * botocore's UpdateTable documentation: "To use this operation to disassociate a local replica, you must have the
+     * dynamodb:UpdateTable and dynamodb:DisassociateTableReplica IAM permissions on the local replica."
+     */
+    @Test
+    void disassociatingTheLocalReplicaNeedsDisassociateTableReplicaOnItsTable() {
+        String table = tableName();
+        User updatingOnly = userWith(table, "us-east-1", List.of());
+        User user = userWith(table, "us-east-1", List.of("dynamodb:DisassociateTableReplica"));
+        try (DynamoDbClient admin = admin(baseUri);
+             DynamoDbClient refused = updatingOnly.client();
+             DynamoDbClient disassociating = user.client()) {
+            create(admin, table);
+            admin.updateTable(r -> r.tableName(table).replicaUpdates(created("eu-west-1")));
+            admin.updateTable(r -> r.tableName(table).disassociationProtectionEnabled(false));
+            assertDenied(updatingOnly, "dynamodb:DisassociateTableReplica", tableArn("us-east-1", table),
+                    () -> refused.updateTable(r -> r.tableName(table).replicaUpdates(disassociated("us-east-1"))));
+            disassociating.updateTable(r -> r.tableName(table).replicaUpdates(disassociated("us-east-1")));
+            assertEquals(List.of(), admin.describeTable(r -> r.tableName(table)).table().replicas());
+        }
+    }
+
     private static ReplicationGroupUpdate created(String region) {
         return ReplicationGroupUpdate.builder().create(c -> c.regionName(region)).build();
     }
@@ -119,6 +143,11 @@ class DynamoDbReplicaRegionEnforcementIntegrationTest {
     private static ReplicationGroupUpdate updated(String region) {
         return ReplicationGroupUpdate.builder().update(u -> u.regionName(region).tableClassOverride(TableClass.STANDARD))
                 .build();
+    }
+
+    private static ReplicationGroupUpdate disassociated(String region) {
+        return ReplicationGroupUpdate.builder().disassociate(d -> d.regionName(region)
+                .disassociationMode(DisassociationMode.WAIT_FOR_REPLICATION)).build();
     }
 
     private static String tableName() {

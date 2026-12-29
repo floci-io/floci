@@ -5772,6 +5772,14 @@
           ],
           "keys": {},
           "callerPolicyWhenChained": false
+        },
+        {
+          "action": "dynamodb:DisassociateTableReplica",
+          "member": "ReplicaUpdates.*.Disassociate.*",
+          "types": [
+            "table"
+          ],
+          "callerPolicyWhenChained": false
         }
       ]
     },
