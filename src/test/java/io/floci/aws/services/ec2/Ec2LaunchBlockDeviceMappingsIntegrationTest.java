@@ -594,14 +594,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {
-        List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh", "Ebs.VolumeSize", "10"));
-        if (volumeType != null) {
-            mapping.addAll(List.of("Ebs.VolumeType", volumeType));
-        }
-        if (iops != null) {
-            mapping.addAll(List.of("Ebs.Iops", iops));
-        }
-        assertLaunchAnswers(mapping, code, message);
+        assertLaunchAnswers(mapping("/dev/sdh", "10", volumeType, iops, null), code, message);
     }
 
     /**
@@ -629,15 +622,20 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     })
     void aLaunchRefusesThroughputOnAMappingWhoseTypeTakesNone(String device, String volumeType, String size,
                                                               String iops, String code, String message) {
-        List<String> mapping = new ArrayList<>(List.of("DeviceName", device, "Ebs.VolumeSize", size,
-                "Ebs.Throughput", "200"));
-        if (volumeType != null) {
-            mapping.addAll(List.of("Ebs.VolumeType", volumeType));
+        assertLaunchAnswers(mapping(device, size, volumeType, iops, "200"), code, message);
+    }
+
+    /** One mapping's members, without the {@code BlockDeviceMapping.N.} prefix; a null value leaves its member out. */
+    private static List<String> mapping(String device, String size, String volumeType, String iops,
+                                        String throughput) {
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", device, "Ebs.VolumeSize", size));
+        for (String[] member : new String[][] {{"Ebs.VolumeType", volumeType}, {"Ebs.Iops", iops},
+            {"Ebs.Throughput", throughput}}) {
+            if (member[1] != null) {
+                mapping.addAll(List.of(member[0], member[1]));
+            }
         }
-        if (iops != null) {
-            mapping.addAll(List.of("Ebs.Iops", iops));
-        }
-        assertLaunchAnswers(mapping, code, message);
+        return mapping;
     }
 
     /**
