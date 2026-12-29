@@ -6,9 +6,11 @@ import io.quarkus.test.junit.TestProfile;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.DBParameterGroup;
+import software.amazon.awssdk.services.rds.model.Parameter;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
 import java.util.List;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.RdsRequests.rdsClient;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,8 +102,10 @@ class RdsDefaultDbParameterGroupIntegrationTest {
             assertRefused(() -> client.describeDBParameterGroups(r -> r.dbParameterGroupName("no-such-pg")),
                     "DBParameterGroupNotFound", "DBParameterGroup not found: no-such-pg");
             // default groups are not stored records, so tagging one cannot store a shadow copy
+            String arn = client.describeDBParameterGroups(r -> r.dbParameterGroupName("default.mysql5.7"))
+                    .dbParameterGroups().get(0).dbParameterGroupArn();
             assertThrows(RdsException.class, () -> client.addTagsToResource(r -> r
-                    .resourceName("arn:aws:rds:us-east-1:111111111111:pg:default.mysql5.7")
+                    .resourceName(arn)
                     .tags(t -> t.key("k").value("v"))));
             assertEquals("default.mysql5.7", client.describeDBParameterGroups(r ->
                     r.dbParameterGroupName("default.mysql5.7")).dbParameterGroups().get(0)
@@ -129,6 +133,100 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     r.dbInstanceIdentifier("default-pg-db")).dbInstances().get(0)
                     .dbParameterGroups().get(0).dbParameterGroupName());
             client.deleteDBInstance(r -> r.dbInstanceIdentifier("default-pg-db").skipFinalSnapshot(true));
+        }
+    }
+
+    @Test
+    void mixedCaseNameResolvesToTheLowercaseGroup() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            DBParameterGroup group = client.describeDBParameterGroups(r ->
+                    r.dbParameterGroupName("Default.MySQL8.0")).dbParameterGroups().get(0);
+            assertEquals("default.mysql8.0", group.dbParameterGroupName());
+            assertEquals("mysql8.0", group.dbParameterGroupFamily());
+        }
+    }
+
+    @Test
+    void everyPublishedEngineFamilyResolves() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            for (String family : List.of("custom-oracle-ee-19", "custom-oracle-se2-19", "custom-oracle-se2-cdb-19",
+                    "custom-oracle-ee-cdb-19", "custom-sqlserver-dev-15.0", "custom-sqlserver-ee-15.0",
+                    "custom-sqlserver-se-15.0", "custom-sqlserver-web-15.0", "db2-ce", "db2-ae", "db2-se",
+                    "db2-ae-11.5", "sqlserver-dev-ee-16.0", "sqlserver-dev-se-16.0", "sqlserver-ex-15.0",
+                    "oracle-ee-cdb-21", "oracle-se2-19", "aurora-postgresql16", "docdb5.0", "neptune1.3")) {
+                assertEquals(family, client.describeDBParameterGroups(r ->
+                        r.dbParameterGroupName("default." + family)).dbParameterGroups().get(0)
+                        .dbParameterGroupFamily());
+            }
+        }
+    }
+
+    @Test
+    void malformedFamiliesAreNotDefaultGroups() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            for (String name : List.of("default.mysql-8", "default.mysql8.", "default.mysql8..0",
+                    "default.sqlserver16.0", "default.sqlserver-16.0", "default.mysql", "default.db2-ae-")) {
+                assertRefused(() -> client.describeDBParameterGroups(r -> r.dbParameterGroupName(name)),
+                        "DBParameterGroupNotFound", "DBParameterGroup not found: " + name);
+            }
+        }
+    }
+
+    @Test
+    void defaultGroupExistsInEveryRegion() {
+        try (RdsClient client = rdsClient("eu-west-1", "111111111111")) {
+            DBParameterGroup group = client.describeDBParameterGroups(r ->
+                    r.dbParameterGroupName("default.postgres16")).dbParameterGroups().get(0);
+            assertTrue(group.dbParameterGroupArn().startsWith("arn:aws:rds:eu-west-1:111111111111:pg:"));
+            assertTrue(client.describeDBParameterGroups().dbParameterGroups().stream()
+                    .anyMatch(g -> g.dbParameterGroupName().equals("default.mysql8.0")));
+        }
+    }
+
+    @Test
+    void defaultGroupCannotBeCopied() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            RdsException e = assertThrows(RdsException.class, () -> client.copyDBParameterGroup(r -> r
+                    .sourceDBParameterGroupIdentifier("default.mysql8.0")
+                    .targetDBParameterGroupIdentifier("copy-of-default")
+                    .targetDBParameterGroupDescription("x")));
+            assertEquals("InvalidParameterValue", e.awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void createRefusesANameOver255Characters() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            for (int length : List.of(256, 255)) {
+                String name = "a".repeat(length);
+                Runnable create = () -> client.createDBParameterGroup(r -> r.dbParameterGroupName(name)
+                        .dbParameterGroupFamily("mysql8.0").description("x"));
+                if (length > 255) {
+                    assertEquals("InvalidParameterValue", assertThrows(RdsException.class, create::run)
+                            .awsErrorDetails().errorCode());
+                } else {
+                    create.run();
+                    client.deleteDBParameterGroup(r -> r.dbParameterGroupName(name));
+                }
+            }
+        }
+    }
+
+    @Test
+    void resetChecksItsScopeBeforeRefusingADefaultGroup() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                    client.resetDBParameterGroup(r -> r.dbParameterGroupName("default.mysql8.0")
+                            .resetAllParameters(true)
+                            .parameters(p -> p.parameterName("max_connections").applyMethod("immediate"))))
+                    .awsErrorDetails().errorCode());
+            List<Parameter> many = IntStream.range(0, 21)
+                    .mapToObj(i -> Parameter.builder()
+                            .parameterName("p" + i).applyMethod("immediate").build()).toList();
+            assertEquals("InvalidParameterValue", assertThrows(RdsException.class, () ->
+                    client.resetDBParameterGroup(r -> r.dbParameterGroupName("default.mysql8.0")
+                            .resetAllParameters(false).parameters(many)))
+                    .awsErrorDetails().errorCode());
         }
     }
 }

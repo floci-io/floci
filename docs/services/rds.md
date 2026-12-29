@@ -365,12 +365,14 @@ topping a list up are not the ones AWS would pick. AWS lists the zones in no sta
 Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
 this does not change a plan.
 
-## Cluster parameter groups
+## Instance parameter groups
 
 Instance DB parameter groups also include the read-only `default.<family>` groups AWS provides in
 every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
 resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
 `InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+
+## Cluster parameter groups
 
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`
 groups as well as customer-created groups, in both named and list responses. Managed default ARNs
