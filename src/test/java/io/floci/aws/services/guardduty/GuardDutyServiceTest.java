@@ -706,6 +706,20 @@ class GuardDutyServiceTest {
         assertEquals(created.subList(2, 3),
                 lastPage.items().stream().map(PublishingDestination::destinationId).toList());
         assertNull(lastPage.nextToken());
+        assertEquals(3, service.listPublishingDestinations(REGION, detectorId, null, null).items().size());
+        assertEquals(3, service.listPublishingDestinations(REGION, detectorId, "50", null).items().size());
+
+        for (String value : new String[] {"0", "51"}) {
+            AwsException invalid = assertThrows(AwsException.class,
+                    () -> service.listPublishingDestinations(REGION, detectorId, value, null));
+            assertEquals("BadRequestException", invalid.getErrorCode());
+            assertEquals(400, invalid.getHttpStatus());
+            assertEquals("maxResults must be between 1 and 50.", invalid.getMessage());
+        }
+        AwsException malformed = assertThrows(AwsException.class,
+                () -> service.listPublishingDestinations(REGION, detectorId, "abc", null));
+        assertEquals("BadRequestException", malformed.getErrorCode());
+        assertEquals("maxResults must be an integer between 1 and 50.", malformed.getMessage());
 
         service.deletePublishingDestination(REGION, detectorId, created.get(2));
         AwsException stale = assertThrows(AwsException.class,

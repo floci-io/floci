@@ -689,18 +689,19 @@ exactly as it was: what an earlier version accepted still decides what it decide
 When CloudFormation renames an inline policy, Floci releases its tracked old name on
 retained principals before writing the replacement. Failed updates restore the captured
 previous policies, including historical documents saved before these limits were enforced.
-Compensation checks the current principal, document and mutation ownership before restoration.
+Compensation goes to the principal of the name and checks the document and mutation ownership before restoration.
 A later write to the same policy prevents restoration even when it writes the same document;
 nested compensations can still unwind in reverse order. Mutation ownership lasts only within
 the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
 
-When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
-policy with the document the update left. A document written since is kept and reported as a rollback
-failure, after the other principals got their previous policies back. A policy the update did not
-change is left as it is. `ContinueUpdateRollback` retries what is still owed, so a document that had
-no room because another policy used the quota returns once that room is free again.
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each policy
+with the document the update left, on the role, user or group of the name the template gives. A document
+written since is kept and reported as a rollback failure, after the other principals got their previous
+policies back. A policy the update did not change is left as it is. `ContinueUpdateRollback` retries
+what is still owed, so a document that had no room because another policy used the quota returns once
+that room is free again.
 
 ### Instance Profiles
 
@@ -2947,7 +2948,7 @@ its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOpt
 the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
 launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
 `ec2:Tenancy`), and on its metadata options, the launch's own over its launch template's over the launch defaults
-(`ec2:InstanceMetadataTags`), the
+(`ec2:InstanceMetadataTags`, `ec2:MetadataHttpTokens`), the
 interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
 its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
@@ -2964,7 +2965,8 @@ A create is checked as well on each type the reference stars in its action's own
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
-`CreateFlowLogs`, checked on each network interface it names with that interface's tags and keys, requires
+`CreateFlowLogs`, checked on each network interface, VPC, subnet and NAT gateway it names by an id of the prefix
+botocore gives that type, with that resource's tags and keys (a transit gateway's or an attachment's on `*`), requires
 `vpc-flow-log*` too, and is checked on `vpc-flow-log/*` after them, with none of their tags or keys.
 A fleet's instances carry the keys they will hold, as a launch's made instances do: each of the type its launch gives,
 the override's else its launch template's, of the launches its target capacity reaches in turn, none EBS-optimized, in
@@ -2987,6 +2989,12 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.". Its launch specification's `KeyName` ("The name of the key
+pair") is not read yet: a field of a top-level structure is read by its documentation only in a launch botocore
+documents as overriding a template or given instead of one, and it documents this one as neither.
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
@@ -4093,6 +4101,23 @@ when the caller may not pass the role.
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.
 
+A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can only use
+the PassRole permission to pass an IAM role to a service that shares the same AWS account". Some services refuse such a
+role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
+AWS's evaluation suite records "Cross-account pass role is not allowed." from EKS, SNS's delivery feedback roles,
+Cognito Identity, DLM, Transfer Family and others, some refusing a value that is no ARN too. The table of them,
+`src/main/resources/aws/cross-account-pass-role.json`, is fetched from those recordings by
+`tools/aws/fetch_cross_account_pass_role.py`, each operation keyed as the passed roles table keys it, with the
+recorded error code, HTTP status and message and the kinds of value refused. Under IAM enforcement such a role is
+answered by its service, not by the `iam:PassRole` check. Where AWS gives the refusal after checks of the service's
+own, the service raises it at that point, whichever way the call reaches it, a request, a stack or a state machine's
+task: Scheduler after the request's model constraints, Bedrock's invocation logging configuration before its
+constraint violations, Lambda Web Functions after the shape checks and the function name. A service role checked again when the service uses it, as Firehose's delivery roles are, is looked up in the
+account its ARN names. A Lambda network connector of another account is refused the same way: Lambda Web Functions
+answer "Cross-account pass lambda-network-connector is not allowed." after the cross-account role and the connector
+ARN's checks, as measured on AWS ([#6647](https://github.com/floci-io/floci/pull/6647)), and the same table holds
+that answer under `networkConnectors`, for the operations the passed network connectors table below reads.
+
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
 connector whenever a `create-web-function` or `create-web-function-revision` call sets
@@ -4111,7 +4136,8 @@ perform: lambda:PassNetworkConnector on resource: <connector> <reason>"}`. The r
 policy type that refuses, in the order service control policies, identity policies, permissions
 boundary, session policy, by its explicit deny or by the allow it lacks, and an explicit deny in a
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
-Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
+Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. A connector of another
+account that Lambda refuses is not checked: Lambda's refusal, above, comes first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
 connector, so they are not read, for the reason the generator derives from the model.
 
@@ -4751,12 +4777,14 @@ EC2 tagging targets come from `regen_iam_request_resources.py`, with EC2 among i
 The Service Reference supplies the resource types and ARN formats, botocore supplies the
 `Resources` list and its EC2 Query spelling (`ResourceId.N`), and the id prefix botocore gives
 each type, in its documentation or its request and response examples (`"GroupId": "sg-903004f8"`),
-identifies instance, security-group, network-acl, route-table and network-interface IDs.
+identifies the IDs of every EC2 type it gives one for: instances, security groups, network ACLs, route tables,
+network interfaces, VPCs, subnets, internet, NAT, customer and VPN gateways, DHCP option sets, images, snapshots,
+volumes and launch templates (and the VPC endpoints the cited API examples give).
 The generated entries select `CreateTags` and `DeleteTags` from their input shapes and resource
 types, without an operation-name branch in Java. Each ARN is evaluated with that target's own
-stored tags; every target must be authorized before the handler changes any tags. Other EC2
-resource types retain wildcard authorization against every target context, including mixed
-batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
+stored tags; every target must be authorized before the handler changes any tags. An ID of an EC2
+type botocore gives no prefix for (a key pair's, a transit gateway's) retains wildcard authorization against every
+target context, including mixed batches. Resource resolution reuses the decoded form parameters rather than reparsing the body
 for each target. The readers preserve the handler's parameter ordering, first duplicate value
 and stop at the first missing list index. A list a type's ARN variable names, such as
 `InstanceIds`, is the request's targets only when the request names nothing else the action acts
@@ -5210,14 +5238,20 @@ floci populates:
   field of a structure it holds, by the field's name: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
   `Placement.AvailabilityZone` and `Placement.Tenancy`. A key one of the shape's own members ends as, or one two
   structures hold, names none. A key whose Service Authorization Reference row says what it holds of the type is the one
-  member botocore documents as that, and one whose row gives a few values is the one member whose enum holds them all,
-  from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's `ec2:VolumeSize` ("the size of the volume, in
-  GiB") is its `Size` ("The size of the volume, in GiBs"), its `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a
-  security group's `ec2:SecurityGroupID` its `GroupId`, a placement group's `ec2:PlacementGroupStrategy` ("cluster,
-  spread, or partition") its `Strategy`, and a VPC's `ec2:Tenancy` its `InstanceTenancy`. Known gap: an instance's
-  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` are not read. Their rows
-  ("the state of AMD SEV-SNP CPU Options", "whether the instance type supports auto recovery", "the bandwidth weighting
-  of an instance") name no member botocore documents so, and no page says which member holds them: each needs a source.
+  member botocore documents as that, and one whose row gives a few values is the one member, or field of a structure the
+  type's shape holds, whose enum holds them all, from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's
+  `ec2:VolumeSize` ("the size of the volume, in GiB") is its `Size` ("The size of the volume, in GiBs"), its
+  `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a security group's `ec2:SecurityGroupID` its `GroupId`, a
+  placement group's `ec2:PlacementGroupStrategy` ("cluster, spread, or partition") its `Strategy`, a VPC's `ec2:Tenancy`
+  its `InstanceTenancy`, and an instance's `ec2:MetadataHttpTokens` ("optional or required") its
+  `MetadataOptions.HttpTokens`. Known gap: an instance's `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
+  `ec2:InstanceBandwidthWeighting` are not read. Their rows ("the state of AMD SEV-SNP CPU Options", "whether the
+  instance type supports auto recovery", "the bandwidth weighting of an instance") name no member botocore documents so,
+  and no page says which member holds them: each needs a source. Nor are its `ec2:MetadataHttpEndpoint` and
+  `ec2:MetadataHttpPutResponseHopLimit`: their rows ("whether the HTTP endpoint is enabled for the instance metadata
+  service", "the allowed number of hops when calling the instance metadata service") give no values, and name nothing
+  botocore documents so ("Indicates whether the HTTP metadata endpoint on your instances is enabled or disabled", "The
+  maximum number of hops that the metadata token can travel"): each needs a source.
   Floci makes no interruptible Capacity Reservation allocation, so a reservation's
   `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A
   batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization
@@ -5261,9 +5295,15 @@ floci populates:
   parameter fills which part of the ARN comes from AWS's sample request and response on the EC2 API
   reference's `CreateVpcPeeringConnection` page, which `tools/aws/fetch_ec2_request_samples.py` copies.
   `AcceptVpcPeeringConnection` is also checked on the `vpc` the Service Reference lists for it, which the request
-  names through the connection (`through` `VpcPeeringConnectionId`): the connection's accepter VPC, in its own Region
-  and account, so the VPC Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the
-  accepting account, reads that VPC's tags, and a policy granting the connection alone refuses the accept.
+  names through the connection (`through` `VpcPeeringConnectionId`). Botocore's record of the connection gives a VPC
+  in two members, `AccepterVpcInfo` ("Information about the accepter VPC") and `RequesterVpcInfo`, and the
+  operation's documentation names the accepter VPC alone ("you must accept the VPC peering connection in the Region
+  of the accepter VPC"), so the table reads the VPC from that member (`described` `AccepterVpcInfo`). EC2 answers the
+  VPC that structure gives, in its own Region and account, filled as the `ec2:AccepterVpc` key fills it. The VPC
+  Peering Guide's policy accepting "if the VPC has the tag Purpose=Peering", on `vpc/*` in the accepting account,
+  reads that VPC's tags, and a policy granting the connection alone refuses the accept. A type the record gives in
+  several members that the operation's documentation does not tell apart stays named through the member, and EC2
+  answers nothing for it.
 - What an association links: `ReplaceIamInstanceProfileAssociation` and `DisassociateIamInstanceProfile` name the
   association by its `AssociationId`, not the `instance` the Service Reference requires, and botocore answers for each
   the `IamInstanceProfileAssociation` record that id names, which holds the instance's `InstanceId`.
@@ -5326,6 +5366,13 @@ floci populates:
   override's subnet refuses the fleet. An override's placement group, a type the Service Reference lists for
   `CreateFleet`, is checked though Floci's fleet does not yet place its instances in one, and so is an override after
   one giving none of an instance type, image, subnet or Availability Zone, which Floci's fleet does not yet launch from.
+  An override's `SubnetId` is checked on each subnet it names, as botocore documents it ("Separate multiple subnet IDs
+  using commas (for example, `subnet-1234abcdeexample1, subnet-0987cdef6example2`)"), and so is each subnet of a
+  `RequestSpotFleet` launch specification's (`SpotFleetRequestConfig.LaunchSpecifications[].SubnetId`, "To specify
+  multiple subnets, separate them using commas"): the generator records each such member under the operation's
+  `separated`, and the reader splits its value at the commas, each ID stripped, a value of nothing but commas and
+  blanks checked as given. Floci's fleet does not yet launch
+  into several subnets of one override: it takes the override's whole value as one subnet ID.
   The rows are generated by `tools/aws/regen_iam_request_resources.py` from botocore and the Service Reference.
   What each launch takes from its config's template is checked as `ec2:RunInstances`, as the Service Authorization
   Reference's `CreateFleet` says ("To specify resource-level permissions for resources specified in a launch template,
@@ -5866,6 +5913,17 @@ floci populates:
   condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action". The
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
+  `request-condition-keys.json`.
+- `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action, each
+  of which the Service Reference lists the key on ("Filters access by the name of the AWS Region"). The [EC2 User
+  Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html) says which Region:
+  "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys". Its
+  [Region example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region)
+  follows a policy using `aws:RequestedRegion` with "Alternatively, you can use the condition key ec2:Region, which is
+  specific to Amazon EC2 and is supported by all Amazon EC2 API actions."
+  `tools/aws/fetch_ec2_equated_condition_keys.py` reads every page the guide's table of contents lists and vendors
+  each such sentence, these two being the guide's only ones, to `tools/aws/sources/ec2-equated-condition-keys.json`;
+  the actions taking the key, and the global key whose value it holds (`equatedKeys`), come from the same
   `request-condition-keys.json`.
 - `cloudwatch:ResourceArn`: the `ResourceArn` a `CreateResourceMetricsConfiguration`,
   `GetResourceMetricsConfiguration`, `UpdateResourceMetricsConfiguration` or
@@ -6827,6 +6885,29 @@ so the guard the ten share stands at eleven call sites.
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard
 standing on the duration.
+
+## IAM Identity Center roles
+
+The roles IAM Identity Center makes in an account for a permission set are protected as well. Its
+user guide gives them by their path and name prefix, "on roles on the path
+"/aws-reserved/sso.amazonaws.com/" and with the name prefix "AWSReservedSSO_"", and says a change to
+one "will result in the following error": `Cannot perform the operation on the protected role
+'<roleName>' - this role is only modifiable by AWS`. AWS's evaluation suite records that message
+under `UnmodifiableEntity`, and the operations refusing such a role are the twelve botocore's IAM
+model answers `UnmodifiableEntity` from on a `RoleName`: `AttachRolePolicy`, `DetachRolePolicy`,
+`PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `UpdateRole`, `UpdateRoleDescription`,
+`AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` and `DeleteRole`. Unlike a
+service-linked role's, the description is not carved out, as the guide carves out nothing.
+The guide's error is for "the roles which the IAM Identity Center service has created in the
+account", so only a role Identity Center made is refused: a role the account creates on that path
+with that prefix itself takes every change, and its `DeleteRole`, as any other role does.
+`src/main/resources/aws/identity-center-guide.json` holds the path, the prefix, the message, its
+code and the operations, vendored by `tools/aws/fetch_identity_center_guide.py` from every page of
+the guide with every paragraph of it naming an action, an action being one the Service Reference
+lists or an AWS managed policy names. Identity Center makes its roles on that path with that prefix,
+and changes and deletes them, which its service-linked role is allowed on them, through a path no
+IAM action reaches.
 
 ## Partitions
 

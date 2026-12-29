@@ -160,6 +160,10 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
             Gen3App app = requireApp(name, region);
             ObjectNode settings = app.settings().deepCopy();
             Gen3Settings.updateApp(settings, request);
+            if (settings.has("Backend") && !app.settings().has("Backend")) {
+                app.environments().values().forEach(environment ->
+                        Gen3Settings.refuseForks(environment.name(), environment.settings()));
+            }
             double now = now();
             Gen3App changed = app.withSettings(settings, now);
             if (!settings.has("SourceConfig")) {
@@ -175,7 +179,35 @@ public class AmplifyGen3Service implements Resettable, TagHandler {
         }
     }
 
-    /** Removes the backend of an app, with the backend settings of its environments. */
+    /** Removes the backend of an app, if it has one. */
+    public void deleteBackend(String name, String region) {
+        AmplifyGen3RequestShapes.check("DeleteBackendFromApp", named(name));
+        if (requireApp(name, region).settings().has("Backend")) {
+            removeBackend(name, region);
+            deleteBranches(name, region);
+        }
+    }
+
+    /** Deletes the branches of an app, with the data of each. */
+    public void deleteBranches(String name, String region) {
+        synchronized (lock) {
+            deployments.deleteBranches(region, name);
+        }
+    }
+
+    /** Refuses to resume the backend of an app. Floci never pauses one, and AWS resumes no other. */
+    public void resumeBackend(String name, String region) {
+        AmplifyGen3RequestShapes.check("ResumeBackend", named(name));
+        if (!requireApp(name, region).settings().has("Backend")) {
+            throw notFound("App '" + name + "' has no backend");
+        }
+        throw new AwsException("ConflictException", "The backend of app '" + name + "' is not paused.", 409);
+    }
+
+    /**
+     * Removes the backend of an app, with the backend settings of its environments. Its data stays until
+     * {@link #deleteBranches}.
+     */
     public void removeBackend(String name, String region) {
         synchronized (lock) {
             Gen3App app = requireApp(name, region);

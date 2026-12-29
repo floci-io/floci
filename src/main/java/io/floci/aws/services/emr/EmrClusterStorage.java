@@ -17,6 +17,7 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.S3Uri;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerFiles;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -908,6 +909,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     private final S3Service s3Service;
     private final Duration hdfsStartTimeout;
     private final LongSupplier nanoTime;
+    // The wait between two looks at a starting HDFS or engine.
+    private final Sleeper sleeper;
     // The subnet of each cluster's own network, once read (see clusterSubnet).
     private final Map<String, String> subnets = new ConcurrentHashMap<>();
     // The clusters' instance metadata relays; none in a test that has no use for them.
@@ -952,6 +955,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                       CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
                       Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
                       Duration decommissionPoll, EmrMetadataRelays relays) {
+        this(lifecycleManager, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3Service,
+                hdfsStartTimeout, nanoTime, decommissions, decommissionPoll, relays, Thread::sleep);
+    }
+
+    EmrClusterStorage(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
+                      LaunchedContainerAwsEnv awsEnv, LambdaExecutionRoleCredentials roleCredentials,
+                      CurrentContainerNetworkResolver currentContainer, EmulatorConfig config, S3Service s3Service,
+                      Duration hdfsStartTimeout, LongSupplier nanoTime, Executor decommissions,
+                      Duration decommissionPoll, EmrMetadataRelays relays, Sleeper sleeper) {
         this.relays = relays;
         this.decommissions = decommissions;
         this.decommissionPoll = decommissionPoll;
@@ -964,6 +976,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         this.s3Service = s3Service;
         this.hdfsStartTimeout = hdfsStartTimeout;
         this.nanoTime = nanoTime;
+        this.sleeper = sleeper;
     }
 
     @Override
@@ -1257,9 +1270,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                             + " stopped before it was ready");
                 }
             }
+            // The certificates its primary node holds, with its YARN or, where it runs none, its metastore.
+            ClusterStorage.Tls tls = primaryTls(hiveMetastore, yarn);
             if (shared) {
                 return withCertificates(volumes(clusterId).withHdfs(host, LOOPBACK, null), clusterId, accountId,
-                        region, yarn);
+                        region, tls);
             }
             if (nodeRequest != null) {
                 awaitNodes(nodeRequest, nodes, deadline, teardown, stopped);
@@ -1269,11 +1284,11 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (queryEngine != null) {
                 // The certificate chain its catalogs trust in its metastore, where that serves TLS with the primary
                 // node's certificates.
-                String metastoreCa = queryEngine.metastoreTls() && yarn != null && yarn.tls() != null
-                        ? primaryStores(clusterId, accountId, region, yarn).certificateChain() : null;
+                String metastoreCa = queryEngine.metastoreTls() && tls != null
+                        ? primaryStores(clusterId, accountId, region, tls).certificateChain() : null;
                 // The primary node's key stores its nodes serve HTTPS with, and trust each other by, where they do.
-                EmrTlsCertificates.Stores stores = queryEngine.serverTls() && yarn != null && yarn.tls() != null
-                        ? primaryStores(clusterId, accountId, region, yarn) : null;
+                EmrTlsCertificates.Stores stores = queryEngine.serverTls() && tls != null
+                        ? primaryStores(clusterId, accountId, region, tls) : null;
                 startQueryEngine(clusterId, accountId, region, containerId, host, engineImageId, hiveMetastore.role(),
                         queryEngine, metastoreCa, stores, queryEngine.workers(yarn), teardown, stopped);
             } else {
@@ -1311,7 +1326,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 storage = storage.withHiveMetastore("thrift://" + host + ":" + HIVE_METASTORE_PORT);
             }
             if (yarn == null) {
-                return storage;
+                return withCertificates(storage, clusterId, accountId, region, tls);
             }
             // Its executors reach Floci's S3 from the node as the steps do, the node being on their network too, else
             // at Floci's address on the cluster's network.
@@ -1328,7 +1343,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.tezShuffle()) {
                 storage = storage.withTezShuffle(TEZ_SHUFFLE_SERVICE);
             }
-            storage = withCertificates(storage, clusterId, accountId, region, yarn);
+            storage = withCertificates(storage, clusterId, accountId, region, tls);
             return yarn.nodes().stream().anyMatch(Node::core) ? storage.withReplication(yarn.replication()) : storage;
         }
     }
@@ -1580,7 +1595,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         siteVariables(spec, yarn);
         webVariables(spec, request.yarn());
         try {
-            createAndStart(spec.build(), request.accountId(), request.region(), yarn, null);
+            createAndStart(spec.build(), request.accountId(), request.region(), yarn.tls(), null);
         } catch (RuntimeException e) {
             releaseSession(name);
             throw e;
@@ -1987,6 +2002,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             specPart(spec, "metastoreHdfs", hiveMetastore.hdfs());
             specPart(spec, "queryEnginePort", hiveMetastore.queryEngine() == null ? null
                     : hiveMetastore.queryEngine().port());
+            tlsSpec(spec, hiveMetastore.tls());
         }
         return Digests.sha256Hex(spec.toString());
     }
@@ -2013,6 +2029,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         return spec;
     }
 
+    // The parts of a node's spec the certificates it holds, tls, give it: none where it holds none.
+    private static void tlsSpec(StringBuilder spec, ClusterStorage.Tls tls) {
+        if (tls != null) {
+            specPart(spec, "tlsLocation", tls.location());
+            specPart(spec, "sslServer", tls.sslServer());
+            specPart(spec, "sslClient", tls.sslClient());
+        }
+    }
+
     // The settings of a cluster's YARN that its primary and its other nodes read alike, and those of hbase, what the
     // node's HBase daemons run with, null where it runs none.
     private static void yarnSpec(StringBuilder spec, Yarn yarn, ClusterStorage.Hbase hbase) {
@@ -2028,11 +2053,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         specPart(spec, "mapredSite", yarn.mapredSite());
         specPart(spec, "yarnSite", yarn.yarnSite());
         specPart(spec, "tezShuffle", yarn.tezShuffle());
-        if (yarn.tls() != null) {
-            specPart(spec, "tlsLocation", yarn.tls().location());
-            specPart(spec, "sslServer", yarn.tls().sslServer());
-            specPart(spec, "sslClient", yarn.tls().sslClient());
-        }
+        tlsSpec(spec, yarn.tls());
         specPart(spec, "hbase", hbase != null);
         if (hbase != null) {
             specPart(spec, "hbaseSite", hbase.site());
@@ -2178,43 +2199,59 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 : EmrServerlessSparkRunner.JOB_HISTORY_WEB_PORT;
     }
 
-    // Creates and starts the container of a node of a cluster whose YARN is yarn, with the key stores the certificates
-    // of its in-transit encryption give it (EmrTlsCertificates) copied in first where it has them (certificateStores);
-    // those of the primary node of cluster primaryOf, where it is one, kept for the cluster's runs (primaryStores).
+    // The certificates of a cluster's in-transit encryption its primary node holds: those its YARN, yarn, carries,
+    // else, where it runs no YARN, those of its metastore, hiveMetastore (HiveMetastore#tls); null for none.
+    private static ClusterStorage.Tls primaryTls(HiveMetastore hiveMetastore, Yarn yarn) {
+        if (yarn != null) {
+            return yarn.tls();
+        }
+        return hiveMetastore != null ? hiveMetastore.tls() : null;
+    }
+
+    // Creates and starts the container of a node of a cluster that holds the certificates tls, with the key stores
+    // they give it (EmrTlsCertificates) copied in first where it holds any (certificateStores); those of the primary
+    // node of cluster primaryOf, where it is one, kept for the cluster's runs (primaryStores).
     private ContainerLifecycleManager.ContainerInfo createAndStart(ContainerSpec spec, String accountId, String region,
-                                                                   Yarn yarn, String primaryOf) {
-        if (yarn == null || yarn.tls() == null) {
+                                                                   ClusterStorage.Tls tls, String primaryOf) {
+        if (tls == null) {
             if (primaryOf != null) {
                 primaryStores.remove(primaryOf);
             }
             return lifecycleManager.createAndStart(spec);
         }
-        EmrTlsCertificates.Stores stores = certificateStores(accountId, region, yarn.tls());
+        EmrTlsCertificates.Stores stores = certificateStores(accountId, region, tls);
         if (primaryOf != null) {
             primaryStores.put(primaryOf, stores);
         }
-        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
-                lifecycleManager.getDockerClient(), container, "/", "the certificates " + yarn.tls().location(),
-                out -> EmrTlsCertificates.write(stores, out)));
+        return startWithCertificates(spec, tls, out -> EmrTlsCertificates.write(stores, out));
     }
 
-    // storage, a run on cluster clusterId holding the certificate files of its primary node where its YARN, yarn, has
-    // certificates (primaryStores).
+    // Creates and starts the container spec makes, with the files of the certificates tls that files writes copied in
+    // at its root first.
+    private ContainerLifecycleManager.ContainerInfo startWithCertificates(ContainerSpec spec, ClusterStorage.Tls tls,
+                                                                          RetryingTarCopier.TarWriter files) {
+        return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(), files));
+    }
+
+    // storage, a run on cluster clusterId holding the certificate files of its primary node where that holds the
+    // certificates tls (primaryStores).
     private SparkJobRunner.Storage withCertificates(SparkJobRunner.Storage storage, String clusterId, String accountId,
-                                                    String region, Yarn yarn) {
-        if (yarn == null || yarn.tls() == null) {
+                                                    String region, ClusterStorage.Tls tls) {
+        if (tls == null) {
             return storage;
         }
-        EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, yarn);
+        EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
         return storage.withCertificates(out -> EmrTlsCertificates.writeOnRun(stores, out));
     }
 
-    // The key stores of cluster clusterId's primary node, where its YARN, yarn, has certificates: those the node was
-    // started with, or, where Floci found it running from before or it holds none, running HDFS alone in a namespace
-    // the steps share, ones made from the certificates afresh, kept for the cluster's later runs.
-    private EmrTlsCertificates.Stores primaryStores(String clusterId, String accountId, String region, Yarn yarn) {
+    // The key stores of cluster clusterId's primary node, which holds the certificates tls: those the node was started
+    // with, or, where Floci found it running from before or it holds none, running HDFS alone in a namespace the steps
+    // share, ones made from the certificates afresh, kept for the cluster's later runs.
+    private EmrTlsCertificates.Stores primaryStores(String clusterId, String accountId, String region,
+                                                    ClusterStorage.Tls tls) {
         EmrTlsCertificates.Stores kept = primaryStores.get(clusterId);
-        EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(accountId, region, yarn.tls());
+        EmrTlsCertificates.Stores stores = kept != null ? kept : certificateStores(accountId, region, tls);
         primaryStores.put(clusterId, stores);
         return stores;
     }
@@ -2448,7 +2485,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                                     EmrServerlessSparkRunner.hiveSettings(hiveMetastore.settings())));
                 }
             }
-            containerId = createAndStart(spec.build(), accountId, region, yarn, clusterId).containerId();
+            containerId = createAndStart(spec.build(), accountId, region, primaryTls(hiveMetastore, yarn),
+                    clusterId).containerId();
         } catch (RuntimeException e) {
             // A start that fails leaves no session, nor Floci's container on a network with no service to reach it.
             releaseSession(name);
@@ -2884,8 +2922,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // applications to allow the new configurations to take effect"; else another starts, on the cluster's volume for
     // it, which keeps what it writes while the cluster lasts, Hue's database and session signing key for one, with a
     // session of the cluster's instance profile's role, as the metastore service has, else its account's credentials,
-    // held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it runs
-    // (sidecarInterface).
+    // held until it goes, and, where it serves HTTPS with them, the PEM certificate files of the primary node, which
+    // holds the cluster's, yarn's (Sidecar#certificates). Nothing waits for it, as no step uses it: its host reaches it
+    // once it runs (sidecarInterface).
     private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
                               String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
                               BooleanSupplier stopped) {
@@ -2918,10 +2957,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withEntrypoint(sidecar.entrypoint());
             sidecar.env(new ClusterStorage.SidecarStart(host, region, endpoint, credentials, yarn))
                     .forEach(spec::withEnv);
-            lifecycleManager.createAndStart(spec
+            ContainerSpec built = spec
                     .withLogRotation()
                     .withLabels(labels(clusterId, accountId, region, kind.component()))
-                    .build());
+                    .build();
+            ClusterStorage.Tls tls = yarn.tls();
+            if (sidecar.certificates() && tls != null) {
+                EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
+                startWithCertificates(built, tls, out -> EmrTlsCertificates.writePem(stores, out));
+            } else {
+                lifecycleManager.createAndStart(built);
+            }
         } catch (RuntimeException e) {
             // A start that fails leaves no session.
             releaseSession(name);
@@ -3050,7 +3096,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         + ENGINE_START_TIMEOUT.toSeconds() + " seconds");
             }
             try {
-                Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the " + who, e);
@@ -3829,7 +3875,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                         + hdfsStartTimeout.toSeconds() + " seconds");
             }
             try {
-                Thread.sleep(HDFS_POLL_INTERVAL.toMillis());
+                sleeper.sleep(HDFS_POLL_INTERVAL);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Stopped waiting for the HDFS of EMR cluster " + clusterId, e);

@@ -102,8 +102,9 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
         }
     }
 
+    /** A handler is given the RoleName, the schema's primaryIdentifier, so the stack acts on the role it names now. */
     @Test
-    void stackCannotModifyOrDeleteAnotherRoleWithTheSameName() {
+    void stackActsOnTheRoleTheNameNamesNow() {
         String suffix = UUID.randomUUID().toString().substring(0, 12);
         String stackName = "recreated-" + suffix;
         String name = "AWSServiceRoleForAutoScaling_" + suffix;
@@ -112,20 +113,19 @@ class CloudFormationIamServiceLinkedRoleIntegrationTest {
             cfn.createStack(r -> r.stackName(stackName).templateBody(template(suffix, "original", false))
                     .capabilitiesWithStrings("CAPABILITY_IAM"));
             try {
-                Role other;
                 try {
                     CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
                     iam.deleteServiceLinkedRole(r -> r.roleName(name));
-                    other = iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
-                            .customSuffix(suffix).description("external")).role();
+                    iam.createServiceLinkedRole(r -> r.awsServiceName("autoscaling.amazonaws.com")
+                            .customSuffix(suffix).description("external"));
                     cfn.updateStack(r -> r.stackName(stackName).templateBody(template(suffix, "overwrite", false))
                             .capabilitiesWithStrings("CAPABILITY_IAM"));
-                    CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
-                    assertEquals("external", iam.getRole(r -> r.roleName(name)).role().description());
+                    CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+                    assertEquals("overwrite", iam.getRole(r -> r.roleName(name)).role().description());
                 } finally {
                     CfnStackWaits.deleteStack(cfn, stackName);
                 }
-                assertEquals(other.roleId(), iam.getRole(r -> r.roleName(name)).role().roleId());
+                assertThrows(NoSuchEntityException.class, () -> iam.getRole(r -> r.roleName(name)));
             } finally {
                 try {
                     iam.deleteServiceLinkedRole(r -> r.roleName(name));

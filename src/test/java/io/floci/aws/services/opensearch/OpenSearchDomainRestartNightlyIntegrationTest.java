@@ -17,11 +17,14 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.DomainStatus;
+import software.amazon.awssdk.services.opensearch.model.PackageType;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import tools.jackson.core.type.TypeReference;
@@ -258,6 +261,71 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
+    }
+
+    /** An associated dictionary is a file an analyzer reads, in the version the domain uses, after a restart too. */
+    @ParameterizedTest
+    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "Elasticsearch_7.10"})
+    void anAnalyzerReadsAnAssociatedDictionaryAcrossARestart(String engineVersion) throws Exception {
+        String name = "package-" + UUID.randomUUID().toString().substring(0, 8);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION));
+             S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT,
+                     Region.of(REGION))) {
+            try {
+                s3.createBucket(request -> request.bucket(name));
+                s3.putObject(request -> request.bucket(name).key("synonyms.txt"),
+                        RequestBody.fromString("ice cream, gelato\n"));
+                String id = client.createPackage(request -> request.packageName(name)
+                        .packageType(PackageType.TXT_DICTIONARY)
+                        .packageSource(source -> source.s3BucketName(name).s3Key("synonyms.txt"))).packageDetails()
+                        .packageID();
+                client.createDomain(request -> request.domainName(name).engineVersion(engineVersion));
+                String endpoint = awaitReady(client, name);
+                client.associatePackage(request -> request.packageID(id).domainName(name));
+                HttpResponse<String> index = send(endpoint, "PUT", "/desserts", """
+                        {"settings":{"analysis":{"analyzer":{"dessert":{"type":"custom","tokenizer":"standard",
+                        "filter":["synonyms"]}},"filter":{"synonyms":{"type":"synonym","updateable":true,
+                        "synonyms_path":"analyzers/%s"}}}},"mappings":{"properties":{"name":{"type":"text",
+                        "analyzer":"standard","search_analyzer":"dessert"}}}}""".formatted(id));
+                assertEquals(200, index.statusCode(), index.body());
+                assertEquals(201, send(endpoint, "PUT", "/desserts/_doc/1?refresh=true",
+                        "{\"name\":\"ice cream\"}").statusCode());
+                assertFinds(endpoint, "gelato");
+
+                restart(name);
+
+                String restored = awaitReady(client, name);
+                assertFinds(restored, "gelato");
+                if (engineVersion.startsWith("OpenSearch")) {
+                    s3.putObject(request -> request.bucket(name).key("synonyms.txt"),
+                            RequestBody.fromString("ice cream, sorbet\n"));
+                    client.updatePackage(request -> request.packageID(id)
+                            .packageSource(source -> source.s3BucketName(name).s3Key("synonyms.txt")));
+                    client.associatePackage(request -> request.packageID(id).domainName(name));
+                    assertFinds(restored, "sorbet");
+                }
+            } finally {
+                deletePackageAndDomain(client, name);
+                s3.deleteObject(request -> request.bucket(name).key("synonyms.txt"));
+                s3.deleteBucket(request -> request.bucket(name));
+            }
+        }
+    }
+
+    /** What the test got to create: the domain first, which ends the package's association. */
+    private static void deletePackageAndDomain(OpenSearchClient client, String name) {
+        client.listDomainNames(request -> { }).domainNames().stream()
+                .filter(domain -> name.equals(domain.domainName()))
+                .forEach(domain -> client.deleteDomain(request -> request.domainName(name)));
+        client.describePackages(request -> { }).packageDetailsList().stream()
+                .filter(details -> name.equals(details.packageName()))
+                .forEach(details -> client.deletePackage(request -> request.packageID(details.packageID())));
+    }
+
+    private void assertFinds(String endpoint, String word) throws Exception {
+        HttpResponse<String> found = send(endpoint, "GET", "/desserts/_search?q=name:" + word, null);
+        assertEquals(200, found.statusCode(), found.body());
+        assertTrue(found.body().contains("ice cream"), found.body());
     }
 
     private void assertNodeRuns(String endpoint, String versionPrefix) throws Exception {

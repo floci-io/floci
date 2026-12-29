@@ -3,9 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamQuotas;
-import io.floci.aws.services.iam.IamService;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -16,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -56,33 +53,21 @@ final class IamUpdateUndo {
         void reinstateInline(String name, String document, String current);
     }
 
-    private final IamService iamService;
     private final String kind;
     private final String principal;
     private final JsonNode prior;
     private final JsonNode changes;
-    private final JsonNode policyIds;
     private final List<RuntimeException> failures = new ArrayList<>();
 
-    /** {@code kind} is {@code role} or {@code user}, and {@code policyIds} what {@link #putPolicyIds} stored. */
-    IamUpdateUndo(IamService iamService, String kind, String principal, JsonNode prior, JsonNode changes,
-                  JsonNode policyIds) {
-        this.iamService = iamService;
+    /**
+     * {@code kind} is {@code role} or {@code user}. A managed policy goes by its ARN, as the type's
+     * {@code ManagedPolicyArns} names it: the policy that ARN names now is the one attached or detached.
+     */
+    IamUpdateUndo(String kind, String principal, JsonNode prior, JsonNode changes) {
         this.kind = kind;
         this.principal = principal;
         this.prior = prior;
         this.changes = changes;
-        this.policyIds = policyIds;
-    }
-
-    /** Stores the IDs of the customer managed policies a principal has before an update, by ARN. */
-    static void putPolicyIds(ObjectNode policyIds, IamService iamService, Collection<String> attachedArns,
-                             String boundaryArn) {
-        Set<String> policyArns = new TreeSet<>(attachedArns);
-        if (boundaryArn != null) {
-            policyArns.add(boundaryArn);
-        }
-        policyArns.forEach(arn -> iamService.customerPolicyId(arn).ifPresent(id -> policyIds.put(arn, id)));
     }
 
     void attempt(Runnable step) {
@@ -123,10 +108,9 @@ final class IamUpdateUndo {
      * <li>What the update removed or replaced returns only once the boundary that limited it is back.</li>
      * <li>The boundary the update set stays while a grant the update made is still there.</li>
      * </ul>
-     * {@code boundaryIds} holds the ID of the boundary policy from before the update, by ARN. Returns
-     * whether the other grants the update removed can return too.
+     * Returns whether the other grants the update removed can return too.
      */
-    boolean restoreUnderBoundary(JsonNode boundaryIds, Map<String, InlineChange> inline, BoundedPrincipal target) {
+    boolean restoreUnderBoundary(Map<String, InlineChange> inline, BoundedPrincipal target) {
         String before = changes.has("boundary") ? CfnRollback.snapshotText(prior, "boundary") : null;
         String written = CfnRollback.snapshotText(changes, "boundary");
         String live = target.boundary();
@@ -136,10 +120,10 @@ final class IamUpdateUndo {
         if (before == null) {
             // Without a boundary before, or with one the update did not change, no old policy has to wait.
             undoInline(inline, replaced, target);
-            restoreBoundary(hasGrantOfUpdate(inline, change -> true, target), boundaryIds, target);
+            restoreBoundary(hasGrantOfUpdate(inline, change -> true, target), target);
             return true;
         }
-        restoreBoundary(hasGrantOfUpdate(inline, InlineChange::added, target), boundaryIds, target);
+        restoreBoundary(hasGrantOfUpdate(inline, InlineChange::added, target), target);
         if (!before.equals(target.boundary())) {
             return false;
         }
@@ -157,14 +141,11 @@ final class IamUpdateUndo {
     }
 
     /** Puts the boundary back, but keeps one the update set while a grant of the update is left. */
-    private void restoreBoundary(boolean grantLeft, JsonNode boundaryIds, BoundedPrincipal target) {
+    private void restoreBoundary(boolean grantLeft, BoundedPrincipal target) {
         if (grantLeft && CfnRollback.snapshotText(changes, "boundary") != null) {
             return;
         }
-        restoreValue("boundary", "permissions boundary", target.boundary(), before -> {
-            requireSamePolicy(boundaryIds, before, "restore it on");
-            target.applyBoundary(before);
-        });
+        restoreValue("boundary", "permissions boundary", target.boundary(), target::applyBoundary);
     }
 
     /** Whether the principal still has a grant of the update, counting only the {@code selected} inline policies. */
@@ -236,28 +217,6 @@ final class IamUpdateUndo {
                     + principal + " because it was changed after the update.", 409);
         }
         return true;
-    }
-
-    /**
-     * Refuses {@code action} for a policy that was deleted and recreated under its ARN since the
-     * snapshot: the new one can grant what the principal never had, and one attached since is not the
-     * update's to detach. A policy the snapshot stored no ID of is not checked.
-     */
-    void requireSamePolicy(String policyArn, String action) {
-        requireSamePolicy(policyIds, policyArn, action);
-    }
-
-    /** As {@link #requireSamePolicy(String, String)}, against the IDs that {@code ids} holds by ARN. */
-    void requireSamePolicy(JsonNode ids, String policyArn, String action) {
-        String priorId = policyArn == null ? null : CfnRollback.snapshotText(ids, policyArn);
-        if (priorId == null) {
-            return;
-        }
-        iamService.customerPolicyId(policyArn).filter(id -> !id.equals(priorId)).ifPresent(id -> {
-            throw new AwsException("EntityAlreadyExists", "Policy " + policyArn
-                    + " was replaced by a different policy of the same ARN; refusing to " + action + " " + kind
-                    + " " + principal + ".", 409);
-        });
     }
 
     /**

@@ -123,15 +123,16 @@ an operation can fail after an earlier account was refreshed.
 
 Removing the final assignment for a permission set in an account deletes its generated role.
 Deleting a permission set or its Identity Center instance also removes its tracked roles.
-A later assignment creates a role with a new suffix. Roles are tracked by both ARN and IAM
-role ID, so cleanup leaves a manually recreated role with the same name untouched while
-removing the Identity Center assignment or permission set.
+A later assignment creates a role with a new suffix. A role is tracked by the name its ARN
+gives: IAM refuses the account any change to a role Identity Center made, as the
+[IAM](iam.md#iam-identity-center-roles) page sets out, so the role of that name is the one
+Identity Center made, and reprovisioning, the portal and cleanup all act on it.
 
 The local access portal issues credentials for this role after checking the user's assignments.
 The role trusts Identity Center's SAML provider, `AWSSSO_<instance-id>_DO_NOT_DELETE`, for
 `sts:AssumeRoleWithSAML`, as AWS's do. The provider itself is not created in the account, and
-signing in through it is not implemented. Manually changing these
-service-managed roles is not an alternative to updating and reprovisioning the permission set.
+signing in through it is not implemented. Changing these roles in IAM is refused, as on AWS:
+"These roles can only be modified from the IAM Identity Center Administrator console".
 State saved before role provisioning was supported must be explicitly reprovisioned before
 the portal can issue credentials for it.
 

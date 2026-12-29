@@ -11,11 +11,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.mockito.ArgumentCaptor;
 
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -24,6 +26,9 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.lessThan;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -33,6 +38,8 @@ class RedshiftMlInvokerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "eu-west-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/ml";
+    // The permission AWS gives the role of CREATE MODEL making remote inference, as vendored.
+    private static final String INVOKE_ENDPOINT = "sagemaker:InvokeEndpoint";
     private static final String SUPER = "pg_catalog.super";
     private static final SpectrumSession SESSION = new SpectrumSession(ACCOUNT, ACCOUNT + ":cluster-1", "dev",
             List.of(), false);
@@ -40,6 +47,7 @@ class RedshiftMlInvokerTest {
     private FakeSageMakerContainer container;
     private EndpointResource endpoint;
     private SageMakerService sageMaker;
+    private RedshiftExternalCallAuthorizer authorizer;
     private RedshiftMlInvoker invoker;
 
     @BeforeEach
@@ -51,7 +59,8 @@ class RedshiftMlInvokerTest {
         when(sageMaker.endpoint(ACCOUNT, REGION, "churn")).thenReturn(Optional.of(endpoint));
         RegionResolver regions = mock(RegionResolver.class);
         when(regions.getDefaultRegion()).thenReturn("us-east-1");
-        invoker = new RedshiftMlInvoker(new SageMakerRuntimeInvoker(sageMaker), regions);
+        authorizer = mock(RedshiftExternalCallAuthorizer.class);
+        invoker = new RedshiftMlInvoker(new SageMakerRuntimeInvoker(sageMaker), authorizer, regions);
     }
 
     @AfterEach
@@ -87,6 +96,43 @@ class RedshiftMlInvokerTest {
 
     private String header(String name) {
         return container.firstHeader(name);
+    }
+
+    @Test
+    void theModelsRoleIsCheckedForTheVendoredPermissionOnItsEndpointInTheClustersRegionAndAccount() {
+        container.respond("1\n");
+
+        invoke(scalar("integer"), rows(new String[] {"a", "1"}));
+
+        verify(authorizer).requireAuthorized(eq(ROLE), eq(SESSION.roleCaller()), eq(INVOKE_ENDPOINT),
+                eq("arn:aws:sagemaker:eu-west-1:000000000000:endpoint/churn"), eq(REGION), any());
+    }
+
+    @Test
+    void theRoleCheckReadsTheHeadersTheModelsRequestCarries() {
+        container.respond("1\n");
+
+        invoke(binding(List.of("character varying", "integer"), "integer", Integer.MAX_VALUE, "model-a.tar.gz"),
+                rows(new String[] {"a", "1"}));
+
+        ArgumentCaptor<Function<String, String>> header = ArgumentCaptor.captor();
+        verify(authorizer).requireAuthorized(eq(ROLE), any(), eq(INVOKE_ENDPOINT), anyString(), eq(REGION),
+                header.capture());
+        assertThat(header.getValue().apply("x-amzn-sagemaker-target-model"), equalTo("model-a.tar.gz"));
+        assertThat(header.getValue().apply(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER),
+                equalTo(header(SageMakerRuntimeInvoker.TARGET_MODEL_HEADER)));
+    }
+
+    @Test
+    void aRoleThatMayNotInvokeTheEndpointIsRefusedBeforeAnyCall() {
+        doThrow(new SpectrumSqlException("42501", "not authorized to perform sagemaker:InvokeEndpoint"))
+                .when(authorizer).requireAuthorized(eq(ROLE), any(), eq(INVOKE_ENDPOINT), anyString(), anyString(),
+                        any());
+
+        SpectrumSqlException refused = failure(scalar("integer"), rows(new String[] {"a", "1"}));
+
+        assertThat(refused.sqlState(), equalTo("42501"));
+        assertThat(container.requests(), empty());
     }
 
     @Test

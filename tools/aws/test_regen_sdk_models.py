@@ -143,8 +143,48 @@ def test_an_ec2_model_keeps_the_names_ec2_reads():
     assert shapes["Items"] == {"type": "list", "member": "string"}
 
 
+def test_a_rest_xml_model_keeps_the_elements_and_attributes_of_a_body():
+    shapes = {
+        "In": {"type": "structure", "payload": "Body", "members": {
+            "Body": {"shape": "Body", "locationName": "TheBody", "xmlNamespace": {"uri": "u"}}}},
+        "Body": {"type": "structure", "members": {
+            "Flat": {"shape": "Flat"}, "Kind": {"shape": "Text", "locationName": "x:kind", "xmlAttribute": True},
+            "Owner": {"shape": "Owner"}}},
+        "Flat": {"type": "list", "member": {"shape": "Text", "locationName": "Entry"}, "flattened": True},
+        "Owner": {"type": "structure", "members": {}, "locationName": "the-owner",
+                  "xmlNamespace": {"prefix": "x", "uri": "v"}},
+        "Text": {"type": "string"}}
+    put = {**operation(method="PUT", uri="/{Id}"),
+           "input": {"shape": "In", "locationName": "PutRequest", "xmlNamespace": {"uri": "w"}}}
+    reduced = r.reduce(model({"Put": put}, shapes, protocol="rest-xml", endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "rest-xml", "endpointPrefix": "svc"}
+    assert reduced["operations"]["put"] == {"method": "PUT", "uri": "/{Id}", "input": "In",
+                                            "locationName": "PutRequest", "xmlNamespace": {"xmlns": "w"}}
+    assert reduced["shapes"]["In"]["members"] == {
+        "Body": {"shape": "Body", "xmlNamespace": {"xmlns": "u"}, "locationName": "TheBody"}}
+    assert reduced["shapes"]["Body"]["members"] == {
+        "Flat": {"shape": "Flat", "flattened": True},
+        "Kind": {"shape": "string", "xmlAttribute": True, "locationName": "x:kind"},
+        "Owner": {"shape": "Owner", "xmlNamespace": {"xmlns:x": "v"}, "locationName": "the-owner"}}
+    assert reduced["shapes"]["Flat"] == {"type": "list", "member": "string", "memberName": "Entry"}
+
+
+def test_a_map_of_a_rest_xml_model_keeps_the_names_of_its_keys_and_values():
+    shapes = {
+        "In": {"type": "structure", "members": {"Tags": {"shape": "Tags"}, "Plain": {"shape": "Plain"}}},
+        "Tags": {"type": "map", "key": {"shape": "Text", "locationName": "Name"}, "value": {"shape": "Value"}},
+        "Plain": {"type": "map", "key": {"shape": "Text"}, "value": {"shape": "Text"}},
+        "Value": {"type": "string", "locationName": "Content"},
+        "Text": {"type": "string"}}
+    kept = r.reduce(model({"Put": operation("In")}, shapes, protocol="rest-xml"))["shapes"]
+
+    assert kept["Tags"] == {"type": "map", "value": "string", "keyName": "Name", "valueName": "Content"}
+    assert kept["Plain"] == {"type": "map", "value": "string"}
+
+
 def test_a_flattened_shape_of_a_query_model_is_refused():
-    with pytest.raises(ValueError, match="ItemList is flattened"):
+    with pytest.raises(ValueError, match="list ItemList is flattened"):
         r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES, protocol="query"))
 
 
@@ -174,7 +214,7 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "load_models", lambda data: {
         "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
         "other": model({}, {}, endpointPrefix="other"),
-        "xml": model({}, {}, endpointPrefix="svc", protocol="rest-xml")})
+        "cbor": model({}, {}, endpointPrefix="svc", protocol="smithy-rpc-v2-cbor")})
     monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
     output = tmp_path / "out"
 
@@ -205,6 +245,17 @@ def test_a_member_carries_its_sdk_name_where_it_is_not_the_models():
         "NULL": {"shape": "boolean", "sdkName": "Nul", "sdkAliases": ["Null"]}}
 
 
+def test_a_copy_request_of_s3_also_takes_the_new_names_of_the_sdk():
+    shapes = {"CopyObjectRequest": {"type": "structure", "members": {
+        "Bucket": {"shape": "Text", "location": "uri", "locationName": "Bucket"}, "CopySource": {"shape": "Text"}}},
+        "Text": {"type": "string"}}
+    s3 = model({"CopyObject": operation("CopyObjectRequest")}, shapes, serviceId="S3", protocol="rest-xml")
+
+    assert r.reduce(s3)["shapes"]["CopyObjectRequest"]["members"] == {
+        "Bucket": {"shape": "string", "location": "uri", "locationName": "Bucket", "sdkAliases": ["DestinationBucket"]},
+        "CopySource": {"shape": "string"}}
+
+
 def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_with():
     models = {"byPrefix": model({}, {}, endpointPrefix="a"),
               "bySigningName": model({}, {}, endpointPrefix="api.b", signingName="b"),
@@ -218,7 +269,7 @@ def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_wit
     ({"protocol": "json"}, "json"), ({"protocol": "query", "protocols": ["query", "json"]}, "json"),
     ({"protocol": "rest-json"}, "rest-json"), ({"protocol": "rest-json", "protocols": ["rest-json", "json"]}, "json"),
     ({"protocol": "query", "protocols": ["query"]}, "query"), ({"protocol": "ec2"}, "ec2"),
-    ({"protocol": "rest-xml"}, None)])
+    ({"protocol": "rest-xml"}, "rest-xml"), ({"protocol": "smithy-rpc-v2-cbor"}, None)])
 def test_a_model_is_written_in_the_first_protocol_a_writer_knows(metadata, protocol):
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.ClusterNode;
@@ -460,7 +461,8 @@ class ElastiCacheQueryHandlerTest {
 
     @Test
     void modifyReplicationGroup_passesSnapshotSettingsOnly() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), isNull()))
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
+                eq(AuthTokenUpdate.NONE), any(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -470,13 +472,14 @@ class ElastiCacheQueryHandlerTest {
         p.add("KmsKeyId", "alias/other");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, 3, "01:00-02:00"), null);
     }
 
     @Test
     void modifyReplicationGroup_passesRemoveUserGroupsAndAuthTokenDelete() {
-        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true), eq(true), any(), isNull()))
+        when(service.modifyReplicationGroup(eq("g1"), any(), isNull(), eq(true),
+                eq(AuthTokenUpdate.DELETE), any(), isNull()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -485,13 +488,14 @@ class ElastiCacheQueryHandlerTest {
         p.add("AuthTokenUpdateStrategy", "DELETE");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, true,
+        verify(service).modifyReplicationGroup("g1", List.of("new-users"), null, true, AuthTokenUpdate.DELETE,
                 new ReplicationGroupSettings(null, null, null, null), null);
     }
 
     @Test
     void modifyReplicationGroup_passesNamedSecurityGroupIdsAndUnchangedOtherwise() {
-        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false), eq(false), any(), any()))
+        when(service.modifyReplicationGroup(eq("g1"), isNull(), isNull(), eq(false),
+                eq(AuthTokenUpdate.NONE), any(), any()))
                 .thenReturn(group("g1"));
         MultivaluedMap<String, String> p = params();
         p.add("ReplicationGroupId", "g1");
@@ -499,7 +503,7 @@ class ElastiCacheQueryHandlerTest {
         p.add("SecurityGroupIds.SecurityGroupId.2", "sg-2");
 
         assertEquals(200, handler.handle("ModifyReplicationGroup", p, "us-east-1").getStatus());
-        verify(service).modifyReplicationGroup("g1", null, null, false, false,
+        verify(service).modifyReplicationGroup("g1", null, null, false, AuthTokenUpdate.NONE,
                 new ReplicationGroupSettings(null, null, null, null), List.of("sg-1", "sg-2"));
     }
 

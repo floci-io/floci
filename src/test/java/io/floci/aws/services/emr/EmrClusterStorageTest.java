@@ -35,6 +35,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -147,10 +148,63 @@ class EmrClusterStorageTest {
     // Where a node's key store is in the certificate files copied into its container.
     private static final String KEY_STORE_ENTRY = "usr/share/aws/emr/security/conf/keystore.jks";
     private static final String TRUST_STORE_ENTRY = "usr/share/aws/emr/security/conf/truststore.jks";
+    @Test
+    void aHueServingHttpsHoldsThePemFilesOfItsPrimaryNodeAloneBeforeItStarts() throws Exception {
+        ContainerBuilder.Builder hueSpec = hueBesidePrimary();
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withTls(CERTIFICATES).withSidecars(List.of(hue(true))),
+                NOT_STOPPED);
+
+        // The primary node, then Hue, which takes the node's own PEM files, from the zip file read once, and no more.
+        verify(lifecycle, never()).createAndStart(any());
+        assertEquals(2, archives.size());
+        Map<String, byte[]> node = untar(archives.get(0));
+        Map<String, byte[]> hue = untar(archives.get(1));
+        assertEquals(List.of("emr/", "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
+                PEM_KEY_ENTRY, PEM_CHAIN_ENTRY), new ArrayList<>(hue.keySet()));
+        assertArrayEquals(node.get(PEM_KEY_ENTRY), hue.get(PEM_KEY_ENTRY));
+        assertArrayEquals(node.get(PEM_CHAIN_ENTRY), hue.get(PEM_CHAIN_ENTRY));
+        verify(s3).getObject("certificates", "artifacts/certs.zip");
+        verify(hueSpec).withEntrypoint(List.of("/bin/sh", "-c", EmrHue.ENTRYPOINT));
+    }
+
+    @Test
+    void aHueServingPlainHttpOnAClusterWithCertificatesHoldsNoneOfThem() {
+        hueBesidePrimary();
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("h-1", Map.of()));
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withTls(CERTIFICATES).withSidecars(List.of(hue(false))),
+                NOT_STOPPED);
+
+        // The primary node's alone.
+        assertEquals(1, archives.size());
+        verify(lifecycle).createAndStart(any());
+    }
+
+    // HUE, serving HTTPS with its primary node's PEM files or not.
+    private static ClusterStorage.Hue hue(boolean tls) {
+        return new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), tls, HUE.clusterIni(), HUE.livyPort(),
+                HUE.livyTls(), HUE.ooziePort(), HUE.oozieTls(), HUE.hiveServerPort(), HUE.hiveServerTls(),
+                HUE.hiveConf(), HUE.role());
+    }
+
+    // The certificates of certificatesCopiedBeforeStart, as a cluster's security configuration names them.
+    private static final ClusterStorage.Tls CERTIFICATES = new ClusterStorage.Tls(
+            "s3://certificates/artifacts/certs.zip", Map.of(), Map.of());
+    // The private key and certificate chain of a node's PEM files, by their paths in an archive.
+    private static final String PEM_KEY_ENTRY = EmrTlsCertificates.PEM_PRIVATE_KEY.substring(1);
+    private static final String PEM_CHAIN_ENTRY = EmrTlsCertificates.PEM_CERTIFICATE_CHAIN.substring(1);
+    // Looks at a starting HDFS or engine again at once: the clock of each storage here moves on its own.
+    private static final Sleeper NO_PAUSE = interval -> { };
+
     // A cluster's Hue, its hue-ini setting its time zone, the cluster's Livy and Oozie servers and HiveServer2 at their
     // ports, and the role of its instance profile.
-    private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888,
-            "[desktop]\ntime_zone=UTC\n", 8998, 11000, 10000, false, EmrHue.HIVE_CONF,
+    private static final ClusterStorage.Hue HUE = new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8888, false,
+            "[desktop]\ntime_zone=UTC\n", 8998, false, 11000, false, 10000, false, EmrHue.HIVE_CONF,
             "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole");
     private static final ClusterStorage.JupyterHub JUPYTERHUB = new ClusterStorage.JupyterHub(
             "jupyter/scipy-notebook:hub-1.5.0", 2048, "{\"kernel_python_credentials\":{}}", null, null,
@@ -202,13 +256,14 @@ class EmrClusterStorageTest {
     private final CurrentContainerNetworkResolver currentContainer = mock(CurrentContainerNetworkResolver.class);
     private final S3Service s3 = mock(S3Service.class);
     private final EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
-            roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime);
+            roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120), System::nanoTime,
+            Runnable::run, Duration.ZERO, null, NO_PAUSE);
     // A storage whose clock moves on five seconds each time it is read, so Trino's ten seconds of answering pass
     // at once.
     private final AtomicLong fiveSecondTicks = new AtomicLong();
     private final EmrClusterStorage ticking = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
             roleCredentials, currentContainer, config, s3, Duration.ofSeconds(120),
-            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)));
+            () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, null, NO_PAUSE);
     private final String hdfsName = ContainerStorageHelper.dockerName(config, "emr-j-1-hdfs");
     // The repository of the images Floci makes for JupyterHub.
     private final String jupyterHubRepository = ContainerStorageHelper.dockerName(config, "emr-jupyterhub");
@@ -2206,6 +2261,12 @@ class EmrClusterStorageTest {
             assertNotEquals(EmrClusterStorage.nodeSpec(yarn.withTls(tls), true, null),
                     EmrClusterStorage.nodeSpec(yarn.withTls(other), true, null), other::toString);
         }
+        // Those a primary node that runs no YARN holds with its metastore.
+        ClusterStorage.HiveMetastore alone = trinoAlone(0, List::of);
+        ClusterStorage.HiveMetastore holding = new ClusterStorage.HiveMetastore(alone.role(), alone.settings(),
+                alone.queryEngine(), false, tls);
+        assertNotEquals(EmrClusterStorage.primarySpec(false, alone, null),
+                EmrClusterStorage.primarySpec(false, holding, null));
         // A core node runs HBase's region server, a task node none.
         ClusterStorage.Yarn withHbase = yarn.withHbase(hbase);
         assertNotEquals(EmrClusterStorage.nodeSpec(yarn, true, null),
@@ -2243,7 +2304,8 @@ class EmrClusterStorageTest {
         assertEquals(Set.of("site", "log4j2"), components(ClusterStorage.Phoenix.class));
         assertEquals(Set.of("webPort", "environment"), components(ClusterStorage.FlinkHistory.class));
         assertEquals(Set.of("location", "sslServer", "sslClient"), components(ClusterStorage.Tls.class));
-        assertEquals(Set.of("role", "settings", "queryEngine", "hdfs"), components(ClusterStorage.HiveMetastore.class));
+        assertEquals(Set.of("role", "settings", "queryEngine", "hdfs", "tls"),
+                components(ClusterStorage.HiveMetastore.class));
     }
 
     private static Set<String> components(Class<? extends Record> type) {
@@ -3754,7 +3816,8 @@ class EmrClusterStorageTest {
         when(relays.serves("j-1")).thenReturn(true);
         EmrClusterStorage storage = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials,
                 currentContainer, config, s3, Duration.ofSeconds(120),
-                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays);
+                () -> fiveSecondTicks.addAndGet(TimeUnit.SECONDS.toNanos(5)), Runnable::run, Duration.ZERO, relays,
+                NO_PAUSE);
         storage.identify("j-1", Map.of("1-1", core)::get);
         AtomicReference<List<ClusterStorage.Node>> nodes = new AtomicReference<>(List.of(CORE_NODE));
         storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", trinoAlone(4, nodes::get), null,
@@ -4076,6 +4139,40 @@ class EmrClusterStorageTest {
         assertEquals(List.of(worker, worker), configs.getAllValues().subList(1, 3));
         // The coordinator reached at the primary node's name too, which the certificates are for.
         verify(trinoSpec).withEnv(EmrTrino.NODE_VARIABLE, "node.internal-address=" + HOST);
+    }
+
+    @Test
+    void withTrinoAloneThePrimaryNodeHoldsTheCertificatesWithItsMetastoreForItsMetastoreItsTrinoAndItsRuns()
+            throws Exception {
+        WorkerStubs stubs = trinoAndWorkersStart(coreName, taskName);
+        List<byte[]> archives = certificatesCopiedBeforeStart("c-6");
+        ContainerBuilder.Builder trinoSpec = stubs.trino().spec();
+        ClusterStorage.HiveMetastore metastore = new ClusterStorage.HiveMetastore("arn:aws:iam::123456789012:role/r",
+                Map.of(), new ClusterStorage.QueryEngine(EmrTrino.ENGINE, "trinodb/trino:446", 2048, Map.of(), true,
+                        true, Map.of(), Map.of(), Map.of(), Map.of(), null, Map.of(), null, 4, 1024,
+                        () -> List.of(CORE_NODE, TASK_NODE)), false,
+                new ClusterStorage.Tls("arn:aws:s3:::certificates/artifacts/certs.zip", Map.of(), Map.of()));
+
+        SparkJobRunner.Storage onCluster = ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE,
+                "floci-network", metastore, null, NOT_STOPPED);
+
+        // The primary node's files, the metastore's key store and the hive-site naming it among them, then the
+        // coordinator's and each worker's key stores, the primary node's.
+        Map<String, byte[]> primary = untar(archives.get(0));
+        assertTrue(primary.keySet().containsAll(List.of(KEY_STORE_ENTRY,
+                EmrTlsCertificates.THRIFT_KEY_STORE.substring(1), EmrTlsCertificates.HIVE.substring(1))),
+                primary.keySet()::toString);
+        assertEquals(4, archives.size());
+        for (byte[] archive : archives.subList(1, archives.size())) {
+            assertArrayEquals(primary.get(KEY_STORE_ENTRY), untar(archive).get(KEY_STORE_ENTRY));
+        }
+        // Its Trino serves HTTPS alone on EMR's port, its catalogs trusting the chain of the metastore's certificate.
+        verify(spec).withLoopbackPortBinding(8446, 0);
+        verify(trinoSpec, times(3)).withEnv(EmrQueryEngine.METASTORE_CA_VARIABLE,
+                EmrCertificateFixtures.certificateFiles().get(EmrTlsCertificates.CERTIFICATE_CHAIN));
+        // Its runs hold the primary node's files, the zip file read once.
+        assertArrayEquals(primary.get(KEY_STORE_ENTRY), keyStoreOf(onCluster));
+        verify(s3).getObject("certificates", "artifacts/certs.zip");
     }
 
     @Test
@@ -4463,8 +4560,8 @@ class EmrClusterStorageTest {
         // Floci's settings, the cluster's HDFS, YARN, Livy, Oozie and HiveServer2 on the primary node, the key and the
         // database on the volume, and S3 through Floci at the address the node reaches it at, with the account's
         // credentials where IAM holds no such role, then the cluster's.
-        verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, true, false, false, false, 8998,
-                11000, 10000, false, new EmrHue.S3("us-east-1", "http://floci:4566", ACCOUNT_CREDENTIALS)));
+        verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, true, false, false, false, 8998, false,
+                11000, false, 10000, false, new EmrHue.S3("us-east-1", "http://floci:4566", ACCOUNT_CREDENTIALS)));
         verify(hueSpec).withEnv(EmrHue.CLUSTER_INI_VARIABLE, HUE.clusterIni());
         verify(hueSpec).withLabels(argThat(labels ->
                 EmrHue.COMPONENT.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))));
@@ -4666,7 +4763,7 @@ class EmrClusterStorageTest {
         storage.hdfs("j-1", "123456789012", "eu-west-1", HOST, IMAGE, "floci-network", null, WITH_HUE, NOT_STOPPED);
 
         verify(hueSpec).withEnv(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(HOST, false, false, false, false, 8998,
-                11000, 10000, false, new EmrHue.S3("eu-west-1", "http://floci:4566", session)));
+                false, 11000, false, 10000, false, new EmrHue.S3("eu-west-1", "http://floci:4566", session)));
         verify(roleCredentials, never()).unregister(anyString(), anyString());
 
         storage.remove("j-1");
@@ -4714,17 +4811,18 @@ class EmrClusterStorageTest {
         runningOn(hueName, "container:c6c6c6");
 
         // Asked for as it was, by settings read again: kept.
-        ClusterStorage.Hue same = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), HUE.clusterIni(),
-                HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), false, HUE.hiveConf(), HUE.role());
+        ClusterStorage.Hue same = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), HUE.tls(),
+                HUE.clusterIni(), HUE.livyPort(), HUE.livyTls(), HUE.ooziePort(), HUE.oozieTls(), HUE.hiveServerPort(),
+                false, HUE.hiveConf(), HUE.role());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(same)), NOT_STOPPED);
         verify(lifecycle, times(2)).createAndStart(any());
         clearInvocations(lifecycle);
 
         // A reconfiguration of its primary node gives its hue-ini another time zone.
-        ClusterStorage.Hue reconfigured = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(),
-                "[desktop]\ntime_zone=Europe/Madrid\n", HUE.livyPort(), HUE.ooziePort(), HUE.hiveServerPort(), false,
-                HUE.hiveConf(), HUE.role());
+        ClusterStorage.Hue reconfigured = new ClusterStorage.Hue(HUE.image(), HUE.memoryMb(), HUE.port(), HUE.tls(),
+                "[desktop]\ntime_zone=Europe/Madrid\n", HUE.livyPort(), HUE.livyTls(), HUE.ooziePort(), HUE.oozieTls(),
+                HUE.hiveServerPort(), false, HUE.hiveConf(), HUE.role());
         ticking.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
                 () -> new ClusterStorage.Yarn(4096, 4).withSidecars(List.of(reconfigured)), NOT_STOPPED);
 
@@ -5387,7 +5485,7 @@ class EmrClusterStorageTest {
         long timeout = Duration.ofMinutes(2).toNanos();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+                clock::get, Runnable::run, Duration.ZERO, null, NO_PAUSE);
         // The first step starts it; the second, which waited for it, finds it running.
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING, ContainerLiveness.RUNNING);
         runningOn(hdfsName, hdfsName);
@@ -5434,7 +5532,7 @@ class EmrClusterStorageTest {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+                clock::get, Runnable::run, Duration.ZERO, null, NO_PAUSE);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-5", Map.of()));
         when(lifecycle.probeContainer("c-5")).thenReturn(ContainerLiveness.RUNNING);
@@ -5475,7 +5573,7 @@ class EmrClusterStorageTest {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+                clock::get, Runnable::run, Duration.ZERO, null, NO_PAUSE);
         // The Hive image is not there yet, and its pull takes five minutes.
         when(lifecycle.resolveImageForLaunch(IMAGE, ImagePullPolicy.PREFER_CACHED, null)).thenAnswer(pull -> {
             clock.addAndGet(Duration.ofMinutes(5).toNanos());
@@ -5522,7 +5620,7 @@ class EmrClusterStorageTest {
         AtomicLong clock = new AtomicLong();
         EmrClusterStorage timed = new EmrClusterStorage(lifecycle, containerBuilder, awsEnv,
                 roleCredentials, currentContainer, config, s3, Duration.ofMinutes(2),
-                clock::get);
+                clock::get, Runnable::run, Duration.ZERO, null, NO_PAUSE);
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-8", Map.of()));
         when(lifecycle.probeContainer("c-8")).thenReturn(ContainerLiveness.RUNNING);

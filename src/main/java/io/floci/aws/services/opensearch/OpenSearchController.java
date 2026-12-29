@@ -86,7 +86,7 @@ public class OpenSearchController {
                     parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
                     parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
                     parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
+                    parseDomainEndpointOptions(req.path("DomainEndpointOptions"), null),
                     parseAdvancedOptions(req.path("AdvancedOptions")),
                     JsonNodes.asText(req.path("IPAddressType"), null),
                     parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
@@ -197,7 +197,9 @@ public class OpenSearchController {
                     parseAdvancedSecurityOptions(req.path("AdvancedSecurityOptions")),
                     parseEncryptionAtRestOptions(req.path("EncryptionAtRestOptions")),
                     parseNodeToNodeEncryptionOptions(req.path("NodeToNodeEncryptionOptions")),
-                    parseDomainEndpointOptions(req.path("DomainEndpointOptions")),
+                    parseDomainEndpointOptions(req.path("DomainEndpointOptions"),
+                            service.findDomain(domainName, regionResolver.resolveRegion(headers))
+                                    .map(Domain::getDomainEndpointOptions).orElse(null)),
                     parseAdvancedOptions(req.path("AdvancedOptions")),
                     JsonNodes.asText(req.path("IPAddressType"), null),
                     parseOffPeakWindowOptions(req.path("OffPeakWindowOptions")),
@@ -1134,11 +1136,19 @@ public class OpenSearchController {
         return opts;
     }
 
-    private DomainEndpointOptions parseDomainEndpointOptions(JsonNode node) {
+    /** The options a request sets, the ones it leaves out as they are in {@code current}. */
+    private DomainEndpointOptions parseDomainEndpointOptions(JsonNode node, DomainEndpointOptions current) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return null;
         }
         DomainEndpointOptions opts = new DomainEndpointOptions();
+        if (current != null) {
+            opts.setEnforceHttps(current.isEnforceHttps());
+            opts.setTlsSecurityPolicy(current.getTlsSecurityPolicy());
+            opts.setCustomEndpointEnabled(current.isCustomEndpointEnabled());
+            opts.setCustomEndpoint(current.getCustomEndpoint());
+            opts.setCustomEndpointCertificateArn(current.getCustomEndpointCertificateArn());
+        }
         if (node.has("EnforceHTTPS")) {
             opts.setEnforceHttps(JsonNodes.asBoolean(node.get("EnforceHTTPS"), false));
         }

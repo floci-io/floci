@@ -1,8 +1,10 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
@@ -11,8 +13,12 @@ import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Stage;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
+import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.s3.S3Service;
@@ -20,23 +26,31 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,10 +64,13 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -62,6 +79,8 @@ class Gen3DeploymentsTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/site";
+    private static final String PREVIEW_BRANCH =
+            "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/";
     private static final String BUCKET = AmplifyJobStore.bucket(ACCOUNT, REGION);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -75,15 +94,25 @@ class Gen3DeploymentsTest {
     private final BuildContainers containers = mock(BuildContainers.class);
     private final Gen3Servers servers = mock(Gen3Servers.class);
     private final AccountAwareStorageBackend<Gen3Deployment> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final Gen3Databases databases = mock(Gen3Databases.class);
+    private final AccountAwareStorageBackend<Gen3Branch> storedBranches = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Gen3Branch> removing = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final Gen3BranchStore branchStore = new Gen3BranchStore(storedBranches, removing, databases, Runnable::run);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(stored,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers, servers);
+            AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT), branchStore, s3,
+            containers, servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
             mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
                     AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
                     AccountAwareStorageBackend.inMemory(ACCOUNT)), mock(Gen3GitConnections.class),
             mock(CloudWatchLogsService.class), regions, clock);
+    private final EmulatorConfig config = mock(EmulatorConfig.class);
+    private final Gen3BackendHost host = new Gen3BackendHost(config, mock(TlsCertificateManager.class));
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
+    private final Gen3Branches branches = new Gen3Branches(gen3, branchStore, databases, host, clock);
+    private final Gen3ApiKeys keys = new Gen3ApiKeys(gen3, branchStore, aliases, host, clock);
+    private final Gen3Migrations migrations = mock(Gen3Migrations.class);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
             drawn::get);
@@ -92,6 +121,8 @@ class Gen3DeploymentsTest {
     @BeforeEach
     void createTheApp() {
         createApp("shop");
+        when(config.effectiveBaseUrl()).thenReturn("http://floci.test:4566");
+        when(config.hostname()).thenReturn(Optional.empty());
         when(buckets.ensureBucket(ACCOUNT, REGION)).thenReturn(BUCKET);
         when(s3.ownsBucket(BUCKET)).thenReturn(true);
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
@@ -161,7 +192,7 @@ class Gen3DeploymentsTest {
     void aSourceIsBuiltBeforeItIsDeployed() throws IOException {
         buildsRun();
         Gen3Deployment created = createFromSource();
-        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.build(any(), any(), any(), any(), any())).thenAnswer(call -> {
             assertEquals("IN_PROGRESS", status(created));
             clock.advance(Duration.ofSeconds(5));
             return Path.of("built");
@@ -173,14 +204,14 @@ class Gen3DeploymentsTest {
         assertTrue(done.builtAt() >= done.startedAt() + 5);
         InOrder order = inOrder(builder);
         order.verify(builder).accept(any());
-        order.verify(builder).build(any(), any(), any(), any());
+        order.verify(builder).build(any(), any(), any(), any(), any());
         order.verify(builder).forget(any());
     }
 
     @Test
     void aFailedBuildGivesItsReason() throws IOException {
         buildsRun();
-        when(builder.build(any(), any(), any(), any()))
+        when(builder.build(any(), any(), any(), any(), any()))
                 .thenThrow(new Gen3Builder.BuildException("BUILD_TIMEOUT", "Too long.", null));
         Gen3Deployment failed = createFromSource();
         workers.remove().run();
@@ -194,7 +225,7 @@ class Gen3DeploymentsTest {
     void theBuildOfADeletedAppIsStopped() throws IOException {
         buildsRun();
         Gen3Deployment created = createFromSource();
-        when(builder.build(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.build(any(), any(), any(), any(), any())).thenAnswer(call -> {
             gen3.deleteApp("shop", REGION);
             throw new IOException("The build was stopped.");
         });
@@ -208,17 +239,17 @@ class Gen3DeploymentsTest {
     void aBranchOfTheConnectedRepositoryIsBuilt() throws IOException {
         buildsRun();
         connect("https://git.example.com/shop.git");
-        when(builder.buildRepository(any(), any(), any(), any())).thenAnswer(call -> {
+        when(builder.buildRepository(any(), any(), any(), any(), any())).thenAnswer(call -> {
             Consumer<Commit> cloned = call.getArgument(3);
             cloned.accept(new Commit("c1", 5, "Ann", "Add the page"));
             return Path.of("built");
         });
         Gen3Deployment created = createFromGit("main");
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, null, null, null), created.git());
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null), created.git());
         workers.remove().run();
 
         assertEquals("SUCCEEDED", status(created));
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, "c1", "Add the page", "Ann"),
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null).at("c1", "Add the page", "Ann"),
                 current(created).git());
         verify(s3, never()).copyObject(any(), any(), any(), any());
     }
@@ -273,7 +304,7 @@ class Gen3DeploymentsTest {
         gen3.updateApp("shop", json("{\"SourceConfig\":{\"GitLabSource\":{\"RepositoryUrl\":\"" + url
                 + "\",\"Owner\":\"ann\"}}}"), REGION);
 
-        assertEquals(new GitSource("main", url, "ann", null, null, null), createFromGit("main").git());
+        assertEquals(new GitSource("main", url, "ann"), createFromGit("main").git());
     }
 
     private void connect(String repository) {
@@ -288,9 +319,13 @@ class Gen3DeploymentsTest {
 
     /** Lets the mocked files give a build its source. */
     private void buildsRun() throws IOException {
+        buildsRun(Path.of("source"));
+    }
+
+    private void buildsRun(Path source) throws IOException {
         when(siteFiles.exists(eq(BUCKET), endsWith(".zip"))).thenReturn(true);
         doAnswer(call -> call.getArgument(6, AmplifySiteFiles.Preparation.class)
-                .siteOf(Path.of("source"), Path.of("work"))).when(siteFiles)
+                .siteOf(source, Path.of("work"))).when(siteFiles)
                 .deployZip(anyString(), anyString(), anyString(), anyInt(), anyLong(), any(), any());
         doAnswer(call -> call.getArgument(3, AmplifySiteFiles.Making.class).siteIn(Path.of("work"))).when(siteFiles)
                 .deployMade(anyString(), anyString(), any(), any());
@@ -394,7 +429,7 @@ class Gen3DeploymentsTest {
             refused("ValidationException", () -> deployments.create("shop", "preview", json(
                     "{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\"up\"" + type + "}}}"), REGION));
         }
-        refused("ResourceNotFoundException", () -> deployments.create("shop", "preview", request(",\"BranchArn\":\""
+        refused("ValidationException", () -> deployments.create("shop", "preview", request(",\"BranchArn\":\""
                 + "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/b\""), REGION));
         refused("ResourceNotFoundException", () -> deployments.create("shop", "qa", request(""), REGION));
     }
@@ -723,6 +758,489 @@ class Gen3DeploymentsTest {
                 + "\",\"Weight\":" + weight + "}]}"), REGION);
     }
 
+    // -------------------------------------------------------------- backend
+
+    @Test
+    void eachDeploymentRunsAgainstTheBranchOfItsSource() throws SQLException {
+        addBackend();
+        when(databases.wake(any())).thenReturn(new EndpointInfo("localhost", 5433));
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Database\":{\"MaxBackendCapacityUnits\":8}}}"),
+                REGION);
+
+        Gen3Deployment production = finished(create("production"));
+        Gen3Deployment upload = finished(create("preview"));
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Database\":{\"BackupRetentionDays\":7}}}"),
+                REGION);
+        finished(create("preview"));
+        Gen3Deployment pushed = finished(push("Feature/New_Page"));
+        Gen3Deployment similar = finished(push("feature-new-page"));
+        Gen3Deployment again = finished(push("Feature/New_Page"));
+
+        assertEquals(List.of("production", "source-upload", "feature-new-page", "feature-new-page-2",
+                "feature-new-page"), List.of(production, upload, pushed, similar, again).stream()
+                .map(deployment -> deployment.backend().branchName()).toList());
+        assertEquals(3, branches.list("shop", "preview", null, null, REGION).items().size());
+        Gen3Branches.Described described = branches.get("shop", "preview", "source-upload", REGION);
+        assertEquals("READY", described.branch().status());
+        assertEquals("arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload",
+                described.branch().arn());
+        assertEquals(json("{\"MaxBackendCapacityUnits\":8,\"BackupRetentionDays\":7}"), described.branch().database());
+        assertEquals(json("{\"MaxBackendCapacityUnits\":1}"),
+                branches.get("shop", "production", "production", REGION).branch().database());
+        assertEquals(5433, described.endpoint().port());
+        assertEquals("Feature/New_Page",
+                branches.get("shop", "preview", "feature-new-page", REGION).branch().gitBranch());
+    }
+
+    @Test
+    void aDeploymentCanNameItsBranch() throws SQLException {
+        String production = "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/production/branch/"
+                + "production";
+        refused("ValidationException", () -> createOn("production", production));
+        addBackend();
+        refused("ResourceNotFoundException", () -> createOn("production", production));
+        finished(create("production"));
+        Gen3Deployment pushed = finished(push("dev"));
+
+        assertEquals("production", finished(createOn("production", production)).backend().branchName());
+        String dev = branches.get("shop", "preview", "dev", REGION).branch().arn();
+        assertEquals("dev", finished(createOn("preview", dev)).backend().branchName());
+        refused("ResourceNotFoundException", () -> createOn("production", dev));
+        assertEquals("dev", pushed.backend().branchName());
+    }
+
+    @Test
+    void aDatabaseThatDoesNotStartFailsTheDeploymentAndIsTriedAgain() throws SQLException {
+        addBackend();
+        when(databases.wake(any())).thenThrow(new SQLException("no Docker"));
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("FAILED", failed.status());
+        assertEquals("INTERNAL_SERVICE_ERROR", failed.reasonCode());
+        assertEquals("no Docker", failed.reason());
+        assertEquals("FAILED_TO_CREATE", branches.get("shop", "preview", "source-upload", REGION).branch().status());
+
+        doReturn(new EndpointInfo("localhost", 5433)).when(databases).wake(any());
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        doThrow(new SQLException("no Docker")).when(databases).wake(any());
+        refused("InternalServerException", () ->
+                branches.get("shop", "preview", "source-upload", REGION));
+        finished(create("preview"));
+        assertEquals("READY", branchStore.find(REGION, "shop", "preview", "source-upload").orElseThrow().status());
+    }
+
+    @Test
+    void aBranchIsDeletedWithItsDatabase() {
+        addBackend();
+        finished(create("production"));
+        finished(create("preview"));
+        refused("ValidationException", () ->
+                branches.delete("shop", "production", "production", REGION));
+
+        branches.delete("shop", "preview", "source-upload", REGION);
+        verify(databases).remove(argThat(branch -> branch.name().equals("source-upload")));
+        refused("ResourceNotFoundException", () ->
+                branches.get("shop", "preview", "source-upload", REGION));
+
+        gen3.deleteBackend("shop", REGION);
+        gen3.deleteBackend("shop", REGION);
+        verify(databases).remove(argThat(branch -> branch.name().equals("production")));
+        assertTrue(branches.list("shop", "production", null, null, REGION).items().isEmpty());
+        assertNull(finished(create("production")).backend());
+    }
+
+    @Test
+    void aBranchDeletedWhileItsDatabaseStartsLeavesNoneBehind() throws SQLException {
+        addBackend();
+        when(databases.wake(any())).thenAnswer(call -> {
+            branches.delete("shop", "preview", "source-upload", REGION);
+            clearInvocations(databases);
+            return new EndpointInfo("localhost", 5433);
+        });
+
+        assertEquals("FAILED", finished(create("preview")).status());
+
+        verify(databases).remove(any());
+        assertTrue(storedBranches.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void theDatabasesGoWithTheAppAResetOrTheAccount() {
+        addBackend();
+        finished(create("preview"));
+        branchStore.purgeAccount("111111111111");
+        verify(databases, never()).remove(any());
+        branchStore.purgeAccount(ACCOUNT);
+        deployments.beforeReset();
+        deployments.clear();
+        deployments.afterReset();
+        verify(databases, times(2)).remove(any());
+
+        finished(create("preview"));
+        gen3.deleteApp("shop", REGION);
+        verify(databases, times(3)).remove(any());
+    }
+
+    @Test
+    void aDatabaseThatCouldNotBeRemovedIsTriedAgainAtTheNextStart() {
+        addBackend();
+        finished(create("preview"));
+        doThrow(new IllegalStateException("Docker is gone")).when(databases).remove(any());
+        branches.delete("shop", "preview", "source-upload", REGION);
+        assertTrue(storedBranches.scan(key -> true).isEmpty());
+        assertEquals(1, removing.scan(key -> true).size());
+
+        doNothing().when(databases).remove(any());
+        new Gen3BranchStore(storedBranches, removing, databases, Runnable::run);
+
+        verify(databases, times(2)).remove(any());
+        assertTrue(removing.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void aStartThatFailedDoesNotHideALaterOneThatDidNot() throws SQLException {
+        addBackend();
+        Gen3Deployment deployment = create("preview");
+        // Another deployment to the branch fails to start its database while this one's start goes on.
+        when(databases.wake(any())).thenAnswer(call -> {
+            branchStore.put(call.<Gen3Branch>getArgument(0).as("FAILED_TO_CREATE"));
+            return new EndpointInfo("localhost", 5433);
+        });
+
+        finished(deployment);
+
+        assertEquals("READY", branchStore.find(REGION, "shop", "preview", "source-upload").orElseThrow().status());
+    }
+
+    @Test
+    void aBranchThatARestartInterruptedHasFailed() {
+        addBackend();
+        finished(create("preview"));
+        Gen3Branch branch = branchStore.find(REGION, "shop", "preview", "source-upload").orElseThrow();
+        branchStore.put(branch.as("CREATING"));
+
+        new Gen3BranchStore(storedBranches, removing, databases, Runnable::run);
+
+        assertEquals("FAILED_TO_CREATE", branchStore.current(branch).orElseThrow().status());
+    }
+
+    @Test
+    void aBackendThatIsNotPausedIsNotResumed() {
+        refused("ResourceNotFoundException", () -> gen3.resumeBackend("shop", REGION));
+        addBackend();
+        refused("ConflictException", () -> gen3.resumeBackend("shop", REGION));
+    }
+
+    @Test
+    void theMigrationsOfABuiltAppAreAppliedAndNotServed(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        Path folder = Files.createDirectory(source.resolve("migrations"));
+        Files.writeString(source.resolve("index.html"), "page");
+        when(migrations.apply(any(), eq(folder)))
+                .thenReturn(new Gen3Migrations.Outcome(List.of("b"), List.of("a"), null));
+
+        Gen3Deployment deployed = finished(create("preview"));
+
+        assertEquals("SUCCEEDED", deployed.status());
+        Migration step = deployed.backend().migration();
+        assertEquals(List.of("SUCCEEDED", List.of("b"), List.of("a")),
+                List.of(step.status(), step.applied(), step.skipped()));
+        assertFalse(Files.exists(folder));
+        assertTrue(Files.exists(source.resolve("index.html")));
+        verify(builder).logMigration(any(), eq(List.of("Applied b")));
+    }
+
+    @Test
+    void aMigrationThatFailsEndsTheDeployment(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of("a"), List.of(), "no"));
+
+        Gen3Deployment failed = finished(create("preview"));
+
+        assertEquals(List.of("FAILED", "MIGRATION_FAILED", "no"),
+                List.of(failed.status(), failed.reasonCode(), failed.reason()));
+        assertEquals("FAILED", failed.backend().migration().status());
+        assertEquals(List.of("a"), failed.backend().migration().applied());
+        verify(builder).logMigration(any(), eq(List.of("Applied a", "no")));
+
+        doThrow(new SQLException("gone")).when(migrations).apply(any(), any());
+        assertEquals("INTERNAL_SERVICE_ERROR", finished(create("preview")).reasonCode());
+    }
+
+    @Test
+    void theMigrationStepEndsHoweverItFails(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenThrow(new IOException("no access"))
+                .thenThrow(new IllegalStateException("no Docker"));
+
+        Gen3Deployment unreadable = finished(create("preview"));
+        assertEquals(List.of("MIGRATION_FAILED", "The migrations could not be read: no access"),
+                List.of(unreadable.reasonCode(), unreadable.reason()));
+        Gen3Deployment stopped = finished(create("preview"));
+        assertEquals(List.of("INTERNAL_SERVICE_ERROR", "no Docker"), List.of(stopped.reasonCode(), stopped.reason()));
+        for (Gen3Deployment failed : List.of(unreadable, stopped)) {
+            assertEquals("FAILED", failed.backend().migration().status());
+            assertNotNull(failed.backend().migration().endedAt());
+        }
+    }
+
+    @Test
+    void migrationsBesideTheSiteAreNotServedAndTheSiteStays(@TempDir Path source) throws IOException, SQLException {
+        buildsRun(source);
+        gen3.updateApp("shop", json("{\"Backend\":{\"MigrationsDirectory\":\".\"}}"), REGION);
+        Path migration = Files.writeString(source.resolve("20260101000000_notes.sql"), "select 1");
+        Files.writeString(source.resolve("index.html"), "page");
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+
+        assertFalse(Files.exists(migration));
+        assertTrue(Files.exists(source.resolve("index.html")));
+    }
+
+    @Test
+    void theBranchUsesTheSignInSettingsOfTheDeploymentThatIsLive(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path config = source.resolve("amplify.jsonc");
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appName\":\"Shop\"}}}");
+        assertEquals("{\"appName\":\"Shop\"}",
+                finished(create("preview")).backend().auth().stringValue());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appname\":\"Shop\"}}}");
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("CONFIG_RETRIEVAL_FAILED", failed.reasonCode());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        // Without a block it keeps what it runs with, until the environment has settings of its own.
+        Files.writeString(config, "{}");
+        assertNull(finished(create("preview")).backend().auth());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{}\"}}"), REGION);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals("{}", authOfPreview());
+    }
+
+    @Test
+    void aDeploymentThatALaterOneOvertookDoesNotChangeTheSignIn() {
+        addBackend();
+        finished(push("dev"));
+        String dev = PREVIEW_BRANCH + "dev";
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"Old\\\"}\"}}"),
+                REGION);
+        push("dev");
+        Runnable older = workers.remove();
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"New\\\"}\"}}"),
+                REGION);
+        assertEquals("SUCCEEDED", finished(createOn("preview", dev)).status());
+        older.run();
+
+        assertEquals("{\"appName\":\"New\"}", branchStore.byArn(REGION, dev).orElseThrow().auth());
+    }
+
+    @Test
+    void theSignInSettingsOfAnEnvironmentAreText() {
+        addBackend();
+        refused("ValidationException", () -> gen3.updateEnvironment("shop", "preview",
+                json("{\"Backend\":{\"Auth\":{\"appName\":\"Shop\"}}}"), REGION));
+    }
+
+    @Test
+    void theBranchKeepsItsEmailTemplatesUntilADeploymentHasOthers(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path folder = Files.createDirectories(source.resolve("email-templates"));
+        Path template = folder.resolve("emailOtp.html");
+        Files.writeString(template, "{{otp}}");
+        finished(create("preview"));
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+        assertFalse(Files.exists(folder), "the templates are not served");
+
+        Files.createDirectories(folder);
+        Files.writeString(template, "no code");
+        assertEquals("CONFIG_RETRIEVAL_FAILED", finished(create("preview")).reasonCode());
+        Files.delete(template);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals(Map.of("emailOtp", "{{otp}}"), emailsOfPreview());
+    }
+
+    private Map<String, String> emailsOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().emailTemplates();
+    }
+
+    private String authOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().auth();
+    }
+
+    @Test
+    void aDeploymentThatSucceededBeforeMigrationsWereRecordedKeepsItsSteps() {
+        addBackend();
+        // The uploaded files are not really read here, so no migration is recorded.
+        Gen3Deployment earlier = finished(create("preview"));
+        assertNull(earlier.backend().migration());
+
+        ObjectNode steps = MAPPER.createObjectNode();
+        AmplifyGen3Controller.addSteps(steps, earlier);
+
+        assertEquals("SUCCEEDED", steps.at("/Deploy/Status").stringValue());
+        assertFalse(steps.has("Migration"));
+    }
+
+    @Test
+    void theFirstDeploymentMakesAKeyThatLaterOnesUse() {
+        addBackend();
+        Gen3Deployment first = finished(create("preview"));
+        String branch = PREVIEW_BRANCH + "source-upload";
+        Key key = keys.get(branch, first.backend().keyId(), REGION);
+
+        assertTrue(key.value().startsWith("hpk_v1."), key.value());
+        assertEquals("ACTIVE", key.status());
+        assertEquals(Map.of("AMPLIFY_BACKEND_PUBLISHABLE_KEY", key.value(), "AMPLIFY_BACKEND_BRANCH_ARN", branch),
+                Map.of("AMPLIFY_BACKEND_PUBLISHABLE_KEY", value(first, "AMPLIFY_BACKEND_PUBLISHABLE_KEY"),
+                        "AMPLIFY_BACKEND_BRANCH_ARN", value(first, "AMPLIFY_BACKEND_BRANCH_ARN")));
+        assertEquals(key.id(), finished(create("preview")).backend().keyId());
+
+        Gen3Deployment other = finished(push("dev"));
+        assertNotEquals(key.value(), value(other, "AMPLIFY_BACKEND_PUBLISHABLE_KEY"));
+        refused("ResourceNotFoundException", () -> keys.get(branch, other.backend().keyId(), REGION));
+    }
+
+    @Test
+    void aNewKeyIsThatOfLaterDeploymentsUntilItIsRevoked() {
+        addBackend();
+        String branch = PREVIEW_BRANCH + "source-upload";
+        String first = finished(create("preview")).backend().keyId();
+        String second = finished(createWithNewKey()).backend().keyId();
+        assertNotEquals(first, second);
+        assertEquals(second, finished(create("preview")).backend().keyId());
+        assertEquals(List.of(first, second), ids(branch, "ACTIVE"));
+
+        clock.advance(Duration.ofSeconds(1));
+        Key revoked = keys.revoke(branch, second, REGION);
+        clock.advance(Duration.ofSeconds(1));
+        assertEquals(revoked, keys.revoke(branch, second, REGION));
+        assertTrue(revoked.updatedAt() > revoked.createdAt());
+        assertEquals(List.of(second), ids(branch, "INACTIVE"));
+
+        String third = finished(create("preview")).backend().keyId();
+        assertEquals(List.of(first, third), ids(branch, "ACTIVE"));
+        assertEquals(List.of(first, second, third), ids(branch, null));
+    }
+
+    @Test
+    void aBranchHasUpToFiveActiveKeys() {
+        addBackend();
+        String branch = PREVIEW_BRANCH + "source-upload";
+        for (int made = 0; made < 5; made++) {
+            assertEquals("SUCCEEDED", finished(createWithNewKey()).status());
+        }
+        assertEquals("PUBLISHABLE_KEY_LIMIT_EXCEEDED", finished(createWithNewKey()).reasonCode());
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+
+        keys.revoke(branch, ids(branch, "ACTIVE").getFirst(), REGION);
+        assertEquals("SUCCEEDED", finished(createWithNewKey()).status());
+    }
+
+    @Test
+    void aVariableCannotHaveTheNameOfOneOfTheBackend() {
+        addBackend();
+        String variable = "{\"EnvironmentVariables\":[{\"Key\":\"AMPLIFY_BACKEND_BRANCH_ARN\",\"Value\":\"mine\","
+                + "\"Type\":\"PLAINTEXT\",\"Scope\":\"%s\"}]}";
+        gen3.putVariables("shop", "preview", json(variable.formatted("RUNTIME")), REGION);
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("BINDING_RESOLUTION_FAILED", failed.reasonCode());
+        assertEquals("Customer env vars conflict with binding env vars: AMPLIFY_BACKEND_BRANCH_ARN.",
+                failed.reason());
+
+        gen3.putVariables("shop", "preview", json(variable.formatted("BACKEND")), REGION);
+        assertEquals(PREVIEW_BRANCH + "source-upload",
+                value(finished(create("preview")), "AMPLIFY_BACKEND_BRANCH_ARN"));
+    }
+
+    @Test
+    void theVariablesSayWhereTheBackendAndTheSiteAre() {
+        addBackend();
+        Gen3Deployment preview = finished(create("preview"));
+        String id = branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().id();
+        assertEquals("http://" + id + ".amplify-backend.localhost.floci.io:4566",
+                value(preview, "AMPLIFY_BACKEND_URL"));
+        assertEquals(value(preview, "AMPLIFY_BACKEND_URL"), value(preview, "AMPLIFY_BACKEND_PUBLIC_URL"));
+        assertFalse(preview.variables().containsKey("AMPLIFY_APP_URL"));
+
+        gen3.createEnvironment("shop", json("{\"EnvironmentName\":\"qa\",\"EnvironmentRoleArn\":\"" + ROLE
+                + "\"}"), REGION);
+        for (String environment : List.of("production", "qa")) {
+            String first = value(finished(create(environment)), "AMPLIFY_APP_URL");
+            assertEquals("https://" + aliases.current(REGION, "shop", environment).orElseThrow().host(), first);
+            assertEquals(first, value(finished(create(environment)), "AMPLIFY_APP_URL"));
+        }
+    }
+
+    @Test
+    void aSiteIsNotToldTheAddressThatAnotherIsBeingBuiltWith() {
+        addBackend();
+        store.put(new Gen3Deployment(ACCOUNT, "eu-west-1", "shop", "production", "other",
+                "arn:aws:amplifygen3:eu-west-1:000000000000:app/shop/environment/production/deployment/other", null,
+                Gen3Deployment.SOURCE_CODE, null, Map.of(),
+                Map.of("AMPLIFY_APP_URL", new Variable("https://shop.amplify.app", "PLAINTEXT", "ALL", null)),
+                Gen3Deployment.IN_PROGRESS, null, null, 0, null, null, null, null, null, null));
+
+        String url = value(finished(create("production")), "AMPLIFY_APP_URL");
+        assertTrue(url.matches("https://shop-[a-z0-9]{4}\\.amplify\\.app"), url);
+    }
+
+    @Test
+    void theBuildGetsTheVariablesOfTheBackend() throws IOException {
+        buildsRun();
+        addBackend();
+        when(builder.build(any(), any(), any(), any(), any())).thenReturn(Path.of("built"));
+
+        finished(createFromSource());
+
+        verify(builder).build(argThat(built -> built.variables().containsKey("AMPLIFY_BACKEND_PUBLISHABLE_KEY")),
+                any(), any(), any(), any());
+    }
+
+    private List<String> ids(String branch, String status) {
+        return keys.list(branch, status, null, null, REGION).items().stream().map(Key::id).toList();
+    }
+
+    private static String value(Gen3Deployment deployment, String variable) {
+        return deployment.variables().get(variable).value();
+    }
+
+    private Gen3Deployment createWithNewKey() {
+        clock.advance(Duration.ofSeconds(1));
+        return deployments.create("shop", "preview", request(",\"PublishableKeyAction\":\"CREATE_NEW\""), REGION);
+    }
+
+    private void addBackend() {
+        gen3.updateApp("shop", json("{\"Backend\":{}}"), REGION);
+    }
+
+    private Gen3Deployment push(String branch) {
+        clock.advance(Duration.ofSeconds(1));
+        return deployments.create("shop", "preview",
+                new GitSource(branch, "https://github.com/ann/shop", null, "c", "m", "a", null, true), REGION);
+    }
+
+    private Gen3Deployment createOn(String environment, String branchArn) {
+        clock.advance(Duration.ofSeconds(1));
+        return deployments.create("shop", environment, request(",\"BranchArn\":\"" + branchArn + "\""), REGION);
+    }
+
+    private Gen3Deployment finished(Gen3Deployment deployment) {
+        workers.remove().run();
+        return current(deployment);
+    }
+
     private void configure(String member) {
         gen3.updateEnvironment("shop", "production", json("{" + member + "}"), REGION);
     }
@@ -732,8 +1250,9 @@ class Gen3DeploymentsTest {
     }
 
     private Gen3Deployments deployments() {
-        return new Gen3Deployments(gen3, store, aliases, site, mock(TlsCertificateManager.class), uploads,
-                builder, containers, servers, buckets, siteFiles, regions, clock, workers::add);
+        return new Gen3Deployments(gen3, store, aliases, branches, keys, migrations, site,
+                mock(TlsCertificateManager.class), uploads, builder, containers, servers, buckets, siteFiles,
+                regions, clock, workers::add);
     }
 
     private void createApp(String name) {

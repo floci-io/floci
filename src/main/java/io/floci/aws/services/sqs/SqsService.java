@@ -1206,7 +1206,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                             + "Reason: Must be >= 0 and <= " + MAX_DELAY_SECONDS + ".", 400);
         }
 
-        rejectFifoMessageDelay(queue, delaySeconds);
+        rejectFifoMessageDelay(queue, delaySeconds, false);
         SqsSystemAttributes.validate(systemAttributes);
 
         String awsTraceHeader = SqsSystemAttributes.traceHeader(systemAttributes);
@@ -1332,6 +1332,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                         message.getMessageId(), queueUrl, body, message.getMessageAttributes());
                 return message;
             }
+        }
+
+        if (messageDeduplicationId != null) {
+            throw new StandardQueueDeduplicationIdException(messageDeduplicationId);
         }
 
         // Standard queue. MessageGroupId is retained for ReceiveMessage to
@@ -1660,7 +1664,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
         for (Integer delaySeconds : entryDelays) {
-            rejectFifoMessageDelay(queue, delaySeconds);
+            rejectFifoMessageDelay(queue, delaySeconds, true);
         }
     }
 
@@ -1671,7 +1675,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     /**
      * Refuses a whole {@code SendMessageBatch} to a FIFO queue when an entry's MessageGroupId or MessageDeduplicationId
      * is missing or invalid. Runs before the first entry is sent, so that a refused batch stores no message and uses
-     * no deduplication ID. A standard queue is not checked.
+     * no deduplication ID. A standard queue checks each entry when it is sent.
      */
     public void validateBatchFifoIds(String queueUrl, String region, List<FifoIds> entryIds) {
         Queue queue = getQueueByUrl(regionKey(region, queueUrl), queueUrl).orElseThrow(SqsService::nonExistentQueue);
@@ -1695,9 +1699,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (ids.deduplicationId() != null) {
             checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
         } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-            throw new AwsException("InvalidParameterValue",
-                    "The queue should either have ContentBasedDeduplication enabled or "
-                            + "MessageDeduplicationId provided explicitly", 400);
+            throw invalidFifoSendParameter("The queue should either have ContentBasedDeduplication enabled or "
+                    + "MessageDeduplicationId provided explicitly", inBatch);
         }
     }
 
@@ -1710,8 +1713,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             return;
         }
         String reason = parameter + " " + MessagingIds.RULE;
-        throw new AwsException("InvalidParameterValue", inBatch ? reason
-                : "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".", 400);
+        String message = inBatch ? reason : invalidSendParameter(parameter, value, reason);
+        if ("MessageDeduplicationId".equals(parameter) && MessagingIds.isTooLong(value)) {
+            throw invalidFifoSendParameter(message, inBatch);
+        }
+        throw new AwsException("InvalidParameterValue", message, 400);
+    }
+
+    private static String invalidSendParameter(String parameter, String value, String reason) {
+        return "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".";
     }
 
     static void checkBodyCharacters(String body) {
@@ -1726,11 +1736,38 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
+    private static final String WRONG_QUEUE_TYPE = "The request include parameter that is not valid for this queue type";
+
+    private static class InvalidSendParameterException extends AwsException {
+        private InvalidSendParameterException(String message) {
+            super("InvalidParameterValue", message, 400);
+        }
+
+        @Override
+        public String jsonType() {
+            return "com.amazon.coral.service#InvalidParameterValueException";
+        }
+    }
+
+    private static final class StandardQueueDeduplicationIdException extends InvalidSendParameterException {
+        private StandardQueueDeduplicationIdException(String id) {
+            super(invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE));
+        }
+    }
+
+    private static AwsException invalidFifoSendParameter(String message, boolean inBatch) {
+        return inBatch ? new AwsException("InvalidParameterValue", message, 400)
+                : new InvalidSendParameterException(message);
+    }
+
+    static String batchFailureMessage(AwsException failure) {
+        return failure instanceof StandardQueueDeduplicationIdException ? WRONG_QUEUE_TYPE : failure.getMessage();
+    }
+
+    private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds, boolean inBatch) {
         if (queue.isFifo() && delaySeconds != null && delaySeconds != 0) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
-                            + "Reason: The request include parameter that is not valid for this queue type.", 400);
+            throw invalidFifoSendParameter(
+                    invalidSendParameter("DelaySeconds", delaySeconds.toString(), WRONG_QUEUE_TYPE), inBatch);
         }
     }
 

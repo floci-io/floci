@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
@@ -23,6 +24,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SelfSignedHttpsServers;
 import io.floci.core.docker.ContainerTeardown;
 import io.vertx.core.json.JsonObject;
 import org.junit.jupiter.api.Test;
@@ -1403,10 +1405,7 @@ class EmrServiceContainerStepsTest {
     @Test
     void aClustersTezUiServesTlsWithItsPemCertificatesFromEmr730() {
         fixture.clusterStorage.ownNetwork = true;
-        service.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(service);
         Map<String, EmrCluster> clusters = new LinkedHashMap<>();
         Map<String, ClusterStorage.Yarn> yarns = new LinkedHashMap<>();
         for (String name : List.of("emr-7.3.0", "emr-7.2.0", "no-certificates", "no-tez")) {
@@ -1439,10 +1438,7 @@ class EmrServiceContainerStepsTest {
     @Test
     void aClustersSparkHistoryServerServesTlsWithItsPemCertificatesAndYarnLinksToItsHttpsPortFromEmr7100() {
         fixture.clusterStorage.ownNetwork = true;
-        service.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(service);
         Map<String, EmrCluster> clusters = new LinkedHashMap<>();
         Map<String, ClusterStorage.Yarn> yarns = new LinkedHashMap<>();
         Map<String, Map<String, String>> sparkDefaults = new LinkedHashMap<>();
@@ -1491,10 +1487,7 @@ class EmrServiceContainerStepsTest {
     @Test
     void aClustersYarnAndJobHistoryServeTheirWebInterfacesOverTlsFromEmr730WithItsPemCertificates() {
         fixture.clusterStorage.ownNetwork = true;
-        service.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(service);
         List<EmrCluster> released = new ArrayList<>();
         for (String release : List.of("emr-7.3.0", "emr-7.2.0")) {
             EmrCluster requested = cluster(release, true, sparkStep(release, "CONTINUE"));
@@ -2536,13 +2529,10 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
-    void aClusterWithTrinoAloneKeepsItsMetastoreOnPlainThriftAsItsNodesGetNoCertificatesWithoutYarn() {
+    void aClusterWithTrinoAloneServesItsMetastoreOverTlsWithTheCertificatesItsPrimaryNodeHoldsWithoutYarn() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withTrino = fixture.withTrino();
-        withTrino.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(withTrino);
         EmrCluster requested = cluster("trino", true);
         requested.setReleaseLabel("emr-7.14.0");
         requested.setApplications(TRINO);
@@ -2552,22 +2542,38 @@ class EmrServiceContainerStepsTest {
         fixture.runStepThread();
         fixture.runStepThread();
 
-        // The metastore would serve TLS without the key store, and Trino reach it without the chain.
+        // EMR distributes the certificates to every node, YARN or not: the primary node holds them with the metastore
+        // it runs, which serves TLS with them, and Trino's catalogs reach it so.
         ClusterStorage.HiveMetastore metastore = fixture.clusterStorage.metastores.get(0);
         assertEquals(List.of(), fixture.clusterStorage.yarns);
-        assertNull(metastore.settings().get(EmrService.HIVE_METASTORE_SSL));
-        assertFalse(metastore.queryEngine().metastoreTls());
+        assertEquals("s3://certificates/certs.zip", metastore.tls().location());
+        assertEquals("true", metastore.settings().get(EmrService.HIVE_METASTORE_SSL));
+        assertTrue(metastore.queryEngine().metastoreTls());
+
+        // In a namespace the steps share, where no YARN runs either, the primary node holds none, as a step finds.
+        fixture.clusterStorage.ownNetwork = false;
+        EmrStep query = sparkStep("query", "CONTINUE");
+        query.setArgs(List.of("trino-cli", "--execute", "SELECT 1"));
+        EmrCluster shared = cluster("trino-shared", true, query);
+        shared.setReleaseLabel("emr-7.14.0");
+        shared.setApplications(TRINO);
+        shared.setSecurityConfiguration("pem");
+        withTrino.runJobFlow(shared, REGION);
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        ClusterStorage.HiveMetastore sharing = fixture.clusterStorage.metastores.getLast();
+        assertNull(sharing.tls());
+        assertNull(sharing.settings().get(EmrService.HIVE_METASTORE_SSL));
     }
 
     @Test
-    void aClustersQueryEngineServesHttpsOnEmrsPortWithItsPemCertificatesWhereItsNodesGetThemWithYarn() {
+    void aClustersQueryEngineServesHttpsOnEmrsPortWithItsPemCertificatesWhereItsPrimaryNodeHoldsThem() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService engines = fixture.withEngines(true, true);
-        engines.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(engines);
         Map<String, Boolean> serverTls = new LinkedHashMap<>();
+        Map<String, Boolean> withMetastore = new LinkedHashMap<>();
         Map<String, EmrService.QueryEngineCluster> found = new LinkedHashMap<>();
         Map<String, String> servers = new LinkedHashMap<>();
         for (String kind : List.of("trino", "trino-alone", "presto", "no-certificates", "https-off",
@@ -2592,22 +2598,25 @@ class EmrServiceContainerStepsTest {
                 fixture.runStepThread();
             }
             serverTls.put(kind, fixture.clusterStorage.metastores.getLast().queryEngine().serverTls());
+            withMetastore.put(kind, fixture.clusterStorage.metastores.getLast().tls() != null);
             found.put(kind, engines.queryEngineCluster(id).orElseThrow());
             runner.jobs.stream().filter(job -> args.equals(job.command())).findFirst().ifPresent(job -> servers.put(
                     kind, job.environment().getOrDefault(EmrTrino.SERVER_VARIABLE,
                             job.environment().get(EmrPresto.SERVER_VARIABLE))));
         }
 
-        // Trino or PrestoDB on a cluster with YARN, whose nodes hold the certificates: its nodes serve HTTPS on 8446,
-        // where Floci's routes and its steps' CLI reach it, at the primary node's name, which they are for. Not Trino
-        // alone, whose nodes get none, a cluster without certificates, nor one whose own <engine>-config turns HTTPS
-        // off.
-        assertEquals(List.of(true, false, true, false, false, false), List.copyOf(serverTls.values()));
-        assertEquals(List.of(8446, 8889, 8446, 8889, 8889, 8889), found.values().stream()
+        // Trino or PrestoDB on a cluster whose primary node holds the certificates, with its YARN or, on Trino alone,
+        // which runs none, with its metastore: its nodes serve HTTPS on 8446, where Floci's routes and its steps' CLI
+        // reach it, at the primary node's name, which they are for. Not on a cluster without certificates, nor on one
+        // whose own <engine>-config turns HTTPS off.
+        assertEquals(List.of(true, true, true, false, false, false), List.copyOf(serverTls.values()));
+        assertEquals(List.of(false, true, false, false, false, false), List.copyOf(withMetastore.values()));
+        assertEquals(List.of(8446, 8446, 8446, 8889, 8889, 8889), found.values().stream()
                 .map(EmrService.QueryEngineCluster::port).toList());
-        assertEquals(List.of(true, false, true, false, false, false), found.values().stream()
+        assertEquals(List.of(true, true, true, false, false, false), found.values().stream()
                 .map(EmrService.QueryEngineCluster::tls).toList());
         assertEquals("https://" + fixture.clusterStorage.hdfs.get(0).get(1) + ":8446", servers.get("trino"));
+        assertEquals("https://" + fixture.clusterStorage.hdfs.get(1).get(1) + ":8446", servers.get("trino-alone"));
         assertEquals("https://" + fixture.clusterStorage.hdfs.get(2).get(1) + ":8446", servers.get("presto"));
         assertTrue(servers.get("no-certificates").matches("http://[^/]+:8889"), servers::toString);
         assertTrue(servers.get("https-off").matches("http://[^/]+:8889"), servers::toString);
@@ -3251,6 +3260,40 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aServerServingHttpsIsReachedOnceItAnswersHttpsWithTheClustersCertificateAsItIs() throws Exception {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        createPemSecurityConfiguration(withLivy);
+        // Its certificate, self-signed, names the primary node, not the address Floci reaches it at.
+        HttpsServer livy = SelfSignedHttpsServers.started("ip-10-0-0-1.ec2.internal", 200);
+        try {
+            ContainerLifecycleManager.EndpointInfo node = new ContainerLifecycleManager.EndpointInfo(
+                    livy.getAddress().getHostString(), livy.getAddress().getPort());
+            fixture.clusterStorage.webInterfaces.put(EmrLivy.PORT, node);
+            Map<String, Optional<ContainerLifecycleManager.EndpointInfo>> reached = new LinkedHashMap<>();
+            for (String kind : List.of("https", "http")) {
+                EmrCluster requested = cluster(kind, true);
+                requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]");
+                requested.setReleaseLabel("emr-7.5.0");
+                if (kind.equals("https")) {
+                    requested.setSecurityConfiguration("pem");
+                }
+                String id = withLivy.runJobFlow(requested, REGION).getId();
+                runner.whileRunning = () -> reached.put(kind, withLivy.livyInterface(id));
+                while (fixture.stepThreadsWaiting() > 0) {
+                    fixture.runStepThread();
+                }
+            }
+
+            // A Livy serving HTTPS is asked over it; one serving HTTP, over that, which the server does not answer.
+            assertEquals(Optional.of(node), reached.get("https"));
+            assertEquals(Optional.empty(), reached.get("http"));
+        } finally {
+            livy.stop(0);
+        }
+    }
+
+    @Test
     void aClusterWithLivyRunsItsServerAsItBecomesReadyWithItsClassificationsAndStartsNoOtherWhileItRuns() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withLivy = fixture.withLivy(false);
@@ -3571,7 +3614,7 @@ class EmrServiceContainerStepsTest {
         // It listens for Floci at the port its zeppelin-env names, ahead of its zeppelin-site's, with no time limit.
         assertEquals(9002, job.listenPort());
         assertEquals(Duration.ZERO, job.timeout());
-        assertEquals(EmrZeppelin.site(Map.of("zeppelin.server.port", "9001")),
+        assertEquals(EmrZeppelin.site(Map.of("zeppelin.server.port", "9001"), false),
                 job.environment().get(EmrZeppelin.SITE_VARIABLE));
         assertEquals("9002", job.environment().get(EmrZeppelin.PORT_VARIABLE));
         // Its Spark interpreter's spark-submit gets the cluster's spark-env, as a step does.
@@ -3641,7 +3684,7 @@ class EmrServiceContainerStepsTest {
         Map<String, String> oozieSite = new LinkedHashMap<>();
         oozieSite.put("oozie.http.port", "11001");
         oozieSite.put("oozie.service.coord.check.maximum.frequency", "false");
-        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1), false),
                 job.environment().get(EmrOozie.SITE_VARIABLE));
         assertEquals("export OOZIE_HEAPSIZE='2048'", job.environment().get(EmrOozie.ENV_VARIABLE));
         assertEquals("/user/oozie/share/lib", job.environment().get(EmrOozie.LIBPATH_VARIABLE));
@@ -3700,10 +3743,7 @@ class EmrServiceContainerStepsTest {
     void aClustersHiveServer2ServesTlsWithItsPemCertificatesFromEmr690AndItsWebInterfaceFromEmr730() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withHue = fixture.withHue(false);
-        withHue.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(withHue);
         Map<String, List<String>> settings = new LinkedHashMap<>();
         Map<String, Boolean> hueOverTls = new LinkedHashMap<>();
         Map<String, String> hueHiveConf = new LinkedHashMap<>();
@@ -3752,10 +3792,7 @@ class EmrServiceContainerStepsTest {
     void aClustersMetastoreServesTlsWithItsPemCertificatesFromEmr730ItsSparkReachingItSoFromEmr740() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService engines = fixture.withEngines(true, true);
-        engines.createSecurityConfiguration("pem", """
-                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        createPemSecurityConfiguration(engines);
         Map<String, String> metastore = new LinkedHashMap<>();
         Map<String, Map<String, String>> sparkDefaults = new LinkedHashMap<>();
         Map<String, Boolean> engineTls = new LinkedHashMap<>();
@@ -3836,9 +3873,9 @@ class EmrServiceContainerStepsTest {
         // The release's Hue, at the port its hue-ini names, with that hue-ini's sections, and no Livy or Oozie server
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
-        assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, 0, 0, false, EmrHue.HIVE_CONF, null),
-                hueOf(yarn));
+        assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889, false,
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, false, 0, false, 0, false,
+                EmrHue.HIVE_CONF, null), hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
@@ -3888,8 +3925,154 @@ class EmrServiceContainerStepsTest {
         oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "ip-10-0-0-9.ec2.internal");
         oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
         oozieSite.put("oozie.http.port", "11001");
-        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1), false),
                 oozie.environment().get(EmrOozie.SITE_VARIABLE));
+    }
+
+    @Test
+    void aClustersOozieServesHttpsWithItsPemCertificatesFromEmr730AndItsHostAndHueReachItSoAsItsOwnSiteSays() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withServers = fixture.withHue(false, true, false);
+        createPemSecurityConfiguration(withServers);
+        Map<String, Boolean> launched = new LinkedHashMap<>();
+        Map<String, Integer> ports = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, String> hue = new LinkedHashMap<>();
+        Map<String, Boolean> calledBackOverHttp = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.3.0", "emr-7.2.0", "no-certificates", "own-http", "own-https")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Oozie\"}, {\"Name\": \"Hue\"}]");
+            requested.setReleaseLabel(kind.startsWith("emr-") ? kind : "emr-7.5.0");
+            if (!kind.equals("no-certificates") && !kind.equals("own-https")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if (kind.equals("emr-7.3.0")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.http.port": "11001"}}]""");
+            } else if (kind.equals("own-http")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.https.enabled": "false"}}]""");
+            } else if (kind.equals("own-https")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.https.enabled": "true",
+                          "oozie.https.port": "11444"}}]""");
+            }
+            String id = withServers.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            SparkJobRunner.Job job = runner.jobs.stream()
+                    .filter(each -> each.runId().startsWith("oozie-" + id + "-")).findFirst().orElseThrow();
+            launched.put(kind, job.environment().containsKey(EmrOozie.TLS_VARIABLE));
+            ports.put(kind, job.listenPort());
+            hosted.put(kind, withServers.oozieCluster(id).orElseThrow().tls());
+            ClusterStorage.Hue primaryHue = hueOf(fixture.clusterStorage.yarns.getLast());
+            hue.put(kind, primaryHue.ooziePort() + " " + primaryHue.oozieTls());
+            calledBackOverHttp.put(kind, job.environment().get(EmrOozie.SITE_VARIABLE).contains("<name>"
+                    + EmrOozie.BASE_URL_PROPERTY + "</name><value>http://"));
+        }
+
+        // From emr-7.3.0 its server gets Floci's settings for HTTPS; not on an earlier release, nor on a cluster
+        // without certificates.
+        assertEquals(List.of(true, false, false, true, false), List.copyOf(launched.values()));
+        // Its host and Hue's Oozie editor reach its web services API over HTTPS at its HTTPS port, whatever HTTP port
+        // the cluster's oozie-site names, unless that oozie-site turns HTTPS off; and the cluster's own settings for it
+        // serve HTTPS too, at the port they name.
+        assertEquals(List.of(true, false, false, false, true), List.copyOf(hosted.values()));
+        assertEquals(List.of(11443, 11000, 11000, 11000, 11444), List.copyOf(ports.values()));
+        assertEquals(List.of("11443 true", "11000 false", "11000 false", "11000 false", "11444 true"),
+                List.copyOf(hue.values()));
+        // Its launchers call it back over HTTP, at its HTTP port, as EMR's do.
+        assertEquals(List.of(true, true, true, true, true), List.copyOf(calledBackOverHttp.values()));
+    }
+
+    @Test
+    void aClustersLivyServesHttpsWithItsPemCertificatesFromEmr740AndItsHostAndHueReachItSo() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withServers = fixture.withHue(true, false, false);
+        createPemSecurityConfiguration(withServers);
+        Map<String, Boolean> launched = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, Boolean> hue = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.4.0", "emr-7.3.0", "no-certificates")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}, {\"Name\": \"Hue\"}]");
+            if (kind.startsWith("emr-")) {
+                requested.setReleaseLabel(kind);
+                requested.setSecurityConfiguration("pem");
+            } else {
+                requested.setReleaseLabel("emr-7.5.0");
+            }
+            String id = withServers.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            launched.put(kind, runner.jobs.stream().filter(job -> job.runId().startsWith("livy-" + id + "-"))
+                    .findFirst().orElseThrow().environment().containsKey(EmrLivy.TLS_VARIABLE));
+            hosted.put(kind, withServers.livyCluster(id).orElseThrow().tls());
+            hue.put(kind, hueOf(fixture.clusterStorage.yarns.getLast()).livyTls());
+        }
+
+        // From emr-7.4.0 its server serves HTTPS alone, which its host and Hue's Spark notebook reach it over; not on
+        // an earlier release, nor on a cluster without certificates.
+        assertEquals(List.of(true, false, false), List.copyOf(launched.values()));
+        assertEquals(List.of(true, false, false), List.copyOf(hosted.values()));
+        assertEquals(List.of(true, false, false), List.copyOf(hue.values()));
+    }
+
+    @Test
+    void aClustersZeppelinServesHttpsWithItsPemCertificatesFromEmr730AndItsHostReachesItSoAsItsOwnSettingsSay() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withZeppelin = fixture.withZeppelin(false, false);
+        createPemSecurityConfiguration(withZeppelin);
+        Map<String, Boolean> launched = new LinkedHashMap<>();
+        Map<String, Integer> ports = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, Boolean> served = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.3.0", "emr-7.2.0", "no-certificates", "own-http", "own-https")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Zeppelin\"}]");
+            requested.setReleaseLabel(kind.startsWith("emr-") ? kind : "emr-7.5.0");
+            if (!kind.equals("no-certificates") && !kind.equals("own-https")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if (kind.equals("emr-7.3.0")) {
+                requested.setConfigurations("""
+                        [{"Classification": "zeppelin-site", "Properties": {"zeppelin.server.port": "9001"}},
+                         {"Classification": "spark-env", "Configurations": [{"Classification": "export",
+                          "Properties": {"ZEPPELIN_SSL": "false"}}]}]""");
+            } else if (kind.equals("own-http")) {
+                requested.setConfigurations("""
+                        [{"Classification": "zeppelin-site", "Properties": {"zeppelin.ssl": "false",
+                          "zeppelin.server.port": "9001"}}]""");
+            } else if (kind.equals("own-https")) {
+                requested.setConfigurations("""
+                        [{"Classification": "zeppelin-env", "Configurations": [{"Classification": "export",
+                          "Properties": {"ZEPPELIN_SSL": "true"}}]},
+                         {"Classification": "zeppelin-site", "Properties": {"zeppelin.server.ssl.port": "9443"}}]""");
+            }
+            String id = withZeppelin.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            SparkJobRunner.Job job = runner.jobs.stream()
+                    .filter(each -> each.runId().startsWith("zeppelin-" + id + "-")).findFirst().orElseThrow();
+            launched.put(kind, job.environment().containsKey(EmrZeppelin.TLS_VARIABLE));
+            ports.put(kind, job.listenPort());
+            hosted.put(kind, withZeppelin.zeppelinCluster(id).orElseThrow().tls());
+            served.put(kind, Boolean.parseBoolean(job.environment().get(EmrZeppelin.SSL_VARIABLE)));
+        }
+
+        // From emr-7.3.0 its server gets Floci's settings for HTTPS; not on an earlier release, nor on a cluster
+        // without certificates.
+        assertEquals(List.of(true, false, false, true, false), List.copyOf(launched.values()));
+        // It serves HTTPS alone, at its SSL port, whatever HTTP port the cluster's zeppelin-site names, which its host
+        // reaches it over, unless the cluster's zeppelin-site turns it off; and the cluster's own settings for it serve
+        // HTTPS too, at the SSL port they name. Its server serves what its host reaches it over, whatever the cluster's
+        // spark-env, which is Spark's alone, says of Zeppelin's HTTPS.
+        assertEquals(List.of(true, false, false, false, true), List.copyOf(hosted.values()));
+        assertEquals(List.copyOf(hosted.values()), List.copyOf(served.values()));
+        assertEquals(List.of(8890, 8890, 8890, 9001, 9443), List.copyOf(ports.values()));
     }
 
     @Test
@@ -3917,6 +4100,47 @@ class EmrServiceContainerStepsTest {
         List<String> arguments = new ArrayList<>(EmrServerlessSparkRunner.hiveSettings(proxyUsers));
         arguments.addAll(List.of("--hiveconf", "hive.server2.thrift.port=10010"));
         assertEquals(arguments, hiveServer.application());
+    }
+
+    @Test
+    void aClustersHueServesHttpsWithItsPemCertificatesFromEmr740AndItsHostReachesItSoUnlessItsOwnHueIniSaysNot() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHue = fixture.withHue(false);
+        createPemSecurityConfiguration(withHue);
+        Map<String, Boolean> started = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, String> ini = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.4.0", "emr-7.3.0", "no-certificates", "own-hue-ini")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications(HUE);
+            requested.setReleaseLabel(kind.startsWith("emr-") ? kind : "emr-7.5.0");
+            if (!"no-certificates".equals(kind)) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if ("own-hue-ini".equals(kind)) {
+                requested.setConfigurations("[{\"Classification\": \"hue-ini\", \"Configurations\":"
+                        + " [{\"Classification\": \"desktop\", \"Properties\": {\"ssl_certificate\": \"\"}}]}]");
+            }
+            String id = withHue.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            ClusterStorage.Hue hue = hueOf(fixture.clusterStorage.yarns.getLast());
+            started.put(kind, hue.tls());
+            hosted.put(kind, withHue.hueCluster(id).orElseThrow().tls());
+            ini.put(kind, hue.clusterIni());
+        }
+
+        // From emr-7.4.0 it serves HTTPS with the node's PEM files, which its container holds and its host reaches it
+        // over; not on an earlier release, nor on a cluster without certificates, nor where the cluster's own hue-ini
+        // names no certificate.
+        assertEquals(List.of(true, false, false, false), List.copyOf(started.values()));
+        assertEquals(List.of(true, false, false, false), List.copyOf(hosted.values()));
+        assertEquals("[desktop]\nssl_certificate=" + EmrTlsCertificates.PEM_CERTIFICATE_CHAIN + "\nssl_private_key="
+                + EmrTlsCertificates.PEM_PRIVATE_KEY + "\n", ini.get("emr-7.4.0"));
+        assertEquals("", ini.get("emr-7.3.0"));
+        assertEquals("[desktop]\nssl_certificate=\"\"\nssl_private_key=" + EmrTlsCertificates.PEM_PRIVATE_KEY
+                + "\n", ini.get("own-hue-ini"));
     }
 
     @Test
@@ -4001,10 +4225,33 @@ class EmrServiceContainerStepsTest {
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         String host = EmrService.masterPrivateDnsName(withHub.describeCluster(clusterId));
         assertEquals(List.of(new ClusterStorage.JupyterHub("jupyter/scipy-notebook:hub-1.5.0", 2048,
-                EmrJupyterHub.sparkmagicConfig(host, 8999, Map.of("livy_session_startup_timeout_seconds", "120"),
+                EmrJupyterHub.sparkmagicConfig(host, 8999, false, Map.of("livy_session_startup_timeout_seconds", "120"),
                         EmrService.SNAPSHOT_MAPPER), null, null, EmrJupyterHub.INSTALL)), yarn.sidecars());
         assertTrue(yarn.sparkHistory());
         assertEquals(0, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aJupyterHubsKernelsReachTheClustersLivyOverHttpsWhereItServesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHub = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, true, false);
+        createPemSecurityConfiguration(withHub);
+        EmrCluster requested = cluster("hub", true);
+        requested.setApplications(JUPYTERHUB);
+        requested.setReleaseLabel("emr-7.5.0");
+        requested.setSecurityConfiguration("pem");
+
+        String clusterId = withHub.runJobFlow(requested, REGION).getId();
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+
+        String host = EmrService.masterPrivateDnsName(withHub.describeCluster(clusterId));
+        ClusterStorage.JupyterHub hub = fixture.clusterStorage.yarns.get(0).sidecars().stream()
+                .filter(ClusterStorage.JupyterHub.class::isInstance).map(ClusterStorage.JupyterHub.class::cast)
+                .findFirst().orElseThrow();
+        assertEquals(EmrJupyterHub.sparkmagicConfig(host, EmrLivy.PORT, true, Map.of(), EmrService.SNAPSHOT_MAPPER),
+                hub.sparkmagicConfig());
     }
 
     @Test
@@ -4055,8 +4302,9 @@ class EmrServiceContainerStepsTest {
         String hubId = withHub.runJobFlow(hub, REGION).getId();
         String sparkId = withHub.runJobFlow(cluster("spark", true), REGION).getId();
 
+        // Over HTTPS, as it serves, with the certificate its container makes.
         assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
-                null)), withHub.jupyterHubCluster(hubId));
+                true, null)), withHub.jupyterHubCluster(hubId));
         assertEquals(Optional.empty(), withHub.jupyterHubCluster(sparkId));
         assertEquals(Optional.empty(), withHub.jupyterHubCluster("j-NOSUCHCLUSTER"));
         // Off, there is no JupyterHub of Floci's to reach.
@@ -4064,7 +4312,7 @@ class EmrServiceContainerStepsTest {
         // Its administrator's password is every cluster's, so IAM enforcement refuses it, and none runs.
         EmrService enforced = fixture.withJupyterHub(EmrJupyterHub.DEFAULT_IMAGE, false, true);
         assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hubId, "WAITING", 9443,
-                String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
+                true, String.format(EmrJupyterHub.UI_REFUSED, hubId))), enforced.jupyterHubCluster(hubId));
         // The first cluster's node starts as it became ready, with IAM enforcement off.
         while (fixture.stepThreadsWaiting() > 0) {
             fixture.runStepThread();
@@ -5766,6 +6014,14 @@ class EmrServiceContainerStepsTest {
         public void removeLeftoverDrivers(String service) {
             // A test's drivers live no longer than its runs.
         }
+    }
+
+    // A security configuration of service's, "pem", whose in-transit encryption has PEM certificates in S3.
+    private static void createPemSecurityConfiguration(EmrService service) {
+        service.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
     }
 
     // The Hue among the servers yarn's primary node runs beside it, null where it runs none.

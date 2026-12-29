@@ -273,8 +273,8 @@ public class IamPolicyCfnProvisioner implements CfnResourceProvisioner {
         InlinePolicyChange change = undo.change();
         policies.addObject().put("kind", undo.access().kind()).put("name", undo.access().name())
                 .put("principal", undo.principal())
-                .set("change", MAPPER.valueToTree(new StoredInlinePolicyChange(change.principalId(),
-                        change.previousDocument(), after, change.previousSize(), refused)));
+                .set("change", MAPPER.valueToTree(new StoredInlinePolicyChange(change.previousDocument(), after,
+                        change.previousSize(), refused)));
     }
 
     private static boolean hasPrincipals(JsonNode props, String propName) {

@@ -2460,7 +2460,7 @@ class IamConditionContextResolverTest {
      */
     /** The zone and tenancy of an instance a request makes are read from the placement it will hold. */
     @Test
-    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataTagsFromItsMetadataOptions() {
+    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataKeysFromItsMetadataOptions() {
         // Qualified: this class imports CDI's Instance.
         io.floci.aws.services.ec2.model.Instance launched = new io.floci.aws.services.ec2.model.Instance();
         launched.setInstanceType("t3.micro");
@@ -2470,6 +2470,7 @@ class IamConditionContextResolverTest {
         launched.setPlacement(placement);
         LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
         metadata.setInstanceMetadataTags("enabled");
+        metadata.setHttpTokens("required");
         launched.setMetadataOptions(metadata);
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
@@ -2495,6 +2496,7 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("use1-az2"), instances.getFirst().get("ec2:AvailabilityZoneId"));
         assertEquals(List.of("dedicated"), instances.getFirst().get("ec2:Tenancy"));
         assertEquals(List.of("enabled"), instances.getFirst().get("ec2:InstanceMetadataTags"));
+        assertEquals(List.of("required"), instances.getFirst().get("ec2:MetadataHttpTokens"));
         assertEquals(List.of("t3.micro"), instances.getFirst().get("ec2:InstanceType"));
     }
 
@@ -3855,7 +3857,9 @@ class IamConditionContextResolverTest {
                 resolver.resolveRemainingTargets("ec2", "ec2:CreateTags", containerRequest);
 
         assertEquals(1, remaining.size());
-        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("bob")), remaining.get(0));
+        // A VPC's id, whose prefix botocore gives, names the VPC, which takes its type's ec2:ResourceTag too.
+        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("bob"), "ec2:ResourceTag/Owner", List.of("bob")),
+                remaining.get(0));
         Map<String, List<String>> checked = withTableTags("ec2:CreateTags", containerRequest, remaining.get(0))
                 .getFirst();
         assertEquals(List.of("prod"), checked.get("aws:RequestTag/Env"));
@@ -3936,6 +3940,37 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("eu-west-2"), conditions.get("aws:RequestedRegion"));
         assertEquals(List.of("false"), conditions.get("aws:PrincipalIsAWSService"));
         assertFalse(conditions.containsKey("s3:ResourceAccount"));
+    }
+
+    @Test
+    void anEc2ActionCarriesTheRegionItIsCalledInUnderTheKeyItsGuideEquatesWithTheGlobalOne() {
+        // "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."
+        String instance = "arn:aws:ec2:eu-central-1:000000000000:instance/i-1";
+        Map<String, List<String>> frankfurt = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-central-1", "000000000000", "000000000000", "ec2:TerminateInstances");
+        Map<String, List<String>> london = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-west-2", "000000000000", "000000000000", "ec2:TerminateInstances");
+
+        assertEquals(List.of("eu-central-1"), frankfurt.get("ec2:Region"));
+        assertEquals(List.of("eu-west-2"), london.get("ec2:Region"));
+        // The guide's example, with ec2:Region in place of aws:RequestedRegion.
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                  "Condition":{"StringNotEquals":{"ec2:Region":"eu-central-1"}}}]}""";
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, frankfurt));
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, london));
+        // An action of another service does not take it, nor does a context built for no action or no Region.
+        String function = "arn:aws:lambda:eu-west-2:000000000000:function:f";
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, function, "eu-west-2", "000000000000",
+                "000000000000", "lambda:InvokeFunction").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, "eu-west-2", "000000000000",
+                "000000000000").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, null, "000000000000",
+                "000000000000", "ec2:TerminateInstances").containsKey("ec2:Region"));
     }
 
     @Test

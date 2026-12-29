@@ -30,6 +30,7 @@ import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -64,7 +65,6 @@ import java.util.stream.Collectors;
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
 import static io.floci.aws.testing.IamTestPolicies.IDENTITY_POLICY;
-import static io.floci.aws.testing.IamTestPolicies.TRUST_POLICY;
 import static io.floci.aws.testing.IamTestPolicies.policyDocument;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -2012,6 +2012,69 @@ class IamServiceTest {
                 + "request the change through that service.", detach.getMessage());
     }
 
+    /**
+     * IAM Identity Center's guide gives the roles it makes by their path and name prefix and says a change to one "will
+     * result in the following error": each operation botocore's IAM model answers its code from on a RoleName refuses
+     * one with it, the description included, while Identity Center's own changes go through.
+     */
+    @Test
+    void aRoleIdentityCenterMadeRefusesEachChangeTheGuidesErrorAnswers() {
+        String roleName = "AWSReservedSSO_ReadOnly_0123456789abcdef";
+        IamRole made = iamService.createIdentityCenterRole("ReadOnly_0123456789abcdef", "eu-west-1/",
+                EMPTY_POLICY_DOCUMENT);
+        assertEquals(roleName, made.getRoleName());
+        assertEquals("/aws-reserved/sso.amazonaws.com/eu-west-1/", made.getPath());
+        iamService.createInstanceProfile("profile", "/");
+        String policy = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+        String refusal = "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
+        List<Executable> changes = List.of(
+                () -> iamService.attachRolePolicy(roleName, policy),
+                () -> iamService.detachRolePolicy(roleName, policy),
+                () -> iamService.putRolePolicy(roleName, "inline", IDENTITY_POLICY),
+                () -> iamService.deleteRolePolicy(roleName, "inline"),
+                () -> iamService.putRolePermissionsBoundary(roleName, policy),
+                () -> iamService.deleteRolePermissionsBoundary(roleName),
+                () -> iamService.updateAssumeRolePolicy(roleName, EMPTY_POLICY_DOCUMENT),
+                () -> iamService.updateRole(roleName, "description", 0),
+                () -> iamService.updateRoleDescription(roleName, "description"),
+                () -> iamService.addRoleToInstanceProfile("profile", roleName),
+                () -> iamService.removeRoleFromInstanceProfile("profile", roleName),
+                () -> iamService.deleteRole(roleName));
+        for (Executable change : changes) {
+            AwsException refused = assertThrows(AwsException.class, change);
+            assertEquals("UnmodifiableEntity", refused.getErrorCode());
+            assertEquals(400, refused.getHttpStatus());
+            assertEquals(refusal, refused.getMessage());
+        }
+
+        iamService.tagRole(roleName, Map.of("team", "a"));
+        iamService.replaceRolePolicies(roleName, List.of(policy), Map.of(), null, 3600);
+        assertEquals(List.of(policy), iamService.getRole(roleName).getAttachedPolicyArns());
+        iamService.replaceRolePolicies(roleName, List.of(), Map.of(), null, 0);
+        iamService.deleteIdentityCenterRole(roleName);
+        assertThrows(AwsException.class, () -> iamService.getRole(roleName));
+    }
+
+    /**
+     * A role the account made is no role Identity Center made, on its path with its prefix too: the guide's error is
+     * for "the roles which the IAM Identity Center service has created in the account".
+     */
+    @Test
+    void aRoleTheAccountMadeTakesChangesOnIdentityCentersPathWithItsPrefixToo() {
+        for (List<String> role : List.of(List.of("AWSReservedSSO_ReadOnly_0123456789abcdef", "/"),
+                List.of("ReadOnly", "/aws-reserved/sso.amazonaws.com/"),
+                List.of("AWSReservedSSO_Mine_0123456789abcdef", "/aws-reserved/sso.amazonaws.com/"))) {
+            String roleName = role.get(0);
+            iamService.createRole(roleName, role.get(1), EMPTY_POLICY_DOCUMENT, null, 0, null);
+            iamService.putRolePolicy(roleName, "inline", IDENTITY_POLICY);
+            iamService.deleteRolePolicy(roleName, "inline");
+            iamService.updateRoleDescription(roleName, "description");
+            iamService.deleteRole(roleName);
+            assertThrows(AwsException.class, () -> iamService.getRole(roleName));
+        }
+    }
+
     @Test
     void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
         IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
@@ -2190,74 +2253,21 @@ class IamServiceTest {
     }
 
     @Test
-    void updateAssumeRolePolicyWithMatchingExpectedIdApplies() {
-        IamRole role = iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String newDoc = TRUST_POLICY;
-
-        iamService.updateAssumeRolePolicy("LambdaExec", newDoc, role.getRoleId());
-
-        assertEquals(newDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument());
-    }
-
-    @Test
-    void updateAssumeRolePolicyWithNullExpectedIdSkipsCheck() {
-        iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String newDoc = TRUST_POLICY;
-
-        iamService.updateAssumeRolePolicy("LambdaExec", newDoc, null);
-
-        assertEquals(newDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument());
-    }
-
-    @Test
-    void updateAssumeRolePolicyRejectsMismatchedExpectedId() {
-        // github.com/floci-io/floci/issues/2084 (Greptile follow-up) — if the role named here was
-        // deleted and recreated under the same name since the caller last verified its identity,
-        // the recreated role has a different RoleId. The update must be refused rather than
-        // silently applied to a role the caller never actually verified owning.
-        IamRole role = iamService.createRole("LambdaExec", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        String originalDoc = role.getAssumeRolePolicyDocument();
-        String newDoc = TRUST_POLICY;
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> iamService.updateAssumeRolePolicy("LambdaExec", newDoc, "AROAWRONGID"));
-        assertEquals("EntityAlreadyExists", ex.getErrorCode());
-        assertEquals(originalDoc, iamService.getRole("LambdaExec").getAssumeRolePolicyDocument(),
-                "rejected update must not have changed the role's trust policy");
-    }
-
-    @Test
-    void permissionsBoundaryWritesRefuseARoleRecreatedUnderTheSameName() {
+    void permissionsBoundaryWritesGoToTheRoleOrUserTheNameNamesNow() {
+        // A stack acts on a role or user by its name, as AWS's handlers go by the schema's primaryIdentifier.
         String boundary = iamService.createPolicy("Bound", "/", null, IDENTITY_POLICY, null).getArn();
-        String staleId = iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null).getRoleId();
+        iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
         iamService.deleteRole("Reused");
         iamService.createRole("Reused", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        iamService.putRolePermissionsBoundary("Reused", boundary);
-
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.deleteRolePermissionsBoundary("Reused", staleId)).getErrorCode());
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.putRolePermissionsBoundary("Reused", "arn:aws:iam::aws:policy/ReadOnlyAccess",
-                        staleId)).getErrorCode());
-        assertEquals(boundary, iamService.getRole("Reused").getPermissionsBoundaryArn(),
-                "the replacement role's boundary must survive a write meant for the original");
-    }
-
-    @Test
-    void permissionsBoundaryWritesRefuseAUserRecreatedUnderTheSameName() {
-        String boundary = iamService.createPolicy("Bound", "/", null, IDENTITY_POLICY, null).getArn();
-        String staleId = iamService.createUser("reused", "/").getUserId();
+        iamService.createUser("reused", "/");
         iamService.deleteUser("reused");
         iamService.createUser("reused", "/");
+
+        iamService.putRolePermissionsBoundary("Reused", boundary);
         iamService.putUserPermissionsBoundary("reused", boundary);
 
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.deleteUserPermissionsBoundary("reused", staleId)).getErrorCode());
-        assertEquals("EntityAlreadyExists", assertThrows(AwsException.class,
-                () -> iamService.putUserPermissionsBoundary("reused", "arn:aws:iam::aws:policy/ReadOnlyAccess",
-                        staleId)).getErrorCode());
-        assertEquals(boundary, iamService.getUser("reused").getPermissionsBoundaryArn(),
-                "the replacement user's boundary must survive a write meant for the original");
+        assertEquals(boundary, iamService.getRole("Reused").getPermissionsBoundaryArn());
+        assertEquals(boundary, iamService.getUser("reused").getPermissionsBoundaryArn());
     }
 
     @Test
@@ -2424,8 +2434,8 @@ class IamServiceTest {
         // the role or the policy on what the failed update wrote.
         String legacy = "{}";
         iamService.createRole("R", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
-        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy, null));
-        iamService.restoreAssumeRolePolicy("R", legacy, null);
+        assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy("R", legacy));
+        iamService.restoreAssumeRolePolicy("R", legacy);
         assertEquals(legacy, iamService.getRole("R").getAssumeRolePolicyDocument());
 
         assertThrows(AwsException.class, () -> iamService.putRolePolicy("R", "inline", legacy));

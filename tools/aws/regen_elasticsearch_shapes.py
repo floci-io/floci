@@ -19,9 +19,18 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/elasticsearch-reques
 MODEL = Path("es/2015-01-01")
 
 OPERATIONS = (
+    "AssociatePackage",
     "CreateOutboundCrossClusterSearchConnection",
+    "CreatePackage",
+    "DeletePackage",
     "DescribeInboundCrossClusterSearchConnections",
     "DescribeOutboundCrossClusterSearchConnections",
+    "DescribePackages",
+    "DissociatePackage",
+    "GetPackageVersionHistory",
+    "ListDomainsForPackage",
+    "ListPackagesForDomain",
+    "UpdatePackage",
 )
 
 

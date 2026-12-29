@@ -51,9 +51,11 @@ class ElbV2DescribePagingIntegrationTest {
             loadBalancerArns.add(AlbFixtures.createLoadBalancer(ACCOUNT, name));
             targetGroupArns.add(AlbFixtures.createTargetGroup(ACCOUNT, "page-tg-" + i + "-" + suffix, "ip", 80));
         }
+        // The three listeners are on one load balancer, so their ports are chosen together: three separate choices
+        // may return the same port, which the load balancer refuses as a duplicate listener.
+        int[] ports = FreePorts.anyInterfacePorts(3);
         for (int i = 0; i < 3; i++) {
-            listenerArns.add(AlbFixtures.createListener(loadBalancerArns.get(0), targetGroupArns.get(0),
-                    FreePorts.anyInterfacePort()));
+            listenerArns.add(AlbFixtures.createListener(loadBalancerArns.get(0), targetGroupArns.get(0), ports[i]));
         }
         elb.createRule(r -> r.listenerArn(listenerArns.get(0)).priority(1)
                 .conditions(c -> c.field("path-pattern").values("/paged"))

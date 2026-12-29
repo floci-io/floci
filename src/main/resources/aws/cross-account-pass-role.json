@@ -1,0 +1,358 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite",
+    "commit": "f50b34c641b6bf6672ece25e44e6ac269475d276",
+    "license": "CC0-1.0",
+    "passedRoles": "src/main/resources/aws/iam-passed-roles.json",
+    "passedNetworkConnectors": "src/main/resources/aws/iam-passed-network-connectors.json",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "fetcher": "tools/aws/fetch_cross_account_pass_role.py",
+    "retrieved": "2026-12-29",
+    "note": "What each operation answers a role passed to it that is not one of the caller's account, by operation as the table of passed roles keys it: `refuses` gives the values refused, `anotherAccount` an ARN of another account and `notAnArn` a value that is no ARN; `status` is null where neither a recording nor botocore gives one. `order`, where present, is what AWS checks before it, as a measurement on AWS published in a Floci pull request says, and the service refuses the value after those checks. `networkConnectors` gives the same for a Lambda network connector of another account, by operation as the table of passed network connectors keys it. `unread` holds the refusals of a call nothing passed is read from."
+  },
+  "operations": {
+    "backup-search:StartSearchResultExportJob": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/backupsearch/check_start_search_result_export_job_invalid_role_arn_rejected.py"
+      ]
+    },
+    "bedrock:PutModelInvocationLoggingConfiguration": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "Bedrock returns this before the model's constraint violations",
+      "evidence": [
+        "Every behavior below was measured on Bedrock (ap-northeast-1, December 2026). a `cloudWatchConfig.roleArn` whose account is empty or not the caller's (`arn:aws:iam:::role/x`, `arn:aws:iam::123456789012:role/x`) answers `403 AccessDeniedException` `Cross-account pass role is not allowed.` Bedrock returns this before the model's constraint violations https://github.com/floci-io/floci/pull/11155"
+      ]
+    },
+    "cleanrooms:CreateConfiguredTableAssociation": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "notAnArn"
+      ],
+      "evidence": [
+        "behavioral/cleanrooms/check_configured_table_association_role_arn_pattern_rejected.py"
+      ]
+    },
+    "cognito-identity:SetIdentityPoolRoles": {
+      "code": "AccessDeniedException",
+      "status": null,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/cognito-identity/check_set_identity_pool_roles_rejects_cross_account_role.py"
+      ]
+    },
+    "datazone:UpdateDomain": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "notAnArn"
+      ],
+      "evidence": [
+        "wire/datazone/update-domain-renames-and-redescribes.json"
+      ]
+    },
+    "dlm:CreateLifecyclePolicy": {
+      "code": "AccessDeniedException",
+      "status": null,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/dlm/check_create_policy_invalid_execution_role_arn_rejected.py"
+      ]
+    },
+    "dsql:CreateStream": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/dsql/check_create_stream_invalid_target_arn_rejected.py"
+      ]
+    },
+    "ecs:CreateGateway": {
+      "code": "AccessDeniedException",
+      "status": 400,
+      "message": "Cross-account pass role is not allowed",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "wire/ecs/gateway-required-field-validation-errors.json"
+      ]
+    },
+    "eks:CreateAddon": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "notAnArn"
+      ],
+      "evidence": [
+        "wire/eks/efsfips-traj-request-shape-mistakes-without-cluster.json"
+      ]
+    },
+    "eks:CreateCluster": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount",
+        "notAnArn"
+      ],
+      "evidence": [
+        "behavioral/eks/check_op_cross_account_pass_role_denied.py",
+        "behavioral/eks__iam/check_ekscc_create_cluster_with_malformed_role_arn_rejected.py",
+        "wire/eks/cluster-and-connector-registration-validation-errors.json"
+      ]
+    },
+    "eks:CreateFargateProfile": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/eks/check_op_cross_account_pass_role_denied.py"
+      ]
+    },
+    "eks:CreateNodegroup": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/eks/check_op_cross_account_pass_role_denied.py"
+      ]
+    },
+    "eks:CreatePodIdentityAssociation": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount",
+        "notAnArn"
+      ],
+      "evidence": [
+        "behavioral/eks/check_create_podidentity_association_malformed_role_arn_rejected.py",
+        "behavioral/eks/check_op_validation_precedence_is_layered.py"
+      ]
+    },
+    "eks:UpdatePodIdentityAssociation": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/eks/check_pod_identity_association_cross_account_role_rejected.py"
+      ]
+    },
+    "elemental-inference:CreateFeed": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/elementalinference/check_create_feed_malformed_access_role_arn_rejected.py"
+      ]
+    },
+    "kafka:CreateReplicator": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "notAnArn"
+      ],
+      "evidence": [
+        "wire/kafka/create-replicator-malformed-role-arn.json",
+        "wire/kafka/replicator-not-found-and-validation-errors.json"
+      ]
+    },
+    "lambda:CreateWebFunction": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "Order: the shape checks, then the function name, then the cross-account check",
+      "evidence": [
+        "Recorded in us-east-1 with `CreateWebFunctionRevision`, `CreateWebFunction` and requests to an endpoint. A role in another account is 403 `AccessDeniedException` with the body `{\"Message\":\"Cross-account pass role is not allowed.\"}`. Order: the shape checks, then the function name, then the cross-account check https://github.com/floci-io/floci/pull/6347"
+      ]
+    },
+    "lambda:CreateWebFunctionRevision": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "Order: the shape checks, then the function name, then the cross-account check",
+      "evidence": [
+        "Recorded in us-east-1 with `CreateWebFunctionRevision`, `CreateWebFunction` and requests to an endpoint. A role in another account is 403 `AccessDeniedException` with the body `{\"Message\":\"Cross-account pass role is not allowed.\"}`. Order: the shape checks, then the function name, then the cross-account check https://github.com/floci-io/floci/pull/6347"
+      ]
+    },
+    "neptune-graph:StartImportTask": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/neptune-graph/check_import_task_invalid_role_arn_rejected.py"
+      ]
+    },
+    "scheduler:CreateSchedule": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "The checks of the request against the model come first.",
+      "evidence": [
+        "Measured on AWS in us-east-1. `CreateSchedule` and `UpdateSchedule` now refuse a `Target.RoleArn` of another account. The answer is HTTP 403 `AccessDeniedException` \"Cross-account pass role is not allowed.\" The checks of the request against the model come first. https://github.com/floci-io/floci/pull/12216"
+      ]
+    },
+    "scheduler:UpdateSchedule": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "The checks of the request against the model come first.",
+      "evidence": [
+        "Measured on AWS in us-east-1. `CreateSchedule` and `UpdateSchedule` now refuse a `Target.RoleArn` of another account. The answer is HTTP 403 `AccessDeniedException` \"Cross-account pass role is not allowed.\" The checks of the request against the model come first. https://github.com/floci-io/floci/pull/12216"
+      ]
+    },
+    "sms-voice:CreateConfigurationSetEventDestination": {
+      "code": "AccessDeniedException",
+      "status": null,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/pinpoint-sms-voice/check_create_event_destination_denied_across_destination_types.py"
+      ]
+    },
+    "sns:SetTopicAttributes": {
+      "code": "AuthorizationError",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/sns/check_set_topic_attributes_cross_account_feedback_role_rejected.py"
+      ]
+    },
+    "social-messaging:PutWhatsAppBusinessAccountEventDestinations": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/socialmessaging/check_event_destinations_exceeds_max_rejected.py"
+      ]
+    },
+    "supportapp:CreateSlackChannelConfiguration": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "notAnArn"
+      ],
+      "evidence": [
+        "behavioral/support-app/check_create_channel_config_malformed_role_arn_rejected.py"
+      ]
+    },
+    "transfer:CreateUser": {
+      "code": "AccessDeniedException",
+      "status": null,
+      "message": "Cross-account pass role is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "evidence": [
+        "behavioral/transfer/check_nonexistent_server_id_refused_not_empty_success.py"
+      ]
+    }
+  },
+  "networkConnectors": {
+    "lambda:CreateWebFunction": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass lambda-network-connector is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "It comes after the cross-account role and the ARN checks, and before the reserved variables and the role trust.",
+      "evidence": [
+        "Recorded in us-east-1. A connector in another account is 403 `AccessDeniedException` with `{\"Message\":\"Cross-account pass lambda-network-connector is not allowed.\"}`. It comes after the cross-account role and the ARN checks, and before the reserved variables and the role trust. https://github.com/floci-io/floci/pull/6647"
+      ]
+    },
+    "lambda:CreateWebFunctionRevision": {
+      "code": "AccessDeniedException",
+      "status": 403,
+      "message": "Cross-account pass lambda-network-connector is not allowed.",
+      "refuses": [
+        "anotherAccount"
+      ],
+      "order": "It comes after the cross-account role and the ARN checks, and before the reserved variables and the role trust.",
+      "evidence": [
+        "Recorded in us-east-1. A connector in another account is 403 `AccessDeniedException` with `{\"Message\":\"Cross-account pass lambda-network-connector is not allowed.\"}`. It comes after the cross-account role and the ARN checks, and before the reserved variables and the role trust. https://github.com/floci-io/floci/pull/6647"
+      ]
+    }
+  },
+  "unread": [
+    {
+      "check": "behavioral/cloudformation__dlm/check_deploy_cfn_dlm_lifecyclepolicy_cross_account_role_rejected.py",
+      "api": "cloudformation",
+      "method": "create_stack",
+      "message": "Cross-account pass role is not allowed. (Service: Dlm, Status Code: 403, Request ID: <id>) (SDK Attempt Count: <n>)"
+    },
+    {
+      "check": "behavioral/cloudformation__iot/check_cfn_iot_mitigation_action_cross_account_role_rejected.py",
+      "api": "cloudformation",
+      "method": "create_stack",
+      "message": "Cross-account pass role is not allowed. (Service: Iot, Status Code: 403, Request ID: <id>) (SDK Attempt Count: <n>)"
+    },
+    {
+      "check": "behavioral/pinpoint-sms-voice/check_update_configuration_set_event_destination_invalid_payload_still_denied.py",
+      "api": "pinpoint-sms-voice",
+      "method": "update_configuration_set_event_destination",
+      "message": "Cross-account pass role is not allowed."
+    }
+  ]
+}

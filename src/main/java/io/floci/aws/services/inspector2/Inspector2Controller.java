@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.inspector2.model.InspectorState;
@@ -50,9 +51,11 @@ public class Inspector2Controller {
         JsonNode request = parse(body);
         if (request.has("maxResults")) {
             JsonNode maxResults = request.get("maxResults");
-            if (!JsonNodes.canConvertToInt(maxResults) || JsonNodes.intValue(maxResults) < 1 || JsonNodes.intValue(maxResults) > 5) {
+            if (!JsonNodes.canConvertToInt(maxResults)) {
                 throw new AwsException("ValidationException", "maxResults must be between 1 and 5.", 400);
             }
+            Pagination.validatePageSize(JsonNodes.intValue(maxResults), 5, 5, "ValidationException",
+                    "maxResults must be between 1 and 5.");
         }
         if (request.hasNonNull("nextToken") && !JsonNodes.asText(request.path("nextToken")).isBlank()) {
             throw new AwsException("ValidationException", "nextToken is invalid.", 400);

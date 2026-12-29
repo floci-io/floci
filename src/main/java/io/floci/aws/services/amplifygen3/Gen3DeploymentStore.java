@@ -7,6 +7,7 @@ import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3ForkCommit;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,24 +27,31 @@ public class Gen3DeploymentStore {
 
     private final AccountAwareStorageBackend<Gen3Deployment> deployments;
     private final AccountAwareStorageBackend<Gen3Alias> aliases;
+    private final AccountAwareStorageBackend<Gen3ForkCommit> forks;
+    private final Gen3BranchStore branches;
     private final S3Service s3Service;
     private final BuildContainers builds;
     private final Gen3Servers servers;
 
     @Inject
-    public Gen3DeploymentStore(StorageFactory storageFactory, S3Service s3Service, BuildContainers builds,
-                               Gen3Servers servers) {
+    public Gen3DeploymentStore(StorageFactory storageFactory, Gen3BranchStore branches, S3Service s3Service,
+                               BuildContainers builds, Gen3Servers servers) {
         this(storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-deployments.json",
                 new TypeReference<Map<String, Gen3Deployment>>() {}),
                 storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-aliases.json",
-                        new TypeReference<Map<String, Gen3Alias>>() {}), s3Service, builds, servers);
+                        new TypeReference<Map<String, Gen3Alias>>() {}),
+                storageFactory.create(AmplifyGen3Service.SERVICE, "amplifygen3-fork-commits.json",
+                        new TypeReference<Map<String, Gen3ForkCommit>>() {}), branches, s3Service, builds, servers);
     }
 
     Gen3DeploymentStore(AccountAwareStorageBackend<Gen3Deployment> deployments,
-                        AccountAwareStorageBackend<Gen3Alias> aliases, S3Service s3Service, BuildContainers builds,
-                        Gen3Servers servers) {
+                        AccountAwareStorageBackend<Gen3Alias> aliases,
+                        AccountAwareStorageBackend<Gen3ForkCommit> forks, Gen3BranchStore branches,
+                        S3Service s3Service, BuildContainers builds, Gen3Servers servers) {
         this.deployments = deployments;
         this.aliases = aliases;
+        this.forks = forks;
+        this.branches = branches;
         this.s3Service = s3Service;
         this.builds = builds;
         this.servers = servers;
@@ -153,11 +161,39 @@ public class Gen3DeploymentStore {
         ofApp(region, appName).forEach(this::delete);
         String prefix = region + "/" + appName + "/";
         aliases.scan(key -> key.startsWith(prefix)).forEach(this::deleteAlias);
+        forks.scan(key -> key.startsWith(prefix)).forEach(this::deleteFork);
+        deleteBranches(region, appName);
     }
 
     void deleteOfEnvironment(String region, String appName, String environmentName) {
         ofEnvironment(region, appName, environmentName).forEach(this::delete);
-        alias(region, appName, environmentName).ifPresent(this::deleteAlias);
+        aliasesOf(region, appName, environmentName).forEach(this::deleteAlias);
+        forksOf(region, appName, environmentName).forEach(this::deleteFork);
+        branches.deleteOfEnvironment(region, appName, environmentName);
+    }
+
+    /** Deletes the branches of all environments of an app, with their databases. */
+    void deleteBranches(String region, String appName) {
+        branches.deleteOfApp(region, appName);
+    }
+
+    /** The commits of pull requests from forks that an environment was told of. */
+    List<Gen3ForkCommit> forksOf(String region, String appName, String environmentName) {
+        String prefix = region + "/" + appName + "/" + environmentName + "/";
+        return forks.scan(key -> key.startsWith(prefix));
+    }
+
+    void putFork(Gen3ForkCommit commit) {
+        forks.put(forkKey(commit), commit);
+    }
+
+    void deleteFork(Gen3ForkCommit commit) {
+        forks.delete(forkKey(commit));
+    }
+
+    private static String forkKey(Gen3ForkCommit commit) {
+        return key(commit.region(), commit.appName(), commit.environmentName(),
+                commit.git().pullRequest() + "/" + commit.git().commitId());
     }
 
     /** The alias of an environment as it was last written. {@link Gen3Aliases#current} brings it up to date. */
@@ -165,10 +201,32 @@ public class Gen3DeploymentStore {
         return aliases.get(region + "/" + appName + "/" + environmentName);
     }
 
+    /** The alias of an environment and those of its branches and pull requests. */
+    List<Gen3Alias> aliasesOf(String region, String appName, String environmentName) {
+        String own = region + "/" + appName + "/" + environmentName;
+        return aliases.scan(key -> key.equals(own) || key.startsWith(own + "/"));
+    }
+
+    /** Whether an alias routes to the deployment. */
+    boolean isServed(Gen3Deployment deployment) {
+        return aliasesOf(deployment.region(), deployment.appName(), deployment.environmentName()).stream()
+                .anyMatch(alias -> alias.serves(deployment.id()));
+    }
+
     /** The alias of a host name, which is one in all accounts and Regions. */
     Optional<Gen3Alias> aliasOfHost(String host) {
         return aliases.scanAllAccountEntries(key -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value)
                 .filter(alias -> alias.host().equals(host)).findFirst();
+    }
+
+    /** Whether a deployment to another environment is being built with this host as that of its site. */
+    boolean isPromised(String host, Gen3Deployment asking) {
+        String url = "https://" + host;
+        return deployments.scanAllAccountEntries(key -> true).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value).filter(Gen3Deployment::unfinished)
+                .filter(deployment -> !Gen3Branches.arn(deployment, "").equals(Gen3Branches.arn(asking, "")))
+                .map(deployment -> deployment.variables().get(Gen3ApiKeys.APP_VARIABLE))
+                .anyMatch(variable -> variable != null && url.equals(variable.value()));
     }
 
     Optional<Gen3Alias> aliasOfArn(String arn) {
@@ -188,18 +246,27 @@ public class Gen3DeploymentStore {
 
     /** Stops the servers of the deployments that no alias routes to. A visitor of one starts its server again. */
     void stopUnrouted(String region, String appName, String environmentName) {
-        Optional<Gen3Alias> alias = alias(region, appName, environmentName);
+        List<Gen3Alias> routing = aliasesOf(region, appName, environmentName);
         ofEnvironment(region, appName, environmentName).stream()
-                .filter(deployment -> alias.isEmpty() || !alias.get().serves(deployment.id())).forEach(servers::stop);
+                .filter(deployment -> routing.stream().noneMatch(alias -> alias.serves(deployment.id())))
+                .forEach(servers::stop);
     }
 
     private static String aliasKey(Gen3Alias alias) {
-        return alias.region() + "/" + alias.appName() + "/" + alias.environmentName();
+        return alias.region() + "/" + alias.appName() + "/" + alias.environmentName()
+                + (alias.preview() == null ? "" : "/" + alias.name());
+    }
+
+    /** Removes the databases of all branches, which a reset would leave without a record of them. */
+    void removeDatabases() {
+        branches.removeAll();
     }
 
     void clear() {
         aliases.clear();
+        forks.clear();
         deployments.clear();
+        branches.clear();
     }
 
     private static String key(Gen3Deployment deployment) {

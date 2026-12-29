@@ -159,6 +159,14 @@ class CodeBuildListReportGroupsServiceTest {
         assertEquals(400, error.getHttpStatus());
     }
 
+    @Test
+    void reportsExactRangeErrorForInvalidNumericPageSize() {
+        for (int maxResults : new int[] {0, 101}) {
+            AwsException error = assertThrows(AwsException.class, () -> list(Map.of("maxResults", maxResults)));
+            assertEquals("maxResults must be between 1 and 100", error.getMessage());
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"sortBy, BAD", "sortOrder, BAD"})
     void rejectsUnknownSortOptionsOnEmptyRegion(String key, String value) {

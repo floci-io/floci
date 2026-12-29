@@ -1,15 +1,11 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -32,7 +28,6 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.UUID;
 import java.util.function.LongConsumer;
 import java.util.regex.Pattern;
@@ -46,16 +41,16 @@ import java.util.regex.Pattern;
  * <p>Rows go in and results come back as the text PostgreSQL holds the values as, one result per row in the
  * order of the rows, so the evaluator can read them straight from and into the backend. A batch holds at most the
  * function's {@code MAX_BATCH_ROWS} rows and about its {@code MAX_BATCH_SIZE} bytes of arguments; a throttled
- * call is retried for the function's {@code RETRY_TIMEOUT}. The function's role, or the last role of its chain, must be
- * allowed to invoke the Lambda function when IAM enforcement is on.
+ * call is retried for the function's {@code RETRY_TIMEOUT}. Under IAM enforcement Redshift has to be able to use the
+ * function's role, or chain of roles, and the last role to be allowed the permission the Database Developer Guide says
+ * the role of the command creating the function needs, on the function ({@link RedshiftExternalCallAuthorizer},
+ * {@link RedshiftRoleCaller#commandAction}).
  */
 @ApplicationScoped
 public class LambdaUdfInvoker {
 
     private static final Logger LOG = Logger.getLogger(LambdaUdfInvoker.class);
-    private static final String INVOKE_ACTION = IamAuthorizedActions.actionFor("lambda", "Invoke");
     private static final String FUNCTION_ERROR = "XX000";
-    private static final String NOT_AUTHORIZED = "42501";
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;
     // floats stay exact: a numeric result read as a double would lose digits, and stripping zeroes loses scale
@@ -64,29 +59,25 @@ public class LambdaUdfInvoker {
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
     private static final Pattern ACCOUNT_FUNCTION = Pattern.compile("\\d{12}:function:.+");
+    // The command a Lambda UDF is created by, the one the guide gives its role's permission for.
+    private static final String CREATING_COMMAND = "CREATE EXTERNAL FUNCTION";
 
     private final LambdaService lambda;
-    private final ServiceRoleAuthorizer authorizer;
-    private final RoleResourceAccessAuthorizer roleAccess;
-    private final EmulatorConfig config;
+    private final RedshiftExternalCallAuthorizer authorizer;
     private final RegionResolver regionResolver;
     private final Clock clock;
     private final LongConsumer sleeper;
 
     @Inject
-    public LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                            RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config,
+    public LambdaUdfInvoker(LambdaService lambda, RedshiftExternalCallAuthorizer authorizer,
                             RegionResolver regionResolver, Clock clock) {
-        this(lambda, authorizer, roleAccess, config, regionResolver, clock, LambdaUdfInvoker::sleep);
+        this(lambda, authorizer, regionResolver, clock, LambdaUdfInvoker::sleep);
     }
 
-    LambdaUdfInvoker(LambdaService lambda, ServiceRoleAuthorizer authorizer,
-                     RoleResourceAccessAuthorizer roleAccess, EmulatorConfig config, RegionResolver regionResolver,
+    LambdaUdfInvoker(LambdaService lambda, RedshiftExternalCallAuthorizer authorizer, RegionResolver regionResolver,
                      Clock clock, LongConsumer sleeper) {
         this.lambda = lambda;
         this.authorizer = authorizer;
-        this.roleAccess = roleAccess;
-        this.config = config;
         this.regionResolver = regionResolver;
         this.clock = clock;
         this.sleeper = sleeper;
@@ -105,16 +96,18 @@ public class LambdaUdfInvoker {
     public List<String> invoke(ExternalFunctionBinding function, SpectrumSession session, String clusterRegion,
                                String user, long queryId, List<List<String>> rows) {
         String region = clusterRegion != null ? clusterRegion : regionResolver.getDefaultRegion();
-        List<String> roles = null;
-        IllegalArgumentException malformedRole = null;
+        String callerAccount = session.accountId();
         try {
-            roles = RedshiftRoleAccess.parseRoleArns(function.iamRoleArn());
-        } catch (IllegalArgumentException e) {
-            malformedRole = e;
+            callerAccount = AwsArnUtils.parse(RedshiftRoleAccess.parseRoleArns(function.iamRoleArn()).getLast())
+                    .accountId();
+        } catch (IllegalArgumentException ignored) {
+            // a malformed role is refused below, under IAM enforcement
         }
-        String callerAccount = roles != null ? AwsArnUtils.parse(roles.getLast()).accountId() : session.accountId();
         String functionArn = functionArn(function, callerAccount, region);
-        requireAuthorized(roles, malformedRole, session.roleCaller(), functionArn);
+        AwsArnUtils.Arn target = AwsArnUtils.parse(functionArn);
+        // Floci invokes the function directly, with no HTTP request whose headers a key could be read from.
+        authorizer.requireAuthorized(function.iamRoleArn(), session.roleCaller(),
+                RedshiftRoleCaller.commandAction(CREATING_COMMAND), functionArn, target.region(), header -> null);
         String clusterArn = new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region,
                 session.accountId(), "cluster:" + session.clusterIdentifier()).toString();
         List<String> results = new ArrayList<>(rows.size());
@@ -285,20 +278,6 @@ public class LambdaUdfInvoker {
 
     private static SpectrumSqlException notAFunctionArn(String reference) {
         return new SpectrumSqlException(FUNCTION_ERROR, "\"" + reference + "\" is not a Lambda function ARN");
-    }
-
-    /** The cluster assumes the first role of the chain, and the last one invokes the Lambda function. */
-    private void requireAuthorized(List<String> roles, IllegalArgumentException malformedRole,
-                                   RedshiftRoleCaller caller, String functionArn) {
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        if (malformedRole != null) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, malformedRole.getMessage());
-        }
-        ExternalInvocationSupport.requireAuthorized(authorizer, config, roles.getFirst(), caller,
-                () -> roleAccess.refusal(roles.getLast(), INVOKE_ACTION, functionArn,
-                        AwsArnUtils.parse(functionArn).region(), Map.of()));
     }
 
     private static void sleep(long millis) {

@@ -419,6 +419,13 @@ class EventBridgeV2ServiceTest {
         assertEquals(400, e.getHttpStatus());
     }
 
+    @Test
+    void listEventBuses_preservesTheMaxResultsValidationMessage() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.listEventBuses(json("{\"MaxResults\":0}"), REGION));
+        assertEquals("MaxResults must be between 1 and 100.", e.getMessage());
+    }
+
     // ──────────────────────────── Subscribers ────────────────────────────
 
     @Test

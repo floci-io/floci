@@ -8,6 +8,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RedshiftRoleCallerTest {
 
@@ -59,5 +60,13 @@ class RedshiftRoleCallerTest {
         assertNull(unknown.regionalPrincipal());
         assertNull(unknown.sourceArn());
         assertEquals(Map.of(), unknown.requestKeys());
+    }
+
+    @Test
+    void aCommandsRoleIsAskedForTheOneActionTheVendoredSourcesGiveIt() {
+        // The Database Developer Guide's Lambda UDF page, and AWS's post on a remote inference model.
+        assertEquals("lambda:InvokeFunction", RedshiftRoleCaller.commandAction("CREATE EXTERNAL FUNCTION"));
+        assertEquals("sagemaker:InvokeEndpoint", RedshiftRoleCaller.commandAction("CREATE MODEL"));
+        assertThrows(IllegalStateException.class, () -> RedshiftRoleCaller.commandAction("CREATE LIBRARY"));
     }
 }

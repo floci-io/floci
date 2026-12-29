@@ -1,23 +1,15 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
-
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 
 /**
- * Steps for the external calls Redshift makes on behalf of a query: the batching {@link LambdaUdfInvoker} and
- * {@link RedshiftMlInvoker} share, and the role authorization of {@link LambdaUdfInvoker}.
+ * The batching of the external calls Redshift makes on behalf of a query, which {@link LambdaUdfInvoker} and
+ * {@link RedshiftMlInvoker} share.
  */
 final class ExternalInvocationSupport {
-
-    private static final String NOT_AUTHORIZED = "42501";
 
     private ExternalInvocationSupport() {
     }
@@ -46,21 +38,5 @@ final class ExternalInvocationSupport {
             batches.add(batch);
         }
         return batches;
-    }
-
-    static void requireAuthorized(ServiceRoleAuthorizer authorizer, EmulatorConfig config,
-                                  String roleArn, RedshiftRoleCaller caller,
-                                  Supplier<Optional<String>> accessCheck) {
-        Optional<String> refusal = authorizer.refusal(roleArn, caller.accountId(), caller.service(), List.of());
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
-        if (!config.services().iam().enforcementEnabled()) {
-            return;
-        }
-        refusal = accessCheck.get();
-        if (refusal.isPresent()) {
-            throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
-        }
     }
 }

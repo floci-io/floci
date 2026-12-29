@@ -233,11 +233,9 @@ class MskServiceTest {
 
     @Test
     void createClusterStaysCreatingWhileBrokerStarts() {
-        when(config.services().msk().mock()).thenReturn(false);
-        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+        MskCluster cluster = startingCluster("docker-cluster");
 
-        MskCluster cluster = mskService.createCluster("docker-cluster");
-
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(cluster.getClusterArn()));
         assertEquals(ClusterState.CREATING, cluster.getState());
         assertEquals(ClusterState.CREATING,
                 mskService.describeCluster(cluster.getClusterArn()).getState());
@@ -1132,13 +1130,17 @@ class MskServiceTest {
                 mskService.describeCluster(cluster.getClusterArn()).getState());
     }
 
-    private MskCluster runningCluster(String name) {
+    private MskCluster startingCluster(String name) {
         when(config.services().msk().mock()).thenReturn(false);
         Mockito.doAnswer(invocation -> {
             invocation.getArgument(0, MskCluster.class).setBootstrapBrokers("localhost:9092");
             return true;
         }).when(redpandaManager).tryStartContainer(Mockito.any());
-        MskCluster cluster = mskService.createCluster(name);
+        return mskService.createCluster(name);
+    }
+
+    private MskCluster runningCluster(String name) {
+        MskCluster cluster = startingCluster(name);
         cluster.setState(ClusterState.ACTIVE);
         return cluster;
     }
@@ -1599,17 +1601,21 @@ class MskServiceTest {
     void createAnswersWhileTheBrokerImageIsDownloadedAndADeleteMeanwhileStartsNoBroker() throws Exception {
         CountDownLatch downloaded = new CountDownLatch(1);
         CompletableFuture<Thread> background = new CompletableFuture<>();
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         MskCluster cluster = createWhileImageIsDownloaded("pulled", () -> {
             background.complete(Thread.currentThread());
             assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
         });
 
         assertEquals(ClusterState.CREATING, cluster.getState());
-        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         mskService.checkReadiness(cluster);
         assertEquals(ClusterState.CREATING, cluster.getState(), "nothing runs for it yet");
-        mskService.deleteCluster(cluster.getClusterArn());
-        downloaded.countDown();
+        try {
+            assertNoBootstrapBrokers(cluster, "CREATING");
+            mskService.deleteCluster(cluster.getClusterArn());
+        } finally {
+            downloaded.countDown();
+        }
 
         assertTrue(background.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10)), "the start never ended");
         assertTrue(mskService.listClusters().isEmpty());
@@ -1631,6 +1637,15 @@ class MskServiceTest {
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> mskService.describeCluster(cluster.getClusterArn())
                 .getState() == ClusterState.FAILED);
+        assertNoBootstrapBrokers(cluster, "FAILED");
+    }
+
+    private void assertNoBootstrapBrokers(MskCluster cluster, String state) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> mskService.getBootstrapBrokers(cluster.getClusterArn()));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("BadRequestException", error.getErrorCode());
+        assertEquals("You can't get bootstrap broker nodes for a cluster in " + state + " state.", error.getMessage());
     }
 
     private interface Download {

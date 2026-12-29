@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AttachedPolicy;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
 
 import java.util.Map;
@@ -29,6 +30,7 @@ import static io.floci.aws.services.cloudformation.IamRollbackTemplates.inline;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.managed;
 import static io.floci.aws.services.cloudformation.IamRollbackTemplates.policy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -117,25 +119,20 @@ class CloudFormationIamRoleRollbackIntegrationTest {
         assertEquals(Map.of(), updated.inlinePolicies());
     }
 
+    /** A delete handler is given the RoleName, the schema's primaryIdentifier, so it deletes the role it names now. */
     @Test
-    void stackDeleteLeavesARoleRecreatedUnderTheSameNameAlone() {
+    void stackDeleteDeletesTheRoleTheNameNamesNow() {
         String roleName = roleName(stack.create(template(properties("", "", "lambda", null), "")));
         String trustPolicy = """
                 {"Version": "2012-10-17", "Statement": [{"Effect": "Allow",
                   "Principal": {"Service": "ec2.amazonaws.com"}, "Action": "sts:AssumeRole"}]}""";
         iam().deleteRole(r -> r.roleName(roleName));
         iam().createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustPolicy));
-        try {
-            iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
-            RoleState recreated = state(roleName);
+        iam().attachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
 
-            CfnStackWaits.deleteStack(stack.client(CloudFormationClient.builder()), stack.name());
+        CfnStackWaits.deleteStack(stack.client(CloudFormationClient.builder()), stack.name());
 
-            assertEquals(recreated, state(roleName));
-        } finally {
-            iam().detachRolePolicy(r -> r.roleName(roleName).policyArn(OUTSIDE));
-            iam().deleteRole(r -> r.roleName(roleName));
-        }
+        assertThrows(NoSuchEntityException.class, () -> iam().getRole(r -> r.roleName(roleName)));
     }
 
     private record RoleState(String roleId, String trustPolicy, String boundary, Set<String> managedPolicies,

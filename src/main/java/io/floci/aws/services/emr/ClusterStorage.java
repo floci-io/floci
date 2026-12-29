@@ -139,9 +139,11 @@ public interface ClusterStorage {
      * core-site} and {@code hive-site} properties, after its own, and {@code queryEngine} beside it unless that is
      * null, as EMR installs {@code hcatalog-server} with Trino; with the cluster's HDFS unless {@code hdfs} is false,
      * as on a cluster with Trino alone from emr-7.14.0 ({@link EmrSparkSteps#trinoAlone}), whose primary node runs the
-     * metastore without it.
+     * metastore without it. {@code tls}, where not null, are the certificates of the cluster's in-transit encryption
+     * for a primary node that runs no YARN, as on that cluster, whose YARN would carry them otherwise ({@link
+     * Yarn#tls}): EMR distributes them to every node, YARN or not.
      */
-    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+    record HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs, Tls tls) {
 
         /** The metastore alone, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings) {
@@ -151,6 +153,11 @@ public interface ClusterStorage {
         /** The metastore and {@code queryEngine}, beside the cluster's HDFS. */
         HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine) {
             this(role, settings, queryEngine, true);
+        }
+
+        /** The metastore and {@code queryEngine}, with the cluster's HDFS unless {@code hdfs} is false. */
+        HiveMetastore(String role, Map<String, String> settings, QueryEngine queryEngine, boolean hdfs) {
+            this(role, settings, queryEngine, hdfs, null);
         }
     }
 
@@ -413,19 +420,26 @@ public interface ClusterStorage {
 
     /**
      * Hue on a cluster's primary node ({@link EmrHue}): the image it runs from, the memory its container gets, the port
-     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), that {@code hue-ini}
-     * as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of the cluster's
-     * Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and Hive editor
-     * reach, 0 where it runs none, whether that HiveServer2 serves TLS, the folder Hue reads the {@code hive-site.xml}
-     * that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2 instance profile, whose session
-     * its S3 browser reaches Floci's S3 with, null where IAM holds none.
+     * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), whether it serves
+     * HTTPS there, with the node's PEM certificate files, which its container then holds ({@link EmrHue#https}), that
+     * {@code hue-ini} as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of
+     * the cluster's Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and
+     * Hive editor reach, 0 where it runs none, whether that Livy and that Oozie serve HTTPS and that HiveServer2 TLS,
+     * the folder Hue reads the {@code hive-site.xml} that says so from ({@link EmrHue#hiveConf}), and the role of the
+     * cluster's EC2 instance profile, whose session its S3 browser reaches Floci's S3 with, null where IAM holds none.
      */
-    record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, int ooziePort,
-               int hiveServerPort, boolean hiveServerTls, String hiveConf, String role) implements Sidecar {
+    record Hue(String image, int memoryMb, int port, boolean tls, String clusterIni, int livyPort, boolean livyTls,
+               int ooziePort, boolean oozieTls, int hiveServerPort, boolean hiveServerTls, String hiveConf, String role)
+            implements Sidecar {
 
         @Override
         public EmrSidecar kind() {
             return EmrHue.SIDECAR;
+        }
+
+        @Override
+        public boolean certificates() {
+            return tls;
         }
 
         @Override
@@ -439,8 +453,9 @@ public interface ClusterStorage {
             Map<String, String> env = new LinkedHashMap<>();
             env.put(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(start.host(), start.yarn().sparkHistory(),
                     start.yarn().sparkHistoryHttps(), EmrClusterStorage.yarnHttps(start.yarn()),
-                    EmrClusterStorage.jobHistoryHttps(start.yarn()), livyPort, ooziePort, hiveServerPort,
-                    hiveServerTls, new EmrHue.S3(start.region(), start.endpoint(), start.credentials())));
+                    EmrClusterStorage.jobHistoryHttps(start.yarn()), livyPort, livyTls, ooziePort, oozieTls,
+                    hiveServerPort, hiveServerTls, new EmrHue.S3(start.region(), start.endpoint(),
+                    start.credentials())));
             env.put(EmrHue.CLUSTER_INI_VARIABLE, clusterIni);
             if (hiveServerTls) {
                 env.put(EmrHue.HIVE_SITE_VARIABLE, EmrHue.hiveSite());
@@ -531,6 +546,14 @@ public interface ClusterStorage {
 
         default String install() {
             return null;
+        }
+
+        /**
+         * Whether its container holds the PEM certificate files of the primary node, which it serves HTTPS with, in
+         * the node's folder for them ({@link EmrTlsCertificates#writePem}).
+         */
+        default boolean certificates() {
+            return false;
         }
     }
 

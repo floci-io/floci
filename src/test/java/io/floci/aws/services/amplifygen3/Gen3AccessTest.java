@@ -81,7 +81,7 @@ class Gen3AccessTest {
     private final Gen3SignIn signIn = new Gen3SignIn(access, services.access(),
             new Gen3Aliases(services.gen3(), services.deployments(), clock), client, identityStores, MAPPER, clock);
     private final Gen3Alias alias = new Gen3Alias(ACCOUNT, REGION, "shop", "production", "production", "arn", HOST,
-            "d2", "ALL_AT_ONCE", null, 0, 0);
+            "d2", "ALL_AT_ONCE", null, 0, 0, null);
 
     @BeforeEach
     void createTheApp() throws ProviderException {
@@ -393,7 +393,8 @@ class Gen3AccessTest {
 
     private static Gen3Deployment deployment(String id) {
         return new Gen3Deployment(ACCOUNT, REGION, "shop", "production", id, "arn", "up", Gen3Deployment.SOURCE_CODE,
-                null, Map.of(), Map.of(), Gen3Deployment.SUCCEEDED, null, null, 0, null, null, null, null, null);
+                null, Map.of(), Map.of(), Gen3Deployment.SUCCEEDED, null, null, 0, null, null, null, null, null,
+                null);
     }
 
     private static Request request(String session, String visitor) {

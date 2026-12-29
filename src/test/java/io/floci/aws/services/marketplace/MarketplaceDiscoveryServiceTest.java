@@ -39,6 +39,45 @@ class MarketplaceDiscoveryServiceTest {
     }
 
     @Test
+    void searchListingsAndOfferTermsPreserveTheirPageSizeContracts() throws Exception {
+        entities.put("prod-1", product("prod-1", "First", "4.0", "DEPLOYED", 1));
+        entities.put("prod-2", product("prod-2", "Second", "4.0", "DEPLOYED", 1));
+        JsonNode first = service.searchListings(mapper.readTree("{\"maxResults\":1}"), "us-east-1");
+        assertEquals(1, first.path("listingSummaries").size());
+        assertEquals("1", first.path("nextToken").asString());
+        for (String body : new String[] {"{}", "{\"maxResults\":null}",
+                "{\"maxResults\":\"1\"}", "{\"maxResults\":100}"}) {
+            assertEquals(2, service.searchListings(mapper.readTree(body), "us-east-1")
+                    .path("listingSummaries").size(), body);
+        }
+        for (int value : new int[] {0, 101}) {
+            AwsException invalid = assertThrows(AwsException.class,
+                    () -> service.searchListings(mapper.readTree("{\"maxResults\":" + value + "}"),
+                            "us-east-1"));
+            assertEquals("ValidationException", invalid.getErrorCode());
+            assertEquals("maxResults must be between 1 and 100.", invalid.getMessage());
+        }
+
+        entities.put("offer-1", mapper.readTree("""
+                {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
+                 "OfferTerms":[{"type":"LegalTerm","id":"term-1"}]}}
+                """));
+        for (String body : new String[] {"{\"offerId\":\"offer-1\"}",
+                "{\"offerId\":\"offer-1\",\"maxResults\":25}"}) {
+            assertEquals(1, service.getOfferTerms(mapper.readTree(body), "us-east-1")
+                    .path("offerTerms").size(), body);
+        }
+        for (int value : new int[] {0, 26}) {
+            AwsException invalid = assertThrows(AwsException.class,
+                    () -> service.getOfferTerms(mapper.readTree(
+                            "{\"offerId\":\"offer-1\",\"maxResults\":" + value + "}"),
+                            "us-east-1"));
+            assertEquals("ValidationException", invalid.getErrorCode());
+            assertEquals("maxResults must be between 1 and 25.", invalid.getMessage());
+        }
+    }
+
+    @Test
     void ratingSortAndFacetsUseListingValues() throws Exception {
         entities.put("prod-low", product("prod-low", "Low", "1.0", "NOT_DEPLOYED", 2));
         entities.put("prod-high", product("prod-high", "High", "4.8", "DEPLOYED", 5));

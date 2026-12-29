@@ -69,6 +69,8 @@ interface Gen3GitProvider {
     /** Succeeds when the connection can read the repository. */
     void checkRepository(Gen3GitConnection connection, String repository) throws GitProviderException;
 
+    String commitMessage(Gen3GitConnection connection, String repository, String commit) throws GitProviderException;
+
     File file(Gen3GitConnection connection, String repository, String path, String branch, int maxBytes)
             throws GitProviderException;
 

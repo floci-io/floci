@@ -1388,6 +1388,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"GlobalSecondaryIndexUpdates":[]} | NOTHING
             {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxWriteRequestUnits":5}} | OMP: MaxWriteRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
             {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{"MaxReadRequestUnits":5},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","OnDemandThroughput":{}} | OMP: MaxWriteRequestUnits for OnDemandThroughput cannot be specified when the table BillingMode is PROVISIONED
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"BillingMode":"PROVISIONED","GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"gix","ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{}}}]} | OMP: MaxWriteRequestUnits for OnDemandThroughput for index : gix cannot be specified when table BillingMode is PROVISIONED
+            {"GlobalSecondaryIndexUpdates":[{"Update":{"IndexName":"gix","WarmThroughput":{"ReadUnitsPerSecond":12000},"OnDemandThroughput":{}}}]} | OMP: WarmThroughput must be the only operation in the request for index: gix
+            {"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{}} | Requested resource not found: Table: Missing not found
             {"GlobalSecondaryIndexUpdates":[],"TableClass":"STANDARD"} | OMP: List of GlobalSecondaryIndexUpdates is empty
             {"GlobalSecondaryIndexUpdates":[],"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: SSEType AES256 is not supported
             {"GlobalSecondaryIndexUpdates":[{}]} | OMP: One of GlobalSecondaryIndexUpdate.Update, GlobalSecondaryIndexUpdate.Create, GlobalSecondaryIndexUpdate.Delete must not be null
@@ -1583,8 +1587,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"}}}],"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | ValidationException | OMP: Unknown ProjectionType: null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["v"]}}}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"GlobalSecondaryIndexUpdates":[{"Create":{"IndexName":"g1x","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: ProjectionType is ALL, but NonKeyAttributes is specified
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["y","x","x","y"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: Duplicate element in NonKeyAttributes: x
+            {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in NonKeyAttributes is null
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"},{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"q","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: One element in SearchSchema is not defined in attribute definitions
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"INCLUDE"},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"s","SearchSchemaElementType":"HASH"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ValidationException | OMP: SearchSchema contains a duplicate AttributeName
@@ -1605,15 +1611,27 @@ class NativeDynamoDbJsonHandlerTest {
                     + "{\"AttributeName\":\"sk\",\"KeyType\":\"RANGE\"}],",
             "\"VectorIndexes\":[{\"IndexName\":\"vec\",\"VectorAttribute\":{\"AttributeName\":\"v\"},\"Dimensions\":3,"
                     + "\"DistanceFunction\":\"COSINE\","})
-    void createTableRefusesARepeatedNonKeyAttribute(String index) {
-        assertEquals("One or more parameter values were invalid: Duplicate element in NonKeyAttributes: x",
-                expectValidationException("CreateTable", json("""
-                        {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
-                         "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
-                         "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
-                                                 {"AttributeName":"sk","AttributeType":"S"}],
-                         %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}]}
-                        """.formatted(index))).getMessage());
+    void createTableAndImportTableRefuseARepeatedOrNullNonKeyAttribute(String index) {
+        assertNonKeyAttributesRefused(index, "[\"x\",\"x\",null]", "Duplicate element in NonKeyAttributes: x");
+        assertNonKeyAttributesRefused(index, "[null,\"x\",\"x\"]", "One element in NonKeyAttributes is null");
+    }
+
+    private void assertNonKeyAttributesRefused(String index, String names, String message) {
+        String table = """
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST",
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "AttributeDefinitions":[{"AttributeName":"pk","AttributeType":"S"},
+                                         {"AttributeName":"sk","AttributeType":"S"}],
+                 %s"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":%s}}]}
+                """.formatted(index, names);
+        String importTable = """
+                {"S3BucketSource":{"S3Bucket":"bucket"},"InputFormat":"DYNAMODB_JSON","TableCreationParameters":%s}
+                """.formatted(table);
+
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("CreateTable", json(table)).getMessage());
+        assertEquals("One or more parameter values were invalid: " + message,
+                expectValidationException("ImportTable", json(importTable)).getMessage());
     }
 
     @ParameterizedTest
@@ -1706,6 +1724,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"VectorIndexUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Create":{}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]} | ValidationException | OMP: MultiRegionConsistency must be set as STRONG when GlobalTableWitnessUpdates parameter is present.
+            {"ReplicaUpdates":[{"Create":{"RegionName":"sa-east-1"}},{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG"} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [sa-east-1].
+            {"ReplicaUpdates":[{"Create":{"RegionName":"us-east-2"}}],"MultiRegionConsistency":"STRONG","GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-1"}}]} | ValidationException | Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: [us-west-1].
+            {"ReplicaUpdates":[{"Delete":{"RegionName":"us-east-2"}}],"GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}},{"Delete":{"RegionName":"us-west-1"}}]} | ValidationException | 1 validation error detected: Value '[GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-2)), GlobalTableWitnessGroupUpdate(create=null, delete=DeleteGlobalTableWitnessGroupMemberAction(regionName=us-west-1))]' at 'globalTableWitnessUpdates' failed to satisfy constraint: Member must have length less than or equal to 1
             """)
     void updateTableChecksReplicaUpdatesBeforeTheTable(String changes, String code, String message) {
         assertUpdateRefusedBeforeTheTable(changes, code, message);
@@ -1771,6 +1793,124 @@ class NativeDynamoDbJsonHandlerTest {
                 {"TableName":"Tbl","DisassociationProtectionEnabled":false}"""));
         assertEquals("InternalFailure", ex.getErrorCode());
         assertEquals(500, ex.getHttpStatus());
+    }
+
+    private static final String STRONG_WITH_WITNESS = """
+            {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[{"Create":{"RegionName":"us-east-1"}}],
+             "GlobalTableWitnessUpdates":[{"Create":{"RegionName":"us-west-2"}}]}""";
+
+    @Test
+    void stronglyConsistentTableKeepsItsWitnessUntilItLeavesTheGlobalTable() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        JsonNode table = describedTable("Tbl");
+        assertEquals("STRONG", table.get("MultiRegionConsistency").asString());
+        assertEquals(json("[{\"RegionName\":\"us-west-2\",\"WitnessStatus\":\"ACTIVE\"}]"),
+                mapper.readTree(table.get("GlobalTableWitnesses").toString()));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Delete":{"RegionName":"us-east-1"}}],
+                 "GlobalTableWitnessUpdates":[{"Delete":{"RegionName":"us-west-2"}}]}""");
+
+        table = describedTable("Tbl");
+        assertFalse(table.has("Replicas"));
+        assertFalse(table.has("MultiRegionConsistency"));
+        assertFalse(table.has("GlobalTableWitnesses"));
+    }
+
+    @Test
+    void stronglyConsistentTableWithThreeReplicasHasNoWitness() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","MultiRegionConsistency":"STRONG","ReplicaUpdates":[
+                    {"Create":{"RegionName":"us-east-1"}},{"Create":{"RegionName":"us-west-2"}}]}""");
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+        assertFalse(describedTable("Tbl").has("GlobalTableWitnesses"));
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[
+                    {"Delete":{"RegionName":"us-east-1"}},{"Delete":{"RegionName":"us-west-2"}}]}""");
+        assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}]",
+            "\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Update\":{\"RegionName\":\"us-east-1\",\"TableClassOverride\":\"STANDARD\"}}],"
+                    + "\"GlobalTableWitnessUpdates\":[{\"Delete\":{\"RegionName\":\"us-west-2\"}}]",
+            "\"ReplicaUpdates\":[{\"Disassociate\":{\"RegionName\":\"eu-west-1\","
+                    + "\"DisassociationMode\":\"WAIT_FOR_REPLICATION\"}}]"})
+    void stronglyConsistentTableChangesOnlyAsAWhole(String change) throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json("{\"TableName\":\"Tbl\"," + change + "}")).getMessage());
+        assertEquals(1, describedTable("Tbl").get("GlobalTableWitnesses").size());
+    }
+
+    @Test
+    void globalTableCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        updateTable("""
+                {"TableName":"Tbl","ReplicaUpdates":[{"Create":{"RegionName":"eu-west-2"}}]}""");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("MultiRegionConsistency"));
+    }
+
+    @Test
+    void witnessCannotBeInTheRegionOfTheTable() throws Exception {
+        JsonNode request = json(STRONG_WITH_WITNESS.replace("us-west-2", "eu-west-1"));
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> handler.handle("UpdateTable", request, "eu-west-1")).getErrorCode());
+        createOnDemandTable("Tbl");
+
+        assertEquals("Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", request).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
+    }
+
+    @Test
+    void tableWithItemsCanBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("PutItem", json("{\"TableName\":\"Tbl\",\"Item\":{\"pk\":{\"S\":\"a\"}}}"), "eu-west-1");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+    }
+
+    @Test
+    void tableWithLocalIndexCannotBecomeStronglyConsistent() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[
+                    {"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "LocalSecondaryIndexes":[{"IndexName":"byA","Projection":{"ProjectionType":"ALL"},
+                    "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}]}]}
+                """), "eu-west-1");
+
+        assertStrongConsistencyRefused("local secondary indexes");
+    }
+
+    @Test
+    void tableWithTimeToLiveCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("UpdateTimeToLive", json("""
+                {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}"""), "eu-west-1");
+
+        assertStrongConsistencyRefused("TimeToLive");
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
     }
 
     private static final String DISASSOCIATE = """
@@ -2014,6 +2154,121 @@ class NativeDynamoDbJsonHandlerTest {
         request.setAll((ObjectNode) json(members));
 
         assertEquals(message, expectValidationException("CreateTable", request).getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"b","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: ProvisionedThroughput is not specified for index: gix
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"b","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}]} | OMP: ProvisionedThroughput should not be specified for index: gix when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}},{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: ProvisionedThroughput is not specified for index: gix
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"b","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Duplicate index name: gix
+            {"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [z]
+            {"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["q"]}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [z]
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"z","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [z], AttributeDefinitions: [a]
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"z","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":["q"]}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [z], AttributeDefinitions: [a]
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"z","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a, z], AttributeDefinitions: [a, b]
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: ProvisionedThroughput is not specified for index: gix
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[],"LocalSecondaryIndexes":[]} | OMP: List of LocalSecondaryIndexes is empty
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[]} | OMP: List of GlobalSecondaryIndexes is empty
+            {"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [z]
+            {"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[null]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a], AttributeDefinitions: [z]
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[null]} | OMP: One of the supplied GlobalSecondaryIndexes is null
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"z","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}},null]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [z], AttributeDefinitions: [a]
+            {"KeySchema":[null],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | Invalid KeySchema: One element in KeySchema is null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},null],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]} | Invalid KeySchema: Some index key attribute have no definition
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},null]} | OMP: One element in AttriuteDefinitions is null
+            {"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"},null]} | OMP: One element in AttriuteDefinitions is null
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"z","AttributeType":"S"}],"StreamSpecification":{"StreamEnabled":false,"StreamViewType":"KEYS_ONLY"}} | OMP: Number of attributes in KeySchema does not exactly match number of attributes defined in AttributeDefinitions
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"z","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when table BillingMode is PROVISIONED.
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"z","AttributeType":"S"}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"VectorIndexes":[]} | OMP: List of VectorIndexes is empty
+            {"VectorIndexes":[],"GlobalSecondaryIndexes":[]} | OMP: List of GlobalSecondaryIndexes is empty
+            {"VectorIndexes":[],"LocalSecondaryIndexes":[]} | OMP: List of LocalSecondaryIndexes is empty
+            {"KeySchema":[{"AttributeName":"b","KeyType":"HASH"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"VectorIndexes":[]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [b], AttributeDefinitions: [a]
+            {"BillingMode":null,"VectorIndexes":[],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: List of VectorIndexes is empty
+            {"VectorIndexes":[{"IndexName":"vix","VectorAttribute":{"AttributeName":"v"},"Dimensions":5000,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"}}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [q], AttributeDefinitions: [a, zz]
+            {"VectorIndexes":[{"IndexName":"vix","VectorAttribute":{"AttributeName":"v"},"Dimensions":5000,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"}}],"GlobalSecondaryIndexes":[]} | OMP: List of GlobalSecondaryIndexes is empty
+            {"VectorIndexes":[null],"GlobalSecondaryIndexes":[null]} | OMP: One of the supplied GlobalSecondaryIndexes is null
+            {"GlobalSecondaryIndexes":[null,{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: One of the supplied GlobalSecondaryIndexes is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}},null]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [q], AttributeDefinitions: [a, zz]
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[null]} | OMP: One of the supplied LocalSecondaryIndexes is null
+            {"LocalSecondaryIndexes":[null]} | OMP: Table KeySchema does not have a range key, which is required when specifying a LocalSecondaryIndex
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"q","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},null]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a, q], AttributeDefinitions: [a, b, zz]
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[null],"GlobalSecondaryIndexes":[]} | OMP: One of the supplied LocalSecondaryIndexes is null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"q","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}],"GlobalSecondaryIndexes":[null]} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [a, q], AttributeDefinitions: [a, b, zz]
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[null],"Projection":{"ProjectionType":"ALL"}}]} | Invalid KeySchema: One element in KeySchema is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"},null],"Projection":{"ProjectionType":"ALL"}}]} | Invalid KeySchema: One element in KeySchema is null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},null],"Projection":{"ProjectionType":"ALL"}}]} | Invalid KeySchema: One element in KeySchema is null
+            {"KeySchema":[null,{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}]} | 1 validation error detected: Value '[null, KeySchemaElement(attributeName=a, keyType=HASH), KeySchemaElement(attributeName=b, keyType=RANGE)]' at 'keySchema' failed to satisfy constraint: Member must have length less than or equal to 2
+            {"AttributeDefinitions":[null,{"AttributeName":"a","AttributeType":"S"}],"GlobalSecondaryIndexes":[null]} | OMP: One element in AttriuteDefinitions is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x"]}}]} | OMP: One element in NonKeyAttributes is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x","x"]}}]} | OMP: One element in NonKeyAttributes is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x",null]}}]} | OMP: Duplicate element in NonKeyAttributes: x
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL","NonKeyAttributes":[null]}}]} | OMP: ProjectionType is ALL, but NonKeyAttributes is specified
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"NonKeyAttributes":[null]}}]} | OMP: Unknown ProjectionType: null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":[null,"x"]}}]} | OMP: One element in NonKeyAttributes is null
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{}}]} | OMP: Unknown ProjectionType: null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{}}]} | OMP: Unknown ProjectionType: null
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Index KeySchema does not have a range key for index: lix
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}]} | OMP: Duplicate index name: lix
+            {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"b","AttributeType":"S"},{"AttributeName":"zz","AttributeType":"S"}],"LocalSecondaryIndexes":[{"IndexName":"lix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"INCLUDE"}}],"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: ProjectionType is INCLUDE, but NonKeyAttributes is not specified
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE","NonKeyAttributes":["x","x"]}}]} | OMP: Duplicate element in NonKeyAttributes: x
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: ProvisionedThroughput is not specified for index: gix
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}]} | OMP: ProvisionedThroughput should not be specified for index: gix when BillingMode is PAY_PER_REQUEST
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxReadRequestUnits":5},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: MaxReadRequestUnits for OnDemandThroughput for index: gix cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5},"SSESpecification":{"Enabled":true,"SSEType":"AES256"}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when table BillingMode is PROVISIONED.
+            {"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"StreamSpecification":{"StreamEnabled":true}} | OMP: Table is being created with a stream enabled, UpdateViewType is required
+            {"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"}}],"StreamSpecification":{"StreamEnabled":true}} | OMP: Some index key attributes are not defined in AttributeDefinitions. Keys: [q], AttributeDefinitions: [a, zz]
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":50000,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":true}} | OMP: Table is being created with a stream enabled, UpdateViewType is required
+            {"BillingMode":null,"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}],"ProvisionedThroughput":{"ReadCapacityUnits":50000,"WriteCapacityUnits":1},"StreamSpecification":{"StreamEnabled":false,"StreamViewType":"KEYS_ONLY"}} | OMP: Table is being created with a stream disabled, UpdateViewType should not be specified
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"q","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxReadRequestUnits":5},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: MaxReadRequestUnits for OnDemandThroughput for index: gix cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxReadRequestUnits":5}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: ProvisionedThroughput is not specified for index: gix
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxWriteRequestUnits":5},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: MaxWriteRequestUnits for OnDemandThroughput for index: gix cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{"MaxWriteRequestUnits":5,"MaxReadRequestUnits":5},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: MaxReadRequestUnits for OnDemandThroughput for index: gix cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"ALL"},"OnDemandThroughput":{},"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: MaxWriteRequestUnits for OnDemandThroughput for index: gix cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{}} | OMP: MaxWriteRequestUnits for OnDemandThroughput cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxWriteRequestUnits":5,"MaxReadRequestUnits":5}} | OMP: MaxReadRequestUnits for OnDemandThroughput cannot be specified when table BillingMode is PROVISIONED.
+            {"BillingMode":null,"ProvisionedThroughput":{"ReadCapacityUnits":10000000000000,"WriteCapacityUnits":1},"OnDemandThroughput":{"MaxReadRequestUnits":5}} | Given value 10000000000000 for ReadCapacityUnits is out of bounds
+            {"BillingMode":null,"OnDemandThroughput":{"MaxReadRequestUnits":5}} | OMP: ReadCapacityUnits and WriteCapacityUnits must both be specified when BillingMode is PROVISIONED
+            {"LocalSecondaryIndexes":[{"IndexName":"li0","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"li1","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"li2","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"li3","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"li4","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}},{"IndexName":"li5","KeySchema":[{"AttributeName":"a","KeyType":"HASH"},{"AttributeName":"b","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}]} | OMP: Number of LocalSecondaryIndexes exceeds per-table limit of 5
+            {"BillingMode":null,"GlobalSecondaryIndexes":[{"IndexName":"gix","KeySchema":[{"AttributeName":"b2","KeyType":"HASH"},{"AttributeName":"c2","KeyType":"RANGE"},{"AttributeName":"d2","KeyType":"RANGE"},{"AttributeName":"e2","KeyType":"RANGE"},{"AttributeName":"f2","KeyType":"RANGE"},{"AttributeName":"g2","KeyType":"RANGE"},{"AttributeName":"h2","KeyType":"RANGE"},{"AttributeName":"i2","KeyType":"RANGE"},{"AttributeName":"j2","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}],"ProvisionedThroughput":{"ReadCapacityUnits":1,"WriteCapacityUnits":1}} | OMP: ProvisionedThroughput is not specified for index: gix
+            """)
+    void createTableChecksItsKeysAndIndexesInOrder(String members, String message) {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},
+                                         {"AttributeName":"zz","AttributeType":"S"}]}
+                """);
+        request.setAll((ObjectNode) json(members));
+
+        assertEquals(message.replace("OMP", "One or more parameter values were invalid"),
+                expectValidationException("CreateTable", request).getMessage());
+        assertTrue(service.findTable("Tbl", "eu-west-1").isEmpty());
+    }
+
+    @Test
+    void createTableRefusesMoreThanAHundredProjectedAttributes() {
+        ObjectNode request = (ObjectNode) json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],
+                 "AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"}]}
+                """);
+        ArrayNode indexes = request.putArray("GlobalSecondaryIndexes");
+        for (int i = 0; i < 6; i++) {
+            ObjectNode index = (ObjectNode) json("""
+                    {"KeySchema":[{"AttributeName":"a","KeyType":"HASH"}],"Projection":{"ProjectionType":"INCLUDE"}}
+                    """);
+            index.put("IndexName", "gsi" + i);
+            ArrayNode attributes = ((ObjectNode) index.get("Projection")).putArray("NonKeyAttributes");
+            for (int j = 0; j < 17; j++) {
+                attributes.add("n" + j);
+            }
+            indexes.add(index);
+        }
+
+        assertEquals("One or more parameter values were invalid: Number of projected attributes in all indexes "
+                        + "exceeds limit of 100, number of projected attributes:102",
+                expectValidationException("CreateTable", request).getMessage());
     }
 
     @ParameterizedTest
