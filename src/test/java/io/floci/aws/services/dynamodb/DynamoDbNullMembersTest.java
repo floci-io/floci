@@ -1,8 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -10,7 +8,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Answers of DynamoDB in us-east-1. */
 class DynamoDbNullMembersTest {
@@ -74,13 +71,7 @@ class DynamoDbNullMembersTest {
             UpdateContributorInsights | {"TableName":"Missing","ContributorInsightsAction":"ENABLE","IndexName":null,"ContributorInsightsMode":null} | Requested resource not found: Table: Missing not found
             """)
     void aNullMemberCountsAsAbsent(String action, String body, String message) {
-        NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(
-                new DynamoDbService(new InMemoryStorage<>()), null, null, MAPPER);
-        JsonNode request = MAPPER.readTree(body.replace(":A", ":{\"S\":\"a\"}").replace("[A]", "[{\"S\":\"a\"}]"));
-
-        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(action, request, "us-east-1"));
-
-        assertEquals(message, refused.getMessage());
+        assertEquals(message, DynamoDbRefusals.messageOf(action, body));
     }
 
     @Test

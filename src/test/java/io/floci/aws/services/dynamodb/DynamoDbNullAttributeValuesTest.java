@@ -1,20 +1,12 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Answers of DynamoDB in us-east-1. */
 class DynamoDbNullAttributeValuesTest {
-
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
@@ -114,12 +106,6 @@ class DynamoDbNullAttributeValuesTest {
             BatchExecuteStatement | {"Statements":[null,{}]} | 1 validation error detected: Value null at 'statements.2.member.statement' failed to satisfy constraint: Member must not be null
             """)
     void aNullAttributeValueIsRefused(String action, String body, String message) {
-        NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(
-                new DynamoDbService(new InMemoryStorage<>()), null, null, MAPPER);
-        JsonNode request = MAPPER.readTree(body.replaceAll("([:\\[,])A(?=[,}\\]])", "$1{\"S\":\"a\"}"));
-
-        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(action, request, "us-east-1"));
-
-        assertEquals(message, refused.getMessage());
+        assertEquals(message, DynamoDbRefusals.messageOf(action, body));
     }
 }
