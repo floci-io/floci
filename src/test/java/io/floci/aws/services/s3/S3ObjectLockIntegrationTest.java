@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.UUID;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -612,6 +614,82 @@ class S3ObjectLockIntegrationTest {
         given().body(versioning("Suspended")).when().put("/" + bucket + "?versioning").then().statusCode(409)
             .body(containsString("<Code>InvalidBucketState</Code>"));
         assertVersioning(bucket, "Enabled");
+    }
+
+    // --- bodies that are not one whole document ---
+
+    @Test
+    @Order(32)
+    void anObjectLockConfigurationThatIsCutOffKeepsTheDefaultRetention() {
+        String bucket = "lock-cut-off-rule-" + UUID.randomUUID();
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        try {
+            String enabled = "<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>";
+            String rule = "<Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>7</Days></DefaultRetention></Rule>";
+            given().body(enabled + rule + "</ObjectLockConfiguration>")
+                    .when().put("/" + bucket + "?object-lock").then().statusCode(200);
+
+            for (String body : new String[] {enabled, enabled + "<Rule><DefaultRetention><Mode>COMPLIANCE</Mode>",
+                    enabled + rule.replace("7", "1"), "<Other/>"}) {
+                assertMalformed(given().body(body).when().put("/" + bucket + "?object-lock"));
+            }
+
+            given().when().get("/" + bucket + "?object-lock").then().statusCode(200)
+                    .body("ObjectLockConfiguration.Rule.DefaultRetention.Mode", equalTo("GOVERNANCE"))
+                    .body("ObjectLockConfiguration.Rule.DefaultRetention.Days", equalTo("7"));
+        } finally {
+            given().when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    @Test
+    @Order(33)
+    void anObjectLockConfigurationThatIsCutOffDoesNotTurnObjectLockOn() {
+        String bucket = "object-lock-broken-first-configuration-" + UUID.randomUUID().toString().substring(0, 8);
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            given().body(versioning("Enabled")).when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+            assertMalformed(given().body("<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled>")
+                    .when().put("/" + bucket + "?object-lock"));
+
+            given().when().get("/" + bucket + "?object-lock").then().statusCode(404)
+                    .body("Error.Code", equalTo("ObjectLockConfigurationNotFoundError"));
+        } finally {
+            given().when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    @Test
+    @Order(34)
+    void aLegalHoldBodyThatIsCutOffKeepsTheHold() {
+        String bucket = "lock-cut-off-hold-" + UUID.randomUUID();
+        String path = "/" + bucket + "/held.txt";
+        given().header("x-amz-bucket-object-lock-enabled", "true").when().put("/" + bucket).then().statusCode(200);
+        String version = null;
+        try {
+            version = given().header("x-amz-object-lock-legal-hold", "ON").body("x").when().put(path)
+                    .then().statusCode(200).extract().header("x-amz-version-id");
+
+            for (String body : new String[] {"<LegalHold><Status>OFF</Status>",
+                    "<LegalHold><Status>OFF</Status></LegalHold>x", "<Other><Status>OFF</Status></Other>"}) {
+                assertMalformed(given().body(body).when().put(path + "?legal-hold"));
+            }
+
+            given().when().get(path + "?legal-hold").then().statusCode(200)
+                    .body("LegalHold.Status", equalTo("ON"));
+        } finally {
+            if (version != null) {
+                given().body("<LegalHold><Status>OFF</Status></LegalHold>").when().put(path + "?legal-hold")
+                        .then().statusCode(200);
+                given().when().delete(path + "?versionId=" + version).then().statusCode(204);
+            }
+            given().when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
+
+    private static void assertMalformed(Response response) {
+        response.then().statusCode(400).body("Error.Code", equalTo("MalformedXML"));
     }
 
     private static String versioning(String status) {

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.util.List;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.services.s3.S3XmlTimestamps.assertS3Timestamps;
@@ -878,4 +879,26 @@ class S3VersioningIntegrationTest {
                 .body(equalTo("older"));
     }
 
+    @Test
+    @Order(31)
+    void aVersioningBodyThatIsNotAWholeConfigurationChangesNothing() {
+        String bucket = "versioning-broken-body-" + UUID.randomUUID();
+        given().when().put("/" + bucket).then().statusCode(200);
+        try {
+            given().body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                    .when().put("/" + bucket + "?versioning").then().statusCode(200);
+
+            for (String body : List.of("<VersioningConfiguration><Status>Suspended</Status>",
+                    "<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>x",
+                    "<Other><Status>Suspended</Status></Other>")) {
+                given().body(body).when().put("/" + bucket + "?versioning").then().statusCode(400)
+                        .body("Error.Code", equalTo("MalformedXML"));
+            }
+
+            given().when().get("/" + bucket + "?versioning").then().statusCode(200)
+                    .body(containsString("<Status>Enabled</Status>"));
+        } finally {
+            given().when().delete("/" + bucket).then().statusCode(204);
+        }
+    }
 }

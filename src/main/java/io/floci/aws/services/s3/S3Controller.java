@@ -2526,11 +2526,10 @@ public class S3Controller {
     // --- Versioning Operations ---
 
     private Response handlePutBucketVersioning(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = wholeDocument(body, "VersioningConfiguration");
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
-            throw new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400);
+            throw malformedXml();
         }
         s3Service.putBucketVersioning(bucket, status);
         return Response.ok().build();
@@ -3518,7 +3517,7 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = wholeDocument(body, "ObjectLockConfiguration");
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         String daysStr = XmlParser.extractFirst(xml, "Days", null);
         String yearsStr = XmlParser.extractFirst(xml, "Years", null);
@@ -3593,11 +3592,10 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = wholeDocument(body, "LegalHold");
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
-            return xmlErrorResponse(new AwsException("MalformedXML",
-                    "The XML you provided was not well-formed.", 400));
+            throw malformedXml();
         }
         s3Service.putObjectLegalHold(bucket, key, versionId, status);
         return Response.ok().build();
@@ -6375,6 +6373,18 @@ public class S3Controller {
             }
         }
         return configuration;
+    }
+
+    /**
+     * The body of a settings request, one whole XML document with the root element {@code root}. A body that is cut
+     * off is {@code MalformedXML}, as the settings after the cut would otherwise be stored as not given.
+     */
+    private static String wholeDocument(byte[] body, String root) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        if (!root.equals(XmlParser.rootElementName(xml))) {
+            throw malformedXml();
+        }
+        return xml;
     }
 
     private static AwsException malformedXml() {
