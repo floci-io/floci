@@ -2,6 +2,7 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.core.lifecycle.Resettable;
@@ -512,13 +513,24 @@ public class MarketplaceDiscoveryService implements Resettable {
     private static List<JsonNode> nodes(JsonNode n){List<JsonNode> out=new ArrayList<>();if(n!=null&&n.isArray()){
         n.forEach(out::add);
     }return out;}
-    private ObjectNode page(String field,List<JsonNode> values,JsonNode request,int def,int maxAllowed){int max=request.path("maxResults").isInt()?JsonNodes.asInt(request.path("maxResults"), 0):def;if(max<1||max>maxAllowed){
-        throw validation("maxResults must be between 1 and "+maxAllowed+".");
-    }int off=token(JsonNodes.asText(request.path("nextToken"), null));if(off>values.size()){
-        throw validation("nextToken is invalid.");
-    }int end=Math.min(values.size(),off+max);ObjectNode out=mapper.createObjectNode();ArrayNode a=out.putArray(field);values.subList(off,end).forEach(v->a.add(v.deepCopy()));if(end<values.size()){
-        out.put("nextToken",Integer.toString(end));
-    }return out;}
+    private ObjectNode page(String field, List<JsonNode> values, JsonNode request, int defaultSize, int maxAllowed) {
+        Integer requested = request.path("maxResults").isInt()
+                ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
+        int max = Pagination.validatePageSize(requested, defaultSize, maxAllowed, "ValidationException",
+                "maxResults must be between 1 and " + maxAllowed + ".");
+        int offset = token(JsonNodes.asText(request.path("nextToken"), null));
+        if (offset > values.size()) {
+            throw validation("nextToken is invalid.");
+        }
+        int end = Math.min(values.size(), offset + max);
+        ObjectNode out = mapper.createObjectNode();
+        ArrayNode items = out.putArray(field);
+        values.subList(offset, end).forEach(value -> items.add(value.deepCopy()));
+        if (end < values.size()) {
+            out.put("nextToken", Integer.toString(end));
+        }
+        return out;
+    }
     private static int token(String v){if(v==null||v.isBlank()){
         return 0;
     }try{int n=Integer.parseInt(v);if(n<0){

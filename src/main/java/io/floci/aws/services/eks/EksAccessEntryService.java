@@ -653,11 +653,7 @@ public class EksAccessEntryService {
     }
 
     static int pageSize(Integer maxResults) {
-        int limit = maxResults == null ? 100 : maxResults;
-        if (limit < 1 || limit > 100) {
-            throw invalid("maxResults must be between 1 and 100");
-        }
-        return limit;
+        return Pagination.validatePageSize(maxResults, 100, 100, "InvalidParameterException");
     }
 
     /** The ARN of the access policy {@code name} in {@code partition}. */
