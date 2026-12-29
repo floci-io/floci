@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.XmlParser;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -16,8 +15,6 @@ import static io.floci.aws.services.redshift.RedshiftCalls.params;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
-import static org.mockito.Mockito.mock;
 
 /** The usage limit actions on the Query wire: the members a request carries and the XML an SDK reads back. */
 class RedshiftUsageLimitQueryTest {
@@ -27,10 +24,8 @@ class RedshiftUsageLimitQueryTest {
     @BeforeEach
     void setUp() {
         RedshiftUsageLimitFixture fixture = new RedshiftUsageLimitFixture();
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        handler = new RedshiftQueryHandler(fixture.redshift(), new RedshiftCredentialBroker(), config,
-                mock(RedshiftIamDbUserResolver.class), fixture.regionResolver(), null, null, null, null,
-                fixture.service(), null);
+        handler = new RedshiftQueryHandlerBuilder().service(fixture.redshift())
+                .regionResolver(fixture.regionResolver()).usageLimits(fixture.service()).build();
     }
 
     private static MultivaluedMap<String, String> createParams(String featureType, String limitType, String amount) {

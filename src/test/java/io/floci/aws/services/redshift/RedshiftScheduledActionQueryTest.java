@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -24,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -49,9 +47,8 @@ class RedshiftScheduledActionQueryTest {
         RedshiftScheduledActionService scheduledActions = new RedshiftScheduledActionService(
                 storageFactory, redshift, mock(RedshiftScheduledActionAuthorizer.class), regionResolver,
                 Clock.fixed(Instant.parse("2026-11-20T12:15:00Z"), ZoneOffset.UTC));
-        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        handler = new RedshiftQueryHandler(redshift, new RedshiftCredentialBroker(), config,
-                mock(RedshiftIamDbUserResolver.class), regionResolver, null, null, scheduledActions, null, null, null);
+        handler = new RedshiftQueryHandlerBuilder().service(redshift).regionResolver(regionResolver)
+                .scheduledActions(scheduledActions).build();
     }
 
     private static MultivaluedMap<String, String> createParams(String name) {
