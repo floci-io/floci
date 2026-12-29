@@ -914,9 +914,8 @@ class EksClusterManagerTest {
             when(lifecycleManager.adopt(eq("cid-old"), eq(List.of(6443)), any()))
                     .thenReturn(new ContainerInfo("cid-old", Map.of(), Map.of(6443, 6440)));
             stubFreshStart("cid-new", 6440);
-            // The nodes' label commands answer at once; an exec left silent waits out its 15-second timeout.
+            // The surviving node's label command answers at once; an exec left silent waits out its 15-second timeout.
             ContainerExecStubs.completeEveryExec(dockerClient, "cid-old", 0L, "", "");
-            ContainerExecStubs.completeEveryExec(dockerClient, "cid-new", 0L, "", "");
 
             Cluster cluster = computeCluster(true);
             manager.restoreCluster(cluster);
