@@ -458,6 +458,25 @@ class EksPodIdentityWebhookTest {
         assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
     }
 
+    /** While Floci's DNS server has no address, the name baseUrl(true) gives is the Docker host's: not injected. */
+    @Test
+    void theDockerHostsOwnNameIsNotInjectedAsFlocisName() {
+        assertNull(EksPodIdentityWebhook.byFlocisName("http://floci.example:4566", "http://floci.example:4566"));
+        assertEquals("http://localhost.floci.io:4566",
+                EksPodIdentityWebhook.byFlocisName("http://localhost.floci.io:4566", "http://floci.example:4566"));
+    }
+
+    /** A hostname URI refuses outright costs the pod only the endpoint, not its credentials. */
+    @Test
+    void anUnparseableHostnameLeavesThePodItsCredentials() throws Exception {
+        webhook = webhook("http://floci host:4566");
+
+        JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
     /** An endpoint that can't be worked out costs the pod only the endpoint, not its credentials. */
     @Test
     void anEndpointThatFailsLeavesThePodItsCredentials() throws Exception {

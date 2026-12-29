@@ -178,7 +178,8 @@ public class EksPodIdentityWebhook {
                                  EksPodIdentityAssociationService associations,
                                  ContainerReachableEndpoint endpoint, EksClusterManager clusterManager) {
         this(eks, addons, associations, cluster -> podReachableEndpoint(endpoint.baseUrl(false),
-                        () -> clusterManager.podsResolveThroughFloci(cluster) ? endpoint.baseUrl(true) : null),
+                        () -> clusterManager.podsResolveThroughFloci(cluster)
+                                ? byFlocisName(endpoint.baseUrl(true), endpoint.baseUrl(false)) : null),
                 cluster -> clusterManager.serviceAccounts(cluster, SERVICE_ACCOUNTS_READ_SECONDS),
                 clusterManager::clusterRegion, Duration.ofSeconds(SERVICE_ACCOUNT_LOOKUP_SECONDS));
     }
@@ -472,19 +473,26 @@ public class EksPodIdentityWebhook {
      * ({@link #usesClusterResolvers}), which needn't answer Floci's names.
      */
     private String endpointFor(Cluster cluster, Map<String, Object> pod) {
-        String endpoint;
         try {
-            endpoint = flociEndpoint.apply(cluster);
+            String endpoint = flociEndpoint.apply(cluster);
+            if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
+                return endpoint;
+            }
+            return null;
         } catch (RuntimeException e) {
             // The credentials still go in: without them the pod has no identity at all.
             LOG.warnv("EKS pod-identity-webhook: Floci's endpoint for cluster {0} failed: {1}; this pod gets no "
                     + "endpoint", cluster.getName(), e.getMessage());
             return null;
         }
-        if (endpoint == null || isIpEndpoint(endpoint) || usesClusterResolvers(pod)) {
-            return endpoint;
-        }
-        return null;
+    }
+
+    /**
+     * {@code embeddedDnsUrl}, unless it is the Docker host's own name, which {@code baseUrl(true)} falls back to while
+     * Floci's DNS server has no address: a pod doesn't resolve that name.
+     */
+    static String byFlocisName(String embeddedDnsUrl, String dockerHostUrl) {
+        return embeddedDnsUrl.equals(dockerHostUrl) ? null : embeddedDnsUrl;
     }
 
     /** Whether {@code url}'s host is an IPv4 address; a host {@link URI} can't parse is a name. */
