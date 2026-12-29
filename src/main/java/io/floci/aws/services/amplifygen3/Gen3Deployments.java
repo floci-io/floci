@@ -142,7 +142,8 @@ public class Gen3Deployments implements Resettable {
     /** The {@code ref} of the repository the app is connected to. */
     private GitSource repository(String appName, String ref, String region) {
         for (JsonNode connected : gen3.requireApp(appName, region).settings().path("SourceConfig")) {
-            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(), null, null, null);
+            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(),
+                    connected.path("Owner").stringValue(null), null, null, null);
         }
         throw Gen3Settings.invalid("App '" + appName + "' is not connected to a Git repository.");
     }
@@ -330,7 +331,8 @@ public class Gen3Deployments implements Resettable {
     private void cloned(Gen3Deployment deployment, Commit commit) {
         synchronized (gen3.lock()) {
             find(deployment).ifPresent(current -> deployments.put(current.cloned(new GitSource(current.git().ref(),
-                    current.git().repositoryUrl(), commit.id(), commit.message(), commit.author()))));
+                    current.git().repositoryUrl(), current.git().owner(),
+                    commit.id(), commit.message(), commit.author()))));
         }
     }
 

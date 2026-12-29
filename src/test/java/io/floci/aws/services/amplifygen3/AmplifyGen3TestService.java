@@ -25,7 +25,8 @@ import static org.mockito.Mockito.mock;
 public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domains, Gen3DeploymentStore deployments,
                                      Gen3DomainStore store, AccountAwareStorageBackend<Gen3Domain> stored,
                                      Route53Service route53, AmplifyDomainStore hosting, AcmService acm,
-                                     Gen3AccessStore access, Gen3ConnectStore connect) {
+                                     Gen3AccessStore access, Gen3ConnectStore connect,
+                                     Gen3GitConnections git) {
 
     public static AmplifyGen3Service create(String account, String region, CloudWatchLogsService logs, Clock clock) {
         return create(account, region, logs, clock, 0).gen3();
@@ -47,12 +48,13 @@ public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domain
                 AccountAwareStorageBackend.inMemory(account));
         Gen3ConnectStore connect = new Gen3ConnectStore(AccountAwareStorageBackend.inMemory(account),
                 AccountAwareStorageBackend.inMemory(account), AccountAwareStorageBackend.inMemory(account));
+        Gen3GitConnections git = mock(Gen3GitConnections.class);
         AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(account), deployments,
-                store, access, connect, logs, regions, clock);
+                store, access, connect, git, logs, regions, clock);
         AmplifyDomainStore hosting = mock(AmplifyDomainStore.class);
         return new AmplifyGen3TestService(gen3, new Gen3Domains(gen3, deployments, store, hosting, acm,
                 mock(TlsCertificateManager.class), regions, JacksonConfig.jsonMapper()), deployments, store, stored,
-                route53, hosting, acm, access, connect);
+                route53, hosting, acm, access, connect, git);
     }
 
     /** Creates the app {@code shop} with a production and a preview environment. */
