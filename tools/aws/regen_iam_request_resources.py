@@ -5963,7 +5963,7 @@ def patterned_id_prefixes(models: dict[str, dict], formats: dict[str, str],
         if len(prefixes) > 1:
             raise ValueError(f"{kind}: model id patterns have no unambiguous prefix")
         if prefixes:
-            result[kind] = prefixes.pop()
+            result[kind] = next(iter(prefixes))
     return result
 
 

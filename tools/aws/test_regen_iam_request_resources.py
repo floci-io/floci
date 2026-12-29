@@ -4427,8 +4427,11 @@ def node_model():
 
 def test_types_with_one_arn_variable_are_told_apart_by_the_ids_their_actions_take():
     ssm = node_model()
-    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, NODE_ACTIONS) == {
-        "instance": "i-", "managed-instance": "mi-"}
+    prefixes = {"instance": "i-", "managed-instance": "mi-"}
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, NODE_ACTIONS) == prefixes
+    # The order in which an action lists its types makes no difference.
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {
+        **NODE_ACTIONS, "ssm:CreateAssociation": list(reversed(NODE_FORMATS))}) == prefixes
     # Which prefix is whose only an action on one of the two says, never the name of a type or a shape.
     with pytest.raises(ValueError, match="unambiguous"):
         r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {"ssm:CreateAssociation": list(NODE_FORMATS)})
