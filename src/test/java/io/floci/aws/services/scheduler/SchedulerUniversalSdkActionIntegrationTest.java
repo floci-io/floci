@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
@@ -28,7 +29,6 @@ import static io.floci.aws.testing.Ec2Requests.ec2;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @QuarkusTest
 class SchedulerUniversalSdkActionIntegrationTest {
@@ -60,6 +60,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
     private final List<String> apis = new ArrayList<>();
     private final List<String> topics = new ArrayList<>();
     private final List<String> keyPairs = new ArrayList<>();
+    private final List<String> buses = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -74,6 +75,12 @@ class SchedulerUniversalSdkActionIntegrationTest {
         apis.forEach(api -> given().when().delete("/restapis/" + api));
         topics.forEach(topic -> snsService.deleteTopic(topic, REGION));
         keyPairs.forEach(key -> ec2("DeleteKeyPair", ACCOUNT, REGION).formParam("KeyName", key).when().post("/"));
+        buses.forEach(name -> bus(name).ifPresent(bus -> eventBridgeV2Service.deleteEventBus(bus.getArn(), REGION)));
+    }
+
+    private Optional<EventBusV2> bus(String name) {
+        return eventBridgeV2Service.listEventBuses(JsonNodeFactory.instance.objectNode(), REGION).items().stream()
+                .filter(bus -> name.equals(bus.getName())).findFirst();
     }
 
     @Test
@@ -187,12 +194,12 @@ class SchedulerUniversalSdkActionIntegrationTest {
     @Test
     void aCborActionIsCalledThroughItsPathAndBody() {
         String name = uniqueName("usdk-bus");
+        buses.add(name);
 
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:createEventBus",
                 "{\"Name\":\"" + name + "\",\"Description\":\"a \u00e9\",\"Tags\":{\"k\":\"v\"}}", null);
 
-        EventBusV2 bus = eventBridgeV2Service.listEventBuses(JsonNodeFactory.instance.objectNode(), REGION).items()
-                .stream().filter(each -> name.equals(each.getName())).findFirst().orElseThrow();
+        EventBusV2 bus = bus(name).orElseThrow();
         Map<String, String> tags = eventBridgeV2Service.listTagsForResource(
                 JsonNodeFactory.instance.objectNode().put("ResourceArn", bus.getArn()), REGION);
         harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:deleteEventBus",
@@ -200,8 +207,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         assertEquals("a \u00e9", bus.getDescription());
         assertEquals(Map.of("k", "v"), tags);
-        assertFalse(eventBridgeV2Service.listEventBuses(JsonNodeFactory.instance.objectNode(), REGION).items()
-                .stream().anyMatch(each -> name.equals(each.getName())));
+        assertEquals(Optional.empty(), bus(name));
     }
 
     @Test
@@ -215,6 +221,21 @@ class SchedulerUniversalSdkActionIntegrationTest {
 
         Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
         assertEquals("ResourceNotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+    }
+
+    @Test
+    void anEntryPutEventsRefusesIsNoFailureOfTheCall() {
+        String name = uniqueName("usdk-bus");
+        buses.add(name);
+        eventBridgeV2Service.createEventBus(JsonNodeFactory.instance.objectNode().put("Name", name), REGION);
+        String dlqName = uniqueName("usdk-entry-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:putEvents", "{\"EventBusArn\":\""
+                + bus(name).orElseThrow().getArn()
+                + "\",\"Entries\":[{\"Source\":\"s\",\"DetailType\":\"t\",\"Detail\":\"nope\"}]}", dlqName);
+
+        assertEquals(List.of(), sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION));
     }
 
     @ParameterizedTest

@@ -1,9 +1,12 @@
 package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -41,11 +44,20 @@ class SdkCborRequestTest {
         assertEquals("v", entry.path("Metadata").path("k").stringValue());
     }
 
-    @Test
-    void aTimestampIsSecondsSinceTheEpoch() {
-        JsonNode body = request("putEvents", "{\"Entries\":[{\"Time\":\"1970-01-01T00:01:00.5Z\"}]}").body();
+    @ParameterizedTest
+    @CsvSource({"1970-01-01T00:01:00Z, c1183c", "1970-01-01T00:01:00.5Z, c1fb404e400000000000"})
+    void aTimestampIsTaggedSecondsSinceTheEpoch(String time, String bytes) {
+        JsonNode body = request("putEvents", "{\"Entries\":[{\"Time\":\"" + time + "\"}]}").body();
 
-        assertEquals("60.5", body.path("Entries").path(0).path("Time").toString());
+        String written = HexFormat.of().formatHex(JacksonConfig.cborMapper().writeValueAsBytes(body));
+        assertTrue(written.contains(HexFormat.of().formatHex("dTime".getBytes(StandardCharsets.UTF_8)) + bytes),
+                written);
+    }
+
+    @Test
+    void aNullMemberIsLeftOut() {
+        assertEquals("{\"Name\":\"b\"}",
+                request("createEventBus", "{\"Name\":\"b\",\"Description\":null}").body().toString());
     }
 
     @Test

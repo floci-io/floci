@@ -34,6 +34,11 @@ public final class SdkModels {
         return metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue());
     }
 
+    /** The model's name of the operation {@code action} names, which starts with a capital. */
+    static String operationName(String action) {
+        return Character.toUpperCase(action.charAt(0)) + action.substring(1);
+    }
+
     private static Optional<JsonNode> read(String service) {
         String entryName = service + ".json";
         return VendoredResources.read(RESOURCE_NAME, "AWS SDK models", in -> {

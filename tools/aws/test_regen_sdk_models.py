@@ -275,10 +275,10 @@ def test_a_model_is_written_in_the_first_protocol_a_writer_knows(metadata, proto
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 
     assert r.protocol_of(models["svc"]) == protocol
-    assert list(r.written(models, {"svc"}, 'Set.of("Svc_1")')) == (["svc"] if protocol else [])
+    assert list(r.written(models, {"svc"}, {"Svc_1"})) == (["svc"] if protocol else [])
 
 
-def test_a_cbor_model_is_left_out_when_the_catalog_does_not_name_its_target_prefix():
+def test_a_cbor_model_is_left_out_when_the_catalog_does_not_route_its_target_prefix():
     models = {"svc": model({}, {}, endpointPrefix="svc", protocol="smithy-rpc-v2-cbor", targetPrefix="Svc_1")}
 
-    assert r.written(models, {"svc"}, 'Set.of("Svc_10")') == {}
+    assert r.written(models, {"svc"}, {"Svc_10"}) == {}

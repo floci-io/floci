@@ -10,9 +10,9 @@ file also gives the element that holds an operation's body, the namespaces, the 
 
 A file is written for each model whose requests are signed with a credential scope Floci's service catalog serves
 (`served_namespaces.credential_scopes` reads them), so a service Floci adds gets its file at the next regeneration and
-`--check` fails until then. The catalog also has to name the target prefix of a CBOR service, as it finds such a service
-by that and not by the scope. It is named as Step Functions names the service
-(`regen_eventbridgev2_universal_targets.py` gives the rule). An operation is keyed by its action name, which is its name
+`--check` fails until then. The catalog also has to route a CBOR service by its target prefix, as it finds such a
+service by that and not by the scope (`served_namespaces.rpc_v2_services`). It is named as Step Functions names the
+service (`regen_eventbridgev2_universal_targets.py` gives the rule). An operation is keyed by its action name, which is its name
 with the first letter lowered, and a line holds one operation or one shape, so a botocore bump shows as the lines of the
 operations and shapes that changed. A member that is a plain scalar names its type in place of a shape. A structure
 member carries as `sdkName` the name the AWS SDK for Java gives it, which is how a universal target's Input names it,
@@ -36,7 +36,7 @@ from pathlib import Path
 from regen_eventbridgev2_universal_targets import action_name, load_models, member_name, service_name
 from regen_partitions import resolve_botocore_data
 from request_shapes import reached, referred
-from served_namespaces import CATALOG, credential_scopes
+from served_namespaces import CATALOG, credential_scopes, rpc_v2_services
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/aws-sdk-models"
@@ -169,9 +169,9 @@ def served(models: dict[str, dict], scopes: set[str]) -> dict[str, dict]:
             if model["metadata"].get("signingName", model["metadata"].get("endpointPrefix")) in scopes}
 
 
-def written(models: dict[str, dict], scopes: set[str], catalog: str) -> dict[str, dict]:
+def written(models: dict[str, dict], scopes: set[str], rpc_v2: set[str]) -> dict[str, dict]:
     return {name: model for name, model in served(models, scopes).items() if protocol_of(model)
-            and (protocol_of(model) != "smithy-rpc-v2-cbor" or f'"{model["metadata"]["targetPrefix"]}"' in catalog)}
+            and (protocol_of(model) != "smithy-rpc-v2-cbor" or model["metadata"]["targetPrefix"] in rpc_v2)}
 
 
 def render(document: dict) -> str:
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
 
     data, provenance = resolve_botocore_data(args.botocore_data)
     fresh = {f"{name}.json": render(reduce(model)) for name, model in written(
-        load_models(data), served_scopes(), CATALOG.read_text(encoding="utf-8")).items()}
+        load_models(data), served_scopes(), rpc_v2_services(CATALOG.read_text(encoding="utf-8"))).items()}
     current = {path.name: path.read_text(encoding="utf-8") for path in args.output.glob("*.json")} \
         if args.output.is_dir() else {}
 

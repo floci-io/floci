@@ -23,7 +23,12 @@ import java.util.function.UnaryOperator;
  */
 record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String signingName) {
 
+    /** How a protocol writes a blob, given as text, and a timestamp, given as ISO-8601 text. */
+    record Scalars(UnaryOperator<JsonNode> blob, UnaryOperator<JsonNode> timestamp) {
+    }
+
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
+    private static final Scalars JSON = new Scalars(SdkJsonRequest::base64, SdkJsonRequest::epochSeconds);
 
     static boolean writes(JsonNode model, String action) {
         return "json".equals(model.path("metadata").path("protocol").stringValue(null))
@@ -36,35 +41,35 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
         JsonNode body = operation.has("input")
                 ? wire(model.path("shapes"), operation.path("input").stringValue(), request)
                 : NODES.objectNode();
-        String operationName = Character.toUpperCase(action.charAt(0)) + action.substring(1);
         Map<String, List<String>> headers = Map.of(
                 "content-type", List.of("application/x-amz-json-" + metadata.path("jsonVersion").stringValue()),
-                "x-amz-target", List.of(metadata.path("targetPrefix").stringValue() + "." + operationName));
+                "x-amz-target", List.of(metadata.path("targetPrefix").stringValue() + "."
+                        + SdkModels.operationName(action)));
         return new SdkJsonRequest(headers, body, SdkModels.signingName(model));
     }
 
     static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {
-        return wire(shapes, shapeName, value, SdkJsonRequest::base64);
+        return wire(shapes, shapeName, value, JSON);
     }
 
-    static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value, UnaryOperator<JsonNode> blob) {
+    static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value, Scalars scalars) {
         if (value.isNull()) {
             return value;
         }
         if ("timestamp".equals(shapeName)) {
-            return epochSeconds(value);
+            return scalars.timestamp().apply(value);
         }
         if ("blob".equals(shapeName)) {
-            return blob.apply(value);
+            return scalars.blob().apply(value);
         }
         JsonNode shape = shapes.path(shapeName);
         return switch (shape.path("type").stringValue("")) {
-            case "structure" -> value.isObject() ? structure(shapes, shape, value, blob) : value;
-            case "list" -> value.isArray() ? list(shapes, shape, value, blob) : value;
-            case "map" -> value.isObject() ? map(shapes, shape, value, blob) : value;
+            case "structure" -> value.isObject() ? structure(shapes, shape, value, scalars) : value;
+            case "list" -> value.isArray() ? list(shapes, shape, value, scalars) : value;
+            case "map" -> value.isObject() ? map(shapes, shape, value, scalars) : value;
             case "timestamp" -> "iso8601".equals(shape.path("timestampFormat").stringValue(null))
-                    ? value : epochSeconds(value);
-            case "blob" -> blob.apply(value);
+                    ? value : scalars.timestamp().apply(value);
+            case "blob" -> scalars.blob().apply(value);
             default -> value;
         };
     }
@@ -79,7 +84,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
         return modelNames;
     }
 
-    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value, UnaryOperator<JsonNode> blob) {
+    private static JsonNode structure(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
         Map<String, String> modelNames = modelNames(shape);
         ObjectNode wire = NODES.objectNode();
         for (Map.Entry<String, JsonNode> given : value.properties()) {
@@ -88,24 +93,27 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
                 wire.set(given.getKey(), given.getValue());
                 continue;
             }
+            if (given.getValue().isNull()) {
+                continue;
+            }
             JsonNode member = shape.path("members").path(name);
             wire.set(member.path("locationName").stringValue(name),
-                    wire(shapes, member.path("shape").stringValue(), given.getValue(), blob));
+                    wire(shapes, member.path("shape").stringValue(), given.getValue(), scalars));
         }
         return wire;
     }
 
-    private static JsonNode list(JsonNode shapes, JsonNode shape, JsonNode value, UnaryOperator<JsonNode> blob) {
+    private static JsonNode list(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
         ArrayNode wire = NODES.arrayNode();
         String member = shape.path("member").stringValue();
-        value.forEach(item -> wire.add(wire(shapes, member, item, blob)));
+        value.forEach(item -> wire.add(wire(shapes, member, item, scalars)));
         return wire;
     }
 
-    private static JsonNode map(JsonNode shapes, JsonNode shape, JsonNode value, UnaryOperator<JsonNode> blob) {
+    private static JsonNode map(JsonNode shapes, JsonNode shape, JsonNode value, Scalars scalars) {
         ObjectNode wire = NODES.objectNode();
         String member = shape.path("value").stringValue();
-        value.properties().forEach(entry -> wire.set(entry.getKey(), wire(shapes, member, entry.getValue(), blob)));
+        value.properties().forEach(entry -> wire.set(entry.getKey(), wire(shapes, member, entry.getValue(), scalars)));
         return wire;
     }
 
