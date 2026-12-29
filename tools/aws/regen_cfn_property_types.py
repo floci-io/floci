@@ -222,8 +222,8 @@ def render(document: dict) -> str:
     """The document with each shape on a line of its own, so a changed shape is a changed line."""
     lines = ["{", f'  "_source": {json.dumps(document["_source"])},']
     for key in ("operations", "shapes"):
-        rows = [f"    {json.dumps(name)}: {json.dumps(value)}" for name, value in document[key].items()]
-        lines += [f'  "{key}": {{', ",\n".join(rows), "  }," if key == "operations" else "  }"]
+        lines += [f'  "{key}": {{', *vendored_sources.member_lines(document[key], "    "),
+                  "  }," if key == "operations" else "  }"]
     return "\n".join([*lines, "}"]) + "\n"
 
 

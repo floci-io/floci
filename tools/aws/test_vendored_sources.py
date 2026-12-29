@@ -301,3 +301,9 @@ def test_the_request_carries_the_agent_and_the_headers_given():
 
     assert requests[0].get_header("User-agent") == "floci-test"
     assert requests[0].get_header("Accept") == "application/json"
+
+
+def test_each_member_has_a_line_and_the_last_no_comma():
+    assert vendored_sources.member_lines({"A": {"type": "string"}, "B": [1, 2]}, "    ") == [
+        '    "A": {"type": "string"},', '    "B": [1, 2]']
+    assert vendored_sources.member_lines({}, "  ") == []

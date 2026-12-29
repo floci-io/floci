@@ -13,6 +13,7 @@ from pathlib import Path
 
 from regen_partitions import load_model, resolve_botocore_data, service_model, strip_source
 from request_shapes import REPO_ROOT
+from vendored_sources import member_lines
 
 CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"
 OUTPUT = REPO_ROOT / "src/main/resources/aws/rpcv2-cbor-shapes.json"
@@ -120,10 +121,7 @@ def build(data: Path, catalog: Path, provenance: str) -> dict:
 def render(document: dict) -> str:
     """Keep each alias, operation and shape on one line, like the other vendored wire models."""
     lines = ["{", f'  "_source": {json.dumps(document["_source"])},', '  "aliases": {']
-    aliases = list(document["aliases"].items())
-    for index, (name, service) in enumerate(aliases):
-        comma = "," if index < len(aliases) - 1 else ""
-        lines.append(f"    {json.dumps(name)}: {json.dumps(service)}{comma}")
+    lines += member_lines(document["aliases"], "    ")
     lines += ["  },", '  "services": {']
     services = list(document["services"].items())
     for index, (name, service) in enumerate(services):
@@ -131,10 +129,7 @@ def render(document: dict) -> str:
         lines.append(f'      "timestampFormat": {json.dumps(service["timestampFormat"])},')
         for group in ("operations", "shapes"):
             lines.append(f"      {json.dumps(group)}: {{")
-            entries = list(service[group].items())
-            for position, (key, value) in enumerate(entries):
-                comma = "," if position < len(entries) - 1 else ""
-                lines.append(f"        {json.dumps(key)}: {json.dumps(value)}{comma}")
+            lines += member_lines(service[group], "        ")
             lines.append("      }" + ("," if group == "operations" else ""))
         lines.append("    }" + ("," if index < len(services) - 1 else ""))
     lines += ["  }", "}"]
