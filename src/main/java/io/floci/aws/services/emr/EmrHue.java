@@ -136,16 +136,17 @@ final class EmrHue {
      * its Spark History Server where {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server,
      * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
      * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
-     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the last over TLS where {@code
-     * hiveServerTls} ({@link #hiveSite}), its certificate taken as it is, as those below; and its S3 browser on Floci's
-     * S3 where {@code s3} is not null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps},
-     * its JobHistory server on its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own
-     * where {@code sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps},
-     * {@link ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of
-     * Hue's for them, and the cluster's certificates need not name the primary node.
+     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the first over HTTPS where {@code
+     * livyTls} ({@link EmrLivy#TLS_VARIABLE}) and the last over TLS where {@code hiveServerTls} ({@link #hiveSite}),
+     * their certificates taken as they are, as those below; and its S3 browser on Floci's S3 where {@code s3} is not
+     * null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps}, its JobHistory server on
+     * its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own where {@code
+     * sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps}, {@link
+     * ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of Hue's
+     * for them, and the cluster's certificates need not name the primary node.
      */
     static String flociIni(String host, boolean sparkHistory, boolean sparkHistoryHttps, boolean yarnHttps,
-                           boolean jobHistoryHttps, int livyPort, int ooziePort, int hiveServerPort,
+                           boolean jobHistoryHttps, int livyPort, boolean livyTls, int ooziePort, int hiveServerPort,
                            boolean hiveServerTls, S3 s3) {
         String yarn = (yarnHttps ? "https://" : "http://") + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         // The image's key emptied, as Hue reads the script's only where no key is set.
@@ -179,7 +180,11 @@ final class EmrHue {
                             : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT).append('\n');
         }
         if (livyPort > 0) {
-            ini.append("[spark]\nlivy_server_url=http://").append(host).append(':').append(livyPort).append('\n');
+            ini.append("[spark]\nlivy_server_url=").append(livyTls ? "https://" : "http://").append(host).append(':')
+                    .append(livyPort).append('\n');
+            if (livyTls) {
+                ini.append("ssl_cert_ca_verify=false\n");
+            }
         }
         if (ooziePort > 0) {
             ini.append("[liboozie]\noozie_url=http://").append(host).append(':').append(ooziePort).append("/oozie\n");

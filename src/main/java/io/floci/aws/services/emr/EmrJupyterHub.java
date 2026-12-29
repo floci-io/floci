@@ -182,16 +182,21 @@ final class EmrJupyterHub {
 
     /**
      * Sparkmagic's {@code config.json} for a cluster: each of its kernels' Livy, unauthenticated, at the primary node,
-     * {@code host}, on {@code livyPort}; then the cluster's {@code jupyter-sparkmagic-conf} {@code properties}, each
-     * a key of the file in place of Floci's, its value the JSON it reads as, as in EMR's example, where a kernel's
-     * settings are a JSON object, or the string it is where it reads as none.
+     * {@code host}, on {@code livyPort}, over HTTPS where {@code livyTls} ({@link EmrLivy#TLS_VARIABLE}), its
+     * certificate taken as it is, {@code ignore_ssl_errors}, as AWS documents no setting of Sparkmagic's for it and the
+     * cluster's certificates need not name the primary node; then the cluster's {@code jupyter-sparkmagic-conf} {@code
+     * properties}, each a key of the file in place of Floci's, its value the JSON it reads as, as in EMR's example,
+     * where a kernel's settings are a JSON object, or the string it is where it reads as none.
      */
-    static String sparkmagicConfig(String host, int livyPort, Map<String, String> properties,
+    static String sparkmagicConfig(String host, int livyPort, boolean livyTls, Map<String, String> properties,
                                    ObjectMapper objectMapper) {
         ObjectNode config = objectMapper.createObjectNode();
         for (String kernel : KERNELS) {
             config.putObject(kernel).put("username", "").put("password", "")
-                    .put("url", "http://" + host + ":" + livyPort).put("auth", "None");
+                    .put("url", (livyTls ? "https://" : "http://") + host + ":" + livyPort).put("auth", "None");
+        }
+        if (livyTls) {
+            config.put("ignore_ssl_errors", true);
         }
         properties.forEach((key, value) -> config.set(key, json(value, objectMapper)));
         return config.toString();

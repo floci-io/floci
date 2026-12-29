@@ -64,6 +64,18 @@ final class EmrTlsCertificates {
     static final String SSL_SERVER = FOLDER + "/ssl-server.xml";
     static final String SSL_CLIENT = FOLDER + "/ssl-client.xml";
     /**
+     * A shell function, {@code ssl_server <key>}, that prints the value of the property {@code ssl.server.<key>} of the
+     * ssl-server.xml in a node's Hadoop configuration, where a run has it ({@link #writeOnRun}), its name and value on
+     * lines of their own, as {@link #siteFile} writes them, read with the Release Guide's commands for a HiveServer2
+     * client on the primary node: "TRUSTSTORE_PATH=$(sed -n '/ssl.server.truststore.location/,+2p'
+     * /etc/hadoop/conf/ssl-server.xml | awk -F "[><]" '/value/{print $3}')" ("In-transit encryption in HiveServer2").
+     */
+    static final String SSL_SERVER_READER = """
+            ssl_server() {
+              sed -n "/ssl.server.$1/,+2p" %s | awk -F "[><]" '/value/{print $3}'
+            }
+            """.formatted(EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml");
+    /**
      * The Spark properties a node's Spark History Server serves TLS with where it does (EmrService#SPARK_HISTORY_SSL):
      * Spark's {@code historyServer} settings of the key stores its ssl-server.xml names. They hold the stores'
      * passwords, as ssl-server.xml does, and are read as it is, by the node's daemons, which run as hadoop.
