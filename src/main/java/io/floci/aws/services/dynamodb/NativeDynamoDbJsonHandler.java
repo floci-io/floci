@@ -1109,8 +1109,7 @@ public class NativeDynamoDbJsonHandler {
             requireAbsentWithoutExpression(request.get("ExpressionAttributeNames"), "ExpressionAttributeNames");
         }
         rejectValuesWithoutExpression(request.get("ExpressionAttributeValues"), hasCondition, nullExpressions);
-        DynamoDbLegacyReadConditions.requireValid(request.get(member),
-                Character.toLowerCase(member.charAt(0)) + member.substring(1), true);
+        DynamoDbLegacyReadConditions.requireValid(request.get(member), decapitalize(member), true);
         requireValidConditionalOperator(request, member);
         requireReadableStartKey(request.hasNonNull("ExclusiveStartKey") ? request.get("ExclusiveStartKey") : null,
                 true);

@@ -211,7 +211,7 @@ final class DynamoDbLegacyWriteEntries {
         return invalid("One or more parameter values were invalid: " + problem);
     }
 
-    private static AwsException invalid(String message) {
+    static AwsException invalid(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 }

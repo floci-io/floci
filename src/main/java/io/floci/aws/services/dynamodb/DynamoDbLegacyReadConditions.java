@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
@@ -8,6 +7,8 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static io.floci.aws.services.dynamodb.DynamoDbLegacyWriteEntries.invalid;
 
 /** Checks of {@code KeyConditions}, {@code QueryFilter} and {@code ScanFilter} that need no table. */
 final class DynamoDbLegacyReadConditions {
@@ -75,9 +76,5 @@ final class DynamoDbLegacyReadConditions {
 
     private static String operatorPath(String name, String member) {
         return member + "." + name + ".member.comparisonOperator";
-    }
-
-    private static AwsException invalid(String message) {
-        return new AwsException("ValidationException", message, 400);
     }
 }
