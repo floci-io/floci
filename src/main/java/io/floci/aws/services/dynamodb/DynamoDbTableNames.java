@@ -40,18 +40,6 @@ public final class DynamoDbTableNames {
         return input != null && !input.isEmpty() && !AwsArnUtils.looksLikeArn(input);
     }
 
-    /** Checks the short name of an item call, which reports only its first problem. */
-    public static void requireItemCallName(String input) {
-        if (isShortName(input)) {
-            String violation = nameViolation(input);
-            if (violation != null) {
-                throw SmithyValidationErrors.validationException(violation);
-            }
-        } else if (input == null || input.isEmpty()) {
-            resolve(input);
-        }
-    }
-
     /**
      * Validates a short table name for use with CreateTable.
      * CreateTable requires min length 3 and missing TableName is a distinct error.
