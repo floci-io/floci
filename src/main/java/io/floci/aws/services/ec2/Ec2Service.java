@@ -16246,6 +16246,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeCapacityReservations(region, ids, filterList(filters));
     }
 
+    /** Returns one snapshot so the owner's usage and remaining capacity agree during a concurrent launch or stop. */
+    public CapacityReservation getCapacityReservationUsage(String region, String id, Integer maxResults,
+            String nextToken) {
+        Pagination.validatePageSize(maxResults, 1000, 1000, "InvalidParameterValue");
+        // An unshared reservation has a single account row, so this operation never issues a continuation token.
+        if (nextToken != null && !nextToken.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Invalid NextToken", 400);
+        }
+        synchronized (capacityReservationLock) {
+            ensureDefaultResources(region);
+            reconcileCapacityMembership(region);
+            return new CapacityReservation(getRequiredCapacityReservation(region, id));
+        }
+    }
+
     List<CapacityReservation> describeCapacityReservations(String region, List<String> ids,
             List<Map.Entry<String, List<String>>> filters) {
         synchronized (capacityReservationLock) {
