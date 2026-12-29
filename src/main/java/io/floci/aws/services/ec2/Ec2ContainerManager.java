@@ -2279,6 +2279,9 @@ public class Ec2ContainerManager {
                 boolean dueGpus = dueGpusForTeardown(instance);
                 synchronized (instance) {
                     instance.markTerminated(clock.millis());
+                    if (containerId != null) {
+                        flociStoppedContainers.remove(containerId);
+                    }
                     markUnrecordedGpuHold(instance, dueGpus);
                 }
                 persist(instance);
@@ -2461,20 +2464,10 @@ public class Ec2ContainerManager {
         submitLifecycleOperation(containerId, () -> {
             flociStoppedContainers.add(containerId);
             networkRestarting(instance);
-            boolean protectedWorkload = true;
-            try {
-                dockerClient.restartContainerCmd(containerId).exec();
-                LOG.infov("Rebooted EC2 container {0}", containerId);
-            } catch (Exception e) {
-                LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
-            } finally {
-                watchForGuestShutdown(instance, containerId);
-                protectedWorkload = isProtected(containerId);
-                // Even a restart that reported an error may have given the container a new namespace; it is
-                // programmed again. The instance stays running throughout, so others keep their routes through it,
-                // as on AWS.
-                networkReady(instance, protectedWorkload);
-            }
+            restartAndWatchForGuestShutdown(instance, containerId);
+            boolean protectedWorkload = isProtected(containerId);
+            // Docker can replace the namespace even when it reports a restart error.
+            networkReady(instance, protectedWorkload);
             // A plain restart gives the container a new namespace, without its link-local IMDS address, and possibly
             // new bridge addresses; a protected workload's IMDS endpoint lives in its helper, which kept running.
             boolean restoredMetadata = false;
@@ -2494,6 +2487,34 @@ public class Ec2ContainerManager {
                 setUpGuestWhileRunning(instance, containerId, state, restoredMetadata);
             }
         });
+    }
+
+    private void restartAndWatchForGuestShutdown(Instance instance, String containerId) {
+        String previousStart = containerStartedAt(containerId);
+        try {
+            dockerClient.restartContainerCmd(containerId).exec();
+            LOG.infov("Rebooted EC2 container {0}", containerId);
+        } catch (Exception e) {
+            LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
+            if (lifecycleManager.probeContainer(containerId) == ContainerLiveness.NOT_RUNNING) {
+                // A lost reply can hide a successful restart and a subsequent exit by the new guest.
+                String lastStart = containerStartedAt(containerId);
+                if (previousStart == null || lastStart == null || previousStart.equals(lastStart)) {
+                    return;
+                }
+            }
+        }
+        watchForGuestShutdown(instance, containerId);
+    }
+
+    private String containerStartedAt(String containerId) {
+        try {
+            InspectContainerResponse.ContainerState state = dockerClient.inspectContainerCmd(containerId).exec().getState();
+            return state == null ? null : state.getStartedAt();
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "Could not read the start time of EC2 container {0}", containerId);
+            return null;
+        }
     }
 
     public boolean isContainerRunning(Instance instance) {

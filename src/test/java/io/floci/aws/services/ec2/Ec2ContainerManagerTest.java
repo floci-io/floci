@@ -2132,6 +2132,52 @@ class Ec2ContainerManagerTest {
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "NOT_RUNNING, , , false",
+            "NOT_RUNNING, 2026-01-01T00:00:00Z, 2026-01-01T00:00:00Z, false",
+            "NOT_RUNNING, 2026-01-01T00:00:00Z, 2026-01-01T00:01:00Z, true",
+            "RUNNING, , , true",
+            "UNKNOWN, , , true"
+    })
+    void aFailedRebootReportsOnlyAnExitThatMayBelongToANewGuest(
+            ContainerLiveness afterError, String previousStart, String latestStart, boolean expectNewWatch)
+            throws Exception {
+        try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30));
+            List<ResultCallback<WaitResponse>> watches = stubExitWatches(harness);
+            List<Instance> shutDown = new CopyOnWriteArrayList<>();
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            AtomicReference<ContainerLiveness> liveness = failRestartWithLiveness(harness, afterError);
+            InspectContainerResponse response = inspectResponse("192.168.215.42");
+            InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+            when(response.getState()).thenReturn(state);
+            when(state.getStartedAt()).thenReturn(previousStart, latestStart);
+            Instance instance = launchRunningInstance(harness, "i-failed-reboot", watches, response);
+
+            harness.manager.reboot(instance);
+            // The same worker reads the watch count after the reboot task finishes.
+            int watchCount = worker.submit(watches::size).get(5, TimeUnit.SECONDS);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
+            watches.getLast().onNext(exitStatus(137));
+
+            assertEquals(expectNewWatch ? List.of(instance) : List.of(), shutDown);
+            assertEquals(expectNewWatch ? 2 : 1, watchCount);
+        }
+    }
+
+    private static AtomicReference<ContainerLiveness> failRestartWithLiveness(
+            LaunchHarness harness, ContainerLiveness afterError) {
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(afterError);
+            throw new IllegalStateException("Docker restart failed");
+        });
+        return liveness;
+    }
+
     /** A reboot restarts the container, which ends the sshd the launch started; it is started again. */
     @Test
     void aRebootStartsSshdAgainInAMinimalGuest() throws Exception {
@@ -3619,9 +3665,14 @@ class Ec2ContainerManagerTest {
 
     private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
                                                   List<ResultCallback<WaitResponse>> exitWatches) throws Exception {
+        return launchRunningInstance(harness, instanceId, exitWatches, inspectResponse("192.168.215.42"));
+    }
+
+    private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
+                                                  List<ResultCallback<WaitResponse>> exitWatches,
+                                                  InspectContainerResponse response) throws Exception {
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        InspectContainerResponse response = inspectResponse("192.168.215.42");
         when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
         when(inspect.exec()).thenReturn(response);
         Instance instance = instance(instanceId);
