@@ -18,6 +18,15 @@ AWS's emulator evaluation suite asserts the same against real AWS, a user whose 
 kms:Encrypt being refused "because no resource-based policy allows the kms:Encrypt action" until the key policy
 delegates the action to the account (behavioral/iam__kms).
 
+The actions that policy must allow are those the guide's "Default key policy" page says it gives on the key, so another
+service's action checked on a key, as kinesis:StartStreamEncryption is on the one it names, is the identity policies'
+to allow:
+
+    The key policy statement shown above gives the AWS account that owns the key permission to use IAM policies, as
+    well as key policies, to allow all actions (kms:*) on the KMS key.
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html
+
 A grant on a KMS key allows its grantee what neither policy does, as the guide's "Grants in AWS KMS" page says:
 
     When you create a grant for a KMS key, the grant allows the grantee principal to call the specified grant
@@ -44,8 +53,9 @@ guide's "Access control list (ACL) overview" says:
 
 Each page is granted for the resource types it speaks of, by the namespace and types the Service Reference names them
 with, which the IAM request resources table must give an ARN format; a permission a page says the type's policy does
-not give is read from its sentence, and must be one the table has an operation of that type's ask for. A page whose
-paragraph no longer says every sentence is refused rather than read short. Nothing in the output is written by hand.
+not give is read from its sentence, and must be one the table has an operation of that type's ask for, and so is
+whether the principals a grant names need it (givenByGrant). A page whose paragraph no longer says every sentence is
+refused rather than read short. Nothing in the output is written by hand.
 
 Across accounts a request is allowed only when the resource's policy allows it too ("To allow cross-account access,
 you attach a resource-based policy to the resource that you want to share", IAM User Guide, "Cross-account policy
@@ -108,6 +118,7 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/resource-policy-requirements.json"
 # The Service Reference's ARN formats, which a granted type must have one of.
 REQUEST_RESOURCES = REPO_ROOT / "src/main/resources/aws/iam-request-resources.json"
 KEY_POLICIES = "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html"
+DEFAULT_KEY_POLICY = "https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-default.html"
 GRANTS = "https://docs.aws.amazon.com/kms/latest/developerguide/grants.html"
 RETIRING = "https://docs.aws.amazon.com/kms/latest/developerguide/grant-delete.html"
 SERVICES_TABLE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html"
@@ -136,6 +147,9 @@ PAGES = {
             "Unless the key policy explicitly allows it, you cannot use IAM policies to allow access to a KMS key.",
             "Without permission from the key policy, IAM policies that allow permissions have no effect.",
         ),
+        "actionsOn": DEFAULT_KEY_POLICY,
+        "actionsSay": "The key policy statement shown above gives the AWS account that owns the key permission to use "
+                      "IAM policies, as well as key policies, to allow all actions (kms:*) on the KMS key.",
     },
     GRANTS: {
         "section": GRANTED,
@@ -170,6 +184,7 @@ PAGES = {
 # Each service whose resources take no resource-based policy, by its namespace, with the page saying so: the sentences
 # of a paragraph of its own guide, or its row of the IAM User Guide's table of the services that work with IAM.
 UNSUPPORTING = {
+    "identitystore": {"page": SERVICES_TABLE, "row": "IAM Identity Center Identity Store"},
     "ram": {"page": SERVICES_TABLE, "row": "AWS Resource Access Manager (AWS RAM)"},
     "redshift": {
         "page": REDSHIFT_IAM,
@@ -200,9 +215,9 @@ UNRESTRICTING = {
         ),
     },
 }
-SOURCES = tuple(dict.fromkeys([*PAGES, *(entry["page"] for entry in (*UNSUPPORTING.values(),
-                                                                     *GIVING_ONLY.values(),
-                                                                     *UNRESTRICTING.values())),
+SOURCES = tuple(dict.fromkeys([*PAGES, *(entry["actionsOn"] for entry in PAGES.values() if "actionsOn" in entry),
+                               *(entry["page"] for entry in (*UNSUPPORTING.values(), *GIVING_ONLY.values(),
+                                                              *UNRESTRICTING.values())),
                                *(entry["listedOn"] for entry in GIVING_ONLY.values() if "listedOn" in entry)]))
 # What --verify compares, the file's date aside.
 FIELDS = (REQUIREMENTS, GRANTED, NOT_EFFECTIVE, UNSUPPORTED, GIVEN_ONLY, ROOT_UNRESTRICTED)
@@ -216,6 +231,10 @@ CELL = re.compile(r"<td\b[^>]*>(.*?)</td>", re.S)
 ITEM = re.compile(r"<li\b[^>]*>(.*?)</li>", re.S)
 # The sentence of a page saying which permission a type's policy does not give.
 NOT_EFFECTIVE_SENTENCE = re.compile(r"^The (\S+:\S+) permission is not effective in a ")
+# The sentence of the same page saying the principals a grant names need no permission to do what it does.
+BY_GRANT_SENTENCE = re.compile(r"^Principals specified in the grant can .+ without the (\S+:\S+) permission\.$")
+# The sentence of a page saying which actions a type's policy gives on it.
+ALL_ACTIONS_SENTENCE = re.compile(r"to allow all actions \((\S+:\*)\) on the ")
 
 
 def text(fragment: str) -> str:
@@ -364,6 +383,25 @@ def not_effective_action(url: str, says: tuple[str, ...], resource_type: str, re
     return actions[0]
 
 
+def required_actions(grant: dict, fetch) -> dict:
+    """The actions the type's policy must allow, all of its namespace's (`kms:*`), with the paragraph of the page
+    saying the policy gives them."""
+    url, says = grant["actionsOn"], grant["actionsSay"]
+    said = paragraph(url, fetch(url), (says,))
+    named = ALL_ACTIONS_SENTENCE.findall(says)
+    if named != [f"{grant['namespace']}:*"]:
+        raise ValueError(f"{url} is read for the actions of {grant['namespace']}, and says {named}")
+    return {"actions": named[0], "actionsPage": url, "actionsParagraph": said}
+
+
+def given_by_grant(url: str, says: tuple[str, ...], action: str) -> bool:
+    """Whether `says` gives `action`, the permission it speaks of, to the principals a grant names without it."""
+    actions = [found.group(1) for found in map(BY_GRANT_SENTENCE.match, says) if found]
+    if actions not in ([], [action]):
+        raise ValueError(f"{url} gives those a grant names {actions}, not {action}, which no policy gives")
+    return bool(actions)
+
+
 def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] | None = None) -> dict:
     if request_resources is None:
         request_resources = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
@@ -385,6 +423,9 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
             }
             if grant["section"] == NOT_EFFECTIVE:
                 entry["action"] = not_effective_action(url, grant["says"], resource_type, request_resources)
+                entry["givenByGrant"] = given_by_grant(url, grant["says"], entry["action"])
+            if grant["section"] == REQUIREMENTS:
+                entry.update(required_actions(grant, fetch))
             sections[grant["section"]].append(entry)
     sections[UNSUPPORTED] = unsupported(fetch, request_resources)
     sections[GIVEN_ONLY] = given_only(fetch, request_resources, routed)
@@ -396,9 +437,10 @@ def build(fetch, request_resources: dict | None = None, routed: dict[str, dict] 
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "By the Service Reference's namespace and type, with the paragraph of the AWS page saying so, "
                     "copied as it stands: each resource type whose own policy must allow a request, which identity "
-                    "policies cannot grant without it within the account either (requirements); each whose grants "
-                    "allow their grantees what policies do not (grants); each permission a type's policy does "
-                    "not give (notEffective); by the Service Reference's namespace, each service whose resources "
+                    "policies cannot grant without it within the account either, with the actions its policy gives "
+                    "(requirements); each whose grants allow their grantees what policies do not (grants); each "
+                    "permission a type's policy does not give, and whether a grant gives it to the principals it "
+                    "names (notEffective); by the Service Reference's namespace, each service whose resources "
                     "take no resource-based policy, with its page's sentence or its row of the IAM User Guide's "
                     "table (unsupported); each service whose resource-based policy gives only the actions its "
                     "page lists (givenOnly); and each service whose resource-based policies do not restrict the root "

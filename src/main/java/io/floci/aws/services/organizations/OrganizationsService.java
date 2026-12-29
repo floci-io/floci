@@ -1,6 +1,7 @@
 package io.floci.aws.services.organizations;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AccountEmails;
 import io.floci.aws.core.common.AccountPurge;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -73,9 +74,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
-    static final String FULL_AWS_ACCESS_POLICY_ID = "p-FullAWSAccess";
-    private static final String FULL_AWS_ACCESS_CONTENT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    private static final FullAwsAccessPolicy FULL_AWS_ACCESS = FullAwsAccessPolicy.get();
 
     static final String SERVICE_CONTROL_POLICY = "SERVICE_CONTROL_POLICY";
     private static final String RESOURCE_CONTROL_POLICY = "RESOURCE_CONTROL_POLICY";
@@ -161,7 +160,6 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     private static final Pattern ROOT_ID_PATTERN = Pattern.compile("r-[0-9a-z]{4,32}");
     private static final Pattern OU_ID_PATTERN = Pattern.compile("ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
     private static final Pattern POLICY_ID_PATTERN = Pattern.compile("p-[0-9a-zA-Z_]{8,128}");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern SERVICE_PRINCIPAL_PATTERN = Pattern.compile("[\\w+=,.@-]{1,128}");
 
     private static final int MAX_ACCOUNT_NAME_LENGTH = 50;
@@ -388,6 +386,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         LOG.infov("Created organization {0} with root {1}", organizationId, rootId);
         return organization;
+    }
+
+    /** The organization {@code accountId} belongs to, if any. */
+    public Optional<Organization> findOrganization(String accountId) {
+        return findOrganizationForAccount(accountId);
     }
 
     public Organization describeOrganization(String callerAccountId) {
@@ -703,13 +706,20 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
         LOG.infov("Created account {0} ({1}) in organization {2}", newAccountId, accountName, organization.getId());
         placementChanged(organization, newAccountId);
+        tellListeners(newAccountId,
+                listener -> listener.accountCreated(organization.getMasterAccountId(), newAccountId));
         return status;
     }
 
     private void placementChanged(Organization organization, String accountId) {
+        tellListeners(accountId,
+                listener -> listener.accountPlacementChanged(organization.getMasterAccountId(), accountId));
+    }
+
+    private void tellListeners(String accountId, Consumer<AccountPlacementListener> notification) {
         for (AccountPlacementListener listener : placementListeners) {
             try {
-                listener.accountPlacementChanged(organization.getMasterAccountId(), accountId);
+                notification.accept(listener);
             } catch (RuntimeException e) {
                 LOG.warnv(e, "Account placement notification failed for account {0}", accountId);
             }
@@ -747,6 +757,31 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     account.setName(name);
                     accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
                 }));
+    }
+
+    /**
+     * Gives an account in an organization another email, as Account Management's primary email update does. Answers
+     * whether it did: false for an account in no organization.
+     */
+    public boolean changeAccountEmail(String accountId, String email) {
+        return findOrganizationForAccount(accountId).flatMap(organization -> accountIn(organization, accountId)
+                .map(account -> {
+                    account.setEmail(email);
+                    accounts.putForAccount(organization.getMasterAccountId(), accountId, account);
+                    return true;
+                })).orElse(false);
+    }
+
+    public boolean isAccountEmailInUse(String email) {
+        return accounts.scanAllAccounts().stream().anyMatch(account -> email.equalsIgnoreCase(account.getEmail()));
+    }
+
+    /** The GovCloud account created with a standard account; empty for one {@code CreateGovCloudAccount} did not make. */
+    public Optional<String> findGovCloudAccountId(String accountId) {
+        return createAccountStatuses.scanAllAccounts().stream()
+                .filter(status -> accountId.equals(status.getAccountId()) && status.getGovCloudAccountId() != null)
+                .map(CreateAccountStatus::getGovCloudAccountId)
+                .findFirst();
     }
 
     /** The record of an account in the organization that holds it, empty for an account in no organization. */
@@ -1009,15 +1044,17 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                 .toList();
     }
 
-    public void attachPolicy(String callerAccountId, String policyId, String targetId) {
+    public synchronized void attachPolicy(String callerAccountId, String policyId, String targetId) {
         Organization organization = requireManagementAccount(callerAccountId);
         OrganizationPolicy policy = requirePolicy(organization, policyId);
         requireTarget(organization, targetId);
         requirePolicyTypeEnabled(organization, policy.getType());
-        if (!policy.getTargets().add(targetId)) {
+        if (policy.getTargets().contains(targetId)) {
             throw new AwsException("DuplicatePolicyAttachmentException",
                     "The policy " + policyId + " is already attached to " + targetId + ".", 400);
         }
+        policy.attach(targetId, 1 + policiesIn(organization).stream()
+                .mapToLong(attached -> attached.attachmentOrder(targetId)).max().orElse(0));
         policies.putForAccount(organization.getMasterAccountId(), policyId, policy);
     }
 
@@ -1037,7 +1074,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             throw new AwsException("ConstraintViolationException",
                     "You can't detach the last service control policy from " + targetId + ".", 400);
         }
-        policy.getTargets().remove(targetId);
+        policy.detach(targetId);
         policies.putForAccount(organization.getMasterAccountId(), policyId, policy);
     }
 
@@ -1136,7 +1173,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     /**
      * Merges every policy of {@code policyType} down the inheritance chain root → OU(s) → target,
-     * with the closest ancestor taking precedence on conflicting keys.
+     * by the operators the policies hold ({@link OrganizationPolicyMerge}).
      */
     public EffectivePolicy describeEffectivePolicy(String callerAccountId, String policyType, String targetId) {
         Organization organization = requireOrganizationForCaller(callerAccountId);
@@ -1145,22 +1182,23 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         requireTarget(organization, effectiveTarget);
 
         List<String> chain = ancestryOf(organization, effectiveTarget);
-        ObjectNode merged = objectMapper.createObjectNode();
+        List<OrganizationPolicy> ofType = policiesIn(organization).stream()
+                .filter(policy -> policyType.equals(policy.getType())).toList();
+        OrganizationPolicyMerge merge = new OrganizationPolicyMerge();
         boolean found = false;
         for (String node : chain) {
-            for (OrganizationPolicy policy : policiesIn(organization)) {
-                if (!policyType.equals(policy.getType()) || !policy.getTargets().contains(node)) {
-                    continue;
-                }
-                merged = deepMerge(merged, parsePolicyContent(policy));
-                found = true;
-            }
+            List<ObjectNode> attached = ofType.stream().filter(policy -> policy.getTargets().contains(node))
+                    .sorted(Comparator.comparingLong((OrganizationPolicy policy) -> policy.attachmentOrder(node))
+                            .thenComparing(OrganizationPolicy::getId))
+                    .map(this::parsePolicyContent).toList();
+            merge.addLevel(attached);
+            found |= !attached.isEmpty();
         }
         if (!found) {
             throw new AwsException("EffectivePolicyNotFoundException",
                     "No policy of type " + policyType + " applies to " + effectiveTarget + ".", 400);
         }
-        return new EffectivePolicy(merged.toString(), policyType, effectiveTarget, Instant.now());
+        return new EffectivePolicy(merge.effectivePolicy().toString(), policyType, effectiveTarget, Instant.now());
     }
 
     // ──────────────────────────── Control Tower guardrails ────────────────────────────
@@ -1182,10 +1220,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             return;
         }
         Set<String> targetIds = new LinkedHashSet<>(registeredOuIds);
-        organizationalUnitsIn(organization).stream()
-                .filter(ou -> "Security".equals(ou.getName()))
-                .map(OrganizationalUnit::getId)
-                .forEach(targetIds::add);
+        targetIds.addAll(landingZoneOrganizationalUnits(organization));
         if (targetIds.isEmpty()) {
             return;
         }
@@ -1201,7 +1236,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
                     policy.setName(CONTROL_TOWER_GUARDRAIL_NAME);
                     policy.setDescription("Control Tower governance marker for registered OUs");
                     policy.setType(SERVICE_CONTROL_POLICY);
-                    policy.setContent(FULL_AWS_ACCESS_CONTENT);
+                    policy.setContent(FULL_AWS_ACCESS.document());
                     policy.setAwsManaged(false);
                     policy.setOrganizationId(organization.getId());
                     policy.setArn(policyArn(organization, CONTROL_TOWER_GUARDRAIL_ID, SERVICE_CONTROL_POLICY));
@@ -1211,6 +1246,51 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (guardrail.getTargets().addAll(targetIds) || guardrail.getTargets().isEmpty()) {
             policies.putForAccount(organization.getMasterAccountId(), guardrail.getId(), guardrail);
         }
+    }
+
+    /** The units the landing zone itself governs, whether or not a baseline is enabled on them. */
+    private List<String> landingZoneOrganizationalUnits(Organization organization) {
+        return organizationalUnitsIn(organization).stream()
+                .filter(ou -> "Security".equals(ou.getName()))
+                .map(OrganizationalUnit::getId)
+                .toList();
+    }
+
+    /** Takes the guardrail off an organizational unit Control Tower no longer governs: not one the landing zone does. */
+    public void removeControlTowerGuardrail(String callerAccountId, String ouId) {
+        Organization organization;
+        try {
+            organization = requireManagementAccount(callerAccountId);
+        } catch (AwsException e) {
+            return;
+        }
+        if (landingZoneOrganizationalUnits(organization).contains(ouId)) {
+            return;
+        }
+        for (OrganizationPolicy policy : policiesIn(organization)) {
+            if (SERVICE_CONTROL_POLICY.equals(policy.getType())
+                    && CONTROL_TOWER_GUARDRAIL_NAME.equals(policy.getName())
+                    && policy.getTargets().remove(ouId)) {
+                policies.putForAccount(organization.getMasterAccountId(), policy.getId(), policy);
+            }
+        }
+    }
+
+    /** Whether the caller's organization holds the organizational unit. */
+    public boolean organizationalUnitExists(String callerAccountId, String ouId) {
+        try {
+            describeOrganizationalUnit(callerAccountId, ouId);
+            return true;
+        } catch (AwsException e) {
+            return false;
+        }
+    }
+
+    /** Whether one of the candidates lies anywhere below the organizational unit. */
+    public boolean hasDescendantOrganizationalUnit(String callerAccountId, String ouId, Set<String> candidates) {
+        return listOrganizationalUnitsForParent(callerAccountId, ouId).stream()
+                .anyMatch(child -> candidates.contains(child.getId())
+                        || hasDescendantOrganizationalUnit(callerAccountId, child.getId(), candidates));
     }
 
     // ──────────────────────────── SCP provider ────────────────────────────
@@ -1402,9 +1482,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
     /**
      * The tags Organizations keeps on the account, root, OU, policy or resource policy {@code arn} names, in the
      * organization and management account it names, matched on the whole ARN, as ListTagsForResource lists them;
-     * none for an ARN naming nothing it keeps tags on. IAM reads them for an {@code aws:ResourceTag} condition.
+     * none for an ARN naming nothing it keeps tags on. The ARN of a policy AWS manages names no organization, so its
+     * tags are those {@code callerAccountId}'s organization gave it. IAM reads them for an {@code aws:ResourceTag}
+     * condition.
      */
-    public Map<String, String> storedTags(String arn) {
+    public Map<String, String> storedTags(String callerAccountId, String arn) {
         if (!AwsArnUtils.isArnFor(arn, "organizations")) {
             return Map.of();
         }
@@ -1414,8 +1496,11 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
             return Map.of();
         }
         String id = parts[parts.length - 1];
-        return organizationById(parts[1])
-                .filter(organization -> organization.getMasterAccountId().equals(parsed.accountId()))
+        Optional<Organization> named = namesManagedPolicy(parsed)
+                ? organizationWithManagedPolicy(callerAccountId, arn)
+                : organizationById(parts[1])
+                        .filter(organization -> organization.getMasterAccountId().equals(parsed.accountId()));
+        return named
                 .flatMap(organization -> heldTags(organization, id, arn))
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
@@ -1588,6 +1673,30 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return organizations.getForAccount(management, path[1])
                 .filter(organization -> management.equals(organization.getMasterAccountId()))
                 .map(Organization::getResourcePolicyContent);
+    }
+
+    /**
+     * The organization of {@code callerAccountId} when {@code arn} is of a policy AWS manages in it. Such an ARN names
+     * no organization, so whose delegation policy governs a request on it is told by who asks.
+     */
+    Optional<Organization> organizationWithManagedPolicy(String callerAccountId, String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "organizations")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!namesManagedPolicy(parsed)) {
+            return Optional.empty();
+        }
+        String id = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+        return findOrganizationForAccount(callerAccountId)
+                .filter(organization -> policies.getForAccount(organization.getMasterAccountId(), id)
+                        .filter(policy -> policy.isAwsManaged() && arn.equals(policy.getArn()))
+                        .isPresent());
+    }
+
+    /** Whether {@code arn} has, in place of an account, what the ARN of a policy AWS manages has there. */
+    private static boolean namesManagedPolicy(AwsArnUtils.Arn arn) {
+        return FULL_AWS_ACCESS.arn().accountId().equals(arn.accountId());
     }
 
     public ResourcePolicyView describeResourcePolicy(String callerAccountId) {
@@ -2163,17 +2272,17 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
 
     private void createFullAwsAccessPolicy(Organization organization, String rootId, String masterAccountId) {
         OrganizationPolicy policy = new OrganizationPolicy();
-        policy.setId(FULL_AWS_ACCESS_POLICY_ID);
-        policy.setName("FullAWSAccess");
-        policy.setDescription("Allows access to every operation");
-        policy.setType(SERVICE_CONTROL_POLICY);
+        policy.setId(FULL_AWS_ACCESS.id());
+        policy.setName(FULL_AWS_ACCESS.name());
+        policy.setDescription(FULL_AWS_ACCESS.description());
+        policy.setType(FULL_AWS_ACCESS.type());
         policy.setAwsManaged(true);
-        policy.setContent(FULL_AWS_ACCESS_CONTENT);
+        policy.setContent(FULL_AWS_ACCESS.document());
         policy.setOrganizationId(organization.getId());
-        policy.setArn(policyArn(organization, FULL_AWS_ACCESS_POLICY_ID, SERVICE_CONTROL_POLICY));
+        policy.setArn(arn(FULL_AWS_ACCESS.arn().accountId(), FULL_AWS_ACCESS.arn().resource()));
         policy.getTargets().add(rootId);
         policy.getTargets().add(masterAccountId);
-        policies.putForAccount(masterAccountId, FULL_AWS_ACCESS_POLICY_ID, policy);
+        policies.putForAccount(masterAccountId, FULL_AWS_ACCESS.id(), policy);
     }
 
     /**
@@ -2181,16 +2290,16 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * denied everything the moment it is created.
      */
     private void attachFullAwsAccess(Organization organization, String targetId) {
-        policies.getForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS_POLICY_ID)
+        policies.getForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS.id())
                 .ifPresent(policy -> {
                     policy.getTargets().add(targetId);
-                    policies.putForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS_POLICY_ID, policy);
+                    policies.putForAccount(organization.getMasterAccountId(), FULL_AWS_ACCESS.id(), policy);
                 });
     }
 
     private void detachAllPoliciesFrom(Organization organization, String targetId) {
         for (OrganizationPolicy policy : policiesIn(organization)) {
-            if (policy.getTargets().remove(targetId)) {
+            if (policy.detach(targetId)) {
                 policies.putForAccount(organization.getMasterAccountId(), policy.getId(), policy);
             }
         }
@@ -2385,20 +2494,6 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         return objectMapper.createObjectNode();
     }
 
-    /** Child values win, matching how AWS resolves a conflicting key further down the tree. */
-    private ObjectNode deepMerge(ObjectNode parent, ObjectNode child) {
-        ObjectNode merged = parent.deepCopy();
-        child.properties().iterator().forEachRemaining(entry -> {
-            JsonNode existing = merged.get(entry.getKey());
-            if (existing instanceof ObjectNode existingObject && entry.getValue() instanceof ObjectNode childObject) {
-                merged.set(entry.getKey(), deepMerge(existingObject, childObject));
-            } else {
-                merged.set(entry.getKey(), entry.getValue());
-            }
-        });
-        return merged;
-    }
-
     private String policyArn(Organization organization, String policyId, String type) {
         return arn(organization.getMasterAccountId(),
                 "policy/" + organization.getId() + "/" + type.toLowerCase(Locale.ROOT) + "/" + policyId);
@@ -2438,13 +2533,9 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
         if (email == null || email.isEmpty()) {
             throw invalidInput("Email is required.");
         }
-        if (!isValidEmail(email)) {
+        if (!AccountEmails.isValid(email)) {
             throw invalidInput("Email must be a valid address between 6 and 64 characters.");
         }
-    }
-
-    private static boolean isValidEmail(String email) {
-        return email.length() >= 6 && email.length() <= 64 && EMAIL_PATTERN.matcher(email).matches();
     }
 
     /**
@@ -2453,7 +2544,7 @@ public class OrganizationsService implements ScpProvider, RootAccessOrganization
      * API caller as {@code InvalidInputException}.
      */
     private static String requireValidConfiguredEmail(String email) {
-        if (!isValidEmail(email)) {
+        if (!AccountEmails.isValid(email)) {
             throw new IllegalArgumentException(
                     "floci.services.organizations.management-account-email"
                             + " (FLOCI_SERVICES_ORGANIZATIONS_MANAGEMENT_ACCOUNT_EMAIL) must be a valid"

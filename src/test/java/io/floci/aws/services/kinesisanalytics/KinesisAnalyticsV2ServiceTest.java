@@ -3,14 +3,17 @@ package io.floci.aws.services.kinesisanalytics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
 import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
+import io.floci.aws.services.kinesisanalytics.model.LoggingOption;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
+import io.floci.aws.services.kinesisanalytics.model.VpcConfiguration;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,6 +22,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -32,6 +36,7 @@ import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -147,10 +152,28 @@ class KinesisAnalyticsV2ServiceTest {
     }
 
     @Test
+    void aStoredApplicationKeepsItsVersionsAndOneStoredBeforeThemReadsAsHavingNone() {
+        FlinkApplication app = create("stored");
+        app.setLoggingOptions(List.of(new LoggingOption("1.1", "arn:aws:logs:us-east-1:000000000000:log-group:a")));
+        app.setVpcConfigurations(List.of(new VpcConfiguration("1.2", "vpc-1", List.of("subnet-1"), List.of("sg-1"))));
+        app.startNextVersion(app.currentVersion(), Instant.now());
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+        FlinkApplication read = mapper.readValue(mapper.writeValueAsString(app), FlinkApplication.class);
+        assertEquals(app.getPreviousVersions(), read.getPreviousVersions());
+        assertEquals(app.getVpcConfigurations(), read.getVpcConfigurations());
+
+        FlinkApplication old = mapper.readValue("{\"applicationName\": \"old\"}", FlinkApplication.class);
+        assertTrue(old.getPreviousVersions().isEmpty());
+        assertTrue(old.getLoggingOptions().isEmpty());
+        assertNull(old.getMaintenanceWindowStartTime());
+    }
+
+    @Test
     void sameApplicationNameCanExistInDifferentRegions() {
         FlinkApplication east = create("regional");
         FlinkApplication west = service.createApplication("regional", "FLINK-1_18", ROLE,
-                null, null, null, null, null, 1, null, null, null, "us-west-2");
+                null, null, null, null, null, 1, null, null, null, List.of(), List.of(), "us-west-2");
 
         assertEquals("us-east-1", AwsArnUtils.parse(east.getApplicationArn()).region());
         assertEquals("us-west-2", AwsArnUtils.parse(west.getApplicationArn()).region());
@@ -620,6 +643,19 @@ class KinesisAnalyticsV2ServiceTest {
     }
 
     @Test
+    void anEarlierVersionKeepsItsOwnUpdateTime() {
+        create("demo");
+        FlinkApplication app = service.describeApplication("demo");
+        Instant first = Instant.parse("2026-01-02T03:04:05Z");
+        app.setLastUpdateTimestamp(first);
+
+        FlinkApplication updated = service.updateApplication("demo", 1L, null, null, null, null, 5);
+
+        assertNotEquals(first, updated.getLastUpdateTimestamp());
+        assertEquals(first, updated.inVersion(updated.getPreviousVersions().getFirst()).getLastUpdateTimestamp());
+    }
+
+    @Test
     void updateApplicationRedeploysCodeInPlaceWhenRunningInRealMode() {
         FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
         KinesisAnalyticsV2Service realMode = buildService(false, manager);
@@ -652,6 +688,10 @@ class KinesisAnalyticsV2ServiceTest {
                 "demo", 1L, null, "bucket", "v2.jar", null, null));
         assertEquals("InternalFailure", ex.getErrorCode());
         assertEquals(500, ex.getHttpStatus());
+        FlinkApplication kept = realMode.describeApplication("demo");
+        assertEquals("app.jar", kept.getCodeS3Key());
+        assertEquals(ApplicationStatus.RUNNING, kept.getApplicationStatus());
+        assertEquals(1L, kept.getApplicationVersionId());
     }
 
     @Test
@@ -663,8 +703,17 @@ class KinesisAnalyticsV2ServiceTest {
         app.setApplicationStatus(ApplicationStatus.RUNNING);
 
         AwsException ex = assertThrows(AwsException.class, () -> realMode.updateApplication(
-                "demo", 1L, null, "bucket", "app.jar", null, null));
+                "demo", 1L, ROLE + "2", "bucket", "app.jar", null, 7, true,
+                List.of(new LoggingOption("1.1", "arn")),
+                List.of(new VpcConfiguration("1.1", "vpc", List.of("subnet"), List.of("group"))), "us-east-1"));
         assertEquals("InvalidRequestException", ex.getErrorCode());
+        FlinkApplication kept = realMode.describeApplication("demo");
+        assertEquals(ROLE, kept.getServiceExecutionRole());
+        assertNull(kept.getCodeS3Key());
+        assertNotEquals(7, kept.getParallelism());
+        assertEquals(List.of(), kept.getLoggingOptions());
+        assertEquals(List.of(), kept.getVpcConfigurations());
+        assertEquals(1L, kept.getApplicationVersionId());
         Mockito.verify(manager, Mockito.never()).redeployCode(Mockito.any());
     }
 

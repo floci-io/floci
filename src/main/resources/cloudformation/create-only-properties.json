@@ -1,4 +1,56 @@
 {
+  "AWS::Amplify::App": [],
+  "AWS::Amplify::Branch": [
+    "AppId",
+    "BranchName"
+  ],
+  "AWS::Amplify::Domain": [
+    "AppId",
+    "DomainName"
+  ],
+  "AWS::Amplify::Webhook": [
+    "AppId"
+  ],
+  "AWS::AmplifyGen3::App": [
+    "AppName",
+    "SourceConfig/GitHubSource/ProductionBranch",
+    "SourceConfig/GitLabSource/ProductionBranch"
+  ],
+  "AWS::AmplifyGen3::DomainAssociation": [
+    "AppName",
+    "DomainName",
+    "DnsManagementType"
+  ],
+  "AWS::AmplifyGen3::Environment": [
+    "AppName",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyGen3::IntegrationConfiguration": [
+    "IntegrationName",
+    "IntegrationTypeId",
+    "ResourceConfiguration/S3",
+    "ResourceConfiguration/Dsql",
+    "ResourceConfiguration/Custom"
+  ],
+  "AWS::AmplifyGen3::IntegrationConnection": [
+    "IntegrationArn",
+    "EnvironmentArn"
+  ],
+  "AWS::AmplifyGen3::NetworkConnector": [
+    "NetworkConnectorName"
+  ],
+  "AWS::AmplifyUIBuilder::Component": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Form": [
+    "AppId",
+    "EnvironmentName"
+  ],
+  "AWS::AmplifyUIBuilder::Theme": [
+    "AppId",
+    "EnvironmentName"
+  ],
   "AWS::ApiGateway::Account": [],
   "AWS::ApiGateway::ApiKey": [
     "GenerateDistinctId",
@@ -12,8 +64,17 @@
     "DomainName",
     "BasePath"
   ],
+  "AWS::ApiGateway::ClientCertificate": [],
   "AWS::ApiGateway::Deployment": [
     "DeploymentCanarySettings",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationPart": [
+    "Location",
+    "RestApiId"
+  ],
+  "AWS::ApiGateway::DocumentationVersion": [
+    "DocumentationVersion",
     "RestApiId"
   ],
   "AWS::ApiGateway::DomainName": [
@@ -246,6 +307,9 @@
   ],
   "AWS::CodeBuild::Project": [
     "Name"
+  ],
+  "AWS::CodeBuild::SourceCredential": [
+    "ServerType"
   ],
   "AWS::CodeDeploy::Application": [
     "ApplicationName",
@@ -1012,6 +1076,15 @@
   "AWS::Redshift::ClusterSubnetGroup": [],
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
+  ],
+  "AWS::Redshift::Integration": [
+    "SourceArn",
+    "TargetArn",
+    "KMSKeyId",
+    "AdditionalEncryptionContext"
+  ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
   ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"

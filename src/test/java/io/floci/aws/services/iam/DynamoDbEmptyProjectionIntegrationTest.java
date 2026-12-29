@@ -53,15 +53,14 @@ class DynamoDbEmptyProjectionIntegrationTest {
     @CsvSource({
             "Query,json,expression", "Query,json,blank", "Query,json,attributes",
             "Scan,json,expression", "Scan,json,blank", "Scan,json,attributes",
-            "Query,cbor,expression", "Query,cbor,attributes", "Scan,cbor,expression", "Scan,cbor,attributes",
-            "Query,legacy,attributes"
+            "Query,cbor,expression", "Query,cbor,attributes", "Scan,cbor,expression", "Scan,cbor,attributes"
     })
     void emptyProjectionCannotSatisfySpecificAttributesPolicy(String action, String protocol, String member) throws Exception {
         String table = "empty-projection-" + UUID.randomUUID();
         AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "dynamodb");
         createTable(table, root);
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "empty-projection-", "select", POLICY)) {
-            ObjectNode request = read(table, action, protocol);
+            ObjectNode request = read(table, action);
             if ("attributes".equals(member)) {
                 request.putArray("AttributesToGet");
             } else {
@@ -162,7 +161,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
         String policy = POLICY.replace("SPECIFIC_ATTRIBUTES", "ALL_PROJECTED_ATTRIBUTES");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "index-projection-", "select", policy)) {
             for (String expression : new String[] {null, "", "   "}) {
-                ObjectNode request = read(table, action, protocol).put("IndexName", "by-sort");
+                ObjectNode request = read(table, action).put("IndexName", "by-sort");
                 if ("Query".equals(action) && "GSI".equals(indexKind)) {
                     request.set("KeyConditions", JSON.readTree("""
                             {"sk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"sort"}]}}
@@ -449,16 +448,12 @@ class DynamoDbEmptyProjectionIntegrationTest {
         }
     }
 
-    private ObjectNode read(String table, String action, String protocol) throws Exception {
+    private ObjectNode read(String table, String action) throws Exception {
         ObjectNode request = JSON.createObjectNode().put("TableName", table);
         if ("Query".equals(action)) {
-            if ("legacy".equals(protocol)) {
-                request.putObject("HashKeyValue").put("S", "one");
-            } else {
-                request.set("KeyConditions", JSON.readTree("""
-                        {"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"one"}]}}
-                        """));
-            }
+            request.set("KeyConditions", JSON.readTree("""
+                    {"pk":{"ComparisonOperator":"EQ","AttributeValueList":[{"S":"one"}]}}
+                    """));
         }
         return request;
     }
@@ -468,8 +463,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
         URI uri = cbor ? endpoint.resolve("/service/DynamoDB_20120810/operation/" + action) : endpoint;
         String contentType = cbor ? "application/cbor" : "application/x-amz-json-1.0";
         Map<String, String> headers = cbor ? Map.of("content-type", contentType, "accept", contentType)
-                : Map.of("content-type", contentType, "x-amz-target",
-                        ("legacy".equals(protocol) ? "DynamoDB_20111205." : "DynamoDB_20120810.") + action);
+                : Map.of("content-type", contentType, "x-amz-target", "DynamoDB_20120810." + action);
         byte[] body = (cbor ? CBOR : JSON).writeValueAsBytes(request);
         return given().filter(signer).headers(headers).body(body).post(uri);
     }

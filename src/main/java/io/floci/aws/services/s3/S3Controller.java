@@ -29,6 +29,7 @@ import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -166,12 +167,28 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
     private static final Logger LOG = Logger.getLogger(S3Controller.class);
+    /** The end of S3's XML timestamps, after the seconds: {@link #ISO_FORMAT}'s and {@link #isoSeconds}'s. */
+    private static final String ISO_MILLIS_SUFFIX = ".000Z";
+    /**
+     * S3's timestamps in its XML responses, to the second with {@code .000} milliseconds, as the API Reference's
+     * examples of ListObjects, ListObjectVersions, ListParts, ListMultipartUploads, CopyObject and UploadPartCopy
+     * show them ({@code 2009-10-12T17:50:30.000Z}), and botocore's recorded ListBuckets, ListObjects and
+     * ListObjectVersions responses carry them.
+     */
     static final DateTimeFormatter ISO_FORMAT = DateTimeFormatter
+            .ofPattern("yyyy-MM-dd'T'HH:mm:ss'" + ISO_MILLIS_SUFFIX + "'")
+            .withZone(ZoneId.of("UTC"));
+    /**
+     * The timestamps of XML responses no AWS example or recorded response shows, an object's RetainUntilDate and an
+     * annotation's LastModified, kept to the second without milliseconds.
+     */
+    static final DateTimeFormatter ISO_SECONDS_FORMAT = DateTimeFormatter
             .ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'")
             .withZone(ZoneId.of("UTC"));
     static final DateTimeFormatter RFC_822 = DateTimeFormatter
@@ -476,7 +493,7 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "logging")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLogging"), authorization);
-                s3Service.putBucketLogging(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketLogging(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "policy")) {
@@ -487,22 +504,21 @@ public class S3Controller {
             }
             if (hasQueryParam(uriInfo, "cors")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketCors"), authorization);
-                s3Service.putBucketCors(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketCors(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "lifecycle")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketLifecycleConfiguration"),
                         authorization);
                 String requestedSize = httpHeaders.getHeaderString("x-amz-transition-default-minimum-object-size");
-                String storedSize = s3Service.putBucketLifecycle(bucket,
-                        new String(body, StandardCharsets.UTF_8), requestedSize);
+                String storedSize = s3Service.putBucketLifecycle(bucket, xmlBody(body), requestedSize);
                 return Response.ok()
                         .header("x-amz-transition-default-minimum-object-size", storedSize)
                         .build();
             }
             if (hasQueryParam(uriInfo, "acl")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketAcl"), authorization);
-                s3Service.putBucketAcl(bucket, new String(body, StandardCharsets.UTF_8),
+                s3Service.putBucketAcl(bucket, xmlBody(body),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -520,7 +536,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "publicAccessBlock")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutPublicAccessBlock"),
                         authorization);
-                String configuration = new String(body, StandardCharsets.UTF_8);
+                String configuration = xmlBody(body);
                 if (!S3BlockPublicAccessSettings.flagsAreBooleans(configuration)) {
                     throw malformedXml();
                 }
@@ -536,7 +552,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "requestPayment")) {
                 s3Service.authorizeBucketWrite(bucket, S3ObjectActions.forOperation("PutBucketRequestPayment"),
                         authorization);
-                s3Service.putBucketRequestPayment(bucket, new String(body, StandardCharsets.UTF_8));
+                s3Service.putBucketRequestPayment(bucket, xmlBody(body));
                 return Response.ok().build();
             }
             if (hasQueryParam(uriInfo, "accelerate")) {
@@ -1056,10 +1072,10 @@ public class S3Controller {
             }
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
-                String retention = new String(readWholeBody(body), StandardCharsets.UTF_8);
+                byte[] retentionBody = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
-                        "PutObjectRetention"), authorization,
-                        S3ObjectActions.retentionBodyConditions(retention, clock.instant()));
+                        "PutObjectRetention"), authorization, null);
+                String retention = xmlBody(retentionBody);
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -1078,17 +1094,14 @@ public class S3Controller {
                 checkVersionId(bucket, versionId);
                 byte[] legalHold = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null,
-                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization,
-                        S3ObjectActions.legalHoldBodyConditions(
-                                new String(legalHold, StandardCharsets.UTF_8), clock.instant()));
+                        IamAuthorizedActions.actionFor("s3", "PutObjectLegalHold"), authorization, null);
                 return handlePutObjectLegalHold(bucket, key, versionId, legalHold);
             }
             if (params.has("acl")) {
                 checkVersionId(bucket, versionId);
                 s3Service.authorizeObjectWrite(bucket, key, versionId, IamAuthorizedActions.actionFor("s3",
                         "PutObjectAcl"), authorization, null);
-                s3Service.putObjectAcl(bucket, key, versionId,
-                        new String(readWholeBody(body), StandardCharsets.UTF_8),
+                s3Service.putObjectAcl(bucket, key, versionId, xmlBody(readWholeBody(body)),
                         httpHeaders.getHeaderString("x-amz-acl"),
                         httpHeaders.getHeaderString("x-amz-grant-read"),
                         httpHeaders.getHeaderString("x-amz-grant-write"),
@@ -2053,7 +2066,8 @@ public class S3Controller {
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
         String xml = new String(body, StandardCharsets.UTF_8);
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        if (entries.isEmpty()) {
+        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
+        if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed.", 400);
         }
@@ -2161,11 +2175,12 @@ public class S3Controller {
      * Checks a PutObject, CopyObject or CreateMultipartUpload, as {@code operation}, against the bucket
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
-     * {@link S3ObjectActions#settingActions}), offered the condition keys the request sets, its
-     * tags and Object Lock settings, and those it carries, as the request condition key table reads them for
-     * {@code operation} ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key its
-     * encryption header names by its ID or an alias, found in the bucket's Region, where S3 reads it
-     * ({@link S3Service#creationKmsKey}); and the tagging action its tags need, offered the keys
+     * {@link S3ObjectActions#settingActions}), offered the condition keys the request carries, as the request
+     * condition key table reads them for {@code operation} (no Object Lock key, see
+     * {@link S3ObjectActions#objectCreationConditions}), its tags, and the ARN of the KMS key its encryption header names
+     * by its ID or an alias, found in the bucket's Region, where S3 reads it
+     * ({@link IamConditionContextResolver#withFoundResourceArns}, {@link S3Service#creationKmsKey}); and the tagging
+     * action its tags need, offered the keys
      * the tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
      * public bucket ACL admits may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
      */
@@ -2178,7 +2193,7 @@ public class S3Controller {
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
         Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()), null,
+                S3ObjectActions.objectCreationConditions(operation, httpHeaders::getHeaderString), null,
                 s3Service.findBucketRegion(bucket).orElse(null));
         for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
@@ -2450,11 +2465,15 @@ public class S3Controller {
     private record CompletedPart(int partNumber, String eTag, S3Checksum checksum) {}
 
     private List<CompletedPart> parseCompleteMultipartBody(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            throw emptyCompleteMultipartXml();
+        }
+        // The extraction keeps the parts read before a parse error, so a cut-off body is refused here.
+        if (xml.isBlank() || XmlBodies.isMalformed(xml)) {
+            throw malformedCompleteMultipartXml();
+        }
         List<Map<String, String>> parts = XmlParser.extractGroups(xml, "Part");
         if (parts.isEmpty()) {
-            if (xml == null || xml.isEmpty()) {
-                throw emptyCompleteMultipartXml();
-            }
             if (!"CompleteMultipartUpload".equals(XmlParser.rootElementName(xml))) {
                 throw malformedCompleteMultipartXml();
             }
@@ -2507,7 +2526,7 @@ public class S3Controller {
     // --- Versioning Operations ---
 
     private Response handlePutBucketVersioning(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
             throw new AwsException("MalformedXML",
@@ -3112,7 +3131,7 @@ public class S3Controller {
     // --- Bucket Tagging ---
 
     private Response handlePutBucketTagging(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
@@ -3417,7 +3436,7 @@ public class S3Controller {
                    .elem("AnnotationName", annotation.getAnnotationName())
                    .elem("ChecksumAlgorithm", annotation.getChecksumAlgorithm())
                    .elem("ETag", annotation.getETag())
-                   .elem("LastModified", ISO_FORMAT.format(annotation.getLastModified()))
+                   .elem("LastModified", ISO_SECONDS_FORMAT.format(annotation.getLastModified()))
                    .elem("Size", annotation.getSize())
                    .end("AnnotationEntry");
             }
@@ -3499,7 +3518,7 @@ public class S3Controller {
     // --- Object Lock Configuration ---
 
     private Response handlePutObjectLockConfiguration(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String mode = XmlParser.extractFirst(xml, "Mode", null);
         String daysStr = XmlParser.extractFirst(xml, "Days", null);
         String yearsStr = XmlParser.extractFirst(xml, "Years", null);
@@ -3565,7 +3584,7 @@ public class S3Controller {
                 .start("Retention", AwsNamespaces.S3)
                 .elem("Mode", obj.getObjectLockMode());
         if (obj.getRetainUntilDate() != null) {
-            xml.elem("RetainUntilDate", ISO_FORMAT.format(obj.getRetainUntilDate()));
+            xml.elem("RetainUntilDate", ISO_SECONDS_FORMAT.format(obj.getRetainUntilDate()));
         }
         xml.end("Retention");
         return Response.ok(xml.build()).type(MediaType.APPLICATION_XML).build();
@@ -3574,7 +3593,7 @@ public class S3Controller {
     // --- Legal Hold ---
 
     private Response handlePutObjectLegalHold(String bucket, String key, String versionId, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         String status = XmlParser.extractFirst(xml, "Status", null);
         if (status == null) {
             return xmlErrorResponse(new AwsException("MalformedXML",
@@ -3710,12 +3729,7 @@ public class S3Controller {
     }
 
     private static void appendServerSideEncryptionHeaders(Response.ResponseBuilder response, MultipartUpload upload) {
-        if (upload.effectiveServerSideEncryption() != null) {
-            response.header("x-amz-server-side-encryption", upload.effectiveServerSideEncryption());
-        }
-        if (upload.effectiveSseKmsKeyId() != null) {
-            response.header("x-amz-server-side-encryption-aws-kms-key-id", upload.effectiveSseKmsKeyId());
-        }
+        S3Service.uploadEncryptionHeaders(upload).forEach(response::header);
         appendBucketKeyHeader(response, upload.isBucketKeyEnabled());
     }
 
@@ -4209,7 +4223,7 @@ public class S3Controller {
         if (year < 1000 || year > 9999) {
             return ISO_FORMAT.format(instant);
         }
-        StringBuilder sb = new StringBuilder(20);
+        StringBuilder sb = new StringBuilder(24);
         appendTwoDigits(sb, year / 100);
         appendTwoDigits(sb, year % 100);
         sb.append('-');
@@ -4222,7 +4236,7 @@ public class S3Controller {
         appendTwoDigits(sb, time.getMinute());
         sb.append(':');
         appendTwoDigits(sb, time.getSecond());
-        return sb.append('Z').toString();
+        return sb.append(ISO_MILLIS_SUFFIX).toString();
     }
 
     private static void appendTwoDigits(StringBuilder sb, int value) {
@@ -4413,11 +4427,12 @@ public class S3Controller {
         // surface which input was rejected, and EntityTooSmall and EntityTooLarge the proposed and
         // allowed sizes. Multipart size errors also identify the rejected part, MethodNotAllowed
         // the method and the kind of resource that refused it, NoSuchKey and NoSuchVersion
-        // the key and version that are missing, and InvalidObjectState the storage class.
+        // the key and version that are missing, and InvalidObjectState the storage class. A policy
+        // refused for a statement carries the Detail locating it.
         // They travel through AwsException.extendedData.
         if (e.getExtendedData() != null) {
-            for (String field : List.of("StorageClass", "Key", "VersionId", "Method", "ResourceType", "ProposedSize",
-                    "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
+            for (String field : List.of("Detail", "StorageClass", "Key", "VersionId", "Method", "ResourceType",
+                    "ProposedSize", "MinSizeAllowed", "MaxSizeAllowed", "PartNumber", "ETag")) {
                 Object value = e.getExtendedData().get(field);
                 if (value != null) {
                     xmlBuilder.elem(field, value.toString());
@@ -4678,9 +4693,18 @@ public class S3Controller {
         for (Map.Entry<String, String> e : fields.entrySet()) {
             lcFields.put(e.getKey().toLowerCase(Locale.ROOT), e.getValue());
         }
+        // A form field standing for a header of the operation the form's fields are (postObjectFields: PutObject), as
+        // the POST Object page says they are, read as that header is, trimmed, both for the keys the request condition
+        // key table reads from the header and for what the upload applies, so the two never differ. A header no form
+        // field the page names stands for, If-None-Match or x-amz-acl, is not read from the form.
+        Function<String, String> headerField = name -> {
+            String value = IamAuthorizedActions.postObjectFormField(name)
+                    ? lcFields.get(name.toLowerCase(Locale.ROOT)) : null;
+            return value == null ? null : value.trim();
+        };
         String encryption = S3Service.normalizeServerSideEncryption(
             lcFields.get("x-amz-server-side-encryption"));
-        String kmsKeyId = lcFields.get("x-amz-server-side-encryption-aws-kms-key-id");
+        String kmsKeyId = headerField.apply("x-amz-server-side-encryption-aws-kms-key-id");
         if (S3Service.kmsKeyIdWithoutKmsEncryption(encryption, kmsKeyId)) {
             throw new AwsException("InvalidArgument",
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
@@ -4700,8 +4724,8 @@ public class S3Controller {
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
         String formCredential = credential == null || credential.isEmpty() ? null : AccountResolver.SIGV4_SCHEME + " Credential=" + credential;
-        // The form's KMS key is read as the header of the operation its fields are is (postObjectFields: PutObject),
-        // where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
+        // The form's fields give the keys the request condition key table reads from the headers they stand for
+        // (headerField). Its KMS key is found where S3 reads it: in the bucket's Region and the account of the form's credential, the caller's, read as a
         // request of that account, as KMS reads a caller's own keys, the AWS managed key under alias/aws/s3 included.
         // A form naming none is read in the request's.
         String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
@@ -4709,7 +4733,8 @@ public class S3Controller {
         String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
         Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
                 () -> conditionContextResolver.withFoundResourceArns(IamAuthorizedActions.postObjectFields(),
-                        S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion));
+                        IamConditionContextResolver.headerConditions(IamAuthorizedActions.postObjectFields(), false,
+                                headerField), null, bucketRegion));
         RequestSigning formSigning = null;
         if (credential != null && !credential.isEmpty()) {
             // A form naming a credential is a presigned POST, signed in the form: "presigned POSTs use POST
@@ -4824,12 +4849,13 @@ public class S3Controller {
                 .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
                 .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
                         lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
-                .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
+                .withSseCustomerAlgorithm(headerField.apply("x-amz-server-side-encryption-customer-algorithm"))
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
                 .withTagging(formTags)
+                .withStorageClass(headerField.apply("x-amz-storage-class"))
                 .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
-                        lcFields.get("x-amz-website-redirect-location"))));
+                        headerField.apply("x-amz-website-redirect-location"))));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
         String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
@@ -5454,7 +5480,7 @@ public class S3Controller {
     }
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
-        String xml = new String(body, StandardCharsets.UTF_8);
+        String xml = xmlBody(body);
         List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
         if (children.contains("RedirectAllRequestsTo")) {
             s3Service.putBucketWebsite(bucket, redirectAllConfiguration(body, xml, children));
@@ -5527,7 +5553,9 @@ public class S3Controller {
      * checks the destination. A no-op when IAM enforcement is disabled, matching
      * {@link IamEnforcementFilter}'s own bypass rules. Each companion the generated table gives
      * {@code operation} on the source ({@link IamAuthorizedActions.Companion#source}) that the request sets is
-     * checked on it as well, as the source's version where the copy names one.
+     * checked on it as well, as the source's version where the copy names one. A read that is allowed is still
+     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names, sent as a
+     * header or in a presigned URL's query.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                          CopySourceRef source, S3Service.RequestAuthorization authorization) {
@@ -5561,6 +5589,9 @@ public class S3Controller {
             s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(), action,
                     authorization);
         }
+        s3Service.requireExpectedBucketOwner(source.bucket(), source.objectKey(),
+                UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
+                        ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER));
     }
 
     /**
@@ -6344,6 +6375,18 @@ public class S3Controller {
             }
         }
         return configuration;
+    }
+
+    /**
+     * The text of a request's XML body, refused as {@code MalformedXML} when it is not well-formed as a whole: read
+     * element by element, a cut-off body gives the elements before the cut. An empty body is the caller's to judge.
+     */
+    private static String xmlBody(byte[] body) {
+        String xml = new String(body, StandardCharsets.UTF_8);
+        if (XmlBodies.isMalformed(xml)) {
+            throw malformedXml();
+        }
+        return xml;
     }
 
     private static AwsException malformedXml() {

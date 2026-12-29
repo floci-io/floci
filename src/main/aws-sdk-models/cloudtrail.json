@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101", "endpointPrefix": "cloudtrail"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101", "endpointPrefix": "cloudtrail"},
  "operations": {
   "addTags": {"input": "AddTagsRequest"},
   "cancelQuery": {"input": "CancelQueryRequest"},
@@ -66,12 +66,12 @@
   "AddTagsRequest": {"type": "structure", "members": {"ResourceId": {"shape": "string"}, "TagsList": {"shape": "TagsList"}}},
   "AdvancedEventSelector": {"type": "structure", "members": {"Name": {"shape": "string"}, "FieldSelectors": {"shape": "AdvancedFieldSelectors"}}},
   "AdvancedEventSelectors": {"type": "list", "member": "AdvancedEventSelector"},
-  "AdvancedFieldSelector": {"type": "structure", "members": {"Field": {"shape": "string"}, "Equals": {"shape": "Operator"}, "StartsWith": {"shape": "Operator"}, "EndsWith": {"shape": "Operator"}, "NotEquals": {"shape": "Operator"}, "NotStartsWith": {"shape": "Operator"}, "NotEndsWith": {"shape": "Operator"}}},
+  "AdvancedFieldSelector": {"type": "structure", "members": {"Field": {"shape": "string"}, "Equals": {"shape": "Operator", "sdkName": "EqualsValue"}, "StartsWith": {"shape": "Operator"}, "EndsWith": {"shape": "Operator"}, "NotEquals": {"shape": "Operator"}, "NotStartsWith": {"shape": "Operator"}, "NotEndsWith": {"shape": "Operator"}}},
   "AdvancedFieldSelectors": {"type": "list", "member": "AdvancedFieldSelector"},
   "AggregationConfiguration": {"type": "structure", "members": {"Templates": {"shape": "Templates"}, "EventCategory": {"shape": "string"}}},
   "AggregationConfigurations": {"type": "list", "member": "AggregationConfiguration"},
   "CancelQueryRequest": {"type": "structure", "members": {"EventDataStore": {"shape": "string"}, "QueryId": {"shape": "string"}, "EventDataStoreOwnerAccountId": {"shape": "string"}}},
-  "ContextKeySelector": {"type": "structure", "members": {"Type": {"shape": "string"}, "Equals": {"shape": "OperatorTargetList"}}},
+  "ContextKeySelector": {"type": "structure", "members": {"Type": {"shape": "string"}, "Equals": {"shape": "OperatorTargetList", "sdkName": "EqualsValue"}}},
   "ContextKeySelectors": {"type": "list", "member": "ContextKeySelector"},
   "CreateChannelRequest": {"type": "structure", "members": {"Name": {"shape": "string"}, "Source": {"shape": "string"}, "Destinations": {"shape": "Destinations"}, "Tags": {"shape": "TagsList"}}},
   "CreateDashboardRequest": {"type": "structure", "members": {"Name": {"shape": "string"}, "RefreshSchedule": {"shape": "RefreshSchedule"}, "TagsList": {"shape": "TagsList"}, "TerminationProtectionEnabled": {"shape": "boolean"}, "Widgets": {"shape": "RequestWidgetList"}}},

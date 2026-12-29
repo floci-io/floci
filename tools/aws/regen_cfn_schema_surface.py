@@ -34,9 +34,10 @@ import http.client
 import io
 import json
 import sys
-import urllib.request
 import zipfile
 from pathlib import Path
+
+import vendored_sources
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/test/resources/cloudformation/schema-surface.tsv"
@@ -94,8 +95,7 @@ def fetch_schemas(resource_types: list[str], source_dir: Path | None) -> tuple[d
             if path.exists():
                 schemas[resource_type] = json.loads(path.read_text(encoding="utf-8"))
         return schemas, f"--source-dir {source_dir}"
-    with urllib.request.urlopen(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        archive = zipfile.ZipFile(io.BytesIO(response.read()))
+    archive = zipfile.ZipFile(io.BytesIO(vendored_sources.fetch_bytes(ARCHIVE_URL, timeout=FETCH_TIMEOUT_SECONDS)))
     names = set(archive.namelist())
     for resource_type in resource_types:
         if file_name(resource_type) in names:

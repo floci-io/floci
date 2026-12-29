@@ -1,20 +1,42 @@
 {
   "_source": {
     "generator": "tools/aws/regen_account_shapes.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
   },
   "operations": {
+    "AcceptPrimaryEmailUpdate": "AcceptPrimaryEmailUpdateRequest",
     "DeleteAlternateContact": "DeleteAlternateContactRequest",
+    "DisableRegion": "DisableRegionRequest",
+    "EnableRegion": "EnableRegionRequest",
     "GetAccountInformation": "GetAccountInformationRequest",
     "GetAlternateContact": "GetAlternateContactRequest",
     "GetContactInformation": "GetContactInformationRequest",
+    "GetGovCloudAccountInformation": "GetGovCloudAccountInformationRequest",
+    "GetPrimaryEmail": "GetPrimaryEmailRequest",
+    "GetPrimaryEmailUpdateStatus": "GetPrimaryEmailUpdateStatusRequest",
+    "GetRegionOptStatus": "GetRegionOptStatusRequest",
+    "ListRegions": "ListRegionsRequest",
     "PutAccountName": "PutAccountNameRequest",
     "PutAlternateContact": "PutAlternateContactRequest",
     "PutContactInformation": "PutContactInformationRequest",
     "SendPhoneNumberVerification": "SendPhoneNumberVerificationRequest",
+    "StartPrimaryEmailUpdate": "StartPrimaryEmailUpdateRequest",
     "VerifyPhoneNumber": "VerifyPhoneNumberRequest"
   },
   "shapes": {
+    "AcceptPrimaryEmailUpdateRequest": {
+      "type": "structure",
+      "required": [
+        "PrimaryEmail",
+        "Otp"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "PrimaryEmail": "PrimaryEmailAddress",
+        "Otp": "Otp",
+        "RequesterComment": "RequesterComment"
+      }
+    },
     "AccountId": {
       "type": "string",
       "pattern": "\\d{12}"
@@ -94,6 +116,16 @@
         "AccountId": "AccountId"
       }
     },
+    "DisableRegionRequest": {
+      "type": "structure",
+      "required": [
+        "RegionName"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "RegionName": "RegionName"
+      }
+    },
     "DistrictOrCounty": {
       "type": "string",
       "min": 1,
@@ -104,6 +136,16 @@
       "min": 1,
       "max": 254,
       "pattern": "[\\s]*[\\w+=.#|!&-]+@[\\w.-]+\\.[\\w]+[\\s]*"
+    },
+    "EnableRegionRequest": {
+      "type": "structure",
+      "required": [
+        "RegionName"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "RegionName": "RegionName"
+      }
     },
     "FullName": {
       "type": "string",
@@ -132,6 +174,53 @@
         "AccountId": "AccountId"
       }
     },
+    "GetGovCloudAccountInformationRequest": {
+      "type": "structure",
+      "members": {
+        "StandardAccountId": "AccountId"
+      }
+    },
+    "GetPrimaryEmailRequest": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AccountId"
+      }
+    },
+    "GetPrimaryEmailUpdateStatusRequest": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AccountId"
+      }
+    },
+    "GetRegionOptStatusRequest": {
+      "type": "structure",
+      "required": [
+        "RegionName"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "RegionName": "RegionName"
+      }
+    },
+    "ListRegionsRequest": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AccountId",
+        "MaxResults": "ListRegionsRequestMaxResultsInteger",
+        "NextToken": "ListRegionsRequestNextTokenString",
+        "RegionOptStatusContains": "RegionOptStatusList"
+      }
+    },
+    "ListRegionsRequestMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "ListRegionsRequestNextTokenString": {
+      "type": "string",
+      "min": 0,
+      "max": 1000
+    },
     "Name": {
       "type": "string",
       "min": 1,
@@ -151,6 +240,11 @@
       "type": "string",
       "min": 1,
       "max": 20
+    },
+    "PrimaryEmailAddress": {
+      "type": "string",
+      "min": 5,
+      "max": 64
     },
     "PutAccountNameRequest": {
       "type": "structure",
@@ -190,10 +284,44 @@
         "AccountId": "AccountId"
       }
     },
+    "RegionName": {
+      "type": "string",
+      "min": 1,
+      "max": 50
+    },
+    "RegionOptStatus": {
+      "type": "string",
+      "enum": [
+        "ENABLED",
+        "ENABLING",
+        "DISABLING",
+        "DISABLED",
+        "ENABLED_BY_DEFAULT"
+      ]
+    },
+    "RegionOptStatusList": {
+      "type": "list",
+      "member": "RegionOptStatus"
+    },
+    "RequesterComment": {
+      "type": "string",
+      "min": 0,
+      "max": 200
+    },
     "SendPhoneNumberVerificationRequest": {
       "type": "structure",
       "members": {
         "AccountId": "AccountId"
+      }
+    },
+    "StartPrimaryEmailUpdateRequest": {
+      "type": "structure",
+      "required": [
+        "PrimaryEmail"
+      ],
+      "members": {
+        "AccountId": "AccountId",
+        "PrimaryEmail": "PrimaryEmailAddress"
       }
     },
     "StateOrRegion": {

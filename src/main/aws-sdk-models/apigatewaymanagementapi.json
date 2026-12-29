@@ -1,0 +1,13 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "execute-api", "signingName": "execute-api"},
+ "operations": {
+  "deleteConnection": {"method": "DELETE", "uri": "/@connections/{connectionId}", "input": "DeleteConnectionRequest"},
+  "getConnection": {"method": "GET", "uri": "/@connections/{connectionId}", "input": "GetConnectionRequest"},
+  "postToConnection": {"method": "POST", "uri": "/@connections/{connectionId}", "input": "PostToConnectionRequest"}
+ },
+ "shapes": {
+  "DeleteConnectionRequest": {"type": "structure", "members": {"ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}},
+  "GetConnectionRequest": {"type": "structure", "members": {"ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}},
+  "PostToConnectionRequest": {"type": "structure", "members": {"Data": {"shape": "blob"}, "ConnectionId": {"shape": "string", "location": "uri", "locationName": "connectionId"}}, "payload": "Data"}
+ }
+}

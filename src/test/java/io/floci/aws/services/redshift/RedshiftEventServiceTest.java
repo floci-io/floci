@@ -407,6 +407,8 @@ class RedshiftEventServiceTest {
         PaginatedResult<EventSubscription> first = service.describeSubscriptions(null, null, null, 20, null);
         assertEquals(20, first.items().size());
         assertNull(first.nextToken());
+        assertEquals("InvalidParameterValue", code(() -> service.describeSubscriptions(null, null, null, 19, null)));
+        assertEquals("InvalidParameterValue", code(() -> service.describeSubscriptions(null, null, null, 101, null)));
     }
 
     @Test

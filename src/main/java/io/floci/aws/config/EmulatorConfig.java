@@ -778,6 +778,7 @@ public interface EmulatorConfig extends FlociCoreConfig {
         ElastiCacheServiceConfig elasticache();
         MemoryDbServiceConfig memorydb();
         RdsServiceConfig rds();
+        PiServiceConfig pi();
         RedshiftServiceConfig redshift();
         RdsDataServiceConfig rdsData();
         DsqlServiceConfig dsql();
@@ -893,6 +894,13 @@ public interface EmulatorConfig extends FlociCoreConfig {
         SignerServiceConfig signer();
         XrayServiceConfig xray();
         RolesAnywhereServiceConfig rolesanywhere();
+        AmplifyServiceConfig amplify();
+
+        AmplifyBackendServiceConfig amplifybackend();
+
+        AmplifyGen3ServiceConfig amplifygen3();
+
+        AmplifyUiBuilderServiceConfig amplifyuibuilder();
         CognitoIdentityServiceConfig cognitoidentity();
         GlobalAcceleratorServiceConfig globalaccelerator();
         DataSyncServiceConfig datasync();
@@ -997,6 +1005,53 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
     }
 
+    interface AmplifyBackendServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+    }
+
+    interface AmplifyGen3ServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+
+        /** The image builds and servers run in. AWS has both on Node.js 24, and publishes no copy of its own image. */
+        @WithDefault("node:24")
+        String buildImage();
+
+        /** The PostgreSQL image of the databases of an app's backend. AWS has version 17. */
+        @WithDefault("postgres:17-alpine")
+        String databaseImage();
+
+        /** The PostgREST image that answers the Data API of an app's backend. */
+        @WithDefault("postgrest/postgrest:v14.18")
+        String dataApiImage();
+    }
+
+    interface AmplifyUiBuilderServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+
+        Optional<String> dockerNetwork();
+
+        /** The image the jobs of StartCodegenJob run in, which needs Node.js and npm. */
+        @WithDefault("node:22-alpine")
+        String codegenImage();
+    }
+
+    interface AmplifyServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
+
+        Optional<String> dockerNetwork();
+
+        /**
+         * The image the builds of StartJob run in. AWS publishes no copy of its own, so this is one with what the
+         * Amplify Hosting User Guide requires of a custom build image: Git, cURL, OpenSSH, Bash, Node.js and npm.
+         */
+        @WithDefault("node:22")
+        String defaultBuildImage();
+    }
+
     interface RolesAnywhereServiceConfig {
         @WithDefault("true")
         boolean enabled();
@@ -1087,7 +1142,8 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /**
-         * Publish the AWS/Prometheus CloudWatch metrics of every anomaly detector once a minute, as AMP does.
+         * Publish AMP's AWS/Prometheus CloudWatch metrics once a minute, as AMP does: every anomaly detector's, and
+         * those Cortex counts for each workspace.
          * Env: FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED
          */
         @WithDefault("true")
@@ -1483,6 +1539,23 @@ public interface EmulatorConfig extends FlociCoreConfig {
     interface S3VectorsServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Delivers server access logs for the vector buckets whose {@code PutVectorBucketLogging} configuration enables
+         * them, as objects in the target bucket. When off, the configuration is stored and returned but nothing is
+         * delivered.
+         * Env: FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean serverAccessLogsEnabled();
+
+        /**
+         * How often pending server access log records are delivered. S3 Vectors delivers most of them within a few
+         * hours, on a best-effort basis; the default here is that of S3's own server access logs.
+         * Env: FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int serverAccessLogsFlushIntervalSeconds();
     }
 
     interface S3TablesServiceConfig {
@@ -1956,6 +2029,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("native")
         String backend();
 
+        /**
+         * How the native backend keeps the items of its tables: {@code v1} as objects in maps, {@code v2} as bytes in
+         * blocks of memory. Both answer the same, and each opens what the other saved.
+         * Env: FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE.
+         */
+        @WithDefault("v1")
+        NativeEngine nativeEngine();
+
+        /** The engines {@link #nativeEngine()} accepts. */
+        enum NativeEngine { V1, V2 }
+
         /** The DynamoDB Local base URL, required when backend is local. Env: FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT. */
         Optional<String> localEndpoint();
 
@@ -2297,6 +2381,11 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         @WithDefault("false")
         boolean spectrumLakeFormationEnforcement();
+    }
+
+    interface PiServiceConfig {
+        @WithDefault("true")
+        boolean enabled();
     }
 
     interface RdsServiceConfig {
@@ -2701,6 +2790,18 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** Apache Oozie's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
         EmrOozieConfig oozie();
 
+        /**
+         * Hue on a {@code docker} cluster, from the Hue project's image, as no AWS image carries it; off unless
+         * enabled.
+         */
+        EmrHueConfig hue();
+
+        /**
+         * JupyterHub on a {@code docker} cluster, from the Jupyter project's image with Floci's Sparkmagic, as no AWS
+         * image carries it; off unless enabled.
+         */
+        EmrJupyterHubConfig jupyterhub();
+
         /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
         EmrFlinkConfig flink();
 
@@ -2825,6 +2926,68 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("2048")
         int workerMemoryMb();
+    }
+
+    interface EmrHueConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Hue runs it beside its primary node, from
+         * the Hue project's image, its HDFS file browser and YARN job browser on the cluster's. Off by default, as the
+         * image is a pull of about 600 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image Hue runs from, {@code %s} the Hue version of the cluster's release as the Release Guide gives it.
+         * One with no {@code %s} serves every release. Floci starts it as root and runs its {@code startup.sh} as its
+         * {@code hue} user with {@code runuser}, as the Hue project's images have both.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_IMAGE
+         */
+        @WithDefault("gethue/hue:%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container Hue runs in.
+         *
+         * Env var: FLOCI_SERVICES_EMR_HUE_MEMORY_MB
+         */
+        @WithDefault("1024")
+        int memoryMb();
+    }
+
+    interface EmrJupyterHubConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name JupyterHub runs it beside its primary
+         * node, with Sparkmagic's kernels on the cluster's Livy, which {@code floci.services.emr.livy.enabled} runs.
+         * Off by default, as the image is a pull of about 900 MB, to which Floci adds Sparkmagic from conda-forge once.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image JupyterHub runs from, {@code %s} the JupyterHub version of the cluster's release as the Release
+         * Guide gives it. One with no {@code %s} serves every release. Floci adds Sparkmagic to its default image, the
+         * Jupyter project's with JupyterHub and the scientific Python libraries, and keeps that image; another image
+         * runs as it is, so it needs JupyterHub, Sparkmagic, PAM, {@code openssl} and a {@code jovyan} user. Floci
+         * starts it as root.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_IMAGE
+         */
+        @WithDefault("jupyter/scipy-notebook:hub-%s")
+        String image();
+
+        /**
+         * The memory, in MiB, of the container JupyterHub, its users' notebook servers and their kernels run in.
+         *
+         * Env var: FLOCI_SERVICES_EMR_JUPYTERHUB_MEMORY_MB
+         */
+        @WithDefault("2048")
+        int memoryMb();
     }
 
     interface EmrHbaseConfig {
@@ -3157,6 +3320,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long queryCompletionDelayMs();
+
+        /** Publish IncomingLogEvents in the AWS/Logs namespace. */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface CloudWatchMetricsServiceConfig {
@@ -3802,11 +3969,26 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("stub")
         String backend();
 
+        /**
+         * Optional ordered list of model-prefix to backend routes. First matching prefix wins;
+         * unmatched model IDs fall back to {@link #backend()}.
+         */
+        @WithDefault("")
+        List<BedrockBackendRouteConfig> backendRoutes();
+
         BedrockProxyConfig proxy();
 
         BedrockCliConfig cli();
 
         BedrockGuardrailsConfig guardrails();
+    }
+
+    interface BedrockBackendRouteConfig {
+        /** Non-blank literal prefix matched against the incoming Bedrock model ID. */
+        Optional<String> modelPrefix();
+
+        /** Target backend for matching model IDs: {@code stub}, {@code proxy}, or {@code cli}. */
+        Optional<String> backend();
     }
 
     interface BedrockGuardrailsConfig {
@@ -5527,11 +5709,17 @@ public interface EmulatorConfig extends FlociCoreConfig {
 
         /**
          * Most container creates and starts sent to the Docker daemon at once; more wait, up to
-         * {@link #connectionRequestTimeoutSeconds}, for one to finish. 0 means twice the CPUs Floci
+         * {@link #launchSlotTimeoutSeconds}, for one to finish. 0 means twice the CPUs Floci
          * sees, and at least 4. Image pulls, stops, removes and every other call are not limited here.
          */
         @WithDefault("0")
         int maxConcurrentLaunches();
+
+        /**
+         * How long a container create or start waits, in seconds, while {@link #maxConcurrentLaunches}
+         * others run, before it fails. Unset means as long as {@link #connectionRequestTimeoutSeconds}.
+         */
+        Optional<Integer> launchSlotTimeoutSeconds();
 
         /**
          * Whether Lambda containers' exits are seen through one Docker events subscription for the whole

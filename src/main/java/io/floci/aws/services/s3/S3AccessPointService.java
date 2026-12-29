@@ -328,32 +328,61 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
         }
     }
 
+    /**
+     * PutAccessPointPolicy: refuses a policy as S3 Control answered the policies AWS's evaluation suite recorded, an
+     * empty one as one that is not JSON ({@link S3BucketPolicyValidator#validateAccessPointPolicy}). Keeps, beside
+     * the policy, the unique id of each role or user it names, as a bucket policy does ({@link S3PolicyPrincipalIds}):
+     * the IAM User Guide says "the principal ID appears in resource-based policies", and the S3 User Guide names "S3
+     * resource-based policies (bucket policies and access point policies)".
+     */
     public synchronized void putPolicy(String name, String accountId, String region, String policy) {
-        if (policy == null || policy.isBlank()) {
-            throw new AwsException("MalformedPolicy",
-                    "The access point policy is missing or empty.", 400);
-        }
         S3AccessPoint accessPoint = get(name, accountId, region);
+        // The ids are read before the check, so a principal the check finds is one whose id is kept.
+        Map<String, String> principalIds = S3PolicyPrincipalIds.kept(policy, this::heldPrincipalId);
+        String partition = AwsArnUtils.parse(accessPoint.arn()).partition();
         S3BucketPolicyValidator.validateAccessPointPolicy(policy, ResourcePolicyScope.of(
-                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()), this::holdsPrincipal);
+                S3ObjectActions.forControlOperation("PutAccessPointPolicy"), accessPoint.arn()),
+                arn -> principalIds.containsKey(arn) || holdsPrincipal(partition, arn));
         S3BlockPublicAccessSettings inForce = effectivePublicAccessBlock(accessPoint);
         S3BlockPublicAccessSettings bucket = sameAccountBucketPublicAccessBlock(accessPoint);
+        // S3 Control answers the refusal with the bare message, naming neither the caller nor the setting, whether
+        // the access point's own setting or its account's refused it (aws-emulator-evaluation-suite,
+        // access-point-public-policy-blocked-by-own-block-public-policy-rejected,
+        // account-public-access-block-blocks-public-access-point-policy-rejected).
         if (isPolicyPublic(accessPoint, policy)
                 && S3BlockPublicAccessRefusals.refuses("PutAccessPointPolicy", inForce, inForce, bucket)) {
-            throw new AwsException("AccessDenied",
-                    "Access Denied: public policies are prevented by the BlockPublicPolicy setting.", 403);
+            throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         accessPoint.setPolicy(policy);
+        accessPoint.setPolicyPrincipalIds(principalIds.isEmpty() ? null : principalIds);
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
     }
 
-    /** Whether IAM holds the role or user {@code arn} names; none without S3's view of IAM. */
-    private boolean holdsPrincipal(String arn) {
-        return s3Service != null && s3Service.holdsPrincipal(arn);
+    /**
+     * Whether the principal a policy of an access point in {@code partition} names by {@code arn} exists, as S3 answers
+     * it for a bucket policy; none without S3.
+     */
+    private boolean holdsPrincipal(String partition, String arn) {
+        return s3Service != null && s3Service.holdsPrincipal(partition, arn);
+    }
+
+    /** The unique id of the role or user IAM holds under exactly {@code arn}; none without S3. */
+    private Optional<String> heldPrincipalId(String arn) {
+        return s3Service == null ? Optional.empty() : s3Service.heldPrincipalId(arn);
+    }
+
+    /**
+     * The policy of {@code accessPoint} as it is shown and evaluated: a role or user it names written as the ARN IAM
+     * holds the unique id it was kept by under now, and as that id when IAM holds it no more
+     * ({@link S3PolicyPrincipalIds#shown}); as put without S3.
+     */
+    String shownPolicy(S3AccessPoint accessPoint) {
+        return S3PolicyPrincipalIds.shown(accessPoint.getPolicy(), accessPoint.getPolicyPrincipalIds(),
+                (arn, id) -> s3Service == null ? Optional.empty() : s3Service.heldPrincipalArn(arn, id));
     }
 
     public String getPolicy(String name, String accountId, String region) {
-        String policy = get(name, accountId, region).getPolicy();
+        String policy = shownPolicy(get(name, accountId, region));
         if (policy == null || policy.isBlank()) {
             throw noSuchAccessPointPolicy();
         }
@@ -366,12 +395,13 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
             return;
         }
         accessPoint.setPolicy(null);
+        accessPoint.setPolicyPrincipalIds(null);
         accessPointStore.putForAccount(accountId, key(accessPoint.getRegion(), accessPoint.getName()), accessPoint);
     }
 
     public boolean isPolicyPublic(String name, String accountId, String region) {
         S3AccessPoint accessPoint = get(name, accountId, region);
-        String policy = accessPoint.getPolicy();
+        String policy = shownPolicy(accessPoint);
         if (policy == null || policy.isBlank()) {
             throw noSuchAccessPointPolicy();
         }
@@ -395,7 +425,7 @@ public class S3AccessPointService implements Resettable, AccountPurgeable {
     /** Whether {@code RestrictPublicBuckets} applies to {@code accessPoint}, its policy being public. */
     boolean restrictsPublicPolicy(S3AccessPoint accessPoint) {
         return effectivePublicAccessBlock(accessPoint).restrictPublicBuckets()
-                && isPolicyPublic(accessPoint, accessPoint.getPolicy());
+                && isPolicyPublic(accessPoint, shownPolicy(accessPoint));
     }
 
     /** The settings in force on {@code accessPoint}'s bucket where the access point's account owns it, else none. */

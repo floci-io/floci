@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.core.storage.StorageBackend;
@@ -119,14 +120,6 @@ public class BedrockService implements ResourceProvider {
 
     private static final String GUARDRAIL_RESOURCE_PREFIX = "guardrail/";
     private static final String GUARDRAIL_PROFILE_RESOURCE_PREFIX = "guardrail-profile/";
-
-    /**
-     * The actions the Bedrock user guide lets a guardrail resource-based policy grant. A guardrail
-     * profile's policy may grant only {@code bedrock:ApplyGuardrail}.
-     */
-    private static final Set<String> GUARDRAIL_POLICY_ACTIONS =
-            Set.of("bedrock:ApplyGuardrail", "bedrock:GetGuardrail");
-    private static final Set<String> GUARDRAIL_PROFILE_POLICY_ACTIONS = Set.of("bedrock:ApplyGuardrail");
 
     /** What {@code GetResourcePolicy} answers for a guardrail profile holding no policy under the called Region. */
     private static final String EMPTY_POLICY = "{}";
@@ -739,8 +732,8 @@ public class BedrockService implements ResourceProvider {
                     "resourcePolicy must be between 1 and " + RESOURCE_POLICY_MAX + " characters.", 400);
         }
         boolean profile = isGuardrailProfileArn(resourceArn);
-        validateResourcePolicy(policy, resourceArn,
-                profile ? GUARDRAIL_PROFILE_POLICY_ACTIONS : GUARDRAIL_POLICY_ACTIONS);
+        validateResourcePolicy(policy, resourceArn, IamAuthorizedActions.resourcePolicyActions("bedrock",
+                profile ? "guardrail-profile" : "guardrail"));
         if (profile) {
             requireOwnGuardrailProfile(resourceArn);
             guardrailProfilePolicies.put(profilePolicyKey(region, resourceArn), policy);
@@ -1219,7 +1212,7 @@ public class BedrockService implements ResourceProvider {
      * actions, either to the account's root or to {@code *} under an {@code aws:PrincipalOrgID} condition,
      * with no condition but that one and {@code aws:PrincipalOrgPaths}.
      */
-    private void validateResourcePolicy(String policy, String resourceArn, Set<String> allowedActions) {
+    private void validateResourcePolicy(String policy, String resourceArn, List<String> allowedActions) {
         JsonNode document;
         try {
             document = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(policy);
@@ -1383,7 +1376,7 @@ public class BedrockService implements ResourceProvider {
             LOG.debugv("Rejecting Bedrock guardrail kmsKeyId {0}: {1}", kmsKeyId, e.getMessage());
             throw kmsKeyNotUsable(kmsKeyId);
         }
-        if (!key.isEnabled() || "PendingDeletion".equals(key.getKeyState())) {
+        if (!key.isEnabled() || KmsService.isPendingDeletion(key)) {
             throw kmsKeyNotUsable(kmsKeyId);
         }
         return key.getArn();

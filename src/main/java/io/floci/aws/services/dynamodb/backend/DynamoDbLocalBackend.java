@@ -600,10 +600,16 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             if (viewType == null || type.equals(current.getStreamViewType())) {
                 return current;
             }
-            // ponytail: Local cannot retarget a live stream, so a new view type starts a new stream ARN
+            // The view type of a live stream cannot change, so another one starts a new stream
             updateStream(scope, tableName, false, null);
         }
         return updateStream(scope, tableName, true, type);
+    }
+
+    /** DynamoDB Local cannot turn an earlier stream back on, so the table gets a live one of the same view type. */
+    @Override
+    public TableDefinition restoreStream(Scope scope, String tableName, String streamArn, String viewType) {
+        return enableStream(scope, tableName, viewType);
     }
 
     @Override
@@ -622,6 +628,15 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             spec.put("StreamViewType", viewType);
         }
         return table(call(scope, "UpdateTable", body).path("TableDescription"));
+    }
+
+    @Override
+    public TableDefinition updatePointInTimeRecovery(Scope scope, String tableName, boolean enabled,
+                                                     Integer recoveryPeriodInDays) {
+        if (enabled) {
+            LOG.warnv("DynamoDB Local has no point-in-time recovery, leaving it off for table {0}", tableName);
+        }
+        return describeTable(scope, tableName);
     }
 
     @Override
@@ -719,6 +734,24 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         return held;
     }
 
+    /**
+     * The table {@code arn} names, matched on the whole ARN in the account and Region it names, as DynamoDB Local
+     * describes it; empty for an index's ARN, any other, or a table DynamoDB Local does not have.
+     */
+    @Override
+    public Optional<TableDefinition> storedTable(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "dynamodb")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 2 || !"table".equals(parts[0]) || !arn.equals(
+                regionResolver.buildArn("dynamodb", parsed.region(), parsed.accountId(), parsed.resource()))) {
+            return Optional.empty();
+        }
+        return findTable(new Scope(parsed.accountId(), parsed.region()), parts[1]);
+    }
+
     private String existingTableKey(Scope scope, String resourceArn) {
         if (!AwsArnUtils.looksLikeArn(resourceArn)) {
             throw new AwsException("ValidationException", "Invalid TableArn", 400);
@@ -765,12 +798,6 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     public TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                                List<String> removeRegions) {
         throw new AwsException("ValidationException", REPLICAS_UNSUPPORTED, 400);
-    }
-
-    // ponytail: a single-region global table has no replicas, so it is the table itself.
-    @Override
-    public TableDefinition ensureGlobalTable(Scope scope, String tableName) {
-        return describeTable(scope, tableName);
     }
 
     // ponytail: Local cannot list its namespaces, so regions come from the tag store: a region Floci

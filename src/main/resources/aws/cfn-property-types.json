@@ -2,10 +2,25 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-22",
+    "retrieved": "2026-12-29",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
+    "AWS::Amplify::App": "AWS::Amplify::App",
+    "AWS::Amplify::Branch": "AWS::Amplify::Branch",
+    "AWS::Amplify::Domain": "AWS::Amplify::Domain",
+    "AWS::Amplify::Webhook": "AWS::Amplify::Webhook",
+    "AWS::AmplifyGen3::App": "AWS::AmplifyGen3::App",
+    "AWS::AmplifyGen3::DomainAssociation": "AWS::AmplifyGen3::DomainAssociation",
+    "AWS::AmplifyGen3::Environment": "AWS::AmplifyGen3::Environment",
+    "AWS::AmplifyGen3::IntegrationConfiguration": "AWS::AmplifyGen3::IntegrationConfiguration",
+    "AWS::AmplifyGen3::IntegrationConnection": "AWS::AmplifyGen3::IntegrationConnection",
+    "AWS::AmplifyGen3::NetworkConnector": "AWS::AmplifyGen3::NetworkConnector",
+    "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
+    "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
+    "AWS::AmplifyUIBuilder::Theme": "AWS::AmplifyUIBuilder::Theme",
+    "AWS::ApiGateway::DocumentationPart": "AWS::ApiGateway::DocumentationPart",
+    "AWS::ApiGateway::DocumentationVersion": "AWS::ApiGateway::DocumentationVersion",
     "AWS::AutoScaling::LaunchConfiguration": "AWS::AutoScaling::LaunchConfiguration",
     "AWS::CloudWatch::OTelEnrichment": "AWS::CloudWatch::OTelEnrichment",
     "AWS::CloudWatch::ResourceMetricsConfiguration": "AWS::CloudWatch::ResourceMetricsConfiguration",
@@ -35,6 +50,2470 @@
     "AWS::SQS::QueuePolicy": "AWS::SQS::QueuePolicy"
   },
   "shapes": {
+    "AWS::Amplify::App": {
+      "type": "structure",
+      "members": {
+        "AccessToken": "AWS::Amplify::App.AccessToken",
+        "AppId": "AWS::Amplify::App.AppId",
+        "AppName": "AWS::Amplify::App.AppName",
+        "Arn": "AWS::Amplify::App.Arn",
+        "AutoBranchCreationConfig": "AWS::Amplify::App/AutoBranchCreationConfig",
+        "BasicAuthConfig": "AWS::Amplify::App/BasicAuthConfig",
+        "BuildSpec": "AWS::Amplify::App.BuildSpec",
+        "CacheConfig": "AWS::Amplify::App/CacheConfig",
+        "ComputeRoleArn": "AWS::Amplify::App.ComputeRoleArn",
+        "CustomHeaders": "AWS::Amplify::App.CustomHeaders",
+        "CustomRules": "AWS::Amplify::App.CustomRules",
+        "DefaultDomain": "AWS::Amplify::App.DefaultDomain",
+        "Description": "AWS::Amplify::App.Description",
+        "EnableBranchAutoDeletion": "Boolean",
+        "EnvironmentVariables": "AWS::Amplify::App.EnvironmentVariables",
+        "IAMServiceRole": "AWS::Amplify::App.IAMServiceRole",
+        "Name": "AWS::Amplify::App.Name",
+        "OauthToken": "AWS::Amplify::App.OauthToken",
+        "Platform": "String",
+        "Repository": "AWS::Amplify::App.Repository",
+        "Tags": "AWS::Amplify::App.Tags",
+        "JobConfig": "AWS::Amplify::App/JobConfig"
+      },
+      "required": [
+        "Name"
+      ]
+    },
+    "AWS::Amplify::App.AccessToken": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::Amplify::App.AppId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "d[a-z0-9]+"
+    },
+    "AWS::Amplify::App.AppName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::App.Arn": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.BuildSpec": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 25000,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::App.ComputeRoleArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.CustomHeaders": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 25000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.CustomRules": {
+      "type": "list",
+      "member": "AWS::Amplify::App/CustomRule",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::App.DefaultDomain": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000
+    },
+    "AWS::Amplify::App.Description": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::Amplify::App/EnvironmentVariable",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::App.IAMServiceRole": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::App.OauthToken": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.Repository": {
+      "type": "string",
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App.Tags": {
+      "type": "list",
+      "member": "AWS::Amplify::App/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig": {
+      "type": "structure",
+      "members": {
+        "AutoBranchCreationPatterns": "AWS::Amplify::App/AutoBranchCreationConfig.AutoBranchCreationPatterns",
+        "BasicAuthConfig": "AWS::Amplify::App/BasicAuthConfig",
+        "BuildSpec": "AWS::Amplify::App/AutoBranchCreationConfig.BuildSpec",
+        "EnableAutoBranchCreation": "Boolean",
+        "EnableAutoBuild": "Boolean",
+        "EnablePerformanceMode": "Boolean",
+        "EnablePullRequestPreview": "Boolean",
+        "EnvironmentVariables": "AWS::Amplify::App/AutoBranchCreationConfig.EnvironmentVariables",
+        "Framework": "AWS::Amplify::App/AutoBranchCreationConfig.Framework",
+        "PullRequestEnvironmentName": "AWS::Amplify::App/AutoBranchCreationConfig.PullRequestEnvironmentName",
+        "Stage": "String"
+      }
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.AutoBranchCreationPatterns": {
+      "type": "list",
+      "member": "AWS::Amplify::App/AutoBranchCreationConfig.AutoBranchCreationPatterns[]",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.AutoBranchCreationPatterns[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.BuildSpec": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 25000
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::Amplify::App/EnvironmentVariable",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.Framework": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App/AutoBranchCreationConfig.PullRequestEnvironmentName": {
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App/BasicAuthConfig": {
+      "type": "structure",
+      "members": {
+        "EnableBasicAuth": "Boolean",
+        "Username": "AWS::Amplify::App/BasicAuthConfig.Username",
+        "Password": "AWS::Amplify::App/BasicAuthConfig.Password"
+      }
+    },
+    "AWS::Amplify::App/BasicAuthConfig.Password": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Amplify::App/BasicAuthConfig.Username": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Amplify::App/CacheConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "String"
+      }
+    },
+    "AWS::Amplify::App/CustomRule": {
+      "type": "structure",
+      "members": {
+        "Condition": "AWS::Amplify::App/CustomRule.Condition",
+        "Status": "AWS::Amplify::App/CustomRule.Status",
+        "Target": "AWS::Amplify::App/CustomRule.Target",
+        "Source": "AWS::Amplify::App/CustomRule.Source"
+      },
+      "required": [
+        "Target",
+        "Source"
+      ]
+    },
+    "AWS::Amplify::App/CustomRule.Condition": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 2048,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App/CustomRule.Source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::App/CustomRule.Status": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 7,
+      "pattern": ".{3,7}"
+    },
+    "AWS::Amplify::App/CustomRule.Target": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::App/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Amplify::App/EnvironmentVariable.Name",
+        "Value": "AWS::Amplify::App/EnvironmentVariable.Value"
+      },
+      "required": [
+        "Name",
+        "Value"
+      ]
+    },
+    "AWS::Amplify::App/EnvironmentVariable.Name": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App/EnvironmentVariable.Value": {
+      "type": "string",
+      "maxLength": 5500,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::App/JobConfig": {
+      "type": "structure",
+      "members": {
+        "BuildComputeType": "String"
+      },
+      "required": [
+        "BuildComputeType"
+      ]
+    },
+    "AWS::Amplify::App/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Amplify::App/Tag.Key",
+        "Value": "AWS::Amplify::App/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Amplify::App/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z+-=._:/]+$"
+    },
+    "AWS::Amplify::App/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::Amplify::Branch": {
+      "type": "structure",
+      "members": {
+        "AppId": "AWS::Amplify::Branch.AppId",
+        "Arn": "AWS::Amplify::Branch.Arn",
+        "BasicAuthConfig": "AWS::Amplify::Branch/BasicAuthConfig",
+        "Backend": "AWS::Amplify::Branch/Backend",
+        "BranchName": "AWS::Amplify::Branch.BranchName",
+        "BuildSpec": "AWS::Amplify::Branch.BuildSpec",
+        "ComputeRoleArn": "AWS::Amplify::Branch.ComputeRoleArn",
+        "Description": "AWS::Amplify::Branch.Description",
+        "EnableAutoBuild": "Boolean",
+        "EnablePerformanceMode": "Boolean",
+        "EnablePullRequestPreview": "Boolean",
+        "EnableSkewProtection": "Boolean",
+        "EnvironmentVariables": "AWS::Amplify::Branch.EnvironmentVariables",
+        "Framework": "AWS::Amplify::Branch.Framework",
+        "PullRequestEnvironmentName": "AWS::Amplify::Branch.PullRequestEnvironmentName",
+        "Stage": "String",
+        "Tags": "AWS::Amplify::Branch.Tags"
+      },
+      "required": [
+        "AppId",
+        "BranchName"
+      ]
+    },
+    "AWS::Amplify::Branch.AppId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "d[a-z0-9]+"
+    },
+    "AWS::Amplify::Branch.Arn": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch.BranchName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::Branch.BuildSpec": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 25000,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::Branch.ComputeRoleArn": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch.Description": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::Amplify::Branch/EnvironmentVariable",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::Branch.Framework": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch.PullRequestEnvironmentName": {
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch.Tags": {
+      "type": "list",
+      "member": "AWS::Amplify::Branch/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::Branch/Backend": {
+      "type": "structure",
+      "members": {
+        "StackArn": "AWS::Amplify::Branch/Backend.StackArn"
+      }
+    },
+    "AWS::Amplify::Branch/Backend.StackArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::Amplify::Branch/BasicAuthConfig": {
+      "type": "structure",
+      "members": {
+        "EnableBasicAuth": "Boolean",
+        "Username": "AWS::Amplify::Branch/BasicAuthConfig.Username",
+        "Password": "AWS::Amplify::Branch/BasicAuthConfig.Password"
+      },
+      "required": [
+        "Username",
+        "Password"
+      ]
+    },
+    "AWS::Amplify::Branch/BasicAuthConfig.Password": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Amplify::Branch/BasicAuthConfig.Username": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::Amplify::Branch/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Name": "AWS::Amplify::Branch/EnvironmentVariable.Name",
+        "Value": "AWS::Amplify::Branch/EnvironmentVariable.Value"
+      },
+      "required": [
+        "Name",
+        "Value"
+      ]
+    },
+    "AWS::Amplify::Branch/EnvironmentVariable.Name": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch/EnvironmentVariable.Value": {
+      "type": "string",
+      "maxLength": 5500,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Branch/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Amplify::Branch/Tag.Key",
+        "Value": "AWS::Amplify::Branch/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Amplify::Branch/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!aws:)[a-zA-Z+-=._:/]+$"
+    },
+    "AWS::Amplify::Branch/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "AWS::Amplify::Domain": {
+      "type": "structure",
+      "members": {
+        "AppId": "AWS::Amplify::Domain.AppId",
+        "Arn": "AWS::Amplify::Domain.Arn",
+        "AutoSubDomainCreationPatterns": "AWS::Amplify::Domain.AutoSubDomainCreationPatterns",
+        "AutoSubDomainIAMRole": "AWS::Amplify::Domain.AutoSubDomainIAMRole",
+        "CertificateRecord": "AWS::Amplify::Domain.CertificateRecord",
+        "Certificate": "AWS::Amplify::Domain/Certificate",
+        "CertificateSettings": "AWS::Amplify::Domain/CertificateSettings",
+        "DomainName": "AWS::Amplify::Domain.DomainName",
+        "DomainStatus": "String",
+        "UpdateStatus": "String",
+        "EnableAutoSubDomain": "Boolean",
+        "StatusReason": "AWS::Amplify::Domain.StatusReason",
+        "SubDomainSettings": "AWS::Amplify::Domain.SubDomainSettings"
+      },
+      "required": [
+        "AppId",
+        "DomainName",
+        "SubDomainSettings"
+      ]
+    },
+    "AWS::Amplify::Domain.AppId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "d[a-z0-9]+"
+    },
+    "AWS::Amplify::Domain.Arn": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Domain.AutoSubDomainCreationPatterns": {
+      "type": "list",
+      "member": "AWS::Amplify::Domain.AutoSubDomainCreationPatterns[]",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::Domain.AutoSubDomainCreationPatterns[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::Domain.AutoSubDomainIAMRole": {
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "^$|^arn:.+:iam::\\d{12}:role.+"
+    },
+    "AWS::Amplify::Domain.CertificateRecord": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Domain.DomainName": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^(((?!-)[A-Za-z0-9-]{0,62}[A-Za-z0-9])\\.)+((?!-)[A-Za-z0-9-]{1,62}[A-Za-z0-9])(\\.)?$"
+    },
+    "AWS::Amplify::Domain.StatusReason": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Domain.SubDomainSettings": {
+      "type": "list",
+      "member": "AWS::Amplify::Domain/SubDomainSetting",
+      "maxItems": 255,
+      "uniqueItems": false
+    },
+    "AWS::Amplify::Domain/Certificate": {
+      "type": "structure",
+      "members": {
+        "CertificateType": "String",
+        "CertificateArn": "AWS::Amplify::Domain/Certificate.CertificateArn",
+        "CertificateVerificationDNSRecord": "AWS::Amplify::Domain/Certificate.CertificateVerificationDNSRecord"
+      }
+    },
+    "AWS::Amplify::Domain/Certificate.CertificateArn": {
+      "type": "string",
+      "pattern": "\"^arn:aws:acm:[a-z0-9-]+:\\d{12}:certificate\\/.+$\""
+    },
+    "AWS::Amplify::Domain/Certificate.CertificateVerificationDNSRecord": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Domain/CertificateSettings": {
+      "type": "structure",
+      "members": {
+        "CertificateType": "String",
+        "CustomCertificateArn": "AWS::Amplify::Domain/CertificateSettings.CustomCertificateArn"
+      }
+    },
+    "AWS::Amplify::Domain/CertificateSettings.CustomCertificateArn": {
+      "type": "string",
+      "pattern": "^arn:aws:acm:[a-z0-9-]+:\\d{12}:certificate\\/.+$"
+    },
+    "AWS::Amplify::Domain/SubDomainSetting": {
+      "type": "structure",
+      "members": {
+        "Prefix": "AWS::Amplify::Domain/SubDomainSetting.Prefix",
+        "BranchName": "AWS::Amplify::Domain/SubDomainSetting.BranchName"
+      },
+      "required": [
+        "Prefix",
+        "BranchName"
+      ]
+    },
+    "AWS::Amplify::Domain/SubDomainSetting.BranchName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "(?s).+"
+    },
+    "AWS::Amplify::Domain/SubDomainSetting.Prefix": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "(?s).*"
+    },
+    "AWS::Amplify::Webhook": {
+      "type": "structure",
+      "members": {
+        "Arn": "AWS::Amplify::Webhook.Arn",
+        "AppId": "AWS::Amplify::Webhook.AppId",
+        "BranchName": "AWS::Amplify::Webhook.BranchName",
+        "Description": "AWS::Amplify::Webhook.Description",
+        "WebhookId": "AWS::Amplify::Webhook.WebhookId",
+        "WebhookUrl": "AWS::Amplify::Webhook.WebhookUrl",
+        "Tags": "AWS::Amplify::Webhook.Tags"
+      },
+      "required": [
+        "BranchName"
+      ]
+    },
+    "AWS::Amplify::Webhook.AppId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20,
+      "pattern": "^d[a-z0-9]+$"
+    },
+    "AWS::Amplify::Webhook.Arn": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Webhook.BranchName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^(?s).+$"
+    },
+    "AWS::Amplify::Webhook.Description": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Webhook.Tags": {
+      "type": "list",
+      "member": "AWS::Amplify::Webhook/Tag",
+      "uniqueItems": false
+    },
+    "AWS::Amplify::Webhook.WebhookId": {
+      "type": "string",
+      "maxLength": 255
+    },
+    "AWS::Amplify::Webhook.WebhookUrl": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "AWS::Amplify::Webhook/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::Amplify::Webhook/Tag.Key",
+        "Value": "AWS::Amplify::Webhook/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::Amplify::Webhook/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "AWS::Amplify::Webhook/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App": {
+      "type": "structure",
+      "members": {
+        "AppName": "AWS::AmplifyGen3::App.AppName",
+        "AppArn": "AWS::AmplifyGen3::App.AppArn",
+        "SourceConfig": "AWS::AmplifyGen3::App/AppSourceConfig",
+        "Web": "AWS::AmplifyGen3::App/AppWeb",
+        "Backend": "AWS::AmplifyGen3::App/AppBackend",
+        "ProductionEnvironment": "AWS::AmplifyGen3::App/PrescribedEnvironment",
+        "PreviewEnvironment": "AWS::AmplifyGen3::App/PrescribedEnvironment",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::App.Tags"
+      },
+      "required": [
+        "AppName",
+        "ProductionEnvironment",
+        "PreviewEnvironment"
+      ]
+    },
+    "AWS::AmplifyGen3::App.AppArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::App.AppName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::App.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::App/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::App/AccessLogCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "LogGroupArn": "AWS::AmplifyGen3::App/AccessLogCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/AccessLogCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::App/AccessLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::App/AccessLogCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::App/AccessLogS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::App/AccessLogS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "BucketArn": "AWS::AmplifyGen3::App/AccessLogS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/AccessLogS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::App/AppBackend": {
+      "type": "structure",
+      "members": {
+        "MigrationsDirectory": "AWS::AmplifyGen3::App/AppBackend.MigrationsDirectory"
+      }
+    },
+    "AWS::AmplifyGen3::App/AppBackend.MigrationsDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/AppSourceConfig": {
+      "type": "structure",
+      "members": {
+        "GitHubSource": "AWS::AmplifyGen3::App/GitHubSource",
+        "GitLabSource": "AWS::AmplifyGen3::App/GitLabSource"
+      }
+    },
+    "AWS::AmplifyGen3::App/AppWeb": {
+      "type": "structure",
+      "members": {
+        "BuildConfig": "AWS::AmplifyGen3::App/BuildConfig"
+      }
+    },
+    "AWS::AmplifyGen3::App/BuildConfig": {
+      "type": "structure",
+      "members": {
+        "InstallCommand": "AWS::AmplifyGen3::App/BuildConfig.InstallCommand",
+        "BuildCommand": "AWS::AmplifyGen3::App/BuildConfig.BuildCommand",
+        "RootDirectory": "AWS::AmplifyGen3::App/BuildConfig.RootDirectory",
+        "OutputDirectory": "AWS::AmplifyGen3::App/BuildConfig.OutputDirectory"
+      },
+      "required": [
+        "InstallCommand",
+        "BuildCommand",
+        "OutputDirectory"
+      ]
+    },
+    "AWS::AmplifyGen3::App/BuildConfig.BuildCommand": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::AmplifyGen3::App/BuildConfig.InstallCommand": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "AWS::AmplifyGen3::App/BuildConfig.OutputDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/BuildConfig.RootDirectory": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/DatabaseCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "LogGroupArn": "AWS::AmplifyGen3::App/DatabaseCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/DatabaseCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws:logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::App/DatabaseConfig": {
+      "type": "structure",
+      "members": {
+        "MaxBackendCapacityUnits": "Integer",
+        "BackupRetentionDays": "Integer"
+      }
+    },
+    "AWS::AmplifyGen3::App/DatabaseLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::App/DatabaseCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::App/DatabaseS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::App/DatabaseS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "BucketArn": "AWS::AmplifyGen3::App/DatabaseS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/DatabaseS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::App/EnvironmentAliasConfig": {
+      "type": "structure",
+      "members": {
+        "RoutingMode": "String"
+      }
+    },
+    "AWS::AmplifyGen3::App/EnvironmentBackend": {
+      "type": "structure",
+      "members": {
+        "Auth": "Json",
+        "Database": "AWS::AmplifyGen3::App/DatabaseConfig",
+        "DatabaseLogConfig": "AWS::AmplifyGen3::App/DatabaseLogConfig"
+      }
+    },
+    "AWS::AmplifyGen3::App/EnvironmentSourceConfig": {
+      "type": "structure",
+      "members": {
+        "GitSource": "AWS::AmplifyGen3::App/GitSource"
+      },
+      "required": [
+        "GitSource"
+      ]
+    },
+    "AWS::AmplifyGen3::App/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::App/EnvironmentVariable.Key",
+        "Value": "AWS::AmplifyGen3::App/EnvironmentVariable.Value",
+        "Type": "String",
+        "Scope": "String",
+        "Comment": "AWS::AmplifyGen3::App/EnvironmentVariable.Comment"
+      },
+      "required": [
+        "Key",
+        "Type"
+      ]
+    },
+    "AWS::AmplifyGen3::App/EnvironmentVariable.Comment": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::AmplifyGen3::App/EnvironmentVariable.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::App/EnvironmentVariable.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::AmplifyGen3::App/EnvironmentWeb": {
+      "type": "structure",
+      "members": {
+        "AccessLogConfig": "AWS::AmplifyGen3::App/AccessLogConfig",
+        "EnvironmentAliasConfig": "AWS::AmplifyGen3::App/EnvironmentAliasConfig",
+        "SkewProtectionConfig": "AWS::AmplifyGen3::App/SkewProtectionConfig"
+      }
+    },
+    "AWS::AmplifyGen3::App/GitHubSource": {
+      "type": "structure",
+      "members": {
+        "RepositoryUrl": "AWS::AmplifyGen3::App/GitHubSource.RepositoryUrl",
+        "ProductionBranch": "AWS::AmplifyGen3::App/GitHubSource.ProductionBranch"
+      },
+      "required": [
+        "RepositoryUrl",
+        "ProductionBranch"
+      ]
+    },
+    "AWS::AmplifyGen3::App/GitHubSource.ProductionBranch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/GitHubSource.RepositoryUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::App/GitLabSource": {
+      "type": "structure",
+      "members": {
+        "RepositoryUrl": "AWS::AmplifyGen3::App/GitLabSource.RepositoryUrl",
+        "Owner": "AWS::AmplifyGen3::App/GitLabSource.Owner",
+        "ProductionBranch": "AWS::AmplifyGen3::App/GitLabSource.ProductionBranch"
+      },
+      "required": [
+        "RepositoryUrl",
+        "Owner",
+        "ProductionBranch"
+      ]
+    },
+    "AWS::AmplifyGen3::App/GitLabSource.Owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "AWS::AmplifyGen3::App/GitLabSource.ProductionBranch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/GitLabSource.RepositoryUrl": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::App/GitSource": {
+      "type": "structure",
+      "members": {
+        "BranchMatchPatterns": "AWS::AmplifyGen3::App/GitSource.BranchMatchPatterns",
+        "DeploymentTriggerEvents": "AWS::AmplifyGen3::App/GitSource.DeploymentTriggerEvents"
+      },
+      "required": [
+        "BranchMatchPatterns"
+      ]
+    },
+    "AWS::AmplifyGen3::App/GitSource.BranchMatchPatterns": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::App/GitSource.BranchMatchPatterns[]",
+      "minItems": 1,
+      "maxItems": 50
+    },
+    "AWS::AmplifyGen3::App/GitSource.BranchMatchPatterns[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::App/GitSource.DeploymentTriggerEvents": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::App/GradualRolloutConfig": {
+      "type": "structure",
+      "members": {
+        "PresetConfig": "AWS::AmplifyGen3::App/PresetConfig"
+      },
+      "required": [
+        "PresetConfig"
+      ]
+    },
+    "AWS::AmplifyGen3::App/NetworkConfig": {
+      "type": "structure",
+      "members": {
+        "BuildNetworkConnectorArn": "AWS::AmplifyGen3::App/NetworkConfig.BuildNetworkConnectorArn",
+        "ComputeNetworkConnectorArn": "AWS::AmplifyGen3::App/NetworkConfig.ComputeNetworkConnectorArn"
+      }
+    },
+    "AWS::AmplifyGen3::App/NetworkConfig.BuildNetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::App/NetworkConfig.ComputeNetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment": {
+      "type": "structure",
+      "members": {
+        "EnvironmentName": "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentName",
+        "EnvironmentArn": "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentArn",
+        "EnvironmentRoleArn": "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentRoleArn",
+        "EnvironmentRolePermissionMode": "String",
+        "NetworkConfig": "AWS::AmplifyGen3::App/NetworkConfig",
+        "SourceConfig": "AWS::AmplifyGen3::App/EnvironmentSourceConfig",
+        "WafLogConfigs": "AWS::AmplifyGen3::App/PrescribedEnvironment.WafLogConfigs",
+        "GradualRolloutConfig": "AWS::AmplifyGen3::App/GradualRolloutConfig",
+        "Web": "AWS::AmplifyGen3::App/EnvironmentWeb",
+        "Backend": "AWS::AmplifyGen3::App/EnvironmentBackend",
+        "CreatedAt": "String",
+        "EnvironmentVariables": "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentVariables"
+      },
+      "required": [
+        "EnvironmentRoleArn"
+      ]
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentRoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::App/EnvironmentVariable"
+    },
+    "AWS::AmplifyGen3::App/PrescribedEnvironment.WafLogConfigs": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::App/WafLogConfig",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::AmplifyGen3::App/PresetConfig": {
+      "type": "structure",
+      "members": {
+        "Preset": "String"
+      },
+      "required": [
+        "Preset"
+      ]
+    },
+    "AWS::AmplifyGen3::App/SkewProtectionConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "CookieMaxAgeSeconds": "Integer"
+      }
+    },
+    "AWS::AmplifyGen3::App/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::App/Tag.Key",
+        "Value": "AWS::AmplifyGen3::App/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::App/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::App/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyGen3::App/WafCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "Scope": "String",
+        "LogGroupArn": "AWS::AmplifyGen3::App/WafCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/WafCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::App/WafLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::App/WafCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::App/WafS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::App/WafS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "Scope": "String",
+        "BucketArn": "AWS::AmplifyGen3::App/WafS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::App/WafS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation": {
+      "type": "structure",
+      "members": {
+        "AppName": "AWS::AmplifyGen3::DomainAssociation.AppName",
+        "DomainName": "AWS::AmplifyGen3::DomainAssociation.DomainName",
+        "DomainAssociationArn": "AWS::AmplifyGen3::DomainAssociation.DomainAssociationArn",
+        "Routing": "AWS::AmplifyGen3::DomainAssociation/Routing",
+        "DnsManagementType": "String",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::DomainAssociation.Tags"
+      },
+      "required": [
+        "AppName",
+        "DomainName",
+        "Routing",
+        "DnsManagementType"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation.AppName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::DomainAssociation.DomainAssociationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:app/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?/domain/([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.){1,31}[a-z]{2,}$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation.DomainName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 64,
+      "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.){1,31}[a-z]{2,}$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::DomainAssociation/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::DomainAssociation/AliasRouting": {
+      "type": "structure",
+      "members": {
+        "AliasArn": "AWS::AmplifyGen3::DomainAssociation/AliasRouting.AliasArn"
+      },
+      "required": [
+        "AliasArn"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/AliasRouting.AliasArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::DomainAssociation/RedirectRouting": {
+      "type": "structure",
+      "members": {
+        "TargetUrl": "AWS::AmplifyGen3::DomainAssociation/RedirectRouting.TargetUrl",
+        "StatusCode": "String"
+      },
+      "required": [
+        "TargetUrl",
+        "StatusCode"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/RedirectRouting.TargetUrl": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 2048,
+      "pattern": "^https://.*$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Routing": {
+      "type": "structure",
+      "members": {
+        "Alias": "AWS::AmplifyGen3::DomainAssociation/AliasRouting",
+        "Redirect": "AWS::AmplifyGen3::DomainAssociation/RedirectRouting"
+      }
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::DomainAssociation/Tag.Key",
+        "Value": "AWS::AmplifyGen3::DomainAssociation/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyGen3::Environment": {
+      "type": "structure",
+      "members": {
+        "AppName": "AWS::AmplifyGen3::Environment.AppName",
+        "EnvironmentName": "AWS::AmplifyGen3::Environment.EnvironmentName",
+        "EnvironmentArn": "AWS::AmplifyGen3::Environment.EnvironmentArn",
+        "Type": "String",
+        "EnvironmentRoleArn": "AWS::AmplifyGen3::Environment.EnvironmentRoleArn",
+        "EnvironmentRolePermissionMode": "String",
+        "NetworkConfig": "AWS::AmplifyGen3::Environment/NetworkConfig",
+        "SourceConfig": "AWS::AmplifyGen3::Environment/EnvironmentSourceConfig",
+        "WafLogConfigs": "AWS::AmplifyGen3::Environment.WafLogConfigs",
+        "GradualRolloutConfig": "AWS::AmplifyGen3::Environment/GradualRolloutConfig",
+        "Web": "AWS::AmplifyGen3::Environment/EnvironmentWeb",
+        "Backend": "AWS::AmplifyGen3::Environment/EnvironmentBackend",
+        "EnvironmentVariables": "AWS::AmplifyGen3::Environment.EnvironmentVariables",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::Environment.Tags"
+      },
+      "required": [
+        "AppName",
+        "EnvironmentName",
+        "EnvironmentRoleArn"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment.AppName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::Environment.EnvironmentArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::Environment.EnvironmentName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::Environment.EnvironmentRoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::Environment.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::Environment/EnvironmentVariable"
+    },
+    "AWS::AmplifyGen3::Environment.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::Environment/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::Environment.WafLogConfigs": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::Environment/WafLogConfig",
+      "minItems": 1,
+      "maxItems": 1
+    },
+    "AWS::AmplifyGen3::Environment/AccessLogCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "LogGroupArn": "AWS::AmplifyGen3::Environment/AccessLogCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/AccessLogCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::Environment/AccessLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::Environment/AccessLogCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::Environment/AccessLogS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/AccessLogS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "BucketArn": "AWS::AmplifyGen3::Environment/AccessLogS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/AccessLogS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "LogGroupArn": "AWS::AmplifyGen3::Environment/DatabaseCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1011,
+      "pattern": "^arn:aws:logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseConfig": {
+      "type": "structure",
+      "members": {
+        "MaxBackendCapacityUnits": "Integer",
+        "BackupRetentionDays": "Integer"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::Environment/DatabaseCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::Environment/DatabaseS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "BucketArn": "AWS::AmplifyGen3::Environment/DatabaseS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/DatabaseS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentAliasConfig": {
+      "type": "structure",
+      "members": {
+        "RoutingMode": "String"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentBackend": {
+      "type": "structure",
+      "members": {
+        "Auth": "Json",
+        "Database": "AWS::AmplifyGen3::Environment/DatabaseConfig",
+        "DatabaseLogConfig": "AWS::AmplifyGen3::Environment/DatabaseLogConfig"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentSourceConfig": {
+      "type": "structure",
+      "members": {
+        "GitSource": "AWS::AmplifyGen3::Environment/GitSource"
+      },
+      "required": [
+        "GitSource"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::Environment/EnvironmentVariable.Key",
+        "Value": "AWS::AmplifyGen3::Environment/EnvironmentVariable.Value",
+        "Type": "String",
+        "Scope": "String",
+        "Comment": "AWS::AmplifyGen3::Environment/EnvironmentVariable.Comment"
+      },
+      "required": [
+        "Key",
+        "Type"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentVariable.Comment": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 1024
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentVariable.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentVariable.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::AmplifyGen3::Environment/EnvironmentWeb": {
+      "type": "structure",
+      "members": {
+        "AccessLogConfig": "AWS::AmplifyGen3::Environment/AccessLogConfig",
+        "EnvironmentAliasConfig": "AWS::AmplifyGen3::Environment/EnvironmentAliasConfig",
+        "SkewProtectionConfig": "AWS::AmplifyGen3::Environment/SkewProtectionConfig"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/GitSource": {
+      "type": "structure",
+      "members": {
+        "BranchMatchPatterns": "AWS::AmplifyGen3::Environment/GitSource.BranchMatchPatterns",
+        "DeploymentTriggerEvents": "AWS::AmplifyGen3::Environment/GitSource.DeploymentTriggerEvents"
+      },
+      "required": [
+        "BranchMatchPatterns"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/GitSource.BranchMatchPatterns": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::Environment/GitSource.BranchMatchPatterns[]",
+      "minItems": 1,
+      "maxItems": 50
+    },
+    "AWS::AmplifyGen3::Environment/GitSource.BranchMatchPatterns[]": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::Environment/GitSource.DeploymentTriggerEvents": {
+      "type": "list",
+      "member": "String",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::Environment/GradualRolloutConfig": {
+      "type": "structure",
+      "members": {
+        "PresetConfig": "AWS::AmplifyGen3::Environment/PresetConfig"
+      },
+      "required": [
+        "PresetConfig"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/NetworkConfig": {
+      "type": "structure",
+      "members": {
+        "BuildNetworkConnectorArn": "AWS::AmplifyGen3::Environment/NetworkConfig.BuildNetworkConnectorArn",
+        "ComputeNetworkConnectorArn": "AWS::AmplifyGen3::Environment/NetworkConfig.ComputeNetworkConnectorArn"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/NetworkConfig.BuildNetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::Environment/NetworkConfig.ComputeNetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::Environment/PresetConfig": {
+      "type": "structure",
+      "members": {
+        "Preset": "String"
+      },
+      "required": [
+        "Preset"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/SkewProtectionConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "CookieMaxAgeSeconds": "Integer"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::Environment/Tag.Key",
+        "Value": "AWS::AmplifyGen3::Environment/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::Environment/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyGen3::Environment/WafCloudWatchLogsConfig": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "Scope": "String",
+        "LogGroupArn": "AWS::AmplifyGen3::Environment/WafCloudWatchLogsConfig.LogGroupArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/WafCloudWatchLogsConfig.LogGroupArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):logs:[a-z0-9-]+:[0-9]{12}:log-group:.+$"
+    },
+    "AWS::AmplifyGen3::Environment/WafLogConfig": {
+      "type": "structure",
+      "members": {
+        "CloudWatchLogsConfig": "AWS::AmplifyGen3::Environment/WafCloudWatchLogsConfig",
+        "S3Config": "AWS::AmplifyGen3::Environment/WafS3Config"
+      }
+    },
+    "AWS::AmplifyGen3::Environment/WafS3Config": {
+      "type": "structure",
+      "members": {
+        "Status": "String",
+        "SamplingRate": "Integer",
+        "Scope": "String",
+        "BucketArn": "AWS::AmplifyGen3::Environment/WafS3Config.BucketArn"
+      },
+      "required": [
+        "Status"
+      ]
+    },
+    "AWS::AmplifyGen3::Environment/WafS3Config.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration": {
+      "type": "structure",
+      "members": {
+        "IntegrationArn": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationArn",
+        "IntegrationName": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationName",
+        "IntegrationTypeId": "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationTypeId",
+        "ResourceConfiguration": "AWS::AmplifyGen3::IntegrationConfiguration/ResourceConfiguration",
+        "EnvironmentVariables": "AWS::AmplifyGen3::IntegrationConfiguration.EnvironmentVariables",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::IntegrationConfiguration.Tags"
+      },
+      "required": [
+        "IntegrationName",
+        "IntegrationTypeId"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.EnvironmentVariables": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable",
+      "maxItems": 50,
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.IntegrationTypeId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::IntegrationConfiguration/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration": {
+      "type": "structure",
+      "members": {
+        "RegionName": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.RegionName",
+        "ModelId": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.ModelId"
+      },
+      "required": [
+        "RegionName"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.ModelId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration.RegionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z]{2}(-[a-z]+)+-\\d$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration": {
+      "type": "structure",
+      "members": {
+        "ResourceArn": "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration.ResourceArn"
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration.ResourceArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration": {
+      "type": "structure",
+      "members": {
+        "ClusterArn": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.ClusterArn",
+        "DatabaseUser": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.DatabaseUser"
+      },
+      "required": [
+        "ClusterArn",
+        "DatabaseUser"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.ClusterArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration.DatabaseUser": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Key",
+        "KeyOverride": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.KeyOverride",
+        "Value": "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Value",
+        "Type": "String"
+      },
+      "required": [
+        "Key"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.KeyOverride": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z]([a-zA-Z0-9_])*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/EnvironmentVariable.Value": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/ResourceConfiguration": {
+      "type": "structure",
+      "members": {
+        "S3": "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration",
+        "Dsql": "AWS::AmplifyGen3::IntegrationConfiguration/DsqlConfiguration",
+        "Bedrock": "AWS::AmplifyGen3::IntegrationConfiguration/BedrockConfiguration",
+        "Custom": "AWS::AmplifyGen3::IntegrationConfiguration/CustomConfiguration"
+      }
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration": {
+      "type": "structure",
+      "members": {
+        "BucketArn": "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration.BucketArn"
+      },
+      "required": [
+        "BucketArn"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/S3Configuration.BucketArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Key",
+        "Value": "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::IntegrationConfiguration/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyGen3::IntegrationConnection": {
+      "type": "structure",
+      "members": {
+        "ConnectionId": "AWS::AmplifyGen3::IntegrationConnection.ConnectionId",
+        "IntegrationArn": "AWS::AmplifyGen3::IntegrationConnection.IntegrationArn",
+        "IntegrationName": "AWS::AmplifyGen3::IntegrationConnection.IntegrationName",
+        "EnvironmentArn": "AWS::AmplifyGen3::IntegrationConnection.EnvironmentArn",
+        "CreatedAt": "String"
+      },
+      "required": [
+        "IntegrationArn",
+        "EnvironmentArn"
+      ]
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.ConnectionId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.EnvironmentArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.IntegrationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "AWS::AmplifyGen3::IntegrationConnection.IntegrationName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 140,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector": {
+      "type": "structure",
+      "members": {
+        "NetworkConnectorArn": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorArn",
+        "NetworkConnectorName": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorName",
+        "SubnetIds": "AWS::AmplifyGen3::NetworkConnector.SubnetIds",
+        "SecurityGroupIds": "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds",
+        "NetworkConnectorRoleArn": "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorRoleArn",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::NetworkConnector.Tags"
+      },
+      "required": [
+        "NetworkConnectorName",
+        "SubnetIds",
+        "SecurityGroupIds",
+        "NetworkConnectorRoleArn"
+      ]
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:network-connector/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.NetworkConnectorRoleArn": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 2048,
+      "pattern": "^arn:(aws[a-zA-Z-]*)?:iam::\\d{12}:role/?[a-zA-Z_0-9+=,.@\\-_/]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds[]",
+      "minItems": 1,
+      "maxItems": 5
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SecurityGroupIds[]": {
+      "type": "string",
+      "minLength": 11,
+      "maxLength": 20,
+      "pattern": "^sg-[a-z0-9]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SubnetIds": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector.SubnetIds[]",
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "AWS::AmplifyGen3::NetworkConnector.SubnetIds[]": {
+      "type": "string",
+      "minLength": 15,
+      "maxLength": 24,
+      "pattern": "^subnet-[a-z0-9]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::NetworkConnector/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::NetworkConnector/Tag.Key",
+        "Value": "AWS::AmplifyGen3::NetworkConnector/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::NetworkConnector/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
+    },
+    "AWS::AmplifyUIBuilder::Component": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentBindingProperties",
+        "Children": "AWS::AmplifyUIBuilder::Component.Children",
+        "CollectionProperties": "AWS::AmplifyUIBuilder::Component/ComponentCollectionProperties",
+        "ComponentType": "AWS::AmplifyUIBuilder::Component.ComponentType",
+        "CreatedAt": "String",
+        "EnvironmentName": "String",
+        "Events": "AWS::AmplifyUIBuilder::Component/ComponentEvents",
+        "Id": "String",
+        "ModifiedAt": "String",
+        "Name": "AWS::AmplifyUIBuilder::Component.Name",
+        "Overrides": "AWS::AmplifyUIBuilder::Component/ComponentOverrides",
+        "Properties": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "SchemaVersion": "String",
+        "SourceId": "String",
+        "Tags": "AWS::AmplifyUIBuilder::Component/Tags",
+        "Variants": "AWS::AmplifyUIBuilder::Component.Variants"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentChild"
+    },
+    "AWS::AmplifyUIBuilder::Component.ComponentType": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Component.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Component.Variants": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentVariant"
+    },
+    "AWS::AmplifyUIBuilder::Component/ActionParameters": {
+      "type": "structure",
+      "members": {
+        "Type": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Url": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Anchor": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Target": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Global": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Model": "String",
+        "Id": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Fields": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "State": "AWS::AmplifyUIBuilder::Component/MutationActionSetStateParameter"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValue"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties",
+        "DefaultValue": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "Model": "String",
+        "Field": "String",
+        "Predicates": "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties.Predicates",
+        "UserAttribute": "String",
+        "Bucket": "String",
+        "Key": "String",
+        "DefaultValue": "String",
+        "SlotName": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentBindingPropertiesValueProperties.Predicates": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentChild": {
+      "type": "structure",
+      "members": {
+        "ComponentType": "String",
+        "Name": "String",
+        "Properties": "AWS::AmplifyUIBuilder::Component/ComponentProperties",
+        "Children": "AWS::AmplifyUIBuilder::Component/ComponentChild.Children",
+        "Events": "AWS::AmplifyUIBuilder::Component/ComponentEvents",
+        "SourceId": "String"
+      },
+      "required": [
+        "ComponentType",
+        "Name",
+        "Properties"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentChild.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentChild"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentCollectionProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentConditionProperty": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String",
+        "Operator": "String",
+        "Operand": "String",
+        "Then": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "Else": "AWS::AmplifyUIBuilder::Component/ComponentProperty",
+        "OperandType": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration": {
+      "type": "structure",
+      "members": {
+        "Model": "String",
+        "Sort": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Sort",
+        "Predicate": "AWS::AmplifyUIBuilder::Component/Predicate",
+        "Identifiers": "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Identifiers"
+      },
+      "required": [
+        "Model"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Identifiers": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentDataConfiguration.Sort": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/SortProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentEvent": {
+      "type": "structure",
+      "members": {
+        "Action": "String",
+        "Parameters": "AWS::AmplifyUIBuilder::Component/ActionParameters",
+        "BindingEvent": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentEvents": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentEvent"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentOverrides": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentOverridesValue"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentOverridesValue": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperty": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties",
+        "CollectionBindingProperties": "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties",
+        "DefaultValue": "String",
+        "Model": "String",
+        "Bindings": "AWS::AmplifyUIBuilder::Component/FormBindings",
+        "Event": "String",
+        "UserAttribute": "String",
+        "Concat": "AWS::AmplifyUIBuilder::Component/ComponentProperty.Concat",
+        "Condition": "AWS::AmplifyUIBuilder::Component/ComponentConditionProperty",
+        "Configured": "Boolean",
+        "Type": "String",
+        "ImportedValue": "String",
+        "ComponentName": "String",
+        "Property": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentProperty.Concat": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentPropertyBindingProperties": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String"
+      },
+      "required": [
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentVariant": {
+      "type": "structure",
+      "members": {
+        "VariantValues": "AWS::AmplifyUIBuilder::Component/ComponentVariantValues",
+        "Overrides": "AWS::AmplifyUIBuilder::Component/ComponentOverrides"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/ComponentVariantValues": {
+      "type": "map",
+      "value": "String"
+    },
+    "AWS::AmplifyUIBuilder::Component/FormBindingElement": {
+      "type": "structure",
+      "members": {
+        "Element": "String",
+        "Property": "String"
+      },
+      "required": [
+        "Element",
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/FormBindings": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/FormBindingElement"
+    },
+    "AWS::AmplifyUIBuilder::Component/MutationActionSetStateParameter": {
+      "type": "structure",
+      "members": {
+        "ComponentName": "String",
+        "Property": "String",
+        "Set": "AWS::AmplifyUIBuilder::Component/ComponentProperty"
+      },
+      "required": [
+        "ComponentName",
+        "Property",
+        "Set"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate": {
+      "type": "structure",
+      "members": {
+        "Or": "AWS::AmplifyUIBuilder::Component/Predicate.Or",
+        "And": "AWS::AmplifyUIBuilder::Component/Predicate.And",
+        "Field": "String",
+        "Operator": "String",
+        "Operand": "String",
+        "OperandType": "AWS::AmplifyUIBuilder::Component/Predicate.OperandType"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.And": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.OperandType": {
+      "type": "string",
+      "pattern": "^boolean|string|number$"
+    },
+    "AWS::AmplifyUIBuilder::Component/Predicate.Or": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Component/Predicate"
+    },
+    "AWS::AmplifyUIBuilder::Component/SortDirection": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Component/SortProperty": {
+      "type": "structure",
+      "members": {
+        "Field": "String",
+        "Direction": "AWS::AmplifyUIBuilder::Component/SortDirection"
+      },
+      "required": [
+        "Direction",
+        "Field"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Component/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Component/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Component/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Form": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "Cta": "AWS::AmplifyUIBuilder::Form/FormCTA",
+        "DataType": "AWS::AmplifyUIBuilder::Form/FormDataTypeConfig",
+        "EnvironmentName": "String",
+        "Fields": "AWS::AmplifyUIBuilder::Form/FieldsMap",
+        "FormActionType": "AWS::AmplifyUIBuilder::Form/FormActionType",
+        "Id": "String",
+        "LabelDecorator": "AWS::AmplifyUIBuilder::Form/LabelDecorator",
+        "Name": "AWS::AmplifyUIBuilder::Form.Name",
+        "SchemaVersion": "String",
+        "SectionalElements": "AWS::AmplifyUIBuilder::Form/SectionalElementMap",
+        "Style": "AWS::AmplifyUIBuilder::Form/FormStyle",
+        "Tags": "AWS::AmplifyUIBuilder::Form/Tags"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldConfig": {
+      "type": "structure",
+      "members": {
+        "Label": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition",
+        "Excluded": "Boolean",
+        "InputType": "AWS::AmplifyUIBuilder::Form/FieldInputConfig",
+        "Validations": "AWS::AmplifyUIBuilder::Form/FieldConfig.Validations"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldConfig.Validations": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldInputConfig": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Required": "Boolean",
+        "ReadOnly": "Boolean",
+        "Placeholder": "String",
+        "DefaultValue": "String",
+        "DescriptiveText": "String",
+        "DefaultChecked": "Boolean",
+        "DefaultCountryCode": "String",
+        "ValueMappings": "AWS::AmplifyUIBuilder::Form/ValueMappings",
+        "Name": "String",
+        "MinValue": "Double",
+        "MaxValue": "Double",
+        "Step": "Double",
+        "Value": "String",
+        "IsArray": "Boolean",
+        "FileUploaderConfig": "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldPosition": {
+      "type": "json"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "StrValues": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.StrValues",
+        "NumValues": "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.NumValues",
+        "ValidationMessage": "String"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.NumValues": {
+      "type": "list",
+      "member": "Double"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldValidationConfiguration.StrValues": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Form/FieldsMap": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/FieldConfig"
+    },
+    "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig": {
+      "type": "structure",
+      "members": {
+        "AccessLevel": "AWS::AmplifyUIBuilder::Form/StorageAccessLevel",
+        "AcceptedFileTypes": "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig.AcceptedFileTypes",
+        "ShowThumbnails": "Boolean",
+        "IsResumable": "Boolean",
+        "MaxFileCount": "Double",
+        "MaxSize": "Double"
+      },
+      "required": [
+        "AcceptedFileTypes",
+        "AccessLevel"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FileUploaderFieldConfig.AcceptedFileTypes": {
+      "type": "list",
+      "member": "String"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormActionType": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormButton": {
+      "type": "structure",
+      "members": {
+        "Excluded": "Boolean",
+        "Children": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormButtonsPosition": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormCTA": {
+      "type": "structure",
+      "members": {
+        "Position": "AWS::AmplifyUIBuilder::Form/FormButtonsPosition",
+        "Clear": "AWS::AmplifyUIBuilder::Form/FormButton",
+        "Cancel": "AWS::AmplifyUIBuilder::Form/FormButton",
+        "Submit": "AWS::AmplifyUIBuilder::Form/FormButton"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormDataSourceType": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormDataTypeConfig": {
+      "type": "structure",
+      "members": {
+        "DataSourceType": "AWS::AmplifyUIBuilder::Form/FormDataSourceType",
+        "DataTypeName": "String"
+      },
+      "required": [
+        "DataSourceType",
+        "DataTypeName"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingProperties": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValue"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValue": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValueProperties"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputBindingPropertiesValueProperties": {
+      "type": "structure",
+      "members": {
+        "Model": "String"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValueProperty": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputValuePropertyBindingProperties",
+        "Concat": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty.Concat"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValueProperty.Concat": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty"
+    },
+    "AWS::AmplifyUIBuilder::Form/FormInputValuePropertyBindingProperties": {
+      "type": "structure",
+      "members": {
+        "Property": "String",
+        "Field": "String"
+      },
+      "required": [
+        "Property"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/FormStyle": {
+      "type": "structure",
+      "members": {
+        "HorizontalGap": "AWS::AmplifyUIBuilder::Form/FormStyleConfig",
+        "VerticalGap": "AWS::AmplifyUIBuilder::Form/FormStyleConfig",
+        "OuterPadding": "AWS::AmplifyUIBuilder::Form/FormStyleConfig"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Form/FormStyleConfig": {
+      "type": "json"
+    },
+    "AWS::AmplifyUIBuilder::Form/LabelDecorator": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/SectionalElement": {
+      "type": "structure",
+      "members": {
+        "Type": "String",
+        "Position": "AWS::AmplifyUIBuilder::Form/FieldPosition",
+        "Text": "String",
+        "Level": "Double",
+        "Orientation": "String",
+        "Excluded": "Boolean"
+      },
+      "required": [
+        "Type"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/SectionalElementMap": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/SectionalElement"
+    },
+    "AWS::AmplifyUIBuilder::Form/StorageAccessLevel": {
+      "type": "string"
+    },
+    "AWS::AmplifyUIBuilder::Form/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Form/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Form/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMapping": {
+      "type": "structure",
+      "members": {
+        "DisplayValue": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty",
+        "Value": "AWS::AmplifyUIBuilder::Form/FormInputValueProperty"
+      },
+      "required": [
+        "Value"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMappings": {
+      "type": "structure",
+      "members": {
+        "Values": "AWS::AmplifyUIBuilder::Form/ValueMappings.Values",
+        "BindingProperties": "AWS::AmplifyUIBuilder::Form/FormInputBindingProperties"
+      },
+      "required": [
+        "Values"
+      ]
+    },
+    "AWS::AmplifyUIBuilder::Form/ValueMappings.Values": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Form/ValueMapping"
+    },
+    "AWS::AmplifyUIBuilder::Theme": {
+      "type": "structure",
+      "members": {
+        "AppId": "String",
+        "CreatedAt": "String",
+        "EnvironmentName": "String",
+        "Id": "String",
+        "ModifiedAt": "String",
+        "Name": "AWS::AmplifyUIBuilder::Theme.Name",
+        "Overrides": "AWS::AmplifyUIBuilder::Theme.Overrides",
+        "Tags": "AWS::AmplifyUIBuilder::Theme/Tags",
+        "Values": "AWS::AmplifyUIBuilder::Theme.Values"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Theme.Name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "AWS::AmplifyUIBuilder::Theme.Overrides": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme.Values": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme/Tags": {
+      "type": "map",
+      "value": "AWS::AmplifyUIBuilder::Theme/Tags.*"
+    },
+    "AWS::AmplifyUIBuilder::Theme/Tags.*": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValue": {
+      "type": "structure",
+      "members": {
+        "Value": "String",
+        "Children": "AWS::AmplifyUIBuilder::Theme/ThemeValue.Children"
+      }
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValue.Children": {
+      "type": "list",
+      "member": "AWS::AmplifyUIBuilder::Theme/ThemeValues"
+    },
+    "AWS::AmplifyUIBuilder::Theme/ThemeValues": {
+      "type": "structure",
+      "members": {
+        "Key": "String",
+        "Value": "AWS::AmplifyUIBuilder::Theme/ThemeValue"
+      }
+    },
+    "AWS::ApiGateway::DocumentationPart": {
+      "type": "structure",
+      "members": {
+        "DocumentationPartId": "String",
+        "Location": "AWS::ApiGateway::DocumentationPart/Location",
+        "Properties": "String",
+        "RestApiId": "String"
+      },
+      "required": [
+        "Location",
+        "Properties",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationPart/Location": {
+      "type": "structure",
+      "members": {
+        "Method": "String",
+        "Name": "String",
+        "Path": "String",
+        "StatusCode": "String",
+        "Type": "String"
+      }
+    },
+    "AWS::ApiGateway::DocumentationVersion": {
+      "type": "structure",
+      "members": {
+        "Description": "String",
+        "DocumentationVersion": "AWS::ApiGateway::DocumentationVersion.DocumentationVersion",
+        "RestApiId": "AWS::ApiGateway::DocumentationVersion.RestApiId"
+      },
+      "required": [
+        "DocumentationVersion",
+        "RestApiId"
+      ]
+    },
+    "AWS::ApiGateway::DocumentationVersion.DocumentationVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "AWS::ApiGateway::DocumentationVersion.RestApiId": {
+      "type": "string",
+      "minLength": 1
+    },
     "AWS::AutoScaling::LaunchConfiguration": {
       "type": "structure",
       "members": {

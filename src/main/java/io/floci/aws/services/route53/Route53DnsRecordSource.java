@@ -6,12 +6,14 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsLookupHelper;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.dns.SrvRecord;
+import io.floci.aws.core.common.dns.TxtRecord;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.core.dns.DnsRecord;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -131,7 +133,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
             case 1, 28 -> value -> new DnsRecord.Address(type, value);
             case 2 -> DnsRecord.Ns::new;
             case 6 -> DnsRecord.Soa::new;
-            default -> DnsRecord.Txt::new;
+            default -> TxtRecord::new;
         };
         DnsAnswer answer = buildPublicRecords(name, type, zone.matchingRecords().stream()
                 .filter(record -> record.getType().equals(recordType)).toList(),
@@ -210,7 +212,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (fields.length != 4) {
             throw new IllegalArgumentException("SRV record must contain priority, weight, port and target");
         }
-        return new DnsRecord.Srv(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
+        return new SrvRecord(Integer.parseInt(fields[0]), Integer.parseInt(fields[1]),
                 Integer.parseInt(fields[2]), fields[3]);
     }
 

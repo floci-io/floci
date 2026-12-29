@@ -16,6 +16,7 @@ import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import io.floci.aws.testutil.LogCapture;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -143,6 +144,7 @@ class StsQueryHandlerTest {
                 mock(CentralRootAccess.class),
                 tokenIssuer,
                 new RequestContext(),
+                mock(CurrentVertxRequest.class),
                 clock);
     }
 
@@ -1211,7 +1213,7 @@ class StsQueryHandlerTest {
                 new RegionResolver(REGION, "000000000000"), config, mock(AssumeRolePolicyEvaluator.class),
                 trust, verifier, keys, mock(JwtSignatureVerifier.class), mock(SAMLProviderService.class), mock(SAMLTrustPolicyEvaluator.class),
                 mock(DelegationRequestService.class), mock(CentralRootAccess.class),
-                mock(WebIdentityTokenIssuer.class), new RequestContext());
+                mock(WebIdentityTokenIssuer.class), new RequestContext(), mock(CurrentVertxRequest.class));
         MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
         params.putSingle("RoleArn", requestedRoleArn);
         params.putSingle("RoleSessionName", "app");

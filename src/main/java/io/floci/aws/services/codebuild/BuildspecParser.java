@@ -6,8 +6,6 @@ import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -46,15 +44,15 @@ class BuildspecParser {
             JsonNode root = YAML.readTree(content);
 
             JsonNode envNode = root.path("env");
-            Map<String, String> envVars = parseStringMap(envNode.path("variables"));
-            Map<String, String> paramStore = parseStringMap(envNode.path("parameter-store"));
-            Map<String, String> secretsMgr = parseStringMap(envNode.path("secrets-manager"));
+            Map<String, String> envVars = JsonNodes.asTextMap(envNode.path("variables"));
+            Map<String, String> paramStore = JsonNodes.asTextMap(envNode.path("parameter-store"));
+            Map<String, String> secretsMgr = JsonNodes.asTextMap(envNode.path("secrets-manager"));
 
             JsonNode phases = root.path("phases");
-            List<String> install = parseCommands(phases.path("install"));
-            List<String> preBuild = parseCommands(phases.path("pre_build"));
-            List<String> build = parseCommands(phases.path("build"));
-            List<String> postBuild = parseCommands(phases.path("post_build"));
+            List<String> install = JsonNodes.asTexts(phases.path("install").path("commands"));
+            List<String> preBuild = JsonNodes.asTexts(phases.path("pre_build").path("commands"));
+            List<String> build = JsonNodes.asTexts(phases.path("build").path("commands"));
+            List<String> postBuild = JsonNodes.asTexts(phases.path("post_build").path("commands"));
 
             ParsedArtifacts artifacts = parseArtifacts(root.path("artifacts"));
 
@@ -67,35 +65,12 @@ class BuildspecParser {
         }
     }
 
-    private static List<String> parseCommands(JsonNode phaseNode) {
-        if (phaseNode.isMissingNode() || phaseNode.isNull()) {
-            return List.of();
-        }
-        List<String> result = new ArrayList<>();
-        for (JsonNode cmd : phaseNode.path("commands")) {
-            result.add(JsonNodes.asText(cmd));
-        }
-        return result;
-    }
-
-    private static Map<String, String> parseStringMap(JsonNode node) {
-        Map<String, String> result = new LinkedHashMap<>();
-        if (node.isMissingNode() || node.isNull()) {
-            return result;
-        }
-        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), JsonNodes.asText(e.getValue())));
-        return result;
-    }
-
     private static ParsedArtifacts parseArtifacts(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) {
             return new ParsedArtifacts("NO_ARTIFACTS", List.of(), null, false, null, "ZIP");
         }
         String type = JsonNodes.asText(node.path("type"), "NO_ARTIFACTS");
-        List<String> files = new ArrayList<>();
-        for (JsonNode f : node.path("files")) {
-            files.add(JsonNodes.asText(f));
-        }
+        List<String> files = JsonNodes.asTexts(node.path("files"));
         String baseDir = node.has("base-directory") ? JsonNodes.asText(node.path("base-directory"), null) : null;
         boolean discardPaths = JsonNodes.asBoolean(node.path("discard-paths"), false);
         String name = node.has("name") ? JsonNodes.asText(node.path("name"), null) : null;

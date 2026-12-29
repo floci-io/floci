@@ -62,7 +62,9 @@ final class EmrOozie {
      * The properties the cluster's nodes' {@code core-site.xml} gets, which let the server act for the users whose
      * workflows it runs, as Oozie does for each action: "hadoop.proxyuser.oozie.hosts" and "groups".
      */
-    static final Map<String, String> PROXY_USER = proxyUser();
+    static final Map<String, String> PROXY_USER = ClusterStorage.Yarn.proxyUser(USER);
+    // What a property of the server's ProxyUserService names after it, a user, then .hosts or .groups.
+    private static final String PROXY_USER_PREFIX = "oozie.service.ProxyUserService.proxyuser.";
     /** The {@code export} lines of the cluster's {@code oozie-env}, which follow Floci's in {@code oozie-env.sh}. */
     static final String ENV_VARIABLE = "FLOCI_OOZIE_ENV";
     /** The whole {@code oozie-site.xml} ({@link #site}). */
@@ -198,13 +200,6 @@ final class EmrOozie {
         return Collections.unmodifiableMap(site);
     }
 
-    private static Map<String, String> proxyUser() {
-        Map<String, String> properties = new LinkedHashMap<>();
-        properties.put("hadoop.proxyuser." + USER + ".hosts", "*");
-        properties.put("hadoop.proxyuser." + USER + ".groups", "*");
-        return Collections.unmodifiableMap(properties);
-    }
-
     private static Map<String, List<String>> sharelibSources() {
         Map<String, List<String>> sources = new LinkedHashMap<>();
         sources.put("oozie", List.of());
@@ -258,9 +253,18 @@ final class EmrOozie {
     }
 
     /**
+     * The properties of the server's {@code oozie-site.xml} that let a client running as {@code user} act for any user,
+     * from any host, as Hue's Oozie editor does for the user signed in to it: Oozie's {@code ProxyUserService}'s {@code
+     * oozie.service.ProxyUserService.proxyuser.<user>.hosts} and {@code .groups}.
+     */
+    static Map<String, String> proxyUser(String user) {
+        return ClusterStorage.Yarn.proxyUser(PROXY_USER_PREFIX, user);
+    }
+
+    /**
      * The server's {@code oozie-site.xml}: {@link #SITE}, then the cluster's {@code oozie-site}, then the address the
-     * launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code host}, its container's name on the cluster's
-     * network, which the cluster's does not change.
+     * launchers call it back at ({@link #BASE_URL_PROPERTY}), at {@code host}, the name of the cluster's primary node,
+     * which the server runs on, which the cluster's does not change.
      */
     static String site(Map<String, String> oozieSite, String host) {
         Map<String, String> properties = new LinkedHashMap<>(SITE);
@@ -275,17 +279,17 @@ final class EmrOozie {
     /**
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): those the cluster's {@code spark-env}
      * exports, as a step's container gets them, for its Spark actions; the cluster's {@code oozie-env} where it
-     * exports any; the server's {@code oozie-site.xml}, with the name {@code runId}'s container has on the cluster's
-     * network ({@link EmrServerlessSparkRunner#driverHost(String)}); the folder its sharelib goes in; and the class
-     * path of its launchers' containers on a cluster of {@code releaseLabel}.
+     * exports any; the server's {@code oozie-site.xml}, with {@code host}, the name of the cluster's primary node,
+     * which the server runs on; the folder its sharelib goes in; and the class path of its launchers' containers on a
+     * cluster of {@code releaseLabel}.
      */
     static Map<String, String> environment(Map<String, String> sparkEnvironment, Map<String, String> oozieEnvironment,
-                                           Map<String, String> oozieSite, String releaseLabel, String runId) {
+                                           Map<String, String> oozieSite, String releaseLabel, String host) {
         Map<String, String> variables = new LinkedHashMap<>(sparkEnvironment);
         if (!oozieEnvironment.isEmpty()) {
             variables.put(ENV_VARIABLE, EmrServerlessSparkRunner.exportLines(oozieEnvironment));
         }
-        variables.put(SITE_VARIABLE, site(oozieSite, EmrServerlessSparkRunner.driverHost(runId)));
+        variables.put(SITE_VARIABLE, site(oozieSite, host));
         variables.put(LIBPATH_VARIABLE, sharelibPath(oozieSite));
         variables.put(YARN_SITE_VARIABLE, EmrServerlessSparkRunner.siteProperty(CLASSPATH_PROPERTY,
                 EmrServerlessSparkRunner.yarnApplicationClassPath(releaseLabel)));

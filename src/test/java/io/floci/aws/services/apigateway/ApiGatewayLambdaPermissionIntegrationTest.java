@@ -67,6 +67,10 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     private static final String OTHER_REGION = "us-west-2";
     private static final String OTHER_ACCOUNT = "000000000002";
     private static final String PROXY_RESPONSE = "{\"statusCode\":200,\"body\":\"invoked\"}";
+    /** A statement on invoking the functions tagged for the orders team. */
+    private static final String INVOKE_TAGGED = "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\","
+            + "\"Resource\":\"*\",\"Condition\":"
+            + EnforcementFixtures.condition("StringEquals", "aws:ResourceTag/team", "orders") + "}";
 
     @InjectSpy
     LambdaService lambdaService;
@@ -174,6 +178,20 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         execute(apiId).statusCode(200);
 
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void aRolesPolicySeesTheFunctionsTags() {
+        String functionArn = createFunction("role-" + suffix());
+        String role = createRole(ACCOUNT, "apigateway.amazonaws.com", null,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[" + INVOKE_TAGGED + "]}");
+        String apiId = createApi("AWS_PROXY", functionArn, role);
+
+        execute(apiId).statusCode(500);
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+
+        tagForOrders(functionArn);
+        execute(apiId).statusCode(200);
     }
 
     @Test
@@ -355,14 +373,11 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     void aPassedThroughCallersPolicySeesTheFunctionsTags() throws Exception {
         String functionArn = createFunction("caller-" + suffix());
         String apiId = createIamApi("AWS_PROXY", functionArn);
-        String tagged = "{\"Effect\":\"Allow\",\"Action\":\"lambda:InvokeFunction\",\"Resource\":\"*\",\"Condition\":"
-                + EnforcementFixtures.condition("StringEquals", "aws:ResourceTag/team", "orders") + "}";
-        SignedSession caller = caller(roleCleanup, tagged);
+        SignedSession caller = caller(roleCleanup, INVOKE_TAGGED);
 
         executeAs(apiId, "/items", caller).statusCode(500);
 
-        lambda(REGION).body("{\"Tags\":{\"team\":\"orders\"}}").post("/2017-03-31/tags/{arn}", functionArn)
-                .then().statusCode(204);
+        tagForOrders(functionArn);
         executeAs(apiId, "/items", caller).statusCode(200);
     }
 
@@ -562,6 +577,11 @@ class ApiGatewayLambdaPermissionIntegrationTest {
         request.put("SourceArn", sourceArn);
         lambda(AwsArnUtils.parse(functionArn).region()).body(request)
                 .post("/2015-03-31/functions/{name}/policy", functionArn).then().statusCode(201);
+    }
+
+    private static void tagForOrders(String functionArn) {
+        lambda(REGION).body("{\"Tags\":{\"team\":\"orders\"}}").post("/2017-03-31/tags/{arn}", functionArn)
+                .then().statusCode(204);
     }
 
     private static RequestSpecification lambda(String region) {

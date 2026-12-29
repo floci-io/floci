@@ -20,14 +20,10 @@ import java.util.Map;
  */
 final class KmsGrantAuthorization {
 
-    private static final String CREATE_GRANT = "CreateGrant";
-    private static final String RETIRE_GRANT = "RetireGrant";
+    private static final String OPERATIONS = "Operations";
     private static final String EQUALS = "EncryptionContextEquals";
     private static final String SUBSET = "EncryptionContextSubset";
     private static final String SOURCE_ARN = "SourceArn";
-    /** The Service Reference's keys holding a request's encryption context, its pairs' keys and each pair's value. */
-    private static final String CONTEXT_KEYS = "kms:EncryptionContextKeys";
-    private static final String CONTEXT_PAIR = "kms:EncryptionContext:";
 
     private KmsGrantAuthorization() {
     }
@@ -42,7 +38,7 @@ final class KmsGrantAuthorization {
      * made by an AWS service".
      */
     static boolean allows(KmsGrant grant, String action, Map<String, List<String>> context, JsonNode request) {
-        String operation = action.substring(action.indexOf(':') + 1);
+        String operation = operation(action);
         if (!includes(grant, operation)) {
             return false;
         }
@@ -50,29 +46,33 @@ final class KmsGrantAuthorization {
         if (!sourceArnMet(constraints.get(SOURCE_ARN), context)) {
             return false;
         }
-        if (CREATE_GRANT.equalsIgnoreCase(operation)) {
+        // The request giving a grant's operations, in botocore's KMS model CreateGrant's alone, creates a child grant.
+        if (KmsRequestShapes.takes(operation, OPERATIONS)) {
             return delegates(grant, constraints, request);
         }
-        if (!IamConditionContextResolver.requestCarries(action, CONTEXT_KEYS)) {
-            return true;
-        }
-        return encryptionContextMet(constraints, encryptionContext(context));
+        // A pair without a value meets no constraint naming it, and an EncryptionContextEquals is not met with it there.
+        Map<String, String> encryptionContext = IamConditionContextResolver.requestPairs(action, context);
+        return encryptionContext == null || encryptionContextMet(constraints, encryptionContext);
     }
 
     /**
      * Who may retire {@code grant}, besides the account it was created in: "The retiring principal or retiring service
      * principal specified in the grant" and "The grantee principal or grantee service principal, if the grant includes
-     * the RetireGrant operation" ("Retiring and revoking grants").
+     * the RetireGrant operation" ("Retiring and revoking grants"), the operation {@code action} is the permission of.
      */
-    static List<String> retirers(KmsGrant grant) {
+    static List<String> retirers(KmsGrant grant, String action) {
         List<String> retirers = new ArrayList<>();
         if (grant.getRetiringPrincipal() != null && !grant.getRetiringPrincipal().isBlank()) {
             retirers.add(grant.getRetiringPrincipal());
         }
-        if (grant.getGranteePrincipal() != null && includes(grant, RETIRE_GRANT)) {
+        if (grant.getGranteePrincipal() != null && includes(grant, operation(action))) {
             retirers.add(grant.getGranteePrincipal());
         }
         return retirers;
+    }
+
+    private static String operation(String action) {
+        return action.substring(action.indexOf(':') + 1);
     }
 
     private static boolean includes(KmsGrant grant, String operation) {
@@ -106,7 +106,7 @@ final class KmsGrantAuthorization {
         if (request == null) {
             return false;
         }
-        for (JsonNode operation : request.path("Operations")) {
+        for (JsonNode operation : request.path(OPERATIONS)) {
             if (!operation.isString() || !includes(grant, operation.asString())) {
                 return false;
             }
@@ -136,24 +136,6 @@ final class KmsGrantAuthorization {
         String key = IamGlobalConditionKeys.key(ValueSource.SOURCE_ARN);
         return !(sourceArn instanceof String arn) || !IamConditionContextResolver.forwardedCall(context)
                 || IamConditionContextResolver.conditionValues(context, key).contains(arn);
-    }
-
-    /**
-     * The request's encryption context, each pair of it as its condition keys give it. A pair they give no value for,
-     * as they give none for a blank name, is kept without one: it is still in the request, so it meets no constraint
-     * naming it, and an {@code EncryptionContextEquals} constraint is not met with it there.
-     */
-    private static Map<String, String> encryptionContext(Map<String, List<String>> context) {
-        Map<String, String> pairs = new LinkedHashMap<>();
-        for (String key : IamConditionContextResolver.conditionValues(context, CONTEXT_KEYS)) {
-            if (key == null) {
-                continue;
-            }
-            List<String> values = key.isEmpty() ? List.of()
-                    : IamConditionContextResolver.conditionValues(context, CONTEXT_PAIR + key);
-            pairs.put(key, values.isEmpty() ? null : values.getFirst());
-        }
-        return pairs;
     }
 
     /** An encryption context constraint's pairs, as a stored grant or a request holds them; null when there is none. */

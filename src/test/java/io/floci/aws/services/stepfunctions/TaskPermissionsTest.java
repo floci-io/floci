@@ -35,6 +35,7 @@ import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -213,8 +214,28 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"TableName\":\" \"}", "{\"TableName\":{}}"})
     void anOptimizedDynamoDbTaskNamingNoTableNeedsNoPermission(String request) throws Exception {
-        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()),
+        assertEquals(TaskPermissions.accessDenied("DynamoDB.", List.of()).madeAs("dynamodb:PutItem"),
                 TaskPermissions.of(integration("dynamodb:putItem"), json(request), machine("aws")).orElseThrow());
+    }
+
+    /**
+     * A DynamoDB task is the operation it calls, whose requests DynamoDB makes as the role on what its tables hold
+     * the role needs as well.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:getItem,{\"TableName\":\"orders\"},dynamodb:GetItem",
+            "aws-sdk:dynamodb:batchGetItem,{\"RequestItems\":{\"orders\":{}}},dynamodb:BatchGetItem",
+            "aws-sdk:dynamodb:transactWriteItems,{\"TransactItems\":[]},dynamodb:TransactWriteItems"})
+    void aDynamoDbTaskIsTheOperationItCalls(String integration, String request, String operation) throws Exception {
+        assertEquals(operation, TaskPermissions.of(integration(integration), json(request), machine("aws"))
+                .orElseThrow().operation());
+    }
+
+    @Test
+    void aTaskOfAnotherIntegrationNamesNoOperation() throws Exception {
+        assertNull(TaskPermissions.of(integration("sns:publish"), json("{\"TopicArn\":\"" + TOPIC + "\"}"),
+                machine("aws")).orElseThrow().operation());
     }
 
     @Test
@@ -302,12 +323,21 @@ class TaskPermissionsTest {
         assertEquals(List.of("id"), permissions.get(1).conditionKeys().get("dynamodb:Attributes"));
     }
 
-    /** A transaction's item offers its own keys beside the enclosing operation. */
+    /** A statement offers the partition it pins, read on the table it names, as a direct request's does. */
+    @Test
+    void aStatementOffersThePartitionItPins() throws Exception {
+        assertEquals(List.of("o-1"), dynamoDbPermissions("aws-sdk:dynamodb:executeStatement",
+                "{\"Statement\":\"SELECT * FROM \\\"orders\\\" WHERE pk = ?\",\"Parameters\":[{\"S\":\"o-1\"}]}")
+                .getFirst().conditionKeys().get("dynamodb:LeadingKeys"));
+    }
+
+    /** A transaction's item offers its own keys beside the enclosing operation and what it returns on a failure. */
     @Test
     void aTransactionItemOffersItsOwnKeys() throws Exception {
         assertEquals(List.of(new Permission("dynamodb:PutItem", table("orders"), Map.of(
                         "dynamodb:EnclosingOperation", List.of("TransactWriteItems"),
-                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk")))),
+                        "dynamodb:LeadingKeys", List.of("o-1"), "dynamodb:Attributes", List.of("pk"),
+                        "dynamodb:ReturnValues", List.of("NONE")))),
                 dynamoDbPermissions("aws-sdk:dynamodb:transactWriteItems", """
                         {"TransactItems":[{"Put":{"TableName":"orders","Item":{"pk":{"S":"o-1"}}}}]}"""));
     }
@@ -394,11 +424,12 @@ class TaskPermissionsTest {
                 sdkPermissions("executeStatement", "{\"Statement\":\"INSERT INTO \\\"a\\\" VALUE {'pk':'x'}\"}"));
     }
 
-    /** Each statement of a batch or a transaction is checked apart, a transaction's as enclosed by it. */
+    /** Each statement of a batch or a transaction is checked apart, as enclosed by the batch or the transaction. */
     @Test
     void eachStatementOfABatchIsAuthorizedByWhatItDoesOnWhatItNames() throws Exception {
-        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName"),
-                new Permission("dynamodb:PartiQLDelete", table("b"))),
+        Map<String, List<String>> batch = Map.of("dynamodb:EnclosingOperation", List.of("BatchExecuteStatement"));
+        assertEquals(List.of(new Permission("dynamodb:PartiQLSelect", table("a") + "/index/byName", batch),
+                new Permission("dynamodb:PartiQLDelete", table("b"), batch)),
                 sdkPermissions("batchExecuteStatement", """
                         {"Statements":[{"Statement":"DELETE FROM \\"b\\" WHERE pk = 'x'"},
                          {"Statement":"SELECT * FROM \\"a\\".\\"byName\\" WHERE pk = 'x'"}]}"""));
@@ -508,10 +539,18 @@ class TaskPermissionsTest {
     void aRedshiftDataCallAsADatabaseUserNeedsItsClusterCredentials() throws Exception {
         String prefix = "arn:aws:redshift:eu-west-1:" + ACCOUNT;
         assertEquals(List.of(new Permission("redshift-data:ExecuteStatement", REDSHIFT_CLUSTER),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin"),
-                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev")),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbname:orders/dev"),
+                new Permission("redshift:GetClusterCredentials", prefix + ":dbuser:orders/admin")),
                 redshiftPermissions("executeStatement",
                         "{\"ClusterIdentifier\":\"orders\",\"DbUser\":\"admin\",\"Database\":\"dev\"}", null));
+    }
+
+    @Test
+    void aRedshiftDataCallOnAClusterAsAnIamIdentityNeedsItsCredentialsWithIam() throws Exception {
+        assertEquals(List.of(new Permission("redshift-data:ListTables", REDSHIFT_CLUSTER),
+                new Permission("redshift:GetClusterCredentialsWithIAM",
+                        "arn:aws:redshift:eu-west-1:" + ACCOUNT + ":dbname:orders/dev")),
+                redshiftPermissions("listTables", "{\"ClusterIdentifier\":\"orders\",\"Database\":\"dev\"}", null));
     }
 
     @Test
@@ -1188,7 +1227,7 @@ class TaskPermissionsTest {
                     null, false, new TaskPermissions.ControlServices(null, null, null, null, null)).isPresent(),
                 action.group(1));
         }
-        assertEquals(36, actions);
+        assertEquals(37, actions);
     }
 
     /** An API the handler does not serve is checked as the direct request is, and the handler answers it. */

@@ -70,8 +70,122 @@ def test_metadata_keeps_what_a_request_is_written_and_signed_with():
                              endpointPrefix="api.svc", uid="svc-2020", apiVersion="2020-01-01",
                              protocols=["smithy-rpc-v2-cbor", "json"]))
 
-    assert reduced["metadata"] == {"jsonVersion": "1.0", "targetPrefix": "Svc_1", "endpointPrefix": "api.svc",
-                                   "signingName": "svc"}
+    assert reduced["metadata"] == {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "Svc_1",
+                                   "endpointPrefix": "api.svc", "signingName": "svc"}
+
+
+def test_a_rest_json_model_keeps_where_each_part_of_a_request_goes():
+    shapes = {
+        "PutRequest": {"type": "structure", "payload": "Body", "members": {
+            "Name": {"shape": "Name", "location": "uri", "locationName": "name"},
+            "Tags": {"shape": "Name", "location": "header", "locationName": "x-tags", "jsonvalue": True},
+            "Body": {"shape": "Body", "locationName": "body"}}},
+        "Name": {"type": "string"},
+        "Body": {"type": "structure", "members": {"Size": {"shape": "Size", "locationName": "size"}}},
+        "Size": {"type": "integer"}}
+    put = operation("PutRequest", "PUT", "/things/{name}")
+    reduced = r.reduce(model({"PutThing": put, "ListThings": operation(method="GET", uri="/things")}, shapes,
+                             protocol="rest-json", jsonVersion="1.1", endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "rest-json", "endpointPrefix": "svc"}
+    assert reduced["operations"] == {"listThings": {"method": "GET", "uri": "/things"},
+                                     "putThing": {"method": "PUT", "uri": "/things/{name}", "input": "PutRequest"}}
+    assert reduced["shapes"]["PutRequest"] == {"type": "structure", "payload": "Body", "members": {
+        "Name": {"shape": "string", "location": "uri", "locationName": "name"},
+        "Tags": {"shape": "string", "location": "header", "locationName": "x-tags", "jsonvalue": True},
+        "Body": {"shape": "Body", "locationName": "body"}}}
+    assert reduced["shapes"]["Body"]["members"] == {"Size": {"shape": "integer", "locationName": "size"}}
+
+
+def test_an_operation_that_takes_an_event_stream_is_left_out():
+    shapes = {
+        "TalkRequest": {"type": "structure", "payload": "Body", "members": {"Body": {"shape": "Talk"}}},
+        "Talk": {"type": "structure", "members": {"Chunk": {"shape": "Chunk"}}, "eventstream": True},
+        "Chunk": {"type": "structure", "members": {}, "event": True}}
+    operations = {"Talk": operation("TalkRequest"), "Listen": operation()}
+    reduced = r.reduce(model(operations, shapes, protocol="rest-json", endpointPrefix="svc"))
+
+    assert list(reduced["operations"]) == ["listen"]
+    assert reduced["shapes"] == {}
+
+
+QUERY_SHAPES = {
+    "In": {"type": "structure", "members": {
+        "Items": {"shape": "Items", "locationName": "item"}, "Plain": {"shape": "Plain"},
+        "Map": {"shape": "Map", "locationName": "map", "queryName": "TheMap"}}},
+    "Items": {"type": "list", "member": {"shape": "Text", "locationName": "Entry"}},
+    "Plain": {"type": "list", "member": {"shape": "Text"}},
+    "Map": {"type": "map", "key": {"shape": "Text", "locationName": "Name"}, "value": {"shape": "Text"}},
+    "Text": {"type": "string"}}
+
+
+def test_a_query_model_keeps_the_names_of_its_form_fields():
+    reduced = r.reduce(model({"Put": operation("In")}, QUERY_SHAPES, protocol="query", apiVersion="2020-01-01",
+                             endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "query", "apiVersion": "2020-01-01", "endpointPrefix": "svc"}
+    assert reduced["operations"] == {"put": {"input": "In"}}
+    assert reduced["shapes"] == {
+        "In": {"type": "structure", "members": {"Items": {"shape": "Items", "locationName": "item"},
+                                                "Plain": {"shape": "Plain"},
+                                                "Map": {"shape": "Map", "locationName": "map"}}},
+        "Items": {"type": "list", "member": "string", "memberName": "Entry"},
+        "Map": {"type": "map", "value": "string", "keyName": "Name"},
+        "Plain": {"type": "list", "member": "string"}}
+
+
+def test_an_ec2_model_keeps_the_names_ec2_reads():
+    shapes = r.reduce(model({"Put": operation("In")}, QUERY_SHAPES, protocol="ec2"))["shapes"]
+
+    assert shapes["In"]["members"] == {"Items": {"shape": "Items", "locationName": "Item"},
+                                       "Plain": {"shape": "Plain"},
+                                       "Map": {"shape": "Map", "locationName": "TheMap"}}
+    assert shapes["Items"] == {"type": "list", "member": "string"}
+
+
+def test_a_rest_xml_model_keeps_the_elements_and_attributes_of_a_body():
+    shapes = {
+        "In": {"type": "structure", "payload": "Body", "members": {
+            "Body": {"shape": "Body", "locationName": "TheBody", "xmlNamespace": {"uri": "u"}}}},
+        "Body": {"type": "structure", "members": {
+            "Flat": {"shape": "Flat"}, "Kind": {"shape": "Text", "locationName": "x:kind", "xmlAttribute": True},
+            "Owner": {"shape": "Owner"}}},
+        "Flat": {"type": "list", "member": {"shape": "Text", "locationName": "Entry"}, "flattened": True},
+        "Owner": {"type": "structure", "members": {}, "locationName": "the-owner",
+                  "xmlNamespace": {"prefix": "x", "uri": "v"}},
+        "Text": {"type": "string"}}
+    put = {**operation(method="PUT", uri="/{Id}"),
+           "input": {"shape": "In", "locationName": "PutRequest", "xmlNamespace": {"uri": "w"}}}
+    reduced = r.reduce(model({"Put": put}, shapes, protocol="rest-xml", endpointPrefix="svc"))
+
+    assert reduced["metadata"] == {"protocol": "rest-xml", "endpointPrefix": "svc"}
+    assert reduced["operations"]["put"] == {"method": "PUT", "uri": "/{Id}", "input": "In",
+                                            "locationName": "PutRequest", "xmlNamespace": {"xmlns": "w"}}
+    assert reduced["shapes"]["In"]["members"] == {
+        "Body": {"shape": "Body", "xmlNamespace": {"xmlns": "u"}, "locationName": "TheBody"}}
+    assert reduced["shapes"]["Body"]["members"] == {
+        "Flat": {"shape": "Flat", "flattened": True},
+        "Kind": {"shape": "string", "xmlAttribute": True, "locationName": "x:kind"},
+        "Owner": {"shape": "Owner", "xmlNamespace": {"xmlns:x": "v"}, "locationName": "the-owner"}}
+    assert reduced["shapes"]["Flat"] == {"type": "list", "member": "string", "memberName": "Entry"}
+
+
+def test_a_map_of_a_rest_xml_model_keeps_the_names_of_its_keys_and_values():
+    shapes = {
+        "In": {"type": "structure", "members": {"Tags": {"shape": "Tags"}, "Plain": {"shape": "Plain"}}},
+        "Tags": {"type": "map", "key": {"shape": "Text", "locationName": "Name"}, "value": {"shape": "Value"}},
+        "Plain": {"type": "map", "key": {"shape": "Text"}, "value": {"shape": "Text"}},
+        "Value": {"type": "string", "locationName": "Content"},
+        "Text": {"type": "string"}}
+    kept = r.reduce(model({"Put": operation("In")}, shapes, protocol="rest-xml"))["shapes"]
+
+    assert kept["Tags"] == {"type": "map", "value": "string", "keyName": "Name", "valueName": "Content"}
+    assert kept["Plain"] == {"type": "map", "value": "string"}
+
+
+def test_a_flattened_shape_of_a_query_model_is_refused():
+    with pytest.raises(ValueError, match="list ItemList is flattened"):
+        r.reduce(model({"PutThing": operation("PutRequest")}, SHAPES, protocol="query"))
 
 
 def test_an_operation_that_does_not_start_with_a_capital_is_refused():
@@ -100,7 +214,7 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "load_models", lambda data: {
         "svc": model({"PutThing": operation("PutRequest")}, SHAPES, endpointPrefix="svc"),
         "other": model({}, {}, endpointPrefix="other"),
-        "rest": model({}, {}, endpointPrefix="svc", protocol="rest-json")})
+        "cbor": model({}, {}, endpointPrefix="svc", protocol="smithy-rpc-v2-cbor")})
     monkeypatch.setattr(r, "served_scopes", lambda: {"svc"})
     output = tmp_path / "out"
 
@@ -115,14 +229,31 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
 def test_a_member_carries_its_sdk_name_where_it_is_not_the_models():
     shapes = {"In": {"type": "structure", "members": {
         "QueueUrl": {"shape": "Text"}, "taskDefinition": {"shape": "Text"}, "SSEType": {"shape": "Text"},
-        "NULL": {"shape": "Flag"}}},
+        "package": {"shape": "Text"}, "Value": {"shape": "AttributeValue"}}},
+        "AttributeValue": {"type": "structure", "members": {"NULL": {"shape": "Flag"}}},
         "Text": {"type": "string"}, "Flag": {"type": "boolean"}}
 
-    assert r.reduce(model({"Put": operation("In")}, shapes))["shapes"]["In"]["members"] == {
+    kept = r.reduce(model({"Put": operation("In")}, shapes, serviceId="DynamoDB"))["shapes"]
+
+    assert kept["In"]["members"] == {
         "QueueUrl": {"shape": "string"},
         "taskDefinition": {"shape": "string", "sdkName": "TaskDefinition"},
         "SSEType": {"shape": "string", "sdkName": "SseType"},
+        "package": {"shape": "string", "sdkName": "PackageValue"},
+        "Value": {"shape": "AttributeValue"}}
+    assert kept["AttributeValue"]["members"] == {
         "NULL": {"shape": "boolean", "sdkName": "Nul", "sdkAliases": ["Null"]}}
+
+
+def test_a_copy_request_of_s3_also_takes_the_new_names_of_the_sdk():
+    shapes = {"CopyObjectRequest": {"type": "structure", "members": {
+        "Bucket": {"shape": "Text", "location": "uri", "locationName": "Bucket"}, "CopySource": {"shape": "Text"}}},
+        "Text": {"type": "string"}}
+    s3 = model({"CopyObject": operation("CopyObjectRequest")}, shapes, serviceId="S3", protocol="rest-xml")
+
+    assert r.reduce(s3)["shapes"]["CopyObjectRequest"]["members"] == {
+        "Bucket": {"shape": "string", "location": "uri", "locationName": "Bucket", "sdkAliases": ["DestinationBucket"]},
+        "CopySource": {"shape": "string"}}
 
 
 def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_with():
@@ -134,10 +265,13 @@ def test_a_model_is_kept_when_floci_serves_the_scope_its_requests_are_signed_wit
     assert sorted(r.served(models, {"a", "b", "c"})) == ["byPrefix", "bySigningName"]
 
 
-@pytest.mark.parametrize("metadata, speaks", [
-    ({"protocol": "json"}, True), ({"protocol": "query", "protocols": ["query", "json"]}, True),
-    ({"protocol": "rest-json"}, False), ({"protocol": "query", "protocols": ["query"]}, False)])
-def test_a_model_is_written_when_its_service_speaks_an_aws_json_protocol(metadata, speaks):
+@pytest.mark.parametrize("metadata, protocol", [
+    ({"protocol": "json"}, "json"), ({"protocol": "query", "protocols": ["query", "json"]}, "json"),
+    ({"protocol": "rest-json"}, "rest-json"), ({"protocol": "rest-json", "protocols": ["rest-json", "json"]}, "json"),
+    ({"protocol": "query", "protocols": ["query"]}, "query"), ({"protocol": "ec2"}, "ec2"),
+    ({"protocol": "rest-xml"}, "rest-xml"), ({"protocol": "smithy-rpc-v2-cbor"}, None)])
+def test_a_model_is_written_in_the_first_protocol_a_writer_knows(metadata, protocol):
     models = {"svc": model({}, {}, endpointPrefix="svc", **metadata)}
 
-    assert list(r.written(models, {"svc"})) == (["svc"] if speaks else [])
+    assert r.protocol_of(models["svc"]) == protocol
+    assert list(r.written(models, {"svc"})) == (["svc"] if protocol else [])

@@ -264,6 +264,8 @@ floci:
       proxy-max-connections: 100
       aurora-auto-pause-enabled: true
       aurora-resume-delay-millis: 0
+    pi:
+      enabled: true
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
@@ -308,6 +310,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
     cloudwatchmetrics:
       enabled: true
     paymentcryptography:
@@ -637,6 +640,14 @@ floci:
     dlm:
       enabled: true
     signer:
+      enabled: true
+    amplify:
+      enabled: true
+    amplifybackend:
+      enabled: true
+    amplifygen3:
+      enabled: true
+    amplifyuibuilder:
       enabled: true
     rolesanywhere:
       enabled: true

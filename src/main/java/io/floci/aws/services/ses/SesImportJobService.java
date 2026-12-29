@@ -364,7 +364,7 @@ public class SesImportJobService implements Resettable {
         // them. That is not UpdateContact's contract, so it has its own service path.
         try {
             contactService.createContact(list, record.emailAddress(), record.topicPreferences(),
-                    record.unsubscribeAll(), record.attributesData(), job.getRegion());
+                    record.unsubscribeAll(), record.attributesData(), null, job.getRegion());
         } catch (AwsException e) {
             if (!"AlreadyExistsException".equals(e.getErrorCode())) {
                 throw e;

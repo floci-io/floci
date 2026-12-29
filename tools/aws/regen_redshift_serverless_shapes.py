@@ -26,6 +26,7 @@ import sys
 from pathlib import Path
 
 from regen_partitions import resolve_botocore_data, strip_source
+from request_shapes import reached, referred
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/redshift-serverless-request-shapes.json"
@@ -49,36 +50,27 @@ def load_model(data: Path) -> dict:
 
 def build(model: dict, provenance: str) -> dict:
     shapes = model["shapes"]
-    kept: dict[str, dict] = {}
 
-    def keep(name: str) -> None:
-        if name in kept:
-            return
+    def entry(name: str) -> dict:
         shape = shapes[name]
         kind = shape["type"]
-        entry: dict = {"type": kind}
-        kept[name] = entry
+        kept: dict = {"type": kind}
         for key in CONSTRAINTS:
             if key in shape:
-                entry[key] = shape[key]
+                kept[key] = shape[key]
         if kind == "structure":
             if shape.get("required"):
-                entry["required"] = list(shape["required"])
-            entry["members"] = {member: spec["shape"] for member, spec in shape.get("members", {}).items()}
-            for spec in shape.get("members", {}).values():
-                keep(spec["shape"])
+                kept["required"] = list(shape["required"])
+            kept["members"] = {member: spec["shape"] for member, spec in shape.get("members", {}).items()}
         elif kind == "list":
-            entry["member"] = shape["member"]["shape"]
-            keep(shape["member"]["shape"])
+            kept["member"] = shape["member"]["shape"]
         elif kind == "map":
-            entry["value"] = shape["value"]["shape"]
-            keep(shape["value"]["shape"])
+            kept["value"] = shape["value"]["shape"]
+        return kept
 
-    operations = {}
-    for name, operation in sorted(model["operations"].items()):
-        if "input" in operation:
-            operations[name] = operation["input"]["shape"]
-            keep(operation["input"]["shape"])
+    operations = {name: operation["input"]["shape"]
+                  for name, operation in sorted(model["operations"].items()) if "input" in operation}
+    kept = {name: entry(name) for name in reached(operations.values(), lambda name: referred(shapes[name]))}
 
     return {
         "_source": {

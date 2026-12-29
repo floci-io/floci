@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "Lightsail_20161128", "endpointPrefix": "lightsail"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "Lightsail_20161128", "endpointPrefix": "lightsail"},
  "operations": {
   "allocateStaticIp": {"input": "AllocateStaticIpRequest"},
   "attachCertificateToDistribution": {"input": "AttachCertificateToDistributionRequest"},

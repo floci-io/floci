@@ -113,6 +113,12 @@ def reached(roots: Iterable[str], follow: Callable[[str], Iterable[str]]) -> lis
     return list(seen)
 
 
+def reachable(model: dict, operations: Iterable[str]) -> list[str]:
+    """The names of the shapes the inputs of `operations` reach, sorted."""
+    return sorted(reached((model["operations"][name]["input"]["shape"] for name in operations),
+                          lambda name: referred(model["shapes"][name], keys=True)))
+
+
 def build(model: dict, provenance: str, generator: str, outputs: bool = False, required: bool = False,
           results: bool = False, sensitive: bool = False, errors: bool = False,
           check: Callable[[str, dict], None] | None = None) -> dict:
@@ -276,6 +282,79 @@ def widen_partition_and_region(model: dict) -> dict:
     return model
 
 
+def name_members_as_sent(model: dict) -> dict:
+    """The model, with every structure member under the `locationName` it is sent by. It suits a REST JSON model whose
+    members have names of their own, such as `AppId` for the `appId` of the path and the body."""
+    for shape in model["shapes"].values():
+        if shape["type"] != "structure":
+            continue
+        members = shape.get("members", {})
+        sent = {member: spec.get("locationName", member) for member, spec in members.items()}
+        if len(set(sent.values())) != len(sent):
+            raise ValueError(f"two members are sent by one name: {sent}")
+        shape["members"] = {sent[member]: spec for member, spec in members.items()}
+        if "required" in shape:
+            shape["required"] = [sent[member] for member in shape["required"]]
+    return model
+
+
+def order_enum_values(model: dict, order: dict[str, list[str]], names: Iterable[str]) -> None:
+    """Puts the values of each enum among the shapes `names` in the `order` AWS lists them in. An enum with no order,
+    or whose values the model changed, stops the generator."""
+    for name in names:
+        shape = model["shapes"][name]
+        if "enum" not in shape:
+            continue
+        if name not in order:
+            raise SystemExit(f"error: no measured order for the values of {name}: {shape['enum']}")
+        if sorted(order[name]) != sorted(shape["enum"]):
+            raise SystemExit(f"error: the model's values of {name} are {shape['enum']}, not the measured {order[name]}")
+        shape["enum"] = list(order[name])
+
+
+def java_hash(text: str) -> int:
+    """`String.hashCode` of `text`, as an unsigned 32-bit integer."""
+    value = 0
+    data = text.encode("utf-16-be")
+    for index in range(0, len(data), 2):
+        value = (value * 31 + int.from_bytes(data[index:index + 2], "big")) & 0xFFFFFFFF
+    return value
+
+
+def table_size(count: int) -> int:
+    """The bucket count of a default `java.util.HashMap` holding `count` entries."""
+    size = 16
+    while count > size * 3 // 4:
+        size *= 2
+    return size
+
+
+def hash_order(members: list[str], first: Iterable[str] = ()) -> list[str]:
+    """`members` in the iteration order of a `java.util.HashMap` keyed by each name with a lower-case
+    first letter. Names that share a bucket come in alphabetical order, one of `first` before the others."""
+    size = table_size(len(members))
+
+    def bucket(member: str) -> int:
+        code = java_hash(member[0].lower() + member[1:])
+        return (code ^ (code >> 16)) & (size - 1)
+
+    return sorted(members, key=lambda member: (bucket(member), member not in first, member[0].lower() + member[1:]))
+
+
+def order_members_as_hash_map(model: dict, measured: dict[str, list[str]] | None = None,
+                              first: Iterable[str] = ()) -> None:
+    """Puts every structure's members in `hash_order`, the order a service that keeps its checks in a `HashMap`
+    answers in, or in the `measured` order of a structure that does not follow it."""
+    for name, shape in model["shapes"].items():
+        if shape["type"] != "structure" or not shape.get("members"):
+            continue
+        members = shape["members"]
+        order = (measured or {}).get(name) or hash_order(list(members), first)
+        if sorted(order) != sorted(members):
+            raise SystemExit(f"error: the measured members of {name} are {order}, the model's are {list(members)}")
+        shape["members"] = {member: members[member] for member in order}
+
+
 def drop_blob_and_timestamp_members(model: dict) -> dict:
     """The model, with every structure member whose shape is a blob or a timestamp dropped.
 
@@ -334,7 +413,7 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
          check: Callable[[str, dict], None] | None = None, query: bool = False,
-         extend: Callable[[dict, dict], None] | None = None, union: bool = False) -> int:
+         extend: Callable[[dict, dict], None] | None = None, union: bool = False, examples: bool = False) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -353,7 +432,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     `results`, `errors` and `check` are `build`'s, for a generator that keeps every
     operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` and `union` are
     `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
-    generator's own reading of the model to the document before it is written or checked."""
+    generator's own reading of the model to the document before it is written or checked. `examples` gives that
+    model the requests and responses of botocore's `examples-1.json` beside it, by operation, as `examples`."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
@@ -362,6 +442,11 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
 
     data, provenance = resolve_botocore_data(args.botocore_data)
     loaded = load_model(data, model)
+    if examples:
+        source = service_model(data / model, "examples-1.json")
+        if source is None:
+            raise SystemExit(f"error: no examples-1.json found in {data / model}")
+        loaded = {**loaded, "examples": load_json_model(source)["examples"]}
     if prepare is not None:
         loaded = prepare(loaded)
     if constraints and operations is None:

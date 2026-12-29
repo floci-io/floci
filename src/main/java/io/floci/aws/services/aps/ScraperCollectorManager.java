@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import io.floci.aws.services.aps.model.Scraper;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcContainerLeases;
@@ -70,6 +71,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -84,7 +86,9 @@ import java.util.function.Consumer;
  * place of any the configuration has, sends what it collects to the workspace's remote write endpoint on Floci, signed
  * SigV4 as the scraper's writer role, from a session file a {@code credential_process} reads, renewed as
  * {@link EcsTaskRoleCredentials} rotates it. The sessions are minted as a CodeBuild build's are, and revoked with the
- * collector.
+ * collector. Each session after a collector's first is minted only while its roles still let it act as them, decided
+ * as at its start ({@link #roleRefusal}): a trust changed while it runs refuses its next sessions, and the ones it has
+ * keep working until they end.
  *
  * <p>A scraper writing to a CloudWatch dataset runs a {@link CloudWatchCollector} instead, an OpenTelemetry collector
  * that discovers and scrapes the same way and exports OTLP to Floci's CloudWatch metrics endpoint. Its image has no
@@ -260,8 +264,14 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             if (elsewhere.isPresent()) {
                 return elsewhere;
             }
-            if (!aps.workspaceExists(workspaceArn)) {
+            Optional<PrometheusWorkspace> workspace = aps.workspaceAt(workspaceArn);
+            if (workspace.isEmpty()) {
                 return Optional.of("The workspace " + workspaceArn + " does not exist.");
+            }
+            Optional<String> encrypted = customerKeyRefusal(workspace.get().getKmsKeyArn(),
+                    configuredRole(scraper, "sourceRoleArn"), targetRoleArn);
+            if (encrypted.isPresent()) {
+                return encrypted;
             }
         }
         if (cluster != null && cluster.getContainerId() == null) {
@@ -300,18 +310,20 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             return refused;
         }
         Instant now = clock.instant();
-        Optional<SessionCredential> writerSession = writer.current(sessions, now);
+        BooleanSupplier renewable = renewable(accountId, region, scraper, source.roleArn(), targetRoleArn);
+        Optional<SessionCredential> writerSession = writer.current(sessions, renewable, now);
         if (writerSession.isEmpty()) {
             return Optional.of("The role " + writer.roleArn() + " does not exist.");
         }
-        Optional<SessionCredential> sourceSession = source.current(sessions, now);
+        Optional<SessionCredential> sourceSession = source.current(sessions, renewable, now);
         if (sourceSession.isEmpty()) {
             writer.revoke(sessions);
             return Optional.of("The role " + source.roleArn() + " does not exist.");
         }
 
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                writer, source, cloudWatch, exporter, scraper.getOpenSearchDomainCreatedAt(), scraper.getRoleArn());
+                writer, source, renewable, cloudWatch, exporter, scraper.getOpenSearchDomainCreatedAt(),
+                scraper.getRoleArn());
         collector.exporterTls = tls;
         try {
             return launch(collector, scraper, subnetIds, configuration.get(), writerSession.get(),
@@ -594,7 +606,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     private void handWriterSession(Collector collector, ContainerBuilder.Builder spec, SessionCredential writerSession,
                                    Instant now) {
-        Optional<String> path = collector.writer.issue(sessions, now);
+        Optional<String> path = collector.writer.issue(sessions, collector.renewable, now);
         if (path.isPresent()) {
             try {
                 Optional<String> address = endpoint.serve(
@@ -747,9 +759,11 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
      */
     void keepRunning(String accountId, String region, Scraper scraper, Cluster cluster, String containerId,
                      boolean cloudWatch, boolean keysHanded, String exporterContainerId, ExporterRun run) {
+        String targetRoleArn = configuredRole(scraper, "targetRoleArn");
+        Role source = role(scraper, configuredRole(scraper, "sourceRoleArn"), "source");
         Collector collector = new Collector(accountId, region, scraper.getScraperId(), scraper.getArn(), cluster,
-                role(scraper, configuredRole(scraper, "targetRoleArn"), "writer"),
-                role(scraper, configuredRole(scraper, "sourceRoleArn"), "source"), cloudWatch,
+                role(scraper, targetRoleArn, "writer"), source,
+                renewable(accountId, region, scraper, source.roleArn(), targetRoleArn), cloudWatch,
                 ManagedExporter.of(scraper.getExporters()), scraper.getOpenSearchDomainCreatedAt(),
                 scraper.getRoleArn());
         Instant now = clock.instant();
@@ -758,7 +772,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         collector.exporterRun = run;
         collector.keysHanded = keysHanded;
         collector.tokenMintedAt = now;
-        collector.writerKeyId = collector.writer.current(sessions, now)
+        collector.writerKeyId = collector.writer.current(sessions, collector.renewable, now)
                 .map(SessionCredential::getAccessKeyId).orElse(null);
         running.put(scraper.getArn(), collector);
     }
@@ -908,7 +922,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             }
         }
         if (!collector.cloudWatch || collector.keysHanded) {
-            Optional<SessionCredential> writerSession = collector.writer.current(sessions, now);
+            Optional<SessionCredential> writerSession = collector.writer.current(sessions, collector.renewable, now);
             if (writerSession.isPresent() && !writerSession.get().getAccessKeyId().equals(collector.writerKeyId)) {
                 if (collector.cloudWatch) {
                     if (running.remove(collector.scraperArn, collector)) {
@@ -925,7 +939,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         if (collector.cluster == null || Duration.between(collector.tokenMintedAt, now).compareTo(TOKEN_RENEWAL) < 0) {
             return;
         }
-        Optional<SessionCredential> sourceSession = collector.source.current(sessions, now);
+        Optional<SessionCredential> sourceSession = collector.source.current(sessions, collector.renewable, now);
         if (sourceSession.isPresent()) {
             copy(collector.containerId, SERVICE_ACCOUNT + "/token",
                     token(collector.cluster, collector.region, sourceSession.get(), now)
@@ -1090,6 +1104,27 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     }
 
     /**
+     * Why a scraper cannot write to its workspace, created with the customer managed key {@code kmsKeyArn}, as the
+     * roles its role configuration names, {@code sourceRoleArn} and {@code targetRoleArn}: the AMP user guide's
+     * encryption page says "Workspaces created with customer managed keys cannot use AWS managed collectors for
+     * ingestion", and its Amazon EKS page has a scraper for such a workspace created with "the --role-configuration
+     * with both the source and target set to the same account". AWS does not say how it refuses another, so the
+     * scraper fails with this reason, as for a workspace that does not exist; it names neither ARN, to stay whole
+     * within a status reason's 256 characters. Empty for a workspace without such a key, or both roles named in one
+     * account.
+     */
+    static Optional<String> customerKeyRefusal(String kmsKeyArn, String sourceRoleArn, String targetRoleArn) {
+        Optional<String> sourceAccount = partitionedAccountOf(sourceRoleArn);
+        boolean oneAccount = sourceAccount.isPresent() && sourceAccount.equals(partitionedAccountOf(targetRoleArn));
+        if (kmsKeyArn == null || oneAccount) {
+            return Optional.empty();
+        }
+        return Optional.of("Workspaces created with customer managed keys cannot use AWS managed collectors for"
+                + " ingestion: give the scraper a role configuration with both the source and target set to the same"
+                + " account.");
+    }
+
+    /**
      * Why the scraper cannot collect from the {@code kind} named {@code arn}: it is not in {@code accountId}, the
      * scraper's. The user guide's cross-account setups keep what a scraper collects from in its own account, with only
      * the workspace in another.
@@ -1100,6 +1135,17 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
                     + ": Floci collects only from the scraper's own account.");
         }
         return Optional.empty();
+    }
+
+    // The partition and account an ARN names, as one account ID is a different account in each partition.
+    private static Optional<String> partitionedAccountOf(String arn) {
+        try {
+            AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+            return Optional.of(parsed.partition() + ":" + parsed.accountId());
+        } catch (IllegalArgumentException | NullPointerException ignored) {
+            // No role named, or not an ARN: no account to be one with the other role's.
+            return Optional.empty();
+        }
     }
 
     private static String accountOf(String arn) {
@@ -1141,6 +1187,23 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         Map<String, List<String>> keys = new LinkedHashMap<>();
         request.get().keys().keySet().forEach(key -> keys.put(key, List.of(scraper.getArn())));
         return roleAssumptions.refusal(sourceRoleArn, request.get().action(), targetRoleArn, region, keys);
+    }
+
+    /**
+     * Whether a collector of {@code scraper} may be issued its roles' next sessions, asked as each session after its
+     * first is due: as the scraper takes a role again for each session, and the IAM user guide has a role's users
+     * "reauthenticate and request new credentials" while "Temporary security credentials are valid until they
+     * expire", the next one is decided as {@link #roleRefusal} decides a start, on the trusts as they are then.
+     */
+    private BooleanSupplier renewable(String accountId, String region, Scraper scraper, String sourceRoleArn,
+                                      String targetRoleArn) {
+        return () -> RequestScopes.callAs(accountId, region, () -> {
+            Optional<String> refused = roleRefusal(accountId, region, scraper, sourceRoleArn, targetRoleArn);
+            // Asked again at each refresh while refused, so not logged at info.
+            refused.ifPresent(reason -> LOG.debugv("AMP scraper {0} is not issued its roles' next sessions: {1}",
+                    scraper.getScraperId(), reason));
+            return refused.isEmpty();
+        });
     }
 
     /** The role the scraper's role configuration names as {@code member}, or null for none. */
@@ -1207,17 +1270,20 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
     record Role(String workload, String roleArn, String sessionName) {
 
         /**
-         * The role's current session, a new one when there is none or it nears its end; empty for no such role. The
-         * session is one of the role's own account, which for the target role of a cross-account scraper is its
-         * destination's, not the scraper's.
+         * The role's current session, a new one when there is none or it nears its end and {@code renewable} holds;
+         * empty for no such role, or once its session ended unrenewed. The session is one of the role's own account,
+         * which for the target role of a cross-account scraper is its destination's, not the scraper's.
          */
-        Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, Instant now) {
-            return issue(sessions, now).flatMap(path -> sessions.resolveByPath(path, now));
+        Optional<SessionCredential> current(EcsTaskRoleCredentials sessions, BooleanSupplier renewable, Instant now) {
+            return issue(sessions, renewable, now).flatMap(path -> sessions.resolveByPath(path, now));
         }
 
-        /** The container credentials endpoint's path to the role's session, the same across its rotations. */
-        Optional<String> issue(EcsTaskRoleCredentials sessions, Instant now) {
-            return sessions.issue(workload, roleArn, accountOf(roleArn), sessionName, now);
+        /**
+         * The container credentials endpoint's path to the role's session, the same across its rotations, each of which
+         * the endpoint mints only while {@code renewable} holds.
+         */
+        Optional<String> issue(EcsTaskRoleCredentials sessions, BooleanSupplier renewable, Instant now) {
+            return sessions.issue(workload, roleArn, accountOf(roleArn), sessionName, renewable, now);
         }
 
         void revoke(EcsTaskRoleCredentials sessions) {
@@ -1234,6 +1300,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         final Cluster cluster;
         final Role writer;
         final Role source;
+        /** Whether its roles' next sessions may be issued ({@link #renewable}). */
+        final BooleanSupplier renewable;
         /** Whether it writes to a CloudWatch dataset, as a {@link CloudWatchCollector}. */
         final boolean cloudWatch;
         /** The scraper's managed exporter, or null when it has none. */
@@ -1258,8 +1326,8 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         volatile ExporterTls exporterTls;
 
         Collector(String accountId, String region, String scraperId, String scraperArn, Cluster cluster, Role writer,
-                  Role source, boolean cloudWatch, ManagedExporter exporter, Instant openSearchDomainCreatedAt,
-                  String serviceRoleArn) {
+                  Role source, BooleanSupplier renewable, boolean cloudWatch, ManagedExporter exporter,
+                  Instant openSearchDomainCreatedAt, String serviceRoleArn) {
             this.accountId = accountId;
             this.region = region;
             this.scraperId = scraperId;
@@ -1267,6 +1335,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
             this.cluster = cluster;
             this.writer = writer;
             this.source = source;
+            this.renewable = renewable;
             this.cloudWatch = cloudWatch;
             this.exporter = exporter;
             this.openSearchDomainCreatedAt = openSearchDomainCreatedAt;

@@ -9,12 +9,15 @@
       "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "https://docs.aws.amazon.com/ses/latest/dg/toc-contents.json",
       "https://docs.aws.amazon.com/prometheus/latest/userguide/toc-contents.json",
+      "https://docs.aws.amazon.com/redshift/latest/mgmt/toc-contents.json",
       "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html",
+      "https://docs.aws.amazon.com/redshift/latest/dg/toc-contents.json",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
       "https://raw.githubusercontent.com/awsdocs/amazon-ses-developer-guide/5b3d6427a09a/doc-source/<page>.md"
     ],
     "fetcher": "tools/aws/fetch_service_principal_grants.py",
-    "retrieved": "2026-12-23",
-    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it."
+    "retrieved": "2026-12-27",
+    "note": "Every statement of each page's policies allowing a service principal, with the actions and resources it names, copied as the page gives them; the statements naming no principal of a page letting a service assume a role, as that role's, with the aws:SourceArn its trust names; every statement allowing an AWS principal, with its principals, actions, resources and conditions; and the Amazon SNS developer guide's statement for AWS services publishing to an encrypted topic, with the principals and linked page of each event source its table lists; and each statement allowing a service principal in a procedure ending in the operation it prepares, with the operation and its conditions, one a step announces but no longer shows read from the page's archived source; and each value a page spells in the account field of an ARN that is no account ID, with the first ARN spelling it; and each row of a page's table of Regional service principals, with its Region and principal; and the form a page gives the principal a service acts as from an opt-in Region; and each statement naming no principal of a guide's page saying its service uses an IAM role, with the sentence saying so; and the policy and the trust the page of a service taking a chain of roles gives the two roles of a hop, with how many roles each page of its guides says one takes and the sentence on whose role is attached to a cluster; and the IAM User Guide's sentence on the partition a role of another account is assumed within."
   },
   "grants": [
     {
@@ -428,6 +431,225 @@
       "resources": [
         "*"
       ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift-serverless",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-using.redshift-iam.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:AuthorizeInboundIntegration"
+      ],
+      "resources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:namespace/cc4ffe56-ad2c-4fd1-a5a2-f29124a56433"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-using.redshift-iam.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:AuthorizeInboundIntegration"
+      ],
+      "resources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:namespace/cc4ffe56-ad2c-4fd1-a5a2-f29124a56433"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html",
+      "service": "redshift",
+      "actions": [
+        "s3:PutObject",
+        "s3:GetBucketAcl"
+      ],
+      "resources": [
+        "arn:aws:s3:::AuditLogs",
+        "arn:aws:s3:::AuditLogs/*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "service": "systemtables.redshift",
+      "actions": [
+        "kms:DescribeKey",
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:PARTITION:kms:REGION:ACCOUNT:key/KEY_ID"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "service": "maintenance.s3tables",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:PARTITION:kms:REGION:ACCOUNT:key/KEY_ID"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/spectrum-enhanced-vpc.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "service": "redshift",
+      "actions": [
+        "kms:CreateGrant"
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-view-history.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-view-history.html",
+      "service": "redshift-serverless",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-view-history.html",
+      "service": "events",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-sns.html",
+      "service": "events",
+      "actions": [
+        "sns:Publish"
+      ],
+      "resources": [
+        "arn:aws:sns:us-west-2:123456789012:select-version-pdx-testunload"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-spark-connector-authentication.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
+      "service": "redshift",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
+      "service": "redshift.us-east-1",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-regions.html",
+      "service": "redshift.us-west-2",
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": []
     }
   ],
   "rolePolicies": [
@@ -676,6 +898,3982 @@
       "sources": [
         "arn:aws:ses:delivery-region:111122223333:configuration-set/configuration-set-name"
       ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": [
+        "arn:aws:redshift:us-east-1:123456789012:cluster:my-cluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:ModifyCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": [
+        "arn:aws:redshift:us-east-1:123456789012:cluster:my-cluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:CreateTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": [
+        "arn:aws:redshift:us-east-1:123456789012:cluster:my-cluster"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift-serverless",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:workgroup/my-workgroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift-serverless",
+      "actions": [
+        "redshift:ModifyCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:workgroup/my-workgroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-authentication-access-control.html",
+      "service": "redshift-serverless",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:CreateTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:workgroup/my-workgroup"
+      ]
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift-data:GetStatementResult",
+        "redshift-data:CancelStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:ListStatements"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:ResizeCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "dynamodb:Scan",
+        "dynamodb:DescribeTable",
+        "dynamodb:Getitem"
+      ],
+      "resources": [
+        "arn:aws:dynamodb:*:*:table/*redshift*",
+        "arn:aws:dynamodb:*:*:table/*redshift*/index/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "arn:aws:elasticmapreduce:*:*:cluster/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:*:*:function:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "arn:aws:glue:*:*:table/*redshift*/*",
+        "arn:aws:glue:*:*:catalog",
+        "arn:aws:glue:*:*:database/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:*:*:secret:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:<your-region>:<your-account-id>:key/<your-kms-key>"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateNetworkInterfacePermission",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeleteNetworkInterfacePermission",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeDhcpOptions",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "forecast:CreateAutoPredictor",
+        "forecast:CreateDataset",
+        "forecast:CreateDatasetGroup",
+        "forecast:CreateDatasetImportJob",
+        "forecast:CreateForecast",
+        "forecast:CreateForecastExportJob",
+        "forecast:DeleteResourceTree",
+        "forecast:DescribeAutoPredictor",
+        "forecast:DescribeDataset",
+        "forecast:DescribeDatasetGroup",
+        "forecast:DescribeDatasetImportJob",
+        "forecast:DescribeForecast",
+        "forecast:DescribeForecastExportJob",
+        "forecast:StopResource",
+        "forecast:TagResource",
+        "forecast:UpdateDatasetGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "bedrock:InvokeModel"
+      ],
+      "resources": [
+        "*",
+        "arn:aws:bedrock:us-east-1::foundation-model/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:111122223333:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:AuthorizeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:shared/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:RevokeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/revokable*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:DescribeClusterSnapshots"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/*",
+        "arn:aws:redshift:us-west-2:444455556666:cluster:from-other-account*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:CopyClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:big-cluster-1/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/snapshot-for-restore*",
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "sns:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "cloudwatch:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:AttachNetworkInterface",
+        "ec2:DescribeAccountAttributes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:DeleteTags",
+        "redshift:CreateTags",
+        "redshift:DescribeTags",
+        "tag:UntagResources",
+        "tag:TagResources"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}",
+        "arn:aws:redshift:us-west-2:123456789012:dbname:examplecluster/testdb",
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/temp_creds_user"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:*/temp_*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:GetClusterCredentials",
+        "redshift:CreateClusterUser",
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:555555555555:cluster:examplecluster"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "events",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift-data:GetStatementResult",
+        "redshift-data:CancelStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:ListStatements"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:ResizeCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "dynamodb:Scan",
+        "dynamodb:DescribeTable",
+        "dynamodb:Getitem"
+      ],
+      "resources": [
+        "arn:aws:dynamodb:*:*:table/*redshift*",
+        "arn:aws:dynamodb:*:*:table/*redshift*/index/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "arn:aws:elasticmapreduce:*:*:cluster/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:*:*:function:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "arn:aws:glue:*:*:table/*redshift*/*",
+        "arn:aws:glue:*:*:catalog",
+        "arn:aws:glue:*:*:database/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:*:*:secret:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:<your-region>:<your-account-id>:key/<your-kms-key>"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateNetworkInterfacePermission",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeleteNetworkInterfacePermission",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeDhcpOptions",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "forecast:CreateAutoPredictor",
+        "forecast:CreateDataset",
+        "forecast:CreateDatasetGroup",
+        "forecast:CreateDatasetImportJob",
+        "forecast:CreateForecast",
+        "forecast:CreateForecastExportJob",
+        "forecast:DeleteResourceTree",
+        "forecast:DescribeAutoPredictor",
+        "forecast:DescribeDataset",
+        "forecast:DescribeDatasetGroup",
+        "forecast:DescribeDatasetImportJob",
+        "forecast:DescribeForecast",
+        "forecast:DescribeForecastExportJob",
+        "forecast:StopResource",
+        "forecast:TagResource",
+        "forecast:UpdateDatasetGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "bedrock:InvokeModel"
+      ],
+      "resources": [
+        "*",
+        "arn:aws:bedrock:us-east-1::foundation-model/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:111122223333:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:AuthorizeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:shared/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:RevokeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/revokable*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:DescribeClusterSnapshots"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/*",
+        "arn:aws:redshift:us-west-2:444455556666:cluster:from-other-account*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:CopyClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:big-cluster-1/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/snapshot-for-restore*",
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "sns:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "cloudwatch:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:AttachNetworkInterface",
+        "ec2:DescribeAccountAttributes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:DeleteTags",
+        "redshift:CreateTags",
+        "redshift:DescribeTags",
+        "tag:UntagResources",
+        "tag:TagResources"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}",
+        "arn:aws:redshift:us-west-2:123456789012:dbname:examplecluster/testdb",
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/temp_creds_user"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:*/temp_*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:GetClusterCredentials",
+        "redshift:CreateClusterUser",
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:555555555555:cluster:examplecluster"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "forecast",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift-data:GetStatementResult",
+        "redshift-data:CancelStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:ListStatements"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:ResizeCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "dynamodb:Scan",
+        "dynamodb:DescribeTable",
+        "dynamodb:Getitem"
+      ],
+      "resources": [
+        "arn:aws:dynamodb:*:*:table/*redshift*",
+        "arn:aws:dynamodb:*:*:table/*redshift*/index/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "arn:aws:elasticmapreduce:*:*:cluster/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:*:*:function:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "arn:aws:glue:*:*:table/*redshift*/*",
+        "arn:aws:glue:*:*:catalog",
+        "arn:aws:glue:*:*:database/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:*:*:secret:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:<your-region>:<your-account-id>:key/<your-kms-key>"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateNetworkInterfacePermission",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeleteNetworkInterfacePermission",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeDhcpOptions",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "forecast:CreateAutoPredictor",
+        "forecast:CreateDataset",
+        "forecast:CreateDatasetGroup",
+        "forecast:CreateDatasetImportJob",
+        "forecast:CreateForecast",
+        "forecast:CreateForecastExportJob",
+        "forecast:DeleteResourceTree",
+        "forecast:DescribeAutoPredictor",
+        "forecast:DescribeDataset",
+        "forecast:DescribeDatasetGroup",
+        "forecast:DescribeDatasetImportJob",
+        "forecast:DescribeForecast",
+        "forecast:DescribeForecastExportJob",
+        "forecast:StopResource",
+        "forecast:TagResource",
+        "forecast:UpdateDatasetGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "bedrock:InvokeModel"
+      ],
+      "resources": [
+        "*",
+        "arn:aws:bedrock:us-east-1::foundation-model/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:111122223333:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:AuthorizeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:shared/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:RevokeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/revokable*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:DescribeClusterSnapshots"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/*",
+        "arn:aws:redshift:us-west-2:444455556666:cluster:from-other-account*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CopyClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:big-cluster-1/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/snapshot-for-restore*",
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "sns:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "cloudwatch:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:AttachNetworkInterface",
+        "ec2:DescribeAccountAttributes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:DeleteTags",
+        "redshift:CreateTags",
+        "redshift:DescribeTags",
+        "tag:UntagResources",
+        "tag:TagResources"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}",
+        "arn:aws:redshift:us-west-2:123456789012:dbname:examplecluster/testdb",
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/temp_creds_user"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:*/temp_*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:GetClusterCredentials",
+        "redshift:CreateClusterUser",
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:555555555555:cluster:examplecluster"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "redshift",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift-data:GetStatementResult",
+        "redshift-data:CancelStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:ListStatements"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:ResizeCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "dynamodb:Scan",
+        "dynamodb:DescribeTable",
+        "dynamodb:Getitem"
+      ],
+      "resources": [
+        "arn:aws:dynamodb:*:*:table/*redshift*",
+        "arn:aws:dynamodb:*:*:table/*redshift*/index/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "arn:aws:elasticmapreduce:*:*:cluster/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:*:*:function:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "arn:aws:glue:*:*:table/*redshift*/*",
+        "arn:aws:glue:*:*:catalog",
+        "arn:aws:glue:*:*:database/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:*:*:secret:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:<your-region>:<your-account-id>:key/<your-kms-key>"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateNetworkInterfacePermission",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeleteNetworkInterfacePermission",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeDhcpOptions",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "forecast:CreateAutoPredictor",
+        "forecast:CreateDataset",
+        "forecast:CreateDatasetGroup",
+        "forecast:CreateDatasetImportJob",
+        "forecast:CreateForecast",
+        "forecast:CreateForecastExportJob",
+        "forecast:DeleteResourceTree",
+        "forecast:DescribeAutoPredictor",
+        "forecast:DescribeDataset",
+        "forecast:DescribeDatasetGroup",
+        "forecast:DescribeDatasetImportJob",
+        "forecast:DescribeForecast",
+        "forecast:DescribeForecastExportJob",
+        "forecast:StopResource",
+        "forecast:TagResource",
+        "forecast:UpdateDatasetGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "bedrock:InvokeModel"
+      ],
+      "resources": [
+        "*",
+        "arn:aws:bedrock:us-east-1::foundation-model/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:111122223333:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:AuthorizeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:shared/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:RevokeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/revokable*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:DescribeClusterSnapshots"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/*",
+        "arn:aws:redshift:us-west-2:444455556666:cluster:from-other-account*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:CopyClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:big-cluster-1/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/snapshot-for-restore*",
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "sns:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "cloudwatch:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:AttachNetworkInterface",
+        "ec2:DescribeAccountAttributes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:DeleteTags",
+        "redshift:CreateTags",
+        "redshift:DescribeTags",
+        "tag:UntagResources",
+        "tag:TagResources"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}",
+        "arn:aws:redshift:us-west-2:123456789012:dbname:examplecluster/testdb",
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/temp_creds_user"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:*/temp_*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:GetClusterCredentials",
+        "redshift:CreateClusterUser",
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:555555555555:cluster:examplecluster"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "sagemaker",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift-data:GetStatementResult",
+        "redshift-data:CancelStatement",
+        "redshift-data:DescribeStatement",
+        "redshift-data:ListStatements"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:ResizeCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "sagemaker:CreateTrainingJob",
+        "sagemaker:CreateAutoMLJob",
+        "sagemaker:CreateCompilationJob",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:DescribeAutoMLJob",
+        "sagemaker:DescribeTrainingJob",
+        "sagemaker:DescribeCompilationJob",
+        "sagemaker:DescribeProcessingJob",
+        "sagemaker:DescribeTransformJob",
+        "sagemaker:ListCandidatesForAutoMLJob",
+        "sagemaker:StopAutoMLJob",
+        "sagemaker:StopCompilationJob",
+        "sagemaker:StopTrainingJob",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:StopProcessingJob",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateProcessingJob"
+      ],
+      "resources": [
+        "arn:aws:sagemaker:*:*:model/*redshift*",
+        "arn:aws:sagemaker:*:*:training-job/*redshift*",
+        "arn:aws:sagemaker:*:*:automl-job/*redshift*",
+        "arn:aws:sagemaker:*:*:compilation-job/*redshift*",
+        "arn:aws:sagemaker:*:*:processing-job/*redshift*",
+        "arn:aws:sagemaker:*:*:transform-job/*redshift*",
+        "arn:aws:sagemaker:*:*:endpoint/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents"
+      ],
+      "resources": [
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/Endpoints/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/ProcessingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TrainingJobs/*redshift*",
+        "arn:aws:logs:*:*:log-group:/aws/sagemaker/TransformJobs/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "cloudwatch:PutMetricData"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads",
+        "arn:aws:s3:::redshift-downloads/*",
+        "arn:aws:s3:::*redshift*",
+        "arn:aws:s3:::*redshift*/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCors",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketLocation",
+        "s3:ListBucket",
+        "s3:ListAllMyBuckets",
+        "s3:ListMultipartUploadParts",
+        "s3:ListBucketMultipartUploads",
+        "s3:PutObject",
+        "s3:PutBucketAcl",
+        "s3:PutBucketCors",
+        "s3:DeleteObject",
+        "s3:AbortMultipartUpload",
+        "s3:CreateBucket"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "dynamodb:Scan",
+        "dynamodb:DescribeTable",
+        "dynamodb:Getitem"
+      ],
+      "resources": [
+        "arn:aws:dynamodb:*:*:table/*redshift*",
+        "arn:aws:dynamodb:*:*:table/*redshift*/index/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "arn:aws:elasticmapreduce:*:*:cluster/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "elasticmapreduce:ListInstances"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:*:*:function:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "arn:aws:glue:*:*:table/*redshift*/*",
+        "arn:aws:glue:*:*:catalog",
+        "arn:aws:glue:*:*:database/*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:*:*:secret:*redshift*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "iam:PassRole"
+      ],
+      "resources": [
+        "arn:aws:iam::*:role/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:<your-region>:<your-account-id>:key/<your-kms-key>"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "ec2:CreateNetworkInterface",
+        "ec2:CreateNetworkInterfacePermission",
+        "ec2:DeleteNetworkInterface",
+        "ec2:DeleteNetworkInterfacePermission",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeVpcs",
+        "ec2:DescribeDhcpOptions",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeSecurityGroups"
+      ],
+      "resources": [],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DescribeEndpoint",
+        "sagemaker:DescribeEndpointConfig",
+        "sagemaker:DescribeModel",
+        "sagemaker:InvokeEndpoint",
+        "sagemaker:ListTags"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "forecast:CreateAutoPredictor",
+        "forecast:CreateDataset",
+        "forecast:CreateDatasetGroup",
+        "forecast:CreateDatasetImportJob",
+        "forecast:CreateForecast",
+        "forecast:CreateForecastExportJob",
+        "forecast:DeleteResourceTree",
+        "forecast:DescribeAutoPredictor",
+        "forecast:DescribeDataset",
+        "forecast:DescribeDatasetGroup",
+        "forecast:DescribeDatasetImportJob",
+        "forecast:DescribeForecast",
+        "forecast:DescribeForecastExportJob",
+        "forecast:StopResource",
+        "forecast:TagResource",
+        "forecast:UpdateDatasetGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "bedrock:InvokeModel"
+      ],
+      "resources": [
+        "*",
+        "arn:aws:bedrock:us-east-1::foundation-model/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:111122223333:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:DeleteCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:AuthorizeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:shared/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:RevokeSnapshotAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/revokable*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:DescribeClusterSnapshots"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/*",
+        "arn:aws:redshift:us-west-2:444455556666:cluster:from-other-account*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:CopyClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:big-cluster-1/*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:RestoreFromClusterSnapshot"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:snapshot:*/snapshot-for-restore*",
+        "arn:aws:redshift:us-west-2:123456789012:cluster:*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "sns:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "cloudwatch:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "ec2:AllocateAddress",
+        "ec2:AssociateAddress",
+        "ec2:AttachNetworkInterface",
+        "ec2:DescribeAccountAttributes",
+        "ec2:DescribeAddresses",
+        "ec2:DescribeAvailabilityZones",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeVpcs"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:DeleteTags",
+        "redshift:CreateTags",
+        "redshift:DescribeTags",
+        "tag:UntagResources",
+        "tag:TagResources"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}",
+        "arn:aws:redshift:us-west-2:123456789012:dbname:examplecluster/testdb",
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:CreateClusterUser"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/${redshift:DbUser}"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbgroup:examplecluster/common_group"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:examplecluster/temp_creds_user"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:GetClusterCredentials"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-west-2:123456789012:dbuser:*/temp_*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:GetClusterCredentials",
+        "redshift:CreateClusterUser",
+        "redshift:JoinGroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:CreateCluster",
+        "redshift:ModifyCluster",
+        "redshift:RebootCluster"
+      ],
+      "resources": [
+        "arn:aws:redshift:us-east-1:555555555555:cluster:examplecluster"
+      ],
+      "sources": []
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "service": "scheduler.redshift",
+      "actions": [
+        "redshift:DescribeAccountAttributes"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sources": []
     }
   ],
   "awsPrincipalGrants": [
@@ -1062,6 +5260,293 @@
           "aws:PrincipalArn": "arn:aws:iam::111122223333:role/aws-service-role/scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_*"
         }
       }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-connecting.html",
+      "principals": [
+        "123456789012",
+        "234567890123"
+      ],
+      "actions": [
+        "redshift-serverless:CreateEndpointAccess",
+        "redshift-serverless:UpdateEndpointAccess",
+        "redshift-serverless:DeleteEndpointAccess",
+        "redshift-serverless:GetEndpointAccess"
+      ],
+      "resources": [
+        "arn:aws:redshift-serverless:*:*:*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        },
+        "StringLike": {
+          "aws:SourceVpc": [
+            "vpc-11223344556677889",
+            "vpc-12345678"
+          ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/security-network-isolation.html",
+      "principals": [
+        "arn:aws:iam::123456789012:role/redshiftrole"
+      ],
+      "actions": [
+        "*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/security-network-isolation.html",
+      "principals": [
+        "arn:aws:iam::123456789012:user/redshiftadmin"
+      ],
+      "actions": [
+        "*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/security-network-isolation.html",
+      "principals": [
+        "123456789012"
+      ],
+      "actions": [
+        "redshift:DescribeAccountAttributes",
+        "redshift:DescribeClusterParameterGroups",
+        "redshift:DescribeClusterParameters",
+        "redshift:DescribeClusterSecurityGroups",
+        "redshift:DescribeClusterSnapshots",
+        "redshift:DescribeClusterSubnetGroups",
+        "redshift:DescribeClusterVersions",
+        "redshift:DescribeDefaultClusterParameters",
+        "redshift:DescribeEventCategories",
+        "redshift:DescribeEventSubscriptions",
+        "redshift:DescribeHsmClientCertificates",
+        "redshift:DescribeHsmConfigurations",
+        "redshift:DescribeLoggingStatus",
+        "redshift:DescribeOrderableClusterOptions",
+        "redshift:DescribeQuery",
+        "redshift:DescribeReservedNodeOfferings",
+        "redshift:DescribeReservedNodes",
+        "redshift:DescribeResize",
+        "redshift:DescribeSavedQueries",
+        "redshift:DescribeScheduledActions",
+        "redshift:DescribeSnapshotCopyGrants",
+        "redshift:DescribeSnapshotSchedules",
+        "redshift:DescribeStorage",
+        "redshift:DescribeTable",
+        "redshift:DescribeTableRestoreStatus",
+        "redshift:DescribeTags",
+        "redshift:FetchResults",
+        "redshift:GetReservedNodeExchangeOfferings"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/security-network-isolation.html",
+      "principals": [
+        "123456789012"
+      ],
+      "actions": [
+        "redshift-serverless:DescribeOneTimeCredit",
+        "redshift-serverless:GetCustomDomainAssociation",
+        "redshift-serverless:GetEndpointAccess",
+        "redshift-serverless:GetNamespace",
+        "redshift-serverless:GetRecoveryPoint",
+        "redshift-serverless:GetResourcePolicy",
+        "redshift-serverless:GetScheduledAction",
+        "redshift-serverless:GetSnapshot",
+        "redshift-serverless:GetTableRestoreStatus",
+        "redshift-serverless:GetUsageLimit",
+        "redshift-serverless:GetWorkgroup"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-using.redshift-iam.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "redshift:CreateInboundIntegration"
+      ],
+      "resources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:namespace/cc4ffe56-ad2c-4fd1-a5a2-f29124a56433"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-using.redshift-iam.html",
+      "principals": [
+        "arn:aws:iam::123456789012:root"
+      ],
+      "actions": [
+        "redshift:CreateInboundIntegration"
+      ],
+      "resources": [
+        "arn:aws:redshift-serverless:us-east-1:123456789012:namespace/cc4ffe56-ad2c-4fd1-a5a2-f29124a56433"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "principals": [
+        "*"
+      ],
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt",
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:ViaService": "sqlworkbench.us-east-1.amazonaws.com",
+          "kms:CallerAccount": "111122223333"
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-getting-started.html",
+      "principals": [
+        "arn:aws:iam::111122223333:root"
+      ],
+      "actions": [
+        "kms:*"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/key_ID"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/spectrum-enhanced-vpc.html",
+      "principals": [
+        "arn:aws:iam::123456789012:role/redshift"
+      ],
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucketVersions",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/working-with-snapshot-share-snapshot.html",
+      "principals": [
+        "arn:aws:iam::111122223333:user/KeyUser",
+        "arn:aws:iam::444455556666:root"
+      ],
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "principals": [
+        "arn:aws:iam::{account-ID}:role/{role-name}"
+      ],
+      "actions": [
+        "kms:DescribeKey"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "principals": [
+        "arn:aws:iam::{account-ID}:role/{role-name}"
+      ],
+      "actions": [
+        "kms:CreateGrant"
+      ],
+      "resources": [
+        "*"
+      ],
+      "conditions": {
+        "StringEquals": {
+          "kms:EncryptionContext:{context-key}": "{context-value}",
+          "kms:ViaService": "redshift.{region}.amazonaws.com"
+        },
+        "ForAllValues:StringEquals": {
+          "kms:GrantOperations": [
+            "Decrypt",
+            "GenerateDataKey",
+            "CreateGrant"
+          ]
+        }
+      }
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/query-editor-v2-schedule-query-view-history.html",
+      "principals": [
+        "arn:aws:iam::123456789012:user/myIAMusername"
+      ],
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": [],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-iam.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/someRoleA"
+      ],
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": [],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "principals": [
+        "arn:aws:iam::111122223333:role/RoleA"
+      ],
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": [],
+      "conditions": {}
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "principals": [
+        "arn:aws:iam::123456789012:root"
+      ],
+      "actions": [
+        "sts:AssumeRole"
+      ],
+      "resources": [],
+      "conditions": {}
     }
   ],
   "topicKeys": {
@@ -1314,6 +5799,774 @@
       "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
       "value": "account_id",
       "arn": "arn:aws:sns:region:account_id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/identity-center-authentication.html",
+      "value": "account",
+      "arn": "arn:aws:redshift:region:account:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-managing.delete-integration-ddb.html",
+      "value": "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111",
+      "arn": "arn:aws:kms:us-east-1:a1b2c3d4-5678-90ab-cdef-EXAMPLE11111:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/metadata-discovery-assets.html",
+      "value": "{account}",
+      "arn": "arn:{partition}:redshift:{region}:{account}:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-express-permissions.html",
+      "value": "account",
+      "arn": "arn:aws:redshift-serverless:region:account:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/serverless-iam-credentials.html",
+      "value": "aws",
+      "arn": "arn:aws:iam::aws:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/system-table-s3-tables.html",
+      "value": "ACCOUNT",
+      "arn": "arn:PARTITION:kms:REGION:ACCOUNT:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/zero-etl-setting-up.create-integration-ddb.html",
+      "value": "{account-ID}",
+      "arn": "arn:aws:iam::{account-ID}:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/data-api-secrets.html",
+      "value": "accountId",
+      "arn": "arn:aws:secretsmanager:region:accountId:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/redshift-iam-access-control-identity-based.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/jdbc20-configuration-options.html",
+      "value": "account-id",
+      "arn": "arn:partition:service:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-authentication.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift-serverless:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-attaching.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift-serverless:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/generating-iam-credentials-steps.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-database-users.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift:region:account-id:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/duckdb-redshift-attach-options.html",
+      "value": "account-id",
+      "arn": "arn:aws:redshift-serverless:region:account-id:"
     }
-  ]
+  ],
+  "regionalPrincipals": [
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "af-south-1",
+      "principal": "af-south-1.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "ap-east-1",
+      "principal": "ap-east-1.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "ap-southeast-7",
+      "principal": "ap-southeast-7.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "eu-south-1",
+      "principal": "eu-south-1.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "eu-central-2",
+      "principal": "eu-central-2.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "me-central-1",
+      "principal": "me-central-1.aps.amazonaws.com"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
+      "region": "ap-southeast-5",
+      "principal": "ap-southeast-5.aps.amazonaws.com"
+    }
+  ],
+  "optInPrincipalFormats": [
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/db-auditing.html",
+      "format": "redshift.region.amazonaws.com"
+    }
+  ],
+  "guideRolePolicies": [
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/loading-data-copy-job.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "If your target data warehouse is a provisioned cluster, you can associate an IAM role to your provisioned cluster using the Amazon Redshift console, Cluster permissions tab in your cluster details."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html",
+      "service": "redshift",
+      "actions": [
+        "lambda:InvokeFunction"
+      ],
+      "resources": [
+        "arn:aws:lambda:us-west-2:123456789012:function:my-function"
+      ],
+      "sentence": "One IAM role that the Amazon Redshift cluster is authorized to assume and call to Lambda."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-getting-started-using-spectrum.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "arn:aws:s3:::redshift-downloads/*"
+      ],
+      "sentence": "Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-getting-started-using-spectrum.html",
+      "service": "redshift",
+      "actions": [
+        "glue:*",
+        "lakeformation:GetDataAccess"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetCatalog",
+        "glue:GetDatabase",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:UpdateTable",
+        "glue:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:catalog/s3tablescatalog",
+        "arn:aws:glue:us-west-2:111122223333:catalog/s3tablescatalog/*",
+        "arn:aws:glue:us-west-2:111122223333:database/s3tablescatalog/*/*",
+        "arn:aws:glue:us-west-2:111122223333:table/s3tablescatalog/*/*/*",
+        "arn:aws:glue:us-west-2:111122223333:database/*",
+        "arn:aws:glue:us-west-2:111122223333:table/*/*"
+      ],
+      "sentence": "Step 1: Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/querying-s3Tables.html",
+      "service": "redshift",
+      "actions": [
+        "s3tables:GetTableBucket",
+        "s3tables:GetNamespace",
+        "s3tables:GetTable",
+        "s3tables:GetTableMetadataLocation",
+        "s3tables:GetTableData",
+        "s3tables:ListTableBuckets",
+        "s3tables:CreateTable",
+        "s3tables:PutTableData",
+        "s3tables:UpdateTableMetadataLocation",
+        "s3tables:ListNamespaces",
+        "s3tables:ListTables",
+        "s3tables:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:s3tables:us-west-2:111122223333:bucket/*",
+        "arn:aws:s3tables:us-west-2:111122223333:bucket/*/table/*"
+      ],
+      "sentence": "Step 1: Create an IAM role for Amazon Redshift"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:Get*",
+        "s3:List*"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetObject",
+        "s3:ListBucketVersions",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "s3:ListBucketVersions",
+        "s3:ListBucket",
+        "s3:GetObject"
+      ],
+      "resources": [
+        "arn:aws:s3:::bucketname",
+        "arn:aws:s3:::bucketname/folder1/folder2/*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:CreateDatabase",
+        "glue:DeleteDatabase",
+        "glue:GetDatabase",
+        "glue:GetDatabases",
+        "glue:UpdateDatabase",
+        "glue:CreateTable",
+        "glue:DeleteTable",
+        "glue:BatchDeleteTable",
+        "glue:UpdateTable",
+        "glue:GetTable",
+        "glue:GetTables",
+        "glue:BatchCreatePartition",
+        "glue:CreatePartition",
+        "glue:DeletePartition",
+        "glue:BatchDeletePartition",
+        "glue:UpdatePartition",
+        "glue:GetPartition",
+        "glue:GetPartitions",
+        "glue:BatchGetPartition"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "athena:*"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetDatabase",
+        "glue:CreateDatabase"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:catalog"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetDatabases"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:database/example_db1",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db2",
+        "arn:aws:glue:us-west-2:111122223333:catalog"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:CreateTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTables"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl1"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTable",
+        "glue:UpdateTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:DeleteTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetTable",
+        "glue:BatchCreatePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetPartitions",
+        "glue:GetTables",
+        "glue:GetTable"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:GetPartition",
+        "glue:UpdatePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+      "service": "redshift",
+      "actions": [
+        "glue:DeletePartition"
+      ],
+      "resources": [
+        "arn:aws:glue:us-west-2:111122223333:catalog",
+        "arn:aws:glue:us-west-2:111122223333:database/example_db",
+        "arn:aws:glue:us-west-2:111122223333:table/example_db/example_tbl0"
+      ],
+      "sentence": "For more information, see Chaining IAM roles in Amazon Redshift Spectrum."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "cloudwatch:PutMetricData",
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetAuthorizationToken",
+        "ecr:GetDownloadUrlForLayer",
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:DescribeLogStreams",
+        "logs:PutLogEvents",
+        "sagemaker:*Job*",
+        "sagemaker:AddTags",
+        "sagemaker:CreateModel",
+        "sagemaker:CreateEndpoint",
+        "sagemaker:CreateEndpointConfig",
+        "sagemaker:DeleteEndpoint",
+        "sagemaker:DeleteEndpointConfig",
+        "sagemaker:DeleteModel"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "iam:PassRole",
+        "s3:AbortMultipartUpload",
+        "s3:GetObject",
+        "s3:DeleteObject",
+        "s3:PutObject"
+      ],
+      "resources": [
+        "arn:aws:iam::111122223333:role/<your-role>",
+        "arn:aws:s3:::amzn-s3-demo-bucket/*",
+        "arn:aws:s3:::redshift-downloads/*"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "s3:GetBucketLocation",
+        "s3:ListBucket"
+      ],
+      "resources": [
+        "arn:aws:s3:::amzn-s3-demo-bucket",
+        "arn:aws:s3:::redshift-downloads"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/getting-started-machine-learning.html",
+      "service": "redshift",
+      "actions": [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey*"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/<your-kms-key>"
+      ],
+      "sentence": "Create the IAM role required for using Amazon Redshift ML in one of the following ways:"
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:ListShards",
+        "kinesis:DescribeStream"
+      ],
+      "resources": [
+        "arn:aws:kinesis:*:111122223333:stream/*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:ListStreams"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:DescribeStreamSummary",
+        "kinesis:GetShardIterator",
+        "kinesis:GetRecords",
+        "kinesis:ListShards",
+        "kinesis:DescribeStream"
+      ],
+      "resources": [
+        "arn:aws:kinesis:*:111122223333:stream/*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "resources": [
+        "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started.html",
+      "service": "redshift",
+      "actions": [
+        "kinesis:ListStreams"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Create an IAM role with a trust policy that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup to assume the role."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "kafka-cluster:ReadData",
+        "kafka-cluster:DescribeTopic",
+        "kafka-cluster:Connect"
+      ],
+      "resources": [
+        "arn:aws:kafka:*:111122223333:cluster/MyTestCluster/*",
+        "arn:aws:kafka:*:111122223333:topic/MyTestCluster/*"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "kafka-cluster:AlterGroup",
+        "kafka-cluster:DescribeGroup"
+      ],
+      "resources": [
+        "arn:aws:kafka:*:111122223333:group/MyTestCluster/*"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "acm:ExportCertificate"
+      ],
+      "resources": [
+        "arn:aws:acm:us-east-1:444455556666:certificate/certificate_ID"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/materialized-view-streaming-ingestion-getting-started-MSK.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-east-1:444455556666:secret:secret_ID"
+      ],
+      "sentence": "However, if you use AUTHENTICATION IAM or MTLS to authenticate with your Amazon MSK cluster, your Amazon Redshift cluster or Amazon Redshift Serverless namespace must have an attached IAM role with appropriate permissions."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the CREATE DATABASE command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the CREATE DATABASE command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "Use the default keyword to have Amazon Redshift use the IAM role that is set as default and associated with the cluster when the CREATE EXTERNAL SCHEMA command runs."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "Use the default keyword to have Amazon Redshift use the IAM role that is set as default and associated with the cluster when the CREATE EXTERNAL SCHEMA command runs."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetResourcePolicy",
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret",
+        "secretsmanager:ListSecretVersionIds"
+      ],
+      "resources": [
+        "arn:aws:secretsmanager:us-west-2:123456789012:secret:my-rds-secret-VNenFy"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the SHOW DATABASES command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    },
+    {
+      "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+      "service": "redshift",
+      "actions": [
+        "secretsmanager:GetRandomPassword",
+        "secretsmanager:ListSecrets"
+      ],
+      "resources": [
+        "*"
+      ],
+      "sentence": "If you specify an IAM role that is associated with the cluster when running the SHOW DATABASES command, Amazon Redshift will use the role\u2019s credentials when you run queries on the database."
+    }
+  ],
+  "roleChains": [
+    {
+      "service": "redshift",
+      "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/authorizing-redshift-service-chaining-roles.html",
+      "policies": [
+        {
+          "principals": [],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [
+            "arn:aws:iam::111122223333:role/RoleB"
+          ],
+          "conditions": {}
+        }
+      ],
+      "trusts": [
+        {
+          "principals": [
+            "arn:aws:iam::111122223333:role/RoleA"
+          ],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [],
+          "conditions": {}
+        },
+        {
+          "principals": [
+            "arn:aws:iam::123456789012:root"
+          ],
+          "actions": [
+            "sts:AssumeRole"
+          ],
+          "resources": [],
+          "conditions": {}
+        }
+      ],
+      "limits": [
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_DATABASE.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_EXTERNAL_SCHEMA.html",
+          "maximum": 10
+        },
+        {
+          "page": "https://docs.aws.amazon.com/redshift/latest/dg/r_SHOW_DATABASES.html",
+          "maximum": 10
+        }
+      ],
+      "attached": {
+        "page": "https://docs.aws.amazon.com/redshift/latest/mgmt/copy-unload-iam-role-associating-with-clusters.html",
+        "sentence": "An IAM role can be associated with an Amazon Redshift cluster only if both the IAM role and the cluster are owned by the same AWS account."
+      }
+    }
+  ],
+  "roleDelegation": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies-cross-account-resource-access.html",
+    "sentence": "IAM roles and resource-based policies delegate access across accounts only within a single partition."
+  }
 }

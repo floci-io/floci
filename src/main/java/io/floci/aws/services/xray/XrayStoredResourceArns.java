@@ -9,17 +9,19 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks X-Ray of the resources a request names: the tags X-Ray holds on a sampling rule, which an
- * {@code aws:ResourceTag} condition reads.
+ * What IAM asks X-Ray of the resources a request names: the ARN of a group named by its name, and the tags
+ * X-Ray holds on a group or a sampling rule, which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class XrayStoredResourceArns implements StoredResourceArns {
 
     private final XrayService xray;
+    private final XrayGroupService groups;
 
     @Inject
-    public XrayStoredResourceArns(XrayService xray) {
+    public XrayStoredResourceArns(XrayService xray, XrayGroupService groups) {
         this.xray = xray;
+        this.groups = groups;
     }
 
     @Override
@@ -27,10 +29,10 @@ public class XrayStoredResourceArns implements StoredResourceArns {
         return XrayService.SERVICE;
     }
 
-    /** X-Ray stores no resource a request names but by its ARN or its format's variables. */
+    /** A group's ARN ends in an ID the request does not name. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        return Optional.empty();
+        return "group".equals(type) && !names.isEmpty() ? groups.storedArn(names.getFirst(), region) : Optional.empty();
     }
 
     @Override

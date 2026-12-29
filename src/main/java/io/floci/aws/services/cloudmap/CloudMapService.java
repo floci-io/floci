@@ -11,7 +11,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.dns.DnsAnswer;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.floci.aws.core.common.dns.DnsRecord;
+import io.floci.aws.core.common.dns.SrvRecord;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudmap.model.Instance;
@@ -19,7 +19,10 @@ import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
+import io.floci.core.dns.DnsPackets;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.storage.StorageBackend;
 import io.netty.util.NetUtil;
 import jakarta.annotation.PreDestroy;
@@ -38,6 +41,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -65,13 +69,18 @@ public class CloudMapService implements StoredResourceArns {
 
     private static final Logger LOG = Logger.getLogger(CloudMapService.class);
     private static final String SERVICE = "servicediscovery";
-    private static final String NAMESPACE_RESOURCE = "namespace/";
-    private static final String SERVICE_RESOURCE = "service/";
+    private static final String NAMESPACE_TYPE = "namespace";
+    private static final String SERVICE_TYPE = "service";
+    private static final String NAMESPACE_RESOURCE = NAMESPACE_TYPE + "/";
+    private static final String SERVICE_RESOURCE = SERVICE_TYPE + "/";
     private static final String ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
     /** Route 53 answers a service discovery query with at most eight records. */
     private static final int MAX_DNS_ANSWERS = 8;
     /** FailureThreshold is no longer supported: AWS always sets it to 1. */
     private static final String HEALTH_CHECK_CUSTOM_CONFIG = "{\"FailureThreshold\":1}";
+    private static final String INIT_HEALTH_STATUS = "AWS_INIT_HEALTH_STATUS";
+    private static final Set<String> CUSTOM_HEALTH_STATUSES = Set.of("HEALTHY", "UNHEALTHY");
+    private static final int MAX_SERVICE_ATTRIBUTES = 30;
 
     private final SecureRandom random = new SecureRandom();
 
@@ -219,6 +228,7 @@ public class CloudMapService implements StoredResourceArns {
         return new PaginatedResult<>(items, page.nextToken());
     }
 
+    private static final Set<String> HEALTH_CHECK_MEMBERS = Set.of("Type", "ResourcePath", "FailureThreshold");
     private static final Set<String> NAMESPACE_FILTER_NAMES = Set.of("TYPE", "NAME", "HTTP_NAME", "RESOURCE_OWNER");
 
     public record NamespaceFilter(String name, String condition, List<String> values) {
@@ -257,7 +267,51 @@ public class CloudMapService implements StoredResourceArns {
         namespaceStore.put(ns.getId(), ns);
     }
 
-    public Operation deleteNamespace(String id, String region) {
+    /**
+     * Updates a namespace of the type as the operation of that type does. A null description or SOA TTL is one the
+     * request leaves out, and stays as it is.
+     */
+    public synchronized Operation updateNamespace(String id, String type, String description, Long soaTtl,
+                                                  String region) {
+        Namespace ns = requireNamespace(id, region);
+        if (!type.equals(ns.getType())) {
+            throw new AwsException("InvalidInput",
+                    "The namespace " + ns.getId() + " is of type " + ns.getType() + ", not " + type + ".", 400);
+        }
+        // Route 53 first: when it refuses the record, the namespace stays as it was.
+        if (soaTtl != null) {
+            updateSoaTtl(ns, soaTtl);
+            ns.setSoaTtl(soaTtl);
+        }
+        if (description != null) {
+            ns.setDescription(description);
+        }
+        namespaceStore.put(ns.getId(), ns);
+        return submitOperation("UPDATE_NAMESPACE", "NAMESPACE", ns.getId(), region);
+    }
+
+    private void updateSoaTtl(Namespace ns, long ttl) {
+        try {
+            route53Service.listResourceRecordSets(ns.getHostedZoneId(), ns.getName(), "SOA", 1).stream()
+                    .filter(record -> "SOA".equals(record.getType()))
+                    .findFirst()
+                    .ifPresent(record -> {
+                        ResourceRecordSet soa = new ResourceRecordSet(record);
+                        soa.setTtl(ttl);
+                        route53Service.changeResourceRecordSets(ns.getHostedZoneId(),
+                                List.of(Map.of("action", "UPSERT", "rrs", soa)),
+                                "Updated by Cloud Map namespace " + ns.getId());
+                    });
+        } catch (AwsException e) {
+            if (!"NoSuchHostedZone".equals(e.getErrorCode())) {
+                throw e;
+            }
+            LOG.debugv("Hosted zone {0} of Cloud Map namespace {1} was already deleted",
+                    ns.getHostedZoneId(), ns.getId());
+        }
+    }
+
+    public synchronized Operation deleteNamespace(String id, String region) {
         Namespace ns = requireNamespace(id, region);
         boolean hasServices = scan(serviceStore).stream()
                 .anyMatch(s -> ns.getId().equals(s.getNamespaceId()));
@@ -279,13 +333,13 @@ public class CloudMapService implements StoredResourceArns {
                         ns.getHostedZoneId(), id);
             }
         }
-        namespaceStore.delete(id);
-        return submitOperation("DELETE_NAMESPACE", "NAMESPACE", id, region);
+        namespaceStore.delete(ns.getId());
+        return submitOperation("DELETE_NAMESPACE", "NAMESPACE", ns.getId(), region);
     }
 
     // ──────────────────────────── Services ────────────────────────────
 
-    public Service createService(String name, String namespaceId, String creatorRequestId,
+    public synchronized Service createService(String name, String namespaceId, String creatorRequestId,
                                  String description, String dnsConfig, String healthCheckConfig,
                                  String healthCheckCustomConfig, String type,
                                  Map<String, String> tags, String region) {
@@ -298,10 +352,8 @@ public class CloudMapService implements StoredResourceArns {
             // DnsConfig may carry the namespace id when the top-level field is absent.
             resolvedNamespaceId = dnsConfigNode.path("NamespaceId").stringValue(null);
         }
-        if (resolvedNamespaceId != null) {
-            requireNamespace(resolvedNamespaceId, region);
-        }
-        final String nsId = resolvedNamespaceId;
+        final String nsId = resolvedNamespaceId == null ? null
+                : requireNamespace(resolvedNamespaceId, region).getId();
         if (findServiceByName(name, nsId, region).isPresent()) {
             throw new AwsException("ServiceAlreadyExists",
                     "A service named \"" + name + "\" already exists.", 400);
@@ -408,12 +460,96 @@ public class CloudMapService implements StoredResourceArns {
         serviceStore.put(service.getId(), service);
     }
 
-    public void deleteService(String id) {
+    /**
+     * Updates a service as UpdateService does: a DNS record, a description or a health check the request leaves out is
+     * deleted. Of a record only the TTL can change, and of a health check everything but its type.
+     */
+    public synchronized Operation updateServiceSettings(String id, JsonNode change, String region) {
+        Service service = requireService(id, region);
+        if (service.getNamespaceId() != null
+                && !isDnsNamespace(requireNamespace(service.getNamespaceId(), region))) {
+            throw new AwsException("InvalidInput",
+                    "The settings of a service in an HTTP namespace can't be updated.", 400);
+        }
+        String dnsConfig = updatedDnsConfig(service, change.path("DnsConfig").path("DnsRecords"));
+        JsonNode healthCheck = change.path("HealthCheckConfig");
+        if (healthCheck.isObject()) {
+            checkHealthCheckUpdate(service, healthCheck);
+        }
+        service.setDnsConfig(dnsConfig);
+        service.setDescription(change.path("Description").stringValue(null));
+        service.setHealthCheckConfig(healthCheck.isObject()
+                ? ((ObjectNode) healthCheck.deepCopy()).retain(HEALTH_CHECK_MEMBERS).toString() : null);
+        serviceStore.put(service.getId(), service);
+        return submitOperation("UPDATE_SERVICE", "SERVICE", service.getId(), region);
+    }
+
+    private String updatedDnsConfig(Service service, JsonNode records) {
+        Set<String> storedTypes = new HashSet<>();
+        for (JsonNode record : dnsConfigNode(service).path("DnsRecords")) {
+            storedTypes.add(JsonNodes.asText(record.path("Type")));
+        }
+        Set<String> requestedTypes = new HashSet<>();
+        for (JsonNode record : records) {
+            String type = JsonNodes.asText(record.path("Type"));
+            if (!storedTypes.contains(type) || !requestedTypes.add(type)) {
+                throw new AwsException("InvalidInput",
+                        "Only the TTLs of a service's DNS records can be updated.", 400);
+            }
+        }
+        if (service.getDnsConfig() == null) {
+            return null;
+        }
+        ObjectNode updated = (ObjectNode) parseDnsConfig(service.getDnsConfig());
+        ArrayNode kept = updated.putArray("DnsRecords");
+        records.forEach(record -> kept.addObject().put("Type", JsonNodes.asText(record.path("Type")))
+                .set("TTL", record.path("TTL")));
+        return updated.toString();
+    }
+
+    private void checkHealthCheckUpdate(Service service, JsonNode healthCheck) {
+        if (service.getHealthCheckCustomConfig() != null) {
+            throw new AwsException("InvalidInput",
+                    "A service can have either HealthCheckConfig or HealthCheckCustomConfig, not both.", 400);
+        }
+        if (service.getHealthCheckConfig() == null) {
+            return;
+        }
+        String type = objectMapper.readTree(service.getHealthCheckConfig()).path("Type").stringValue(null);
+        if (type != null && !type.equals(healthCheck.path("Type").stringValue(null))) {
+            throw new AwsException("InvalidInput", "The type of a service's health check can't be changed.", 400);
+        }
+    }
+
+    // ──────────────────────────── Service attributes ────────────────────────────
+
+    /** Adds the attributes to the ones of the service, replacing the values of those it already has. */
+    public synchronized void updateServiceAttributes(String id, Map<String, String> attributes, String region) {
+        Service service = requireService(id, region);
+        Map<String, String> updated = new TreeMap<>(service.getAttributes());
+        updated.putAll(attributes);
+        if (updated.size() > MAX_SERVICE_ATTRIBUTES) {
+            throw new AwsException("ServiceAttributesLimitExceededException",
+                    "A service can have at most " + MAX_SERVICE_ATTRIBUTES + " attributes.", 400);
+        }
+        service.setAttributes(updated);
+        serviceStore.put(service.getId(), service);
+    }
+
+    public synchronized void deleteServiceAttributes(String id, List<String> keys, String region) {
+        Service service = requireService(id, region);
+        Map<String, String> updated = new TreeMap<>(service.getAttributes());
+        keys.forEach(updated::remove);
+        service.setAttributes(updated);
+        serviceStore.put(service.getId(), service);
+    }
+
+    public synchronized void deleteService(String id) {
         deleteService(requireService(id));
     }
 
     /** Deletes the service of the id as DeleteService does in the Region: only one created there. */
-    public void deleteService(String id, String region) {
+    public synchronized void deleteService(String id, String region) {
         deleteService(requireService(id, region));
     }
 
@@ -434,7 +570,7 @@ public class CloudMapService implements StoredResourceArns {
 
     // ──────────────────────────── Instances ────────────────────────────
 
-    public Operation registerInstance(String serviceId, String instanceId, String creatorRequestId,
+    public synchronized Operation registerInstance(String serviceId, String instanceId, String creatorRequestId,
                                       Map<String, String> attributes, String region) {
         Service service = requireService(serviceId, region);
         if (instanceId == null || instanceId.isBlank()) {
@@ -447,7 +583,7 @@ public class CloudMapService implements StoredResourceArns {
             Namespace namespace = requireNamespace(service.getNamespaceId());
             if (isDnsNamespace(namespace)) {
                 try {
-                    DnsRecord.encodeName(instanceId + "." + service.getName() + "." + namespace.getName());
+                    DnsPackets.encodeName(instanceId + "." + service.getName() + "." + namespace.getName());
                 } catch (IllegalArgumentException e) {
                     throw new AwsException("InvalidInput",
                             "The SRV target must have ASCII labels of 1 to 63 bytes and at most 253 characters.", 400);
@@ -456,11 +592,12 @@ public class CloudMapService implements StoredResourceArns {
         }
         Instance instance = new Instance();
         instance.setInstanceId(instanceId);
-        instance.setServiceId(serviceId);
+        instance.setServiceId(service.getId());
         instance.setCreatorRequestId(creatorRequestId != null ? creatorRequestId : UUID.randomUUID().toString());
         instance.setAttributes(attributes);
-        boolean isNew = instanceStore.get(instanceKey(serviceId, instanceId)).isEmpty();
-        instanceStore.put(instanceKey(serviceId, instanceId), instance);
+        instance.setHealthStatus(initialHealthStatus(service, attributes));
+        boolean isNew = instanceStore.get(instanceKey(service.getId(), instanceId)).isEmpty();
+        instanceStore.put(instanceKey(service.getId(), instanceId), instance);
         if (isNew) {
             service.setInstanceCount(service.getInstanceCount() + 1);
         }
@@ -469,12 +606,34 @@ public class CloudMapService implements StoredResourceArns {
         return submitOperation("REGISTER_INSTANCE", "INSTANCE", instanceId, region);
     }
 
-    public Operation deregisterInstance(String serviceId, String instanceId, String region) {
-        Service service = requireService(serviceId, region);
-        if (instanceStore.get(instanceKey(serviceId, instanceId)).isEmpty()) {
-            throw new AwsException("InstanceNotFound", "Instance not found: " + instanceId, 404);
+    private static String initialHealthStatus(Service service, Map<String, String> attributes) {
+        String status = attributes.get(INIT_HEALTH_STATUS);
+        if (service.getHealthCheckCustomConfig() == null || status == null) {
+            return "HEALTHY";
         }
-        instanceStore.delete(instanceKey(serviceId, instanceId));
+        if (!CUSTOM_HEALTH_STATUSES.contains(status)) {
+            throw new AwsException("InvalidInput", INIT_HEALTH_STATUS + " must be HEALTHY or UNHEALTHY.", 400);
+        }
+        return status;
+    }
+
+    /** Sets the status of an instance whose service has a custom health check. AWS applies it some 30 seconds later. */
+    public synchronized void updateInstanceCustomHealthStatus(String serviceId, String instanceId, String status,
+                                                              String region) {
+        Service service = requireService(serviceId, region);
+        Instance instance = requireInstance(service, instanceId);
+        if (service.getHealthCheckCustomConfig() == null) {
+            throw new AwsException("CustomHealthNotFound",
+                    "The service " + service.getId() + " has no custom health check.", 404);
+        }
+        instance.setHealthStatus(status);
+        instanceStore.put(instanceKey(service.getId(), instanceId), instance);
+    }
+
+    public synchronized Operation deregisterInstance(String serviceId, String instanceId, String region) {
+        Service service = requireService(serviceId, region);
+        requireInstance(service, instanceId);
+        instanceStore.delete(instanceKey(service.getId(), instanceId));
         service.setInstanceCount(Math.max(0, service.getInstanceCount() - 1));
         service.setRevision(service.getRevision() + 1);
         serviceStore.put(service.getId(), service);
@@ -482,8 +641,11 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public Instance getInstance(String serviceId, String instanceId, String region) {
-        requireService(serviceId, region);
-        return instanceStore.get(instanceKey(serviceId, instanceId))
+        return requireInstance(requireService(serviceId, region), instanceId);
+    }
+
+    private Instance requireInstance(Service service, String instanceId) {
+        return instanceStore.get(instanceKey(service.getId(), instanceId))
                 .orElseThrow(() -> new AwsException("InstanceNotFound", "Instance not found: " + instanceId, 404));
     }
 
@@ -494,8 +656,7 @@ public class CloudMapService implements StoredResourceArns {
 
     /** The instances of the service of the id as ListInstances answers them in the Region: only one created there. */
     public List<Instance> listInstances(String serviceId, String region) {
-        requireService(serviceId, region);
-        return scanInstances(serviceId);
+        return scanInstances(requireService(serviceId, region).getId());
     }
 
     public PaginatedResult<Instance> listInstances(String serviceId, String region, Integer maxResults,
@@ -505,9 +666,9 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     public Map<String, String> getInstancesHealthStatus(String serviceId, List<String> instanceIds, String region) {
-        requireService(serviceId, region);
+        Service service = requireService(serviceId, region);
         Map<String, String> status = new LinkedHashMap<>();
-        for (Instance i : scanInstances(serviceId)) {
+        for (Instance i : scanInstances(service.getId())) {
             if (instanceIds == null || instanceIds.isEmpty() || instanceIds.contains(i.getInstanceId())) {
                 status.put(i.getInstanceId(), i.getHealthStatus());
             }
@@ -524,9 +685,14 @@ public class CloudMapService implements StoredResourceArns {
 
     public DiscoverResult discoverInstances(String namespaceName, String serviceName,
                                             String healthFilter, Map<String, String> queryParameters,
+                                            Map<String, String> optionalParameters,
                                             Integer maxResults, String region) {
         Service service = resolveService(namespaceName, serviceName, region);
         List<Instance> filtered = filterInstances(service.getId(), healthFilter, queryParameters, region);
+        List<Instance> preferred = withAttributes(filtered, optionalParameters);
+        if (!preferred.isEmpty()) {
+            filtered = preferred;
+        }
         if (maxResults != null && maxResults > 0 && filtered.size() > maxResults) {
             filtered = filtered.subList(0, maxResults);
         }
@@ -545,14 +711,17 @@ public class CloudMapService implements StoredResourceArns {
 
     private List<Instance> filterInstances(List<Instance> instances, String healthFilter,
                                             Map<String, String> queryParameters) {
-        List<Instance> filtered = applyHealthFilter(instances, healthFilter);
-        if (queryParameters != null && !queryParameters.isEmpty()) {
-            filtered = filtered.stream()
-                    .filter(i -> queryParameters.entrySet().stream()
-                            .allMatch(e -> e.getValue().equals(attributesOf(i).get(e.getKey()))))
-                    .toList();
+        return withAttributes(applyHealthFilter(instances, healthFilter), queryParameters);
+    }
+
+    private static List<Instance> withAttributes(List<Instance> instances, Map<String, String> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return instances;
         }
-        return filtered;
+        return instances.stream()
+                .filter(i -> attributes.entrySet().stream()
+                        .allMatch(e -> e.getValue().equals(attributesOf(i).get(e.getKey()))))
+                .toList();
     }
 
     private static Map<String, String> attributesOf(Instance instance) {
@@ -755,7 +924,7 @@ public class CloudMapService implements StoredResourceArns {
                 case 5 -> attributes.get("AWS_INSTANCE_CNAME") != null
                         ? new DnsRecord.Cname(attributes.get("AWS_INSTANCE_CNAME")) : null;
                 case 33 -> attributes.get("AWS_INSTANCE_PORT") != null
-                        ? new DnsRecord.Srv(Integer.parseInt(attributes.get("AWS_INSTANCE_PORT")),
+                        ? new SrvRecord(Integer.parseInt(attributes.get("AWS_INSTANCE_PORT")),
                                 instance.getInstanceId() + "." + service.getName() + "." + namespace) : null;
                 default -> null;
             };
@@ -1164,7 +1333,8 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     private Namespace requireNamespace(String id, String region) {
-        return requireNamespace(id, namespace -> answeredIn(namespace.getRegion(), region));
+        return requireNamespace(idOf(id, NAMESPACE_TYPE),
+                namespace -> answeredIn(namespace.getRegion(), region) && isNamedBy(id, namespace.getArn()));
     }
 
     private Namespace requireNamespace(String id, Predicate<Namespace> answered) {
@@ -1180,7 +1350,8 @@ public class CloudMapService implements StoredResourceArns {
     }
 
     private Service requireService(String id, String region) {
-        return requireService(id, service -> answeredIn(service.getRegion(), region));
+        return requireService(idOf(id, SERVICE_TYPE),
+                service -> answeredIn(service.getRegion(), region) && isNamedBy(id, service.getArn()));
     }
 
     private Service requireService(String id, Predicate<Service> answered) {
@@ -1189,6 +1360,15 @@ public class CloudMapService implements StoredResourceArns {
         }
         return serviceStore.get(id).filter(answered)
                 .orElseThrow(() -> new AwsException("ServiceNotFound", "Service not found: " + id, 404));
+    }
+
+    /** The id in {@code idOrArn}: a request can name a namespace or a service by either. */
+    private static String idOf(String idOrArn, String resourceType) {
+        return AwsArnUtils.resourceIfArnFor(idOrArn, SERVICE, resourceType).orElse(idOrArn);
+    }
+
+    private static boolean isNamedBy(String idOrArn, String arn) {
+        return !AwsArnUtils.isArn(idOrArn) || idOrArn.equals(arn);
     }
 
     /** Whether Cloud Map answers a record created in {@code createdIn} in the Region: created there, or unrecorded. */

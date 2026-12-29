@@ -14,24 +14,28 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection;
+import io.floci.aws.services.opensearch.model.CrossClusterConnection.Peer;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
 import io.floci.aws.services.opensearch.model.EbsOptions;
 import io.floci.aws.services.opensearch.model.EncryptionAtRestOptions;
 import io.floci.aws.services.opensearch.model.NodeToNodeEncryptionOptions;
 import io.floci.aws.services.opensearch.model.OffPeakWindowOptions;
+import io.floci.aws.services.opensearch.model.OpenSearchPackage;
 import io.floci.aws.services.opensearch.model.SoftwareUpdateOptions;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import io.floci.aws.services.opensearch.model.VpcOptions;
 import jakarta.annotation.PostConstruct;
-import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -46,6 +50,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 /**
  * Domain metadata, scoped to an account and a region the way AWS scopes it: a domain name is
@@ -61,10 +66,19 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
 
     private static final String DEFAULT_ENGINE_VERSION = OpenSearchVersions.DEFAULT_VERSION;
 
+    /**
+     * How long shutdown waits for a create whose caller is waiting to end its start, which is when it has written what
+     * became of its domain. It is longer than the five seconds Docker is given for one container to stop, so a stop at
+     * that limit cannot outlast the wait and leave the write for a closed store.
+     */
+    private static final Duration INTERRUPTED_CREATE_DRAIN = Duration.ofSeconds(15);
+
     private final AccountAwareStorageBackend<Domain> domainStore;
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final OpenSearchDomainManager domainManager;
+    private final OpenSearchConnectionStore connections;
+    private final OpenSearchPackageStore packages;
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     // The account and storage key of each domain a createDomain is creating, from its existence
     // check to its save, so a concurrent create of the same name is refused and starts no container.
@@ -82,10 +96,21 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * through, so the restore never writes a deleted domain back or leaves its container running.
      */
     private final StripedLocks storedDomainLocks = new StripedLocks(256);
+    /** What {@link #awaitInterruptedCreates()} parks on while a create whose caller waits ends its start. */
+    private final Object callerWaits = new Object();
+    /**
+     * The creates whose caller waits for its container, guarded by {@link #callerWaits}. A create is counted from
+     * before it stores its record to after its start is through and its cleanup has written what became of its domain,
+     * so a create no longer counted has made every write the storage shutdown must precede.
+     */
+    private int callerWaitedStarts;
 
     @Inject
     public OpenSearchService(StorageFactory storageFactory, EmulatorConfig config,
-                             RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                             RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                             OpenSearchConnectionStore connections, OpenSearchPackageStore packages) {
+        this.connections = connections;
+        this.packages = packages;
         this.domainStore = storageFactory.create("opensearch", "opensearch-domains.json",
                 new TypeReference<Map<String, Domain>>() {});
         this.config = config;
@@ -94,7 +119,10 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     OpenSearchService(AccountAwareStorageBackend<Domain> domainStore, EmulatorConfig config,
-                      RegionResolver regionResolver, OpenSearchDomainManager domainManager) {
+                      RegionResolver regionResolver, OpenSearchDomainManager domainManager,
+                      OpenSearchConnectionStore connections, OpenSearchPackageStore packages) {
+        this.connections = connections;
+        this.packages = packages;
         this.domainStore = domainStore;
         this.config = config;
         this.regionResolver = regionResolver;
@@ -109,7 +137,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    @PreDestroy
+    /**
+     * Stops OpenSearch's background work, its domains' SigV4 fronts and their containers.
+     * {@link OpenSearchShutdownHook} runs it among the emulator's shutdown steps rather than from a {@code PreDestroy}:
+     * a create that shutdown interrupts writes what became of its domain, and the lifecycle's storage step closes the
+     * store that write needs before bean destruction runs. Stopping a domain's container stores nothing of its own.
+     */
     public void shutdown() {
         poller.shutdownNow();
         if (config.services().opensearch().mock()) {
@@ -117,10 +150,63 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         }
         // First, so a restore still starting containers stops, and a start it overtakes removes its own.
         domainManager.markShuttingDown();
+        awaitInterruptedCreates();
         domainManager.stopSecurityFronts();
         if (!config.services().opensearch().keepRunningOnShutdown()) {
             for (Domain domain : allDomains()) {
                 domainManager.stopDomain(domain);
+            }
+        }
+    }
+
+    /**
+     * Waits, bounded, for the creates whose caller waits for its container to end theirs. A create refused by shutdown
+     * clears its record, and one whose container Docker keeps leaves a record marked deleted. Both are writes, so they
+     * belong before the storage shutdown, and each is through by the time the create leaves {@link #endCallerWait()},
+     * which is what wakes this wait. A create Docker still holds once the wait is through keeps its record for the next
+     * start, as a container Docker would not give up does. A startup restore is not waited for: shutdown refuses no
+     * caller whose retry depends on what it writes, so a write of its left outstanding lands in its own worker's
+     * failure rather than in a client's response.
+     */
+    private void awaitInterruptedCreates() {
+        long deadline = System.nanoTime() + INTERRUPTED_CREATE_DRAIN.toNanos();
+        synchronized (callerWaits) {
+            while (callerWaitedStarts > 0) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    LOG.warnv("{0} OpenSearch create(s) still ending after {1}s: their cleanup may reach a closed"
+                            + " store", callerWaitedStarts, INTERRUPTED_CREATE_DRAIN.toSeconds());
+                    return;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(callerWaits, remaining);
+                } catch (InterruptedException e) {
+                    // EmulatorLifecycle keeps its shutdown steps on an un-interrupted thread on purpose, so the writes
+                    // still to come are not refused for it; the wait ends and the remaining steps run.
+                    LOG.debugv("Shutdown stopped waiting for {0} OpenSearch create(s) to finish their cleanup",
+                            callerWaitedStarts);
+                    return;
+                }
+            }
+        }
+    }
+
+    /** Counts a create whose caller waits for its container, before it stores the record shutdown must beat. */
+    private void beginCallerWait() {
+        synchronized (callerWaits) {
+            callerWaitedStarts++;
+        }
+    }
+
+    /**
+     * Ends a counted create and wakes {@link #awaitInterruptedCreates()} once none is left. Runs after the create's
+     * last write, so a create no longer counted cannot be the one that writes to a closed store.
+     */
+    private void endCallerWait() {
+        synchronized (callerWaits) {
+            callerWaitedStarts--;
+            if (callerWaitedStarts == 0) {
+                callerWaits.notifyAll();
             }
         }
     }
@@ -236,13 +322,59 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
      * Stores the domain as processing, then starts its container while the caller waits, so a read or a retry meanwhile
      * finds the domain, as it does on AWS. It ends as a start after an image download does: a delete meanwhile finishes
      * once the start is through, and a container that does not start leaves no domain, the failure reaching the caller.
+     * Shutdown differs: the caller is refused the create with no domain of its own to retry on, so
+     * {@link #forgetInterruptedCreate} frees the name it was refused under. The create is counted while its caller
+     * waits, from before that first write to after the last one, so {@link #awaitInterruptedCreates()} hands the
+     * storage shutdown to a create that has written everything it was going to.
      */
     private void startWhileCallerWaits(Domain domain, String accountId, String key, String region) {
-        RestoringDomain starting = storeStarting(domain, accountId, key, region);
+        beginCallerWait();
         try {
-            restoreDomain(starting);
+            RestoringDomain starting = storeStarting(domain, accountId, key, region);
+            try {
+                restoreDomain(starting);
+            } catch (OpenSearchDomainManager.ShuttingDownException e) {
+                forgetInterruptedCreate(starting);
+                throw e;
+            } finally {
+                endRestore(starting);
+            }
         } finally {
-            endRestore(starting);
+            endCallerWait();
+        }
+    }
+
+    /**
+     * Clears what a create that shutdown overtook leaves behind. The caller is refused the create, so a record kept
+     * under its name would read as a domain coming up for a client that has none, and come back as one when Floci
+     * starts again. The record is marked deleted before its container goes, as a container Docker would not start is,
+     * so a process that exits mid-removal leaves a {@code Deleted} record, naming the container and its data for the
+     * next start to finish off. A create whose record went, or whose name was taken again meanwhile, has no name of
+     * its own to clear.
+     */
+    private void forgetInterruptedCreate(RestoringDomain starting) {
+        Domain domain = starting.domain();
+        boolean ours;
+        synchronized (storedDomainLock(starting.accountId(), starting.key())) {
+            ours = storedDeleted(starting) != null;
+            if (ours) {
+                domain.setDeleted(true);
+                domainStore.putForAccount(starting.accountId(), starting.key(), domain);
+            }
+        }
+        if (!ours) {
+            // Its record went, or another domain took its name: only the container this create can prove is its own
+            // goes, by its ID, leaving the name and what answers to it to whoever has them now.
+            domainManager.stopDomain(domain);
+            return;
+        }
+        try {
+            finishDelete(starting);
+        } catch (RuntimeException e) {
+            // The record stays Deleted, naming whatever is outstanding for the next start to finish off, and the
+            // caller learns the create was refused by shutdown rather than by a cleanup that could not finish.
+            LOG.warnv(e, "Could not finish the create of OpenSearch domain {0} that shutdown interrupted",
+                    domain.getDomainName());
         }
     }
 
@@ -525,14 +657,6 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         return domainManager.clientEndpoint(domain);
     }
 
-    /**
-     * Whether the domain's node runs the Security plugin, or will once it starts: decided, as its start decides it,
-     * from what the domain kept at creation, so it is known while its image still downloads.
-     */
-    public static boolean runsSecurityPlugin(Domain domain) {
-        return Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) || OpenSearchSecurityPlugin.appliesTo(domain);
-    }
-
     /** The domain an ARN names in the caller's account, empty when there is none. */
     public Optional<Domain> findDomainByArn(String arn) {
         return findDomainForAccount(regionResolver.getAccountId(), arn);
@@ -544,6 +668,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             return Optional.of(findByArn(arn, accountId));
         } catch (AwsException e) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Changes who can create VPC endpoints for a domain of the caller. False, and nothing changed, when there is no
+     * such domain or it is being deleted.
+     */
+    boolean changeAuthorizedPrincipals(String domainName, String region,
+                                       UnaryOperator<List<AuthorizedPrincipal>> change) {
+        String accountId = regionResolver.getAccountId();
+        String key = storageKey(region, domainName);
+        synchronized (storedDomainLock(accountId, key)) {
+            Optional<Domain> domain = findDomain(accountId, region, domainName).filter(found -> !found.isDeleted());
+            domain.ifPresent(found -> {
+                found.setAuthorizedPrincipals(change.apply(found.getAuthorizedPrincipals()));
+                domainStore.putForAccount(accountId, key, found);
+            });
+            return domain.isPresent();
         }
     }
 
@@ -586,24 +728,30 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         Domain domain = describeDomain(domainName, region);
         OpenSearchVersions.validate(engineVersion);
         validateOptions(options);
-        if (dryRun) {
-            return domain;
-        }
+        String version = engineVersion == null || engineVersion.isBlank() ? domain.getEngineVersion() : engineVersion;
+        // A connection is created, and a package associated, under the same monitors, so each sees the domain before
+        // the update or after it.
+        synchronized (connections) {
+            synchronized (packages.lock(regionResolver.getAccountId(), region)) {
+                requireConnectionsHold(domain, version, options);
+                requirePluginsHold(domain, version, options);
+                if (dryRun) {
+                    return domain;
+                }
+                setEngineVersion(domain, version);
+                applyDomainOptions(domain, options);
+                if (accessPolicies != null) {
+                    domain.setAccessPolicies(accessPolicies);
+                }
+                applyClusterConfig(domain.getClusterConfig(), clusterConfig);
+                applyEbsOptions(domain.getEbsOptions(), ebsOptions);
+                // The Security plugin's user database was written at the domain's first start; an update's password
+                // is dropped unused, like every password.
+                takeMasterUserPassword(domain);
 
-        if (engineVersion != null && !engineVersion.isBlank()) {
-            domain.setEngineVersion(engineVersion);
+                putDomain(domain);
+            }
         }
-        if (accessPolicies != null) {
-            domain.setAccessPolicies(accessPolicies);
-        }
-        applyClusterConfig(domain.getClusterConfig(), clusterConfig);
-        applyEbsOptions(domain.getEbsOptions(), ebsOptions);
-        applyDomainOptions(domain, options);
-        // The Security plugin's user database was written at the domain's first start; an update's password is
-        // dropped unused, like every password.
-        takeMasterUserPassword(domain);
-
-        putDomain(domain);
         return domain;
     }
 
@@ -665,7 +813,11 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
         boolean deletedBefore;
         synchronized (storedDomainLock(accountId, key)) {
             deletedBefore = domain.isDeleted();
-            domain.setDeleted(true);
+            if (!connections.unlessConnected(new Peer(accountId, domainName, region),
+                    () -> domain.setDeleted(true))) {
+                throw new AwsException("ValidationException", "Domain " + domainName
+                        + " has cross-cluster connections. Delete them before the domain.", 400);
+            }
             restoring = restoringDomains.contains(accountId + "/" + key);
             if (restoring) {
                 // The startup restore is starting its container, and finishes the delete once that start is through.
@@ -674,10 +826,12 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             }
         }
         if (restoring) {
+            packages.releaseDomain(accountId, region, domainName);
             LOG.infov("Deleting OpenSearch domain {0} once its restore is through", domainName);
             return domain;
         }
         if (deletedBefore && !config.services().opensearch().mock()) {
+            packages.releaseDomain(accountId, region, domainName);
             return retryDelete(accountId, key, domain);
         }
         if (!config.services().opensearch().mock()) {
@@ -685,6 +839,7 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             domainManager.removeDomainStorage(domain);
         }
         domainStore.deleteForAccount(accountId, key);
+        packages.releaseDomain(accountId, region, domainName);
         LOG.infov("Deleted OpenSearch domain: {0}", domainName);
         return domain;
     }
@@ -777,15 +932,89 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
     }
 
     public Domain upgradeDomain(String domainName, String targetVersion, String region) {
+        Domain domain;
+        synchronized (connections) {
+            synchronized (packages.lock(regionResolver.getAccountId(), region)) {
+                domain = requireUpgradable(domainName, targetVersion, region);
+                setEngineVersion(domain, targetVersion);
+                putDomain(domain);
+            }
+        }
+        return domain;
+    }
+
+    /** The domain, once {@code targetVersion} is known to be a version it can be upgraded to; nothing is changed. */
+    public Domain requireUpgradable(String domainName, String targetVersion, String region) {
         Domain domain = describeDomain(domainName, region);
         if (targetVersion == null || targetVersion.isBlank()) {
             throw new AwsException("ValidationException",
                     "TargetVersion is required for UpgradeDomain.", 400);
         }
         OpenSearchVersions.validateUpgrade(domain.getEngineVersion(), targetVersion);
-        domain.setEngineVersion(targetVersion);
-        putDomain(domain);
+        requireConnectionsHold(domain, targetVersion, DomainOptions.EMPTY);
+        requirePluginsHold(domain, targetVersion, DomainOptions.EMPTY);
         return domain;
+    }
+
+    private void setEngineVersion(Domain domain, String version) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        packages.upgradePlugins(arn.accountId(), arn.region(), domain.getDomainName(), version,
+                Instant.now().toEpochMilli());
+        domain.setEngineVersion(version);
+    }
+
+    /**
+     * Refuses a change that the domain's custom plugins do not allow. AWS replaces each on an upgrade with the package
+     * of the same name for the new version, without which the upgrade fails, and needs both encryptions and HTTPS for
+     * them.
+     */
+    private void requirePluginsHold(Domain domain, String version, DomainOptions options) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        List<OpenSearchPackage> plugins = packages.plugins(arn.accountId(), arn.region(), domain.getDomainName());
+        if (!plugins.isEmpty() && (options.nodeToNodeEncryptionOptions() != null
+                && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.encryptionAtRestOptions() != null && !options.encryptionAtRestOptions().isEnabled()
+                || options.domainEndpointOptions() != null && !options.domainEndpointOptions().isEnforceHttps())) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has custom plugins,"
+                    + " which need node-to-node encryption, encryption at rest and EnforceHTTPS.", 400);
+        }
+        for (OpenSearchPackage plugin : plugins) {
+            if (!version.equals(plugin.engineVersion()) && packages.successor(plugin, version).isEmpty()) {
+                throw new AwsException("ValidationException", "Plugin " + plugin.name() + " has no package for "
+                        + version + ". Create one with the same name before the upgrade.", 400);
+            }
+        }
+    }
+
+    /**
+     * Refuses a change after which the domain's cross-cluster connections would no longer be allowed: AWS upgrades a
+     * domain only when it stays compatible with the domains it is connected to, and does not turn node-to-node
+     * encryption off again.
+     */
+    private void requireConnectionsHold(Domain domain, String version, DomainOptions options) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(domain.getArn());
+        Peer self = new Peer(arn.accountId(), domain.getDomainName(), arn.region());
+        List<CrossClusterConnection> live = connections.live(self);
+        if (live.isEmpty()) {
+            return;
+        }
+        if (options.nodeToNodeEncryptionOptions() != null && !options.nodeToNodeEncryptionOptions().isEnabled()
+                || options.advancedSecurityOptions() != null && !options.advancedSecurityOptions().isEnabled()) {
+            throw new AwsException("ValidationException", "Domain " + domain.getDomainName() + " has cross-cluster"
+                    + " connections, which need node-to-node encryption and fine-grained access control.", 400);
+        }
+        for (CrossClusterConnection connection : live) {
+            boolean outbound = self.equals(connection.local());
+            Peer other = outbound ? connection.remote() : connection.local();
+            String otherVersion = findDomainForAccount(other.ownerId(), regionResolver.buildArn("es", other.region(),
+                    other.ownerId(), "domain/" + other.domainName())).map(Domain::getEngineVersion).orElse(version);
+            Optional<String> problem = OpenSearchVersions.connectionProblem(outbound ? version : otherVersion,
+                    outbound ? otherVersion : version, !self.region().equals(other.region()));
+            if (problem.isPresent()) {
+                throw new AwsException("ValidationException", "Connection " + connection.id()
+                        + " would be incompatible after the upgrade. " + problem.get(), 400);
+            }
+        }
     }
 
     /**

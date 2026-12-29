@@ -2,14 +2,18 @@ package io.floci.aws.services.s3vectors;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonDocuments;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.s3vectors.model.TextSearchConfiguration;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorBucketLogging;
 import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -30,6 +34,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -55,11 +60,24 @@ public class S3VectorsService implements StoredResourceArns {
     /** What a vector bucket's ARN resource starts with, its name following. */
     private static final String BUCKET_RESOURCE = "bucket/";
     /** What follows a bucket's ARN in the ARN of one of its indexes, the index's name following. */
-    private static final String INDEX_SEGMENT = "/index/";
+    static final String INDEX_SEGMENT = "/index/";
+
+    static final String CLASSIC = "CLASSIC";
+    static final String ENHANCED = "ENHANCED";
+    /** A bucket created from this day on is {@code ENHANCED}, its indexes included; an older one can be either. */
+    private static final Instant ENHANCED_SINCE = Instant.parse("2026-09-30T00:00:00Z");
+    private static final int CLASSIC_METADATA_BYTES = 40 * 1024;
+    private static final int ENHANCED_METADATA_BYTES = 100 * 1024;
+    private static final int CLASSIC_FILTERABLE_BYTES = 2 * 1024;
+    private static final int ENHANCED_FILTERABLE_BYTES = 40 * 1024;
+    /** The longest {@code nextToken} the model lets a query give; a longer cursor is kept and named by its digest. */
+    private static final int MAX_QUERY_TOKEN = 4096;
+    private static final int FILTERABLE_STRING_BYTES = 2 * 1024;
 
     private final AccountAwareStorageBackend<VectorBucket> store;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final SignedMarkers queryMarkers = new SignedMarkers(MAX_QUERY_TOKEN);
     // Bounded, stable monitors also serialize deletion and recreation of the same bucket.
     private final Object[] bucketLocks = new Object[256];
 
@@ -112,6 +130,7 @@ public class S3VectorsService implements StoredResourceArns {
             VectorBucket bucket = new VectorBucket(bucketName, arn,
                     encryptionConfiguration != null ? encryptionConfiguration : Map.of("sseType", "AES256"));
             bucket.setCreationTime(clock.instant());
+            bucket.setDefaultIndexMode(modeAtCreation(bucket));
             bucket.setTags(new ConcurrentHashMap<>(tags));
             store.put(key, bucket);
             LOG.infov("Created Vector Bucket: {0} in region {1}", bucketName, region);
@@ -148,14 +167,26 @@ public class S3VectorsService implements StoredResourceArns {
         boolean changed = false;
         Instant migrationTime = clock.instant();
         if (bucket.getCreationTime() == null) {
-            bucket.setCreationTime(migrationTime);
+            // Stored before Floci recorded creation times, so it counts as created before the ENHANCED mode.
+            bucket.setCreationTime(migrationTime.isBefore(ENHANCED_SINCE) ? migrationTime
+                    : ENHANCED_SINCE.minusSeconds(1));
             changed = true;
         }
         if (bucket.getEncryptionConfiguration() == null) {
             bucket.setEncryptionConfiguration(Map.of("sseType", "AES256"));
             changed = true;
         }
+        if (bucket.getDefaultIndexMode() == null) {
+            bucket.setDefaultIndexMode(modeAtCreation(bucket));
+            changed = true;
+        }
         for (VectorIndex index : bucket.getIndexes().values()) {
+            if (index.getIndexMode() == null) {
+                index.setIndexMode(bucket.getDefaultIndexMode());
+                index.setLargeFilterableMetadata(index.getVectors().values().stream().anyMatch(vector ->
+                        jsonBytes(filterableMetadata(index, vector.getMetadata())) > CLASSIC_FILTERABLE_BYTES));
+                changed = true;
+            }
             if (index.getCreationTime() == null) {
                 index.setCreationTime(migrationTime);
                 changed = true;
@@ -166,6 +197,119 @@ public class S3VectorsService implements StoredResourceArns {
             }
         }
         return changed;
+    }
+
+    private static String modeAtCreation(VectorBucket bucket) {
+        return bucket.getCreationTime().isBefore(ENHANCED_SINCE) ? CLASSIC : ENHANCED;
+    }
+
+    private static void requireModeOfBucket(VectorBucket bucket, String mode) {
+        if (CLASSIC.equals(mode) && ENHANCED.equals(modeAtCreation(bucket))) {
+            throw new AwsException("ValidationException",
+                    "The CLASSIC index mode requires a vector bucket created before September 30, 2026", 400);
+        }
+    }
+
+    /** Sets the mode of the indexes created in the bucket from now on. */
+    public void putDefaultIndexMode(String bucketName, String mode, String region) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            requireModeOfBucket(bucket, mode);
+            bucket.setDefaultIndexMode(mode);
+            store.put(buildStorageKey(region, bucketName), bucket);
+        }
+    }
+
+    public void updateIndexMode(String bucketName, String indexName, String mode, String region) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            VectorIndex index = getIndex(bucket, indexName);
+            requireModeOfBucket(bucket, mode);
+            if (CLASSIC.equals(mode) && index.isLargeFilterableMetadata()) {
+                throw new AwsException("ValidationException",
+                        "The index has accepted filterable metadata larger than 2 KB per vector", 400);
+            }
+            if (CLASSIC.equals(mode) && !index.getTextSearchConfigurations().isEmpty()) {
+                throw new AwsException("ValidationException",
+                        "The index has text search configurations, which need the ENHANCED mode", 400);
+            }
+            index.setIndexMode(mode);
+            store.put(buildStorageKey(region, bucketName), bucket);
+        }
+    }
+
+    /** Sets where the bucket's server access logs go, or with null turns them off. */
+    public void putLogging(String bucketName, VectorBucketLogging logging, String region) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            bucket.setLogging(logging);
+            store.put(buildStorageKey(region, bucketName), bucket);
+        }
+    }
+
+    /** The vector bucket {@code bucketName}, or empty when the request's account has none of that name. */
+    Optional<VectorBucket> existingBucket(String bucketName, String region) {
+        return store.get(buildStorageKey(region, bucketName));
+    }
+
+    /**
+     * Makes the keys of {@code add} full-text searchable, or those of {@code delete} no longer so: one of the two is
+     * null. The vectors are searched as they are stored, so an added key has nothing to build and is active at once.
+     */
+    public VectorIndex updateTextSearch(String bucketName, String indexName, List<TextSearchConfiguration> add,
+                                        List<String> delete, String region) {
+        if ((add == null) == (delete == null)) {
+            throw new AwsException("ValidationException", "Must specify either add or delete, but not both", 400);
+        }
+        return setTextSearch(bucketName, indexName, region, current -> {
+            List<TextSearchConfiguration> next = new ArrayList<>(current);
+            if (add != null) {
+                next.addAll(add);
+                return next;
+            }
+            S3VectorsTextSearch.requireDistinct(delete, Function.identity());
+            for (String key : delete) {
+                if (!next.removeIf(configuration -> configuration.metadataKey().equals(key))) {
+                    throw new AwsException("ValidationException",
+                            "The metadata key " + key + " is not full-text searchable", 400);
+                }
+            }
+            return next;
+        });
+    }
+
+    /** Makes the keys of {@code configurations} the only full-text searchable ones of the index. */
+    public void replaceTextSearch(String bucketName, String indexName, List<TextSearchConfiguration> configurations,
+                                  String region) {
+        setTextSearch(bucketName, indexName, region, current -> configurations);
+    }
+
+    private VectorIndex setTextSearch(String bucketName, String indexName, String region,
+                                      UnaryOperator<List<TextSearchConfiguration>> change) {
+        synchronized (lockFor(bucketName, region)) {
+            VectorBucket bucket = getVectorBucket(bucketName, region);
+            VectorIndex index = getIndex(bucket, indexName);
+            List<TextSearchConfiguration> next = change.apply(index.getTextSearchConfigurations());
+            requireTextSearch(index, next);
+            index.setTextSearchConfigurations(List.copyOf(next));
+            store.put(buildStorageKey(region, bucketName), bucket);
+            return index;
+        }
+    }
+
+    /** Refuses {@code configurations} the index can't have as its full-text searchable keys. */
+    public void requireTextSearch(VectorIndex index, List<TextSearchConfiguration> configurations) {
+        if (!configurations.isEmpty()) {
+            requireTextSearchMode(index);
+        }
+        S3VectorsTextSearch.checkConfigurations(configurations);
+    }
+
+    static void requireTextSearchMode(VectorIndex index) {
+        if (!ENHANCED.equals(index.getIndexMode())) {
+            throw new AwsException("ValidationException",
+                    "Full-text search requires an index in the ENHANCED mode", 400);
+        }
     }
 
     public void deleteVectorBucket(String bucketName, String region) {
@@ -390,11 +534,12 @@ public class S3VectorsService implements StoredResourceArns {
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys, String region) {
         return createIndex(bucketName, indexName, dimension, dataType, distanceMetric,
-                nonFilterableMetadataKeys, null, Map.of(), region);
+                nonFilterableMetadataKeys, List.of(), null, Map.of(), region);
     }
 
     public VectorIndex createIndex(String bucketName, String indexName, int dimension, String dataType,
                                    String distanceMetric, List<String> nonFilterableMetadataKeys,
+                                   List<TextSearchConfiguration> textSearchConfigurations,
                                    Object encryptionConfiguration, Map<String, String> tags, String region) {
         requireValidName(indexName, "indexName", "Invalid index name");
         validateTags(tags);
@@ -413,6 +558,7 @@ public class S3VectorsService implements StoredResourceArns {
             throw new AwsException("ValidationException",
                     "NonFilterableMetadataKeys must contain at most 10 unique keys of 1 to 63 characters.", 400);
         }
+        S3VectorsTextSearch.checkConfigurations(textSearchConfigurations);
 
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
@@ -426,6 +572,11 @@ public class S3VectorsService implements StoredResourceArns {
             index.setNonFilterableMetadataKeys(List.copyOf(nonFilterableMetadataKeys));
             index.setEncryptionConfiguration(encryptionConfiguration != null
                     ? encryptionConfiguration : bucket.getEncryptionConfiguration());
+            index.setIndexMode(bucket.getDefaultIndexMode());
+            if (!textSearchConfigurations.isEmpty()) {
+                requireTextSearchMode(index);
+            }
+            index.setTextSearchConfigurations(List.copyOf(textSearchConfigurations));
             index.setTags(new ConcurrentHashMap<>(tags));
             bucket.getIndexes().put(indexName, index);
             store.put(buildStorageKey(region, bucketName), bucket);
@@ -669,17 +820,64 @@ public class S3VectorsService implements StoredResourceArns {
         synchronized (lockFor(bucketName, region)) {
             VectorBucket bucket = getVectorBucket(bucketName, region);
             VectorIndex index = getIndex(bucket, indexName);
+            boolean large = index.isLargeFilterableMetadata();
 
             for (VectorData v : vectors) {
                 if (v.getData() != null && v.getData().size() != index.getDimension()) {
                     throw new AwsException("ValidationException",
                             "Vector dimension " + v.getData().size() + " does not match index dimension " + index.getDimension(), 400);
                 }
-                index.getVectors().put(v.getKey(), v);
+                large |= checkMetadata(index, v.getMetadata());
             }
+            vectors.forEach(v -> index.getVectors().put(v.getKey(), v));
+            index.setLargeFilterableMetadata(large);
             store.put(buildStorageKey(region, bucketName), bucket);
             LOG.infov("Put {0} vectors into index {1}", vectors.size(), indexName);
         }
+    }
+
+    /**
+     * Refuses a vector's metadata over the limits of the index's mode, in all and of its filterable keys, measured as
+     * its JSON text in UTF-8, and returns whether the filterable part is more than a {@code CLASSIC} index can take.
+     */
+    private static boolean checkMetadata(VectorIndex index, Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> filterable = filterableMetadata(index, metadata);
+        boolean enhanced = ENHANCED.equals(index.getIndexMode());
+        int total = enhanced ? ENHANCED_METADATA_BYTES : CLASSIC_METADATA_BYTES;
+        if (jsonBytes(metadata) > total) {
+            throw new AwsException("ValidationException", "Metadata must have at most " + total + " bytes per vector",
+                    400);
+        }
+        int limit = enhanced ? ENHANCED_FILTERABLE_BYTES : CLASSIC_FILTERABLE_BYTES;
+        int size = jsonBytes(filterable);
+        if (size > limit) {
+            throw new AwsException("ValidationException",
+                    "Filterable metadata must have at most " + limit + " bytes per vector", 400);
+        }
+        if (enhanced && filterable.values().stream().anyMatch(S3VectorsService::hasLongString)) {
+            throw new AwsException("ValidationException", "A filterable metadata string must have at most "
+                    + FILTERABLE_STRING_BYTES + " bytes", 400);
+        }
+        return size > CLASSIC_FILTERABLE_BYTES;
+    }
+
+    private static Map<String, Object> filterableMetadata(VectorIndex index, Map<String, Object> metadata) {
+        Map<String, Object> filterable = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+        index.getNonFilterableMetadataKeys().forEach(filterable::remove);
+        return filterable;
+    }
+
+    private static int jsonBytes(Map<String, Object> metadata) {
+        return JacksonConfig.jsonMapper().writeValueAsBytes(metadata).length;
+    }
+
+    private static boolean hasLongString(Object value) {
+        return value instanceof List<?> values ? values.stream().anyMatch(S3VectorsService::hasLongString)
+                : value instanceof String text
+                        && text.getBytes(StandardCharsets.UTF_8).length > FILTERABLE_STRING_BYTES;
     }
 
     public List<VectorData> getVectors(String bucketName, String indexName, List<String> keys, String region) {
@@ -804,99 +1002,9 @@ public class S3VectorsService implements StoredResourceArns {
         }
     }
 
-    public List<QueryResult> queryVectors(String bucketName, String indexName, List<Float> queryVector,
-                                          Object filter, int topK, String region) {
-        VectorIndex index = getIndex(bucketName, indexName, region);
-        if (queryVector.size() != index.getDimension()) {
-            throw new AwsException("ValidationException",
-                    "Query vector dimension " + queryVector.size() + " does not match index dimension " + index.getDimension(), 400);
-        }
-
-        S3VectorsMetadataFilter metadataFilter = S3VectorsMetadataFilter.compile(filter);
-        validateFilterKeys(filter, index.getNonFilterableMetadataKeys());
-        String metric = index.getDistanceMetric() != null ? index.getDistanceMetric().toLowerCase() : "cosine";
-        List<QueryResult> results = new ArrayList<>();
-
-        for (VectorData v : index.getVectors().values()) {
-            if (!metadataFilter.matches(v.getMetadata())) {
-                continue;
-            }
-            double distance = 0.0;
-            switch (metric) {
-                case "euclidean":
-                    distance = calculateEuclideanDistance(queryVector, v.getData());
-                    break;
-                case "cosine":
-                default:
-                    distance = calculateCosineDistance(queryVector, v.getData());
-                    break;
-            }
-            results.add(new QueryResult(v, distance));
-        }
-
-        results.sort(Comparator.comparingDouble(QueryResult::getDistance));
-
-        return results.stream().limit(topK).collect(Collectors.toList());
-    }
-
-    private static void validateFilterKeys(Object filter, List<String> nonFilterableKeys) {
-        if (!(filter instanceof Map<?, ?> clauses)) {
-            return;
-        }
-        for (Map.Entry<?, ?> clause : clauses.entrySet()) {
-            if ("$and".equals(clause.getKey()) || "$or".equals(clause.getKey())) {
-                if (clause.getValue() instanceof List<?> children) {
-                    for (Object child : children) {
-                        validateFilterKeys(child, nonFilterableKeys);
-                    }
-                }
-            } else if (nonFilterableKeys.contains(clause.getKey())) {
-                throw new AwsException("ValidationException", "Cannot filter on non-filterable metadata key: " + clause.getKey(), 400);
-            }
-        }
-    }
-
-    private double calculateCosineSimilarity(List<Float> v1, List<Float> v2) {
-        if (v1 == null || v2 == null || v1.size() != v2.size()) return 0.0;
-        double dotProduct = 0.0;
-        double normA = 0.0;
-        double normB = 0.0;
-        for (int i = 0; i < v1.size(); i++) {
-            float a = v1.get(i);
-            float b = v2.get(i);
-            dotProduct += a * b;
-            normA += a * a;
-            normB += b * b;
-        }
-        if (normA == 0.0 || normB == 0.0) return 0.0;
-        return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
-    }
-
-    private double calculateCosineDistance(List<Float> v1, List<Float> v2) {
-        double similarity = calculateCosineSimilarity(v1, v2);
-        return 1.0 - Math.max(-1.0, Math.min(1.0, similarity));
-    }
-
-    private double calculateEuclideanDistance(List<Float> v1, List<Float> v2) {
-        if (v1 == null || v2 == null || v1.size() != v2.size()) return Double.MAX_VALUE;
-        double sum = 0.0;
-        for (int i = 0; i < v1.size(); i++) {
-            double diff = v1.get(i) - v2.get(i);
-            sum += diff * diff;
-        }
-        return Math.sqrt(sum);
-    }
-
-    public static class QueryResult {
-        private final VectorData vector;
-        private final double distance;
-
-        public QueryResult(VectorData vector, double distance) {
-            this.vector = vector;
-            this.distance = distance;
-        }
-
-        public VectorData getVector() { return vector; }
-        public double getDistance() { return distance; }
+    /** The page of {@code query}'s results on the index that {@code nextToken} goes on with, or the first. */
+    S3VectorsQuery.Page queryVectors(String bucketName, String indexName, VectorQuery query, String nextToken,
+                                     String region) {
+        return S3VectorsQuery.run(getIndex(bucketName, indexName, region), query, nextToken, queryMarkers);
     }
 }

@@ -123,8 +123,6 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class IamService implements SessionAccountLookup, ResourceProvider, AccountPurgeable {
 
-    public static final String FEDERATION_TOKEN_SESSION_MESSAGE = sessionCredentialRefusal("GetFederationToken");
-
     private static final int USER_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("user");
     private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("group");
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = IamQuotas.inlinePolicySize("role");
@@ -141,6 +139,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final String SCOPED_IDENTITY_SESSION_BASE_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+    private static final String ALLOWS_NOTHING = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
     /**
      * What GetFederationToken credentials cannot call, whatever their policies allow, as the STS API reference says:
      * "You cannot call any IAM operations using the AWS CLI or the AWS API." and "You cannot call any AWS STS
@@ -156,64 +155,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     /** What the IAM half of that refusal adds, naming what the credentials do not carry. */
     private static final String WITHOUT_MFA_INFORMATION = " that include no MFA information";
     /**
-     * What the account password policy's {@code AllowUsersToChangePassword} authorizes. The guide:
-     * the option "gives users access to the iam:ChangePassword action for only their user and to
-     * the iam:GetAccountPasswordPolicy action", and "does not attach a permissions policy to each
-     * user. Rather, IAM applies the permissions at the account-level for all users". So this is one
-     * document for the whole account, and {@code ${aws:username}} is what binds it to the caller,
-     * exactly as AWS's own {@code IAMUserChangePassword} policy writes the same grant. The second
-     * resource is that policy's second pattern, for a user under a path. A principal with no
-     * {@code aws:username}, a role session or the account root, resolves the variable to nothing
-     * and the statement then matches no user at all, which is the behaviour the guide describes for
-     * a key with no value and the reason this grant needs no principal check of its own.
+     * AWS's own policy for what the account password policy's {@code AllowUsersToChangePassword} authorizes. The guide:
+     * the option "gives users access to the iam:ChangePassword action for only their user and to the
+     * iam:GetAccountPasswordPolicy action", and "does not attach a permissions policy to each user. Rather, IAM applies
+     * the permissions at the account-level for all users". {@code ${aws:username}} binds it to the caller, so a
+     * principal with no user name, a role session or the account root, is given no user by it.
      */
-    private static final String PASSWORD_SELF_SERVICE_GRANT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:ChangePassword\","
-                    + "\"Resource\":[\"%s\",\"%s\"]},"
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:GetAccountPasswordPolicy\","
-                    + "\"Resource\":\"*\"}]}";
-    /**
-     * What the customer-side guide grants the holder of a delegation request: "By default, IAM
-     * principals who initiate a delegation request are automatically granted permissions to manage
-     * that specific request. They can associate it with their account, view request details, reject
-     * a request, forward it to an administrator for approval, release the exchange token to the
-     * product provider after admin approval, and list delegation requests that they own."
-     *
-     * <p>So the actions are the ones that note names, each on the requests the caller owns, and
-     * approving is not among them: the page lists {@code iam:AcceptDelegationRequest} as a
-     * permission an administrator grants, which is the step this grant deliberately leaves to one.
-     * The summary rides along with reading the request, which the API reference states outright:
-     * {@code GetHumanReadableSummary}'s "rules are identical to GetDelegationRequest API
-     * behavior, such that a party who has permissions to call GetDelegationRequest for a given
-     * delegation request will always be able to retrieve the human readable summary for that
-     * request", so the two are granted together or the summary would be refused to the one
-     * identity the note says may read the request.
-     *
-     * <p>Listing carries no resource of its own, the Service Reference giving
-     * {@code ListDelegationRequests} no resource type, so the statement is written on {@code *}
-     * and scoped by the condition key that reference does publish for it,
-     * {@code iam:DelegationRequestOwner}, held to the owner's own ARN. That is the difference the
-     * guide draws between the two permissions: the one an administrator grants is "List
-     * delegation requests for your account", while the one an owner carries without a policy is
-     * to "list delegation requests that they own". So an owner's call names itself as
-     * {@code OwnerId} and is answered, one that names another owner or no owner at all is
-     * refused, and an account-wide listing stays with the granted permission. The key's published
-     * type is ARN, hence {@code ArnEquals}.
-     *
-     * <p>Associating cannot be granted here at all: a request records no owner until it is
-     * claimed, so there is nobody to write a grant for before the claim. That is a documented
-     * limit of this reading rather than a decision about the operation.
-     */
-    private static final String DELEGATION_OWNER_GRANT =
-            "{\"Version\":\"2012-10-17\",\"Statement\":["
-                    + "{\"Effect\":\"Allow\",\"Action\":[\"iam:GetDelegationRequest\","
-                    + "\"iam:GetHumanReadableSummary\",\"iam:RejectDelegationRequest\","
-                    + "\"iam:UpdateDelegationRequest\",\"iam:SendDelegationToken\"],"
-                    + "\"Resource\":[%s]},"
-                    + "{\"Effect\":\"Allow\",\"Action\":\"iam:ListDelegationRequests\","
-                    + "\"Resource\":\"*\",\"Condition\":{\"ArnEquals\":"
-                    + "{\"iam:DelegationRequestOwner\":\"%s\"}}}]}";
+    private static final String CHANGE_OWN_PASSWORD_POLICY = "IAMUserChangePassword";
     private static final String DEFAULT_DEPLOYER_USER = "floci-deployer";
     private static final String DEFAULT_DEPLOYER_ACCESS_KEY_ID = "floci";
     private static final String DEFAULT_DEPLOYER_SECRET_ACCESS_KEY = "floci";
@@ -1690,9 +1638,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * else propagates.
      */
     public IamRole provisionAccountAccessRole(String accountId, String roleName, String managementAccountId) {
-        String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"" + regionResolver.buildGlobalArn("iam", managementAccountId, "root")
-                + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+        String trustPolicy = RoleTrustPolicies.managementAccount(
+                regionResolver.buildGlobalArn("iam", managementAccountId, "root"));
         String administratorAccess = AwsManagedPolicies.arnPrefix(regionResolver.getPartition())
                 + "/AdministratorAccess";
         return RequestScopes.callAs(accountId, () -> {
@@ -1793,6 +1740,53 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * role or user IAM does not hold.
      */
     public Optional<String> heldPrincipalArn(String principalArn) {
+        return heldPrincipal(principalArn).map(HeldPrincipal::arn);
+    }
+
+    /**
+     * The unique id of the role or user IAM holds under exactly {@code principalArn}, its path included: the id a
+     * policy naming it keeps it by, as the IAM User Guide says its ARN "transforms to the role's unique principal ID
+     * when you save the policy". Empty when IAM holds none there.
+     */
+    public Optional<String> heldPrincipalId(String principalArn) {
+        return heldPrincipal(principalArn)
+                .filter(held -> AwsArnUtils.parse(held.arn()).resource()
+                        .equals(AwsArnUtils.parse(principalArn).resource()))
+                .map(HeldPrincipal::id);
+    }
+
+    /**
+     * The ARN, path included, of the role or user of unique id {@code uniqueId} that IAM holds in the account and
+     * partition of {@code keptArn}, the ARN a policy named it by when it kept that id: {@code keptArn} itself while IAM
+     * holds the principal there, and the ARN it holds it under since otherwise. A policy shows the principal by that
+     * ARN, as the IAM User Guide says a policy shows the unique id only "because AWS can no longer map it back to a
+     * valid ARN", and that "resource-based policies in Amazon S3 are automatically updated to use the new name and
+     * path" of a user renamed. Empty when IAM holds no principal of that id there.
+     */
+    public Optional<String> heldPrincipalArnById(String keptArn, String uniqueId) {
+        if (uniqueId == null || !AwsArnUtils.isArn(keptArn)) {
+            return Optional.empty();
+        }
+        if (heldPrincipalId(keptArn).filter(uniqueId::equals).isPresent()) {
+            return Optional.of(keptArn);
+        }
+        AwsArnUtils.Arn kept = AwsArnUtils.parse(keptArn);
+        if (kept.resource().startsWith("role/")) {
+            return resourcesInAccount(roles, kept.accountId()).filter(role -> uniqueId.equals(role.getRoleId()))
+                    .findFirst().map(role -> heldArn(kept, "role", role.getPath(), role.getRoleName()));
+        }
+        if (kept.resource().startsWith("user/")) {
+            return resourcesInAccount(users, kept.accountId()).filter(user -> uniqueId.equals(user.getUserId()))
+                    .findFirst().map(user -> heldArn(kept, "user", user.getPath(), user.getUserName()));
+        }
+        return Optional.empty();
+    }
+
+    /** A principal IAM holds: its ARN, and its unique id, none for an account's root. */
+    private record HeldPrincipal(String arn, String id) {
+    }
+
+    private Optional<HeldPrincipal> heldPrincipal(String principalArn) {
         if (!AwsArnUtils.isArn(principalArn)) {
             return Optional.empty();
         }
@@ -1802,14 +1796,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             return Optional.empty();
         }
         if ("root".equals(resource)) {
-            return Optional.of(principalArn);
+            return Optional.of(new HeldPrincipal(principalArn, null));
         }
         String name = resource.substring(resource.lastIndexOf('/') + 1);
         if (resource.startsWith("role/")) {
-            return findRole(arn.accountId(), name).map(role -> heldArn(arn, "role", role.getPath(), role.getRoleName()));
+            return findRole(arn.accountId(), name).map(role -> new HeldPrincipal(
+                    heldArn(arn, "role", role.getPath(), role.getRoleName()), role.getRoleId()));
         }
         if (resource.startsWith("user/")) {
-            return findUser(arn.accountId(), name).map(user -> heldArn(arn, "user", user.getPath(), user.getUserName()));
+            return findUser(arn.accountId(), name).map(user -> new HeldPrincipal(
+                    heldArn(arn, "user", user.getPath(), user.getUserName()), user.getUserId()));
         }
         return Optional.empty();
     }
@@ -1935,8 +1931,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * Refuses up front what {@link #deleteRole} refuses for an instance profile. A caller that
      * clears a role's own policies before deleting it asks first: otherwise a role held by a
      * profile it does not own is stripped of its permissions and then cannot be deleted, which
-     * leaves it live and weaker than it was. The pairing can still be made after this answers,
-     * and such a caller is no worse off then than it was before the delete checked at all.
+     * leaves it live and weaker than it was. Outside {@link #withVerifiedRole} the pairing can still
+     * be made after this answers, and such a caller is no worse off then than it was before the
+     * delete checked at all.
      */
     public void requireNotHeldByAnInstanceProfile(String roleName) {
         synchronized (resourceNameLock) {
@@ -2052,10 +2049,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
             }
             // A legacy spelling (es.amazonaws.com.cn) names the same role, so its path and trust
             // policy carry the universal principal the name was derived from.
-            String principal = ServicePrincipals.canonical(awsServiceName);
-            String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                    + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"sts:AssumeRole\"}]}";
-            IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
+            String trustPolicy = RoleTrustPolicies.serviceLinked(ServicePrincipals.canonical(awsServiceName));
+            IamRole role = createRole(roleName, serviceLinkedRolePath(awsServiceName),
                     trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);
             role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
@@ -2071,14 +2066,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     public IamRole ensureServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
         synchronized (resourceNameLock) {
-            String principal = ServicePrincipals.canonical(awsServiceName);
-            Optional<IamRole> existing = roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
-                    .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
+            Optional<IamRole> existing = serviceLinkedRole(awsServiceName, customSuffix);
             if (existing.isPresent()) {
                 return existing.get();
             }
             return createServiceLinkedRole(awsServiceName, customSuffix, description);
         }
+    }
+
+    /**
+     * The account's service-linked role of {@code awsServiceName}, under the name AWS gives it, as
+     * {@link #ensureServiceLinkedRole} finds it; empty when the account has none.
+     */
+    public Optional<IamRole> serviceLinkedRole(String awsServiceName) {
+        return serviceLinkedRole(awsServiceName, null);
+    }
+
+    /**
+     * The ARN the service-linked role of {@code awsServiceName} has in this account, made or not: the name AWS gives it
+     * under the path of service-linked roles and its service's principal.
+     */
+    public String serviceLinkedRoleArn(String awsServiceName) {
+        return iamArn("role", serviceLinkedRolePath(awsServiceName), serviceLinkedRoleName(awsServiceName, null));
+    }
+
+    /**
+     * The path of the service-linked role of {@code awsServiceName}: the path of service-linked roles and the universal
+     * principal, which a legacy spelling ({@code es.amazonaws.com.cn}) names too.
+     */
+    private static String serviceLinkedRolePath(String awsServiceName) {
+        return ServiceLinkedRoles.PATH + ServicePrincipals.canonical(awsServiceName) + "/";
+    }
+
+    private Optional<IamRole> serviceLinkedRole(String awsServiceName, String customSuffix) {
+        String principal = ServicePrincipals.canonical(awsServiceName);
+        return roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
+                .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
     }
 
     /**
@@ -5828,6 +5851,22 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
     }
 
     /**
+     * Records every ARN the request that made the session named in {@code PolicyArns}, and the unique IDs of the
+     * policies they name now. An ARN of no policy is kept without an ID, so it still restricts the session.
+     */
+    void recordManagedSessionPolicies(String sessionAccessKeyId, List<String> policyArns) {
+        if (sessionAccessKeyId == null || policyArns.isEmpty()) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setManagedSessionPolicyArns(policyArns);
+            session.setManagedSessionPolicyIds(policyArns.stream()
+                    .flatMap(arn -> managedSessionPolicy(session, arn).stream()).map(IamPolicy::getPolicyId).toList());
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
      * Records the session tags {@code sessionAccessKeyId} was minted with, which its requests then
      * publish as {@code aws:PrincipalTag/<key>}: "when you request a session, you can specify
      * principal tags as the session tags. The tags apply to requests that you make using the
@@ -7212,9 +7251,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * and no other STS operation is.
      *
      * <p>Asked only about the two namespaces it can refuse, so no request on another service pays
-     * for the session read. {@code sts:GetSessionToken} and {@code sts:GetFederationToken} are
-     * refused ahead of this, by the operations themselves and with the same sentence, whichever
-     * temporary credential calls them.
+     * for the session read. An operation the reference has called with long-term credentials alone,
+     * as "You must call the GetFederationToken operation using the long-term security credentials of
+     * an IAM user" has it, is refused to every temporary credential, and by the operation itself with
+     * the same sentence where nothing enforces IAM.
      */
     public Optional<String> sessionTokenRefusal(String accessKeyId, String action) {
         if (action == null || !isTemporaryAccessKey(accessKeyId)) {
@@ -7230,6 +7270,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         boolean iamAction = namespaces.iam().equals(namespace);
         if (!iamAction && !namespaces.sts().equals(namespace)) {
             return Optional.empty();
+        }
+        if (!iamAction && StsRequestShapes.longTermCaller(operation)) {
+            return Optional.of(sessionCredentialRefusal(operation));
         }
         StsRequestShapes.SessionLimit limit = StsRequestShapes.sessionLimit("GetSessionToken");
         if (!iamAction && limit.stsOperations().contains(operation)) {
@@ -7288,7 +7331,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * the intersection of that policy and the permissions of the identity that minted them, never
      * those of a role.
      *
-     * <p>Without one, the session still answers to its issuer's explicit denies. A resource policy
+     * <p>Without one, inline or managed, the session still answers to its issuer's explicit denies. A resource policy
      * that names the federated user grants to the session directly, past any implicit deny in an
      * identity policy, boundary or session policy, but not past an explicit one (IAM User Guide,
      * "Resource-based policies for AWS STS federated user principal sessions"). So the session
@@ -7296,18 +7339,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      */
     private CallerContext federatedUserContext(SessionCredential session) {
         String sessionPolicy = session.getSessionPolicyDocument();
-        if (sessionPolicy == null || sessionPolicy.isBlank()) {
+        List<String> managed = managedSessionPolicies(session);
+        if ((sessionPolicy == null || sessionPolicy.isBlank()) && managed.isEmpty()) {
             return issuingUser(session)
                     .map(user -> CallerContext.of(List.of(denyStatementsOf(user.getUserName()))))
                     .orElse(CallerContext.of(List.of()));
         }
         if (issuedByRoot(session)) {
-            return new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY), sessionPolicy, null);
+            return new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY), sessionPolicy, null)
+                    .withManagedSessionPolicies(managed);
         }
         return issuingUser(session)
                 .map(user -> new CallerContext(collectUserPolicies(user.getUserName()), sessionPolicy,
-                        resolveUserBoundaryDocument(user.getUserName())))
+                        resolveUserBoundaryDocument(user.getUserName())).withManagedSessionPolicies(managed))
                 .orElse(CallerContext.of(List.of()));
+    }
+
+    /**
+     * The document of each managed session policy {@code session} was made with: the policy's default version now. An
+     * ARN that named no policy then, or one deleted since, allows nothing, and so still restricts the session, also
+     * once another policy has the ARN. A policy managed by AWS is known by its ARN alone: it is never deleted, and
+     * Floci gives it a new ID at each start.
+     */
+    private List<String> managedSessionPolicies(SessionCredential session) {
+        return session.getManagedSessionPolicyArns().stream()
+                .map(arn -> managedSessionPolicy(session, arn)
+                        .filter(policy -> AwsManagedPolicies.isManagedPolicyArn(arn)
+                                || session.getManagedSessionPolicyIds().contains(policy.getPolicyId()))
+                        .map(IamPolicy::getDefaultDocument).orElse(ALLOWS_NOTHING))
+                .toList();
+    }
+
+    /** The policy {@code arn} names, one managed by AWS or one of the account of the session's role or user. */
+    private Optional<IamPolicy> managedSessionPolicy(SessionCredential session, String arn) {
+        return AwsManagedPolicies.isManagedPolicyArn(arn) ? resolvePolicy(arn)
+                : AccountAwareStorageBackend.readInAccount(policies,
+                        AwsArnUtils.accountOrDefault(session.getRoleArn(), regionResolver.getAccountId()), arn);
     }
 
     /** The policy of {@link FederatedUserLimits}. */
@@ -7332,7 +7399,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         List<String> identityPolicies = context.identityPolicies() == null
                 ? new ArrayList<>() : new ArrayList<>(context.identityPolicies());
         identityPolicies.add(FederatedUserLimits.POLICY);
-        return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument());
+        return new CallerContext(identityPolicies, context.sessionPolicyDocument(), context.boundaryPolicyDocument())
+                .withManagedSessionPolicies(context.managedSessionPolicyDocuments());
     }
 
     /**
@@ -7556,7 +7624,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
                 collectRolePolicies(session.getRoleArn()), sessionAccount,
                 assumedRoleSessionArn(session, session.getRoleArn()));
         String boundaryDoc = resolveRoleBoundaryDocument(session.getRoleArn());
-        return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc);
+        return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc)
+                .withManagedSessionPolicies(managedSessionPolicies(session));
     }
 
     /**
@@ -8330,7 +8399,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
      * The same context without the account-level grants that apply to an identity without being
      * attached to it, for {@code GetContextKeysForPrincipalPolicy}: AWS scopes that answer to "the
      * identity-based policies attached to the specified entity, and any additional policies that
-     * you provide", so the key {@link #PASSWORD_SELF_SERVICE_GRANT} references is not one the
+     * you provide", so the key {@link #CHANGE_OWN_PASSWORD_POLICY} references is not one the
      * caller has to supply. A simulation does evaluate with the grant, the way the request path
      * does, and stays on {@link #resolvePrincipalContext}.
      */
@@ -8531,7 +8600,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * The policies an IAM user is evaluated with: its own and its groups', plus the account-level
-     * grant {@link #PASSWORD_SELF_SERVICE_GRANT} carries when the account password policy allows
+     * grant {@link #CHANGE_OWN_PASSWORD_POLICY} carries when the account password policy allows
      * users to change their own password.
      *
      * <p>{@link #collectUserPolicies} stays the user's own set, which is what the guide means by
@@ -8631,8 +8700,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     /**
      * The grant the holder of a delegation request carries over that request, or empty for an
-     * identity that owns none. See {@link #DELEGATION_OWNER_GRANT} for what the guide gives them
-     * and what it leaves to a granted permission.
+     * identity that owns none: {@link DelegationOwnerPermissions}.
      *
      * <p>The principal is whoever claimed the request, which is an IAM user's ARN or a role
      * session's {@code assumed-role} ARN, so a name is resolved to a user's ARN first and anything
@@ -8650,11 +8718,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (owned.isEmpty()) {
             return Optional.empty();
         }
-        String resources = owned.stream()
-                .map(id -> "\"" + regionResolver.buildGlobalArn("iam", accountId,
-                        "delegation-request/" + id) + "\"")
-                .collect(Collectors.joining(","));
-        return Optional.of(DELEGATION_OWNER_GRANT.formatted(resources, ownerArn));
+        DelegationOwnerPermissions permissions = DelegationOwnerPermissions.table();
+        List<String> requests = owned.stream().map(id -> regionResolver.buildGlobalArn("iam", accountId,
+                permissions.resourceType() + "/" + id)).toList();
+        return Optional.of(permissions.policy(requests, ownerArn));
     }
 
     /**
@@ -8706,9 +8773,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
         if (!allowed) {
             return Optional.empty();
         }
-        return Optional.of(PASSWORD_SELF_SERVICE_GRANT.formatted(
-                regionResolver.buildGlobalArn("iam", accountId, "user/${aws:username}"),
-                regionResolver.buildGlobalArn("iam", accountId, "user/*/${aws:username}")));
+        return Optional.of(AwsManagedPolicies.documentForAccount(CHANGE_OWN_PASSWORD_POLICY,
+                regionResolver.getPartition(), accountId));
     }
 
     /**
@@ -8848,7 +8914,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider, Accou
 
     private static <T> Stream<T> resourcesInCurrentAccount(StorageBackend<String, T> storage) {
         if (storage instanceof AccountAwareStorageBackend<T> accountAware) {
-            String accountId = accountAware.accountId();
+            return resourcesInAccount(storage, accountAware.accountId());
+        }
+        return storage.scan(key -> true).stream();
+    }
+
+    private static <T> Stream<T> resourcesInAccount(StorageBackend<String, T> storage, String accountId) {
+        if (storage instanceof AccountAwareStorageBackend<T> accountAware) {
             // Include unmigrated legacy names, which belong to the configured default account.
             return accountAware.scanAllAccountEntries(key -> true).stream()
                     .filter(entry -> accountId.equals(entry.accountId()))

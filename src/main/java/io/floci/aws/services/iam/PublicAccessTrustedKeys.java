@@ -75,9 +75,11 @@ public final class PublicAccessTrustedKeys {
     /**
      * A block public access setting: whether an access point's setting acts as its bucket's for a request made through
      * it, and, for each call it refuses, by operation, the ways it is refused: {@link #ON_THE_RESOURCE}, or the scope a
-     * sentence of the guide's settings table names, in its words.
+     * sentence of the guide's settings table names, in its words; and the message a call is refused with where AWS's
+     * emulator words it with a constant, by operation.
      */
-    public record BlockPublicAccessSetting(String name, boolean passthrough, Map<String, Set<String>> refuses) {
+    public record BlockPublicAccessSetting(String name, boolean passthrough, Map<String, Set<String>> refuses,
+                                           Map<String, String> messages) {
 
         /** Whether the setting refuses {@code operation} in {@code scope}. */
         public boolean refusesIn(String operation, String scope) {
@@ -135,8 +137,19 @@ public final class PublicAccessTrustedKeys {
                     }
                     refuses.put(operation.getKey(), Set.copyOf(scopes));
                 });
+                Map<String, String> messages = new LinkedHashMap<>();
+                setting.getValue().path("messages").properties().forEach(operation -> {
+                    String message = JsonNodes.asText(operation.getValue(), null);
+                    if (message == null || message.isBlank() || !refuses.containsKey(operation.getKey())) {
+                        throw new IllegalStateException(RESOURCE_NAME + " words " + setting.getKey() + "'s refusal "
+                                + "of " + operation.getKey() + ", a call it does not refuse, as "
+                                + operation.getValue());
+                    }
+                    messages.put(operation.getKey(), message);
+                });
                 settings.add(new BlockPublicAccessSetting(setting.getKey(),
-                        JsonNodes.asBoolean(setting.getValue().path("passthrough"), false), Map.copyOf(refuses)));
+                        JsonNodes.asBoolean(setting.getValue().path("passthrough"), false), Map.copyOf(refuses),
+                        Map.copyOf(messages)));
             });
             blockPublicAccess.put(service.getKey(), List.copyOf(settings));
             Map<String, Set<String>> effective = new LinkedHashMap<>();

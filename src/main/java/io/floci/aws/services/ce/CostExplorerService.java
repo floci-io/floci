@@ -1,8 +1,12 @@
 package io.floci.aws.services.ce;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UsageLine;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -16,10 +20,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 /**
  * AWS Cost Explorer (`ce:*`) emulation.
@@ -37,30 +45,28 @@ import java.util.TreeSet;
 public class CostExplorerService {
 
     private static final Logger LOG = Logger.getLogger(CostExplorerService.class);
+    private static final int COST_CATEGORY_PAGE = 1000;
 
     private final ObjectMapper objectMapper;
     private final Instance<ResourceUsageEnumerator> enumerators;
     private final PricingRateLookup rateLookup;
     private final GroupAggregator aggregator;
     private final double monthlyCreditUsd;
+    private final CostCategoryService categories;
+    private final SignedMarkers markers = new SignedMarkers();
 
     @Inject
     public CostExplorerService(ObjectMapper objectMapper,
                                 Instance<ResourceUsageEnumerator> enumerators,
                                 PricingRateLookup rateLookup,
+                                CostCategoryService categories,
                                 EmulatorConfig config) {
-        this(objectMapper, enumerators, rateLookup, config.services().ce().creditUsdMonthly());
-    }
-
-    CostExplorerService(ObjectMapper objectMapper,
-                         Instance<ResourceUsageEnumerator> enumerators,
-                         PricingRateLookup rateLookup,
-                         double monthlyCreditUsd) {
         this.objectMapper = objectMapper;
         this.enumerators = enumerators;
         this.rateLookup = rateLookup;
         this.aggregator = new GroupAggregator(objectMapper);
-        this.monthlyCreditUsd = monthlyCreditUsd;
+        this.categories = categories;
+        this.monthlyCreditUsd = config.services().ce().creditUsdMonthly();
     }
 
     public ObjectNode getCostAndUsage(JsonNode request, String defaultRegion) {
@@ -90,13 +96,15 @@ public class CostExplorerService {
         }
         List<GroupAggregator.GroupBy> groupBys = GroupAggregator.parseGroupBy(request.path("GroupBy"));
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
-        List<UsageLine> all = collectLines(window.start(), window.end(), defaultRegion);
+        CostCategoryLookup lookup = categories.lookup();
+        List<UsageLine> all = lookup.byMonth(collectLines(window.start(), window.end(), defaultRegion));
         // Apply filter once across the full window so the same set is reused
         // per bucket (lines are emitted per request scope, no cross-bucket leakage).
         List<UsageLine> filtered = new ArrayList<>();
         for (UsageLine line : all) {
-            if (FilterExpressionEvaluator.matches(filter, line)) {
+            if (FilterExpressionEvaluator.matches(filter, line, lookup)) {
                 filtered.add(line);
             }
         }
@@ -106,7 +114,7 @@ public class CostExplorerService {
             CreditLineEmitter creditEmitter = new CreditLineEmitter(monthlyCreditUsd);
             List<UsageLine> credits = creditEmitter.emit(filtered.stream(), synthesizer).toList();
             for (UsageLine credit : credits) {
-                if (FilterExpressionEvaluator.matches(filter, credit)) {
+                if (FilterExpressionEvaluator.matches(filter, credit, lookup)) {
                     filtered.add(credit);
                 }
             }
@@ -122,7 +130,7 @@ public class CostExplorerService {
                 }
             }
             resultsByTime.add(aggregator.buildResultByTime(bucket.start(), bucket.end(),
-                    bucketLines, groupBys, metrics, synthesizer));
+                    bucketLines, groupBys, metrics, synthesizer, lookup));
         }
         ArrayNode groupDefinitions = response.putArray("GroupDefinitions");
         for (GroupAggregator.GroupBy gb : groupBys) {
@@ -143,10 +151,12 @@ public class CostExplorerService {
         }
         String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
         Set<String> values = new TreeSet<>();
-        for (UsageLine line : collectLines(window.start(), window.end(), defaultRegion)) {
-            if (!FilterExpressionEvaluator.matches(filter, line)) {
+        CostCategoryLookup lookup = categories.lookup();
+        for (UsageLine line : lookup.byMonth(collectLines(window.start(), window.end(), defaultRegion))) {
+            if (!FilterExpressionEvaluator.matches(filter, line, lookup)) {
                 continue;
             }
             String v = FilterExpressionEvaluator.dimensionValue(dimension, line);
@@ -171,11 +181,13 @@ public class CostExplorerService {
         String tagKey = JsonNodes.asText(request.path("TagKey"), null);
         String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
+        FilterExpressionEvaluator.check(filter);
 
         Set<String> values = new TreeSet<>();
         Set<String> keys = new TreeSet<>();
-        for (UsageLine line : collectLines(window.start(), window.end(), defaultRegion)) {
-            if (!FilterExpressionEvaluator.matches(filter, line)) {
+        CostCategoryLookup lookup = categories.lookup();
+        for (UsageLine line : lookup.byMonth(collectLines(window.start(), window.end(), defaultRegion))) {
+            if (!FilterExpressionEvaluator.matches(filter, line, lookup)) {
                 continue;
             }
             if (line.tags() == null) {
@@ -257,13 +269,103 @@ public class CostExplorerService {
         return response;
     }
 
-    public ObjectNode getCostCategories(JsonNode request) {
+    /**
+     * The names of the cost categories, or the values of the one named, that some cost of the period has: sorted, a
+     * page of {@value #COST_CATEGORY_PAGE} at a time, or by the metrics of {@code SortBy}, the first
+     * {@code MaxResults} alone.
+     */
+    public ObjectNode getCostCategories(JsonNode request, String defaultRegion) {
+        TimeWindow window = parseTimeWindow(request);
+        if (!window.end().isAfter(window.start())) {
+            throw invalid("Start date (and hour) should be before end date (and hour)");
+        }
+        JsonNode sortBy = request.path("SortBy");
+        int limit = costCategoryLimit(request, !sortBy.isEmpty());
+        if (!sortBy.isEmpty() && (request.hasNonNull("NextPageToken") || request.hasNonNull("SearchString"))) {
+            throw invalid("NextPageToken and SearchString are not supported with SortBy.");
+        }
+        FilterExpressionEvaluator.check(request.get("Filter"));
+        String name = JsonNodes.asText(request.path("CostCategoryName"), "");
+        String search = JsonNodes.asText(request.path("SearchString"), "");
+
+        Map<String, Map<String, Double>> found = categorizedCosts(request, window, defaultRegion);
+        List<String> entries = new ArrayList<>(found.keySet());
+        entries.removeIf(entry -> !entry.contains(search));
         ObjectNode response = objectMapper.createObjectNode();
-        response.putArray("CostCategoryNames");
-        response.putArray("CostCategoryValues");
-        response.put("ReturnSize", 0);
-        response.put("TotalSize", 0);
+        ArrayNode output = response.putArray(name.isEmpty() ? "CostCategoryNames" : "CostCategoryValues");
+        List<String> returned;
+        int total;
+        if (sortBy.isEmpty()) {
+            PaginatedResult<String> page = Pagination.slice(entries, Function.identity(), limit,
+                    JsonNodes.asText(request.path("NextPageToken"), null), markers, request.path("TimePeriod")
+                            + "/" + name + "/" + search + "/" + request.path("Filter"),
+                    token -> new AwsException("InvalidNextTokenException", "The NextPageToken is not valid.", 400));
+            returned = page.items();
+            total = entries.size();
+            if (page.nextToken() != null) {
+                response.put("NextPageToken", page.nextToken());
+            }
+        } else {
+            entries.sort(costOrder(sortBy, found));
+            returned = entries.subList(0, Math.min(limit, entries.size()));
+            total = returned.size();
+        }
+        returned.forEach(output::add);
+        response.put("ReturnSize", returned.size());
+        response.put("TotalSize", total);
         return response;
+    }
+
+    /** The metrics of the usage each category name, or each value of the category named, has, by that name or value. */
+    private Map<String, Map<String, Double>> categorizedCosts(JsonNode request, TimeWindow window, String region) {
+        String name = JsonNodes.asText(request.path("CostCategoryName"), "");
+        JsonNode filter = request.get("Filter");
+        CostCategoryLookup lookup = categories.lookup();
+        CostSynthesizer synthesizer = new CostSynthesizer(rateLookup);
+        Map<String, Map<String, Double>> found = new TreeMap<>();
+        for (UsageLine line : lookup.byMonth(collectLines(window.start(), window.end(), region))) {
+            // A line with no quantity only shows its service exists: it is no cost.
+            if (!FilterExpressionEvaluator.matches(filter, line, lookup) || line.quantity() == 0) {
+                continue;
+            }
+            Set<String> entries = lookup.categorizing(line);
+            if (!name.isEmpty()) {
+                entries = entries.contains(name) ? Set.of(lookup.value(name, line)) : Set.of();
+            }
+            for (String entry : entries) {
+                Map<String, Double> costs = found.computeIfAbsent(entry, key -> new HashMap<>());
+                synthesizer.compute(line).forEach((metric, value) -> costs.merge(metric, value.amount(), Double::sum));
+            }
+        }
+        return found;
+    }
+
+    private static int costCategoryLimit(JsonNode request, boolean sorted) {
+        Integer requested = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
+        if (requested != null && requested != 0 && !sorted) {
+            throw invalid("MaxResults can be specified only with SortBy.");
+        }
+        return requested == null || requested == 0 ? COST_CATEGORY_PAGE
+                : Pagination.checkPageSize(requested, COST_CATEGORY_PAGE, COST_CATEGORY_PAGE, "ValidationException");
+    }
+
+    private static Comparator<String> costOrder(JsonNode sortBy, Map<String, Map<String, Double>> costs) {
+        Comparator<String> order = (first, second) -> 0;
+        for (JsonNode sort : sortBy) {
+            String metric = JsonNodes.asText(sort.path("Key"), "");
+            if (metric.isEmpty()) {
+                throw invalid("SortBy entries must include a Key.");
+            }
+            Comparator<String> byMetric = Comparator.comparingDouble(
+                    entry -> costs.get(entry).getOrDefault(metric, 0.0));
+            boolean ascending = "ASCENDING".equals(JsonNodes.asText(sort.path("SortOrder"), ""));
+            order = order.thenComparing(ascending ? byMetric : byMetric.reversed());
+        }
+        return order.thenComparing(Comparator.naturalOrder());
+    }
+
+    private static AwsException invalid(String message) {
+        return new AwsException("ValidationException", message, 400);
     }
 
     private List<UsageLine> collectLines(Instant start, Instant end, String region) {
@@ -298,7 +400,7 @@ public class CostExplorerService {
      * line's window that falls inside {@code bucket}. Keeps daily/hourly outputs
      * proportional when the request window doesn't align to the line's day.
      */
-    private static UsageLine scaleToBucket(UsageLine line, TimeBucketing.Bucket bucket) {
+    static UsageLine scaleToBucket(UsageLine line, TimeBucketing.Bucket bucket) {
         Instant overlapStart = line.periodStart().isAfter(bucket.start()) ? line.periodStart() : bucket.start();
         Instant overlapEnd = line.periodEnd().isBefore(bucket.end()) ? line.periodEnd() : bucket.end();
         long lineSeconds = Math.max(1, line.periodEnd().getEpochSecond() - line.periodStart().getEpochSecond());

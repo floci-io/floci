@@ -1,0 +1,140 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_autoscaling_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "BatchDeleteScheduledAction": "BatchDeleteScheduledActionType",
+    "BatchPutScheduledUpdateGroupAction": "BatchPutScheduledUpdateGroupActionType",
+    "DeleteNotificationConfiguration": "DeleteNotificationConfigurationType",
+    "DescribeAccountSettings": "DescribeAccountSettingsType",
+    "DescribeNotificationConfigurations": "DescribeNotificationConfigurationsType",
+    "PutNotificationConfiguration": "PutNotificationConfigurationType"
+  },
+  "shapes": {
+    "AsciiStringMaxLen255": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[A-Za-z0-9\\-_\\/]+"
+    },
+    "AutoScalingGroupDesiredCapacity": {
+      "type": "integer"
+    },
+    "AutoScalingGroupMaxSize": {
+      "type": "integer"
+    },
+    "AutoScalingGroupMinSize": {
+      "type": "integer"
+    },
+    "AutoScalingGroupNames": {
+      "type": "list",
+      "member": "XmlStringMaxLen255"
+    },
+    "AutoScalingNotificationTypes": {
+      "type": "list",
+      "member": "XmlStringMaxLen255"
+    },
+    "BatchDeleteScheduledActionType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "ScheduledActionNames"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "ScheduledActionNames": "ScheduledActionNames"
+      }
+    },
+    "BatchPutScheduledUpdateGroupActionType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "ScheduledUpdateGroupActions"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "ScheduledUpdateGroupActions": "ScheduledUpdateGroupActionRequests"
+      }
+    },
+    "DeleteNotificationConfigurationType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "TopicARN"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "TopicARN": "XmlStringMaxLen255"
+      }
+    },
+    "DescribeAccountSettingsType": {
+      "type": "structure",
+      "members": {
+        "Name": "AsciiStringMaxLen255",
+        "NextToken": "XmlString",
+        "MaxRecords": "MaxRecords"
+      }
+    },
+    "DescribeNotificationConfigurationsType": {
+      "type": "structure",
+      "members": {
+        "AutoScalingGroupNames": "AutoScalingGroupNames",
+        "IncludeManagedResources": "IncludeManagedResources",
+        "NextToken": "XmlString",
+        "MaxRecords": "MaxRecords"
+      }
+    },
+    "IncludeManagedResources": {
+      "type": "boolean"
+    },
+    "MaxRecords": {
+      "type": "integer"
+    },
+    "PutNotificationConfigurationType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "TopicARN",
+        "NotificationTypes"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "TopicARN": "XmlStringMaxLen255",
+        "NotificationTypes": "AutoScalingNotificationTypes"
+      }
+    },
+    "ScheduledActionNames": {
+      "type": "list",
+      "member": "XmlStringMaxLen255"
+    },
+    "ScheduledUpdateGroupActionRequest": {
+      "type": "structure",
+      "required": [
+        "ScheduledActionName"
+      ],
+      "members": {
+        "ScheduledActionName": "XmlStringMaxLen255",
+        "Recurrence": "XmlStringMaxLen255",
+        "MinSize": "AutoScalingGroupMinSize",
+        "MaxSize": "AutoScalingGroupMaxSize",
+        "DesiredCapacity": "AutoScalingGroupDesiredCapacity",
+        "TimeZone": "XmlStringMaxLen255"
+      }
+    },
+    "ScheduledUpdateGroupActionRequests": {
+      "type": "list",
+      "member": "ScheduledUpdateGroupActionRequest"
+    },
+    "XmlString": {
+      "type": "string",
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "XmlStringMaxLen255": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    }
+  }
+}

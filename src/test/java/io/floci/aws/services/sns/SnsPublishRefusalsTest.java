@@ -339,7 +339,7 @@ class SnsPublishRefusalsTest {
                 + " MessageDeduplicationId parameter that is not valid for this topic type";
         String group = pattern("MessageGroupId");
         String dedup = pattern("MessageDeduplicationId");
-        String required = "Invalid parameter: The MessageGroupId parameter is required for FIFO topics";
+        String required = SnsTopicTypeRefusals.GROUP_REQUIRED;
         String neither = "Invalid parameter: The topic should either have ContentBasedDeduplication enabled or"
                 + " MessageDeduplicationId provided explicitly";
         return Stream.of(

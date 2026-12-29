@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AWSBillingAndCostManagementDataExports", "endpointPrefix": "bcm-data-exports", "signingName": "bcm-data-exports"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AWSBillingAndCostManagementDataExports", "endpointPrefix": "bcm-data-exports", "signingName": "bcm-data-exports"},
  "operations": {
   "createExport": {"input": "CreateExportRequest"},
   "deleteExport": {"input": "DeleteExportRequest"},

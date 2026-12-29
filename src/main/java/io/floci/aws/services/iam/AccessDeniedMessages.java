@@ -14,7 +14,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
+import java.util.regex.Pattern;
 
 /**
  * The access denied message AWS returns when a policy refuses a call, and the end of it that names the
@@ -30,6 +32,39 @@ public final class AccessDeniedMessages {
     private record Wording(String noAllow, String explicitDeny, boolean namesPolicyArn) {}
 
     private static final String ACTION = "{action}";
+    private static final Pattern NAMED_ACTION = Pattern.compile("[a-z0-9-]+:[A-Za-z0-9]+");
+
+    /**
+     * What the S3 user guide's 403 page's example of a denial by a Block Public Access setting itself says: the reason
+     * it ends with, and, where the example says which call failed, the operation it calls and the action its message
+     * names ({@code CopyObject} and {@code s3:CopyObject}); both null where it does not.
+     */
+    private record BlockPublicAccessExample(String reason, String operation, String action) {}
+
+    /**
+     * Each S3 Block Public Access setting's example, by the setting, as the S3 user guide's 403 page words it ("because
+     * public ACLs are prevented by the BlockPublicAcls setting in S3 Block Public Access."); a setting whose example is
+     * a denial by a policy type has none here. Vendored from the page by
+     * {@code tools/aws/fetch_iam_access_denied_messages.py}.
+     */
+    private static final Map<String, BlockPublicAccessExample> BLOCK_PUBLIC_ACCESS_EXAMPLES = VendoredResources.read(
+            "aws/iam-access-denied-messages.json", "S3 Block Public Access denial reasons", input -> {
+                Map<String, BlockPublicAccessExample> examples = new HashMap<>();
+                JacksonConfig.jsonMapper().readTree(input).path("blockPublicAccess").properties().forEach(setting -> {
+                    JsonNode said = setting.getValue();
+                    String reason = said.path("reason").asString(null);
+                    String operation = said.path("operation").asString(null);
+                    String action = said.path("action").asString(null);
+                    if (reason == null || reason.isBlank() || (operation == null) != (action == null)
+                            || action != null && !NAMED_ACTION.matcher(action).matches()) {
+                        throw new IllegalStateException("Malformed S3 Block Public Access denial: " + setting);
+                    }
+                    if (said.path("policyType").isMissingNode()) {
+                        examples.put(setting.getKey(), new BlockPublicAccessExample(reason, operation, action));
+                    }
+                });
+                return Map.copyOf(examples);
+            });
 
     /**
      * Each policy type the IAM user guide's access denied examples give, by its name as the guide words it, generated
@@ -118,6 +153,25 @@ public final class AccessDeniedMessages {
     public static String notAuthorized(String callerArn, String action, String resource, String reason) {
         return USER + callerArn + NOT_AUTHORIZED + action + " on resource: " + resource
                 + (reason == null ? "" : " " + reason);
+    }
+
+    /**
+     * The reason a denial by the S3 Block Public Access setting {@code setting} ends with where the setting itself
+     * refused the call, as the S3 user guide's 403 page words it; none for a setting it gives no such example of.
+     */
+    public static Optional<String> blockPublicAccessReason(String setting) {
+        return Optional.ofNullable(BLOCK_PUBLIC_ACCESS_EXAMPLES.get(setting)).map(BlockPublicAccessExample::reason);
+    }
+
+    /**
+     * The action a denial by the S3 Block Public Access setting {@code setting} of the call {@code operation} names,
+     * where the S3 user guide's 403 page's example of that setting is a refusal of that call: its CopyObject example
+     * names {@code s3:CopyObject}, not the action IAM authorizes the copy as. None for another call.
+     */
+    public static Optional<String> blockPublicAccessAction(String setting, String operation) {
+        return Optional.ofNullable(BLOCK_PUBLIC_ACCESS_EXAMPLES.get(setting))
+                .filter(example -> operation != null && operation.equals(example.operation()))
+                .map(BlockPublicAccessExample::action);
     }
 
     /** {@code message}, a {@link #notAuthorized} message, naming {@code callerArn} as its caller instead. */

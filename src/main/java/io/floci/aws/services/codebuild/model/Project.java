@@ -31,6 +31,9 @@ public class Project {
     private Map<String, Object> vpcConfig;
     private Integer concurrentBuildLimit;
     private String projectVisibility;
+    private String publicProjectAlias;
+    private String resourceAccessRole;
+    private volatile Webhook webhook;
 
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
@@ -91,4 +94,13 @@ public class Project {
 
     public String getProjectVisibility() { return projectVisibility; }
     public void setProjectVisibility(String projectVisibility) { this.projectVisibility = projectVisibility; }
+
+    public String getPublicProjectAlias() { return publicProjectAlias; }
+    public void setPublicProjectAlias(String publicProjectAlias) { this.publicProjectAlias = publicProjectAlias; }
+
+    public String getResourceAccessRole() { return resourceAccessRole; }
+    public void setResourceAccessRole(String resourceAccessRole) { this.resourceAccessRole = resourceAccessRole; }
+
+    public Webhook getWebhook() { return webhook; }
+    public void setWebhook(Webhook webhook) { this.webhook = webhook; }
 }

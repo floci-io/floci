@@ -32,6 +32,15 @@ public final class CfnExceptions {
     }
 
     /**
+     * Thrown when the service does not find what a resource handler asked it for. {@code identifier} is null when the
+     * resource has none yet, which AWS then writes out.
+     */
+    public static AwsException notFound(String resourceType, String identifier) {
+        return new AwsException("NotFound", "Resource of type '" + resourceType + "' with identifier '"
+                + identifier + "' was not found.", 404);
+    }
+
+    /**
      * Refuses the first of {@code readOnly}, the schema's {@code readOnlyProperties}, that {@code template} sets: a
      * read-only property can be returned by a read "but can't be set by the user".
      */

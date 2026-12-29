@@ -487,6 +487,7 @@ public class Ec2QueryHandler {
                 // Volumes
                 case "CreateVolume" -> handleCreateVolume(params, region);
                 case "DescribeVolumes" -> handleDescribeVolumes(params, region);
+                case "DescribeVolumeStatus" -> handleDescribeVolumeStatus(params, region);
                 case "DeleteVolume" -> handleDeleteVolume(params, region);
                 case "ModifyVolume" -> handleModifyVolume(params, region);
                 case "DescribeVolumesModifications" -> handleDescribeVolumesModifications(params, region);
@@ -1123,6 +1124,8 @@ public class Ec2QueryHandler {
                     networkInterfaceTags);
             volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
+        // Each device as the launch applies it, a request entry merged into its template's device, as AWS checks it.
+        Ec2Service.requireLaunchableIopsAndThroughput(blockDeviceMappings);
 
         LaunchTemplateData.CapacityReservationSpecification capacitySpecification = taken == null
                 ? null : taken.getCapacityReservationSpecification();
@@ -2997,10 +3000,11 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, "vpc-endpoint"),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), p.getFirst("ClientToken"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("vpcEndpoint").raw(vpcEndpointXml(endpoint)).end("vpcEndpoint")
                 .end("CreateVpcEndpointResponse");
         return xmlResponse(xml.build());
@@ -4511,7 +4515,7 @@ public class Ec2QueryHandler {
                     .elem("imageOwnerId", img.getOwnerId())
                     .elem("isPublic", String.valueOf(img.isPublic()))
                     .elem("architecture", img.getArchitecture())
-                    .elem("imageType", "machine")
+                    .elem("imageType", img.getImageType())
                     .elem("name", img.getName())
                     .elem("description", img.getDescription())
                     .elem("rootDeviceType", img.getRootDeviceType())
@@ -5752,7 +5756,7 @@ public class Ec2QueryHandler {
             xml.start("item")
                     .elem("regionName", r.id())
                     .elem("regionEndpoint", partition.regionalHostname("ec2", r.id()))
-                    .elem("optInStatus", Ec2Service.regionOptInStatus(r))
+                    .elem("optInStatus", service.regionOptInStatus(r))
                     .end("item");
         }
         xml.end("regionInfo").end("DescribeRegionsResponse");
@@ -6360,7 +6364,7 @@ public class Ec2QueryHandler {
                 .end("instanceState")
                 .elem("privateDnsName", inst.getPrivateDnsName())
                 .elem("dnsName", inst.getPublicDnsName())
-                .elem("reason", inst.getStateTransitionReason())
+                .elem("reason", Objects.requireNonNullElse(inst.getStateTransitionReason(), ""))
                 .elem("keyName", inst.getKeyName())
                 .elem("amiLaunchIndex", String.valueOf(inst.getAmiLaunchIndex()))
                 .elem("instanceType", inst.getInstanceType())
@@ -6465,7 +6469,7 @@ public class Ec2QueryHandler {
                 break;
             }
         }
-        xml.elem("clientToken", inst.getClientToken());
+        xml.elem("clientToken", Objects.requireNonNullElse(inst.getClientToken(), ""));
         if (inst.getStateReasonCode() != null || inst.getStateReasonMessage() != null) {
             xml.start("stateReason")
                     .elem("code", inst.getStateReasonCode())
@@ -7682,6 +7686,34 @@ public class Ec2QueryHandler {
                 .elem("nextToken", "")
                 .end("DescribeVolumesResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleDescribeVolumeStatus(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        PaginatedResult<Volume> result = service.describeVolumeStatus(region, getList(p, "VolumeId"), getFiltersList(p),
+                maxResults, p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeVolumeStatusResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("volumeStatusSet");
+        for (Volume vol : result.items()) {
+            xml.start("item")
+                    .elem("volumeId", vol.getVolumeId())
+                    .elem("availabilityZone", vol.getAvailabilityZone())
+                    .start("volumeStatus").elem("status", "ok").start("details");
+            Ec2Service.volumeStatusDetails(vol).forEach((name, status) ->
+                    xml.start("item").elem("name", name).elem("status", status).end("item"));
+            xml.end("details").end("volumeStatus")
+                    .start("eventsSet").end("eventsSet")
+                    .start("actionsSet").end("actionsSet")
+                    .end("item");
+        }
+        xml.end("volumeStatusSet");
+        if (result.nextToken() != null) {
+            xml.elem("nextToken", result.nextToken());
+        }
+        return xmlResponse(xml.end("DescribeVolumeStatusResponse").build());
     }
 
     private Response handleDeleteVolume(MultivaluedMap<String, String> p, String region) {

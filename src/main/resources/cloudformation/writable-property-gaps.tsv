@@ -9,13 +9,10 @@ AWS::ApiGateway::DomainName	MutualTlsAuthentication	accepted and ignored, as the
 AWS::ApiGateway::DomainName	OwnershipVerificationCertificateArn	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::DomainName	RoutingMode	accepted and ignored, as the ApiGatewayDomainCfnProvisioner javadoc records
 AWS::ApiGateway::Method	AuthorizationScopes	accepted and ignored
-AWS::ApiGateway::RestApi	ApiKeySourceType	accepted and ignored
-AWS::ApiGateway::RestApi	BinaryMediaTypes	accepted and ignored
 AWS::ApiGateway::RestApi	CloneFrom	accepted and ignored
 AWS::ApiGateway::RestApi	DisableExecuteApiEndpoint	accepted and ignored
 AWS::ApiGateway::RestApi	EndpointAccessMode	accepted and ignored
 AWS::ApiGateway::RestApi	FailOnWarnings	accepted and ignored
-AWS::ApiGateway::RestApi	MinimumCompressionSize	accepted and ignored
 AWS::ApiGateway::RestApi	Mode	accepted and ignored
 AWS::ApiGateway::RestApi	Parameters	accepted and ignored
 AWS::ApiGateway::RestApi	SecurityPolicy	accepted and ignored
@@ -24,11 +21,8 @@ AWS::ApiGateway::RestApi	Version	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterEnabled	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
-AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
-AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	TracingEnabled	accepted and ignored
-AWS::ApiGateway::Stage	Variables	accepted and ignored
 AWS::ApiGatewayV2::Api	BasePath	accepted and ignored
 AWS::ApiGatewayV2::Api	CredentialsArn	accepted and ignored
 AWS::ApiGatewayV2::Api	DisableExecuteApiEndpoint	accepted and ignored
@@ -45,7 +39,6 @@ AWS::ApiGatewayV2::Route	ApiKeyRequired	accepted and ignored
 AWS::ApiGatewayV2::Route	ModelSelectionExpression	accepted and ignored
 AWS::ApiGatewayV2::Route	OperationName	accepted and ignored
 AWS::ApiGatewayV2::Route	RequestModels	accepted and ignored
-AWS::ApiGatewayV2::Route	RequestParameters	accepted and ignored
 AWS::ApiGatewayV2::Route	RouteResponseSelectionExpression	accepted and ignored
 AWS::ApiGatewayV2::Stage	AccessLogSettings	accepted and ignored
 AWS::ApiGatewayV2::Stage	ClientCertificateId	accepted and ignored
@@ -54,13 +47,9 @@ AWS::ApiGatewayV2::Stage	DeploymentId	accepted and ignored
 AWS::ApiGatewayV2::Stage	Description	accepted and ignored
 AWS::ApiGatewayV2::Stage	RouteSettings	accepted and ignored
 AWS::ApiGatewayV2::Stage	Tags	accepted and ignored
-AWS::AppConfig::ConfigurationProfile	KmsKeyIdentifier	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::AppConfig::ConfigurationProfile	RetrievalRoleArn	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::ConfigurationProfile	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::AppConfig::ConfigurationProfile	Validators	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::DeploymentStrategy	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
 AWS::AppConfig::Environment	Tags	accepted and not stored, as the AppConfigCfnProvisioner javadoc records
-AWS::ApplicationAutoScaling::ScalingPolicy	PredictiveScalingPolicyConfiguration	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneIds	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	AvailabilityZoneImpairmentPolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	Context	accepted and ignored
@@ -69,7 +58,6 @@ AWS::AutoScaling::AutoScalingGroup	InstanceId	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	InstanceLifecyclePolicy	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	LifecycleHookSpecificationList	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	NewInstancesProtectedFromScaleIn	accepted and ignored
-AWS::AutoScaling::AutoScalingGroup	NotificationConfigurations	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	PlacementGroup	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	SkipZonalShiftValidation	accepted and ignored
 AWS::AutoScaling::AutoScalingGroup	TrafficSources	accepted and ignored
@@ -140,16 +128,14 @@ AWS::CloudTrail::Trail	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::Alarm	EvaluationWindow	accepted and ignored
 AWS::CloudWatch::Alarm	Metrics	accepted and ignored
-AWS::CloudWatch::Alarm	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
 AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
 AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
+AWS::CodeBuild::SourceCredential	Username	accepted and not stored, as ImportSourceCredentials does
 AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
 AWS::CodeDeploy::DeploymentGroup	DeploymentQueue	accepted and ignored
 AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
-AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
-AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
@@ -169,7 +155,6 @@ AWS::DynamoDB::GlobalTable	WriteProvisionedThroughputSettings	accepted and ignor
 AWS::DynamoDB::Table	ContributorInsightsSpecification	accepted and ignored
 AWS::DynamoDB::Table	ImportSourceSpecification	accepted and ignored
 AWS::DynamoDB::Table	OnDemandThroughput	accepted and ignored
-AWS::DynamoDB::Table	PointInTimeRecoverySpecification	accepted and ignored
 AWS::DynamoDB::Table	TableClass	accepted and ignored
 AWS::DynamoDB::Table	VectorIndexes	accepted and ignored
 AWS::EC2::EIP	Address	accepted and ignored
@@ -244,23 +229,17 @@ AWS::ECS::Cluster	CapacityProviders	accepted and ignored
 AWS::ECS::Cluster	Configuration	accepted and ignored
 AWS::ECS::Cluster	DefaultCapacityProviderStrategy	accepted and ignored
 AWS::ECS::Cluster	ServiceConnectDefaults	accepted and ignored
-AWS::ECS::Cluster	Tags	accepted and ignored
 AWS::ECS::Service	AvailabilityZoneRebalancing	accepted and ignored
 AWS::ECS::Service	DeploymentController	accepted and ignored
-AWS::ECS::Service	EnableECSManagedTags	accepted and ignored
-AWS::ECS::Service	EnableExecuteCommand	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored
 AWS::ECS::Service	GatewayConnectors	accepted and ignored
-AWS::ECS::Service	HealthCheckGracePeriodSeconds	accepted and ignored
 AWS::ECS::Service	Monitoring	accepted and ignored
 AWS::ECS::Service	PlacementConstraints	accepted and ignored
 AWS::ECS::Service	PlacementStrategies	accepted and ignored
 AWS::ECS::Service	PlatformVersion	accepted and ignored
-AWS::ECS::Service	PropagateTags	accepted and ignored
 AWS::ECS::Service	Role	accepted and ignored
 AWS::ECS::Service	SchedulingStrategy	accepted and ignored
 AWS::ECS::Service	ServiceConnectConfiguration	accepted and ignored
-AWS::ECS::Service	Tags	accepted and ignored
 AWS::ECS::Service	VolumeConfigurations	accepted and ignored
 AWS::ECS::Service	VpcLatticeConfigurations	accepted and ignored
 AWS::ECS::TaskDefinition	EnableFaultInjection	accepted and ignored
@@ -269,7 +248,6 @@ AWS::ECS::TaskDefinition	IpcMode	accepted and ignored
 AWS::ECS::TaskDefinition	PidMode	accepted and ignored
 AWS::ECS::TaskDefinition	PlacementConstraints	accepted and ignored
 AWS::ECS::TaskDefinition	ProxyConfiguration	accepted and ignored
-AWS::ECS::TaskDefinition	Tags	accepted and ignored
 AWS::ECS::TaskDefinition	TrustedExecutionConfiguration	accepted and ignored
 AWS::EFS::FileSystem	BypassPolicyLockoutSafetyCheck	Floci's EFS service applies a file system policy without a lockout check, so there is nothing to bypass
 AWS::EFS::FileSystem	ReplicationConfiguration	not modeled: Floci has no EFS replication, so the destination file system is not created
@@ -347,8 +325,6 @@ AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported b
 AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
-AWS::KMS::Key	PendingWindowInDays	accepted and ignored
-AWS::KMS::Key	RotationPeriodInDays	accepted and ignored
 AWS::Kinesis::Stream	DesiredShardLevelMetrics	accepted and ignored
 AWS::Kinesis::Stream	MaxRecordSizeInKiB	accepted and ignored
 AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
@@ -405,7 +381,6 @@ AWS::Lambda::Version	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::Version	RuntimePolicy	accepted and ignored
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
-AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::Organizations::Account	RoleName	accepted and ignored
@@ -445,7 +420,6 @@ AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	Tags	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
-AWS::RDS::DBClusterParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBClusterParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
@@ -512,7 +486,6 @@ AWS::RDS::DBInstance	Tags	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
-AWS::RDS::DBParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBProxyTargetGroup	Tags	accepted and ignored
 AWS::RDS::DBSubnetGroup	Tags	accepted and ignored
@@ -570,7 +543,6 @@ AWS::RedshiftServerless::Workgroup	Workgroup	accepted and ignored
 AWS::Route53::HostedZone	HostedZoneFeatures	accepted and ignored
 AWS::Route53::HostedZone	QueryLoggingConfig	accepted and ignored
 AWS::Route53::RecordSet	AZAffinity	accepted and ignored
-AWS::Route53::RecordSet	CidrRoutingConfig	accepted and ignored
 AWS::Route53::RecordSet	Comment	accepted and ignored
 AWS::Route53::RecordSet	GeoLocation	accepted and ignored
 AWS::S3::Bucket	AbacStatus	accepted and ignored
@@ -590,21 +562,13 @@ AWS::S3Tables::TableBucket	MetricsConfiguration	accepted and ignored, as the S3T
 AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	StorageClassConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	UnreferencedFileRemoval	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
-AWS::S3Vectors::VectorBucket	LoggingConfiguration	accepted and ignored
+AWS::SES::ConfigurationSet	ContactListOptions	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
 AWS::SNS::Subscription	ReplayPolicy	accepted and ignored
 AWS::SNS::Topic	ArchivePolicy	accepted and ignored
 AWS::SNS::Topic	DataProtectionPolicy	accepted and ignored
 AWS::SNS::Topic	DeliveryStatusLogging	accepted and ignored
-AWS::SNS::Topic	SignatureVersion	accepted and ignored
-AWS::SNS::Topic	Tags	accepted and ignored
-AWS::SNS::Topic	TracingConfig	accepted and ignored
-AWS::SSM::Parameter	AllowedPattern	accepted and ignored
-AWS::SSM::Parameter	DataType	accepted and ignored
-AWS::SSM::Parameter	Description	accepted and ignored
-AWS::SSM::Parameter	Policies	accepted and ignored
-AWS::SSM::Parameter	Tier	accepted and ignored
 AWS::SecretsManager::Secret	ReplicaRegions	accepted and ignored
 AWS::SecretsManager::Secret	Type	accepted and ignored
 AWS::ServiceDiscovery::PrivateDnsNamespace	Properties	accepted and ignored

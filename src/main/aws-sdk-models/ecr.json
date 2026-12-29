@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "AmazonEC2ContainerRegistry_V20150921", "endpointPrefix": "api.ecr", "signingName": "ecr"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "AmazonEC2ContainerRegistry_V20150921", "endpointPrefix": "api.ecr", "signingName": "ecr"},
  "operations": {
   "batchCheckLayerAvailability": {"input": "BatchCheckLayerAvailabilityRequest"},
   "batchDeleteImage": {"input": "BatchDeleteImageRequest"},

@@ -3,11 +3,11 @@ package io.floci.aws.services.athena;
 import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.athena.AthenaTestZones.MORE_THAN_HAVE_CASTS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -151,6 +151,40 @@ class TrinoSqlCompatibilityTest {
         assertEquals("SELECT CAST(ROW(1, 'x') AS STRUCT(field0 BIGINT, field1 VARCHAR[], field2 DOUBLE PRECISION))",
                 TrinoSqlCompatibility.translate(
                         "SELECT CAST(ROW(1, 'x') AS ROW(BIGINT, ARRAY<VARCHAR>, DOUBLE PRECISION))"));
+    }
+
+    @Test
+    void anArrayTypeWrittenAfterItsElementBecomesADuckDbList() {
+        assertEquals("SELECT CAST(x AS bigint[]), TRY_CAST(x AS bigint[][]), CAST(x AS json[][])",
+                TrinoSqlCompatibility.translate(
+                        "SELECT CAST(x AS bigint array), TRY_CAST(x AS bigint ARRAY /* of */ array), CAST(x AS array(json) array)"));
+        assertEquals("SELECT CAST(x AS decimal(10,2)[]), CAST(x AS timestamp with time zone[]), CAST(x AS MAP(varchar, bigint[])[])",
+                TrinoSqlCompatibility.translate("SELECT CAST(x AS decimal(10,2)array), "
+                        + "CAST(x AS timestamp(3) with time zone array), CAST(x AS map(varchar, bigint array) array)"));
+        assertEquals("SELECT CAST(x AS bigarray), CAST(x AS integer array[2])",
+                TrinoSqlCompatibility.translate("SELECT CAST(x AS bigarray), CAST(x AS integer array[2])"));
+    }
+
+    @Test
+    void aRowFieldThatIsOnlyAnArrayTypeHasNoName() {
+        assertEquals("SELECT CAST(x AS STRUCT(field0 bigint[], field1 double precision[], field2 decimal(10,2)[][], field3 json[]))",
+                TrinoSqlCompatibility.translate(
+                        "SELECT CAST(x AS ROW(bigint array, double precision array, decimal(10,2) array array, array(json)))"));
+        assertEquals("SELECT CAST(x AS STRUCT(a bigint[], \"b c\" json[][], array bigint, d timestamp with time zone[])[])",
+                TrinoSqlCompatibility.translate("SELECT CAST(x AS ROW(a bigint array, \"b c\" array(json) array, "
+                        + "array bigint, d timestamp(3) with time zone array) array)"));
+    }
+
+    @Test
+    void aCommentMayStandBetweenAFunctionAndItsParenthesis() {
+        assertEquals("SELECT CAST /* a (note) */ (x AS JSON[]), TRY_CAST -- a (note\n (x AS BIGINT[])",
+                TrinoSqlCompatibility.translate(
+                        "SELECT CAST /* a (note) */ (x AS ARRAY<JSON>), TRY_CAST -- a (note\n (x AS ARRAY(BIGINT))"));
+        assertEquals("SELECT json_extract /* ( */ (col, '/a b'), date_trunc('millisecond', strptime(x, '%Y'))",
+                TrinoSqlCompatibility.translate(
+                        "SELECT json_extract /* ( */ (col, '$[\"a b\"]'), date_parse /* ( */ (x, '%Y')"));
+        String sql = "SELECT cast /* (x AS ARRAY<JSON>) */, date_parse -- (x, '%Y')\n FROM t";
+        assertEquals(sql, TrinoSqlCompatibility.translate(sql));
     }
 
     @Test
@@ -579,6 +613,10 @@ class TrinoSqlCompatibilityTest {
                 translateBesideAZonedValue("SELECT CAST(a AS array(array(date)))"));
         assertEquals(translateBesideAZonedValue("SELECT CAST(a AS ARRAY<DATE>)"),
                 translateBesideAZonedValue("SELECT CAST(a AS ARRAY /* of */ <DATE>)"));
+        assertEquals(translateBesideAZonedValue("SELECT CAST(a AS ARRAY<DATE>)"),
+                translateBesideAZonedValue("SELECT CAST(a AS DATE array)"));
+        assertEquals(translateBesideAZonedValue("SELECT CAST(a AS array(array(date)))"),
+                translateBesideAZonedValue("SELECT CAST(a AS array(date) array)"));
         assertEquals("SELECT CAST(a AS TIMESTAMP[]), CAST(r AS STRUCT(d date))",
                 translateBesideAZonedValue("SELECT CAST(a AS ARRAY(TIMESTAMP)), CAST(r AS ROW(d date))"));
     }
@@ -1067,10 +1105,9 @@ class TrinoSqlCompatibilityTest {
     /** floci-duck casts between the types of 32 zones, so a statement that names more keeps the timezone macro. */
     @Test
     void atTimeZoneIsKeptInAStatementThatNamesMoreZonesThanHaveCasts() {
-        List<String> zones = ZoneId.getAvailableZoneIds().stream().filter(zone -> zone.startsWith("Europe/")).sorted()
-                .limit(33).toList();
-        assertEquals(33, zones.size());
-        String moved = zones.stream().map(zone -> "created AT TIME ZONE '" + zone + "'").collect(Collectors.joining(", "));
+        assertEquals(TrinoSqlCompatibility.CASTABLE_ZONE_TYPES + 1, MORE_THAN_HAVE_CASTS.size());
+        String moved = MORE_THAN_HAVE_CASTS.stream().map(zone -> "created AT TIME ZONE '" + zone + "'")
+                .collect(Collectors.joining(", "));
         String sql = "SELECT hour(created), " + moved + " FROM t";
 
         assertEquals(sql, TrinoSqlCompatibility.translate(sql));

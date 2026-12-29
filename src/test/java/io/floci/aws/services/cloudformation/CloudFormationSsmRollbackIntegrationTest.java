@@ -51,9 +51,18 @@ class CloudFormationSsmRollbackIntegrationTest {
     }
 
     /** One {@code AWS::SSM::Parameter} of the template, under its logical id. */
-    private record Param(String logicalId, String name, String value, Map<String, String> tags, boolean retain) {
+    private record Param(String logicalId, String name, String value, Map<String, String> tags, boolean retain,
+                         Map<String, String> settings) {
         Param(String logicalId, String name, String value) {
-            this(logicalId, name, value, Map.of(), false);
+            this(logicalId, name, value, Map.of());
+        }
+
+        Param(String logicalId, String name, String value, Map<String, String> settings) {
+            this(logicalId, name, value, Map.of(), false, settings);
+        }
+
+        Param(String logicalId, String name, String value, Map<String, String> tags, boolean retain) {
+            this(logicalId, name, value, tags, retain, Map.of());
         }
     }
 
@@ -89,6 +98,64 @@ class CloudFormationSsmRollbackIntegrationTest {
         }
         deleteStack(stack);
         assertMissing(original);
+    }
+
+    @Test
+    void theSettingsOfTheTemplateReachTheParameterAndAFailedUpdateRestoresWhatAwsDoes() throws Exception {
+        String stack = unique("ssm-settings");
+        String name = "/" + stack;
+        Param created = new Param("Parameter", name, "8080", Map.of("Description", "a port",
+                "AllowedPattern", "^[0-9]+$", "DataType", "integer"));
+        Param updated = new Param("Parameter", name, "a".repeat(4097), Map.of("Description", "a long text",
+                "AllowedPattern", "^a+$", "DataType", "text", "Tier", "Advanced", "Policies", """
+                        [{"Type":"NoChangeNotification","Version":"1.0","Attributes":{"After":"60","Unit":"Days"}}]
+                        """));
+        try {
+            deploy("CreateStack", stack, template(false, created));
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stack);
+            assertEquals("CREATE_COMPLETE", state.status(), state.reason());
+            Map<String, Object> before = settings(name);
+            assertEquals(Map.of("Description", "a port", "AllowedPattern", "^[0-9]+$", "DataType", "integer",
+                    "Tier", "Standard"), before);
+
+            deploy("UpdateStack", stack, template(true, updated));
+            state = CfnStackWaits.awaitTerminal(stack);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), state.reason());
+            assertEquals("8080", value(name));
+            Map<String, Object> rolledBack = settings(name);
+            assertEquals("Advanced", rolledBack.put("Tier", "Standard"));
+            assertTrue(String.valueOf(rolledBack.remove("Policies")).contains("NoChangeNotification"),
+                    rolledBack.toString());
+            assertEquals(before, rolledBack);
+
+            deploy("UpdateStack", stack, template(false, updated));
+            state = CfnStackWaits.awaitTerminal(stack);
+            assertEquals("UPDATE_COMPLETE", state.status(), state.reason());
+            Map<String, Object> after = settings(name);
+            assertEquals("a long text", after.get("Description"));
+            assertEquals("^a+$", after.get("AllowedPattern"));
+            assertEquals("text", after.get("DataType"));
+            assertEquals("Advanced", after.get("Tier"));
+            assertTrue(String.valueOf(after.get("Policies")).contains("NoChangeNotification"), after.toString());
+        } finally {
+            deleteStack(stack);
+        }
+        assertMissing(name);
+    }
+
+    @Test
+    void aValueOutsideTheAllowedPatternFailsTheCreate() throws Exception {
+        String stack = unique("ssm-pattern");
+        String name = "/" + stack;
+        try {
+            deploy("CreateStack", stack, template(false,
+                    new Param("Parameter", name, "http", Map.of("AllowedPattern", "^[0-9]+$"))));
+
+            assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack).status());
+            assertMissing(name);
+        } finally {
+            deleteStack(stack);
+        }
     }
 
     @Test
@@ -491,7 +558,8 @@ class CloudFormationSsmRollbackIntegrationTest {
         Mockito.doThrow(new AwsException("InternalServerError", "simulated restore failure", 500))
                 .doCallRealMethod()
                 .when(ssmService)
-                .restoreParameter(eq(name), eq(priorValue), any(), any(), any(), any(), any(), any(), anyString());
+                .restoreParameter(eq(name), eq(priorValue), any(), any(), any(), any(), any(), any(),
+                        anyString());
     }
 
     private void failDeleting(String name) {
@@ -504,10 +572,12 @@ class CloudFormationSsmRollbackIntegrationTest {
         Map<String, Object> resources = new LinkedHashMap<>();
         Map<String, Object> outputs = new LinkedHashMap<>();
         for (Param param : params) {
+            Map<String, Object> properties = new LinkedHashMap<>(param.settings());
+            properties.putAll(Map.of("Name", param.name(), "Value", param.value(), "Type", "String",
+                    "Tags", param.tags()));
             resources.put(param.logicalId(), Map.of("Type", "AWS::SSM::Parameter",
                     "UpdateReplacePolicy", param.retain() ? "Retain" : "Delete",
-                    "Properties", Map.of("Name", param.name(), "Value", param.value(), "Type", "String",
-                            "Tags", param.tags())));
+                    "Properties", properties));
             outputs.put(param.logicalId() + "Name", Map.of("Value", Map.of("Ref", param.logicalId())));
         }
         if (fail) {
@@ -591,6 +661,13 @@ class CloudFormationSsmRollbackIntegrationTest {
                 .then().statusCode(200).extract().jsonPath().getList("Parameters");
         assertEquals(1, parameters.size(), parameters.toString());
         return parameters.get(0);
+    }
+
+    /** The settings {@code DescribeParameters} reports, without the ones it leaves out. */
+    private static Map<String, Object> settings(String name) {
+        Map<String, Object> settings = new LinkedHashMap<>(describe(name));
+        settings.keySet().retainAll(List.of("Description", "AllowedPattern", "DataType", "Tier", "Policies"));
+        return settings;
     }
 
     private static void assertMissing(String name) {

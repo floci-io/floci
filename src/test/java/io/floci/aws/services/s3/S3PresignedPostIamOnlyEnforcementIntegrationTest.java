@@ -483,6 +483,120 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     /**
+     * A form's fields are the headers of PutObject, as the S3 POST Object page has it ("Parameters that are passed to
+     * PUT through HTTP headers are instead passed as form fields to POST"), so each key the request condition key table
+     * reads from one of those headers comes from the field of the same name, not only the encryption keys: a website
+     * redirect field gives s3:x-amz-website-redirect-location, trimmed as a header is, and the object keeps the value
+     * the key was checked with.
+     */
+    @ParameterizedTest
+    @CsvSource({"Allow,204", "Deny,403"})
+    void presignedPostOffersTheKeyOfEachHeaderItsFieldsAre(String effect, int status) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-redirect-" + suffix;
+        String userName = "presigned-post-redirect-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        if ("Deny".equals(effect)) {
+            putUserPolicy(userName, "AllowPutObject", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+                    ]}""");
+        }
+        putUserPolicy(userName, "RedirectCondition", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-website-redirect-location":"/moved.html"}}}
+                ]}""".formatted(effect, bucket));
+
+        given()
+                .multiPart("key", "redirected.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("X-Amz-Website-Redirect-Location", "/moved.html ")
+                .multiPart("file", "redirected.txt", "redirected".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(status);
+
+        if (status == 204) {
+            given()
+                    .header("Authorization", auth("test", "s3"))
+            .when()
+                    .head("/" + bucket + "/redirected.txt")
+            .then()
+                    .statusCode(200)
+                    .header("x-amz-website-redirect-location", "/moved.html");
+        }
+    }
+
+    /**
+     * A header no field the POST Object page's Form Fields section names stands for gives its key no value from the
+     * form: a form sending an If-None-Match field, which a POST does not apply, does not meet a policy allowing only
+     * conditional writes.
+     */
+    @Test
+    void presignedPostReadsNoKeyFromAFieldThePageNamesNoFormField() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-unlisted-" + suffix;
+        String userName = "presigned-post-unlisted-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "ConditionalWritesOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:if-none-match":"*"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "unconditional.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("If-None-Match", "*")
+                .multiPart("file", "unconditional.txt", "unconditional".getBytes(StandardCharsets.UTF_8),
+                        "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403);
+    }
+
+    /**
+     * A storage class field, which the POST Object page names, offers s3:x-amz-storage-class and is applied: the object
+     * is stored in the class its key was checked with.
+     */
+    @Test
+    void presignedPostStoresTheStorageClassItsKeyWasCheckedWith() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-storage-class-" + suffix;
+        String userName = "presigned-post-storage-class-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "StorageClassOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-storage-class":"STANDARD_IA"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "infrequent.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-storage-class", "STANDARD_IA")
+                .multiPart("file", "infrequent.txt", "infrequent".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .head("/" + bucket + "/infrequent.txt")
+        .then()
+                .statusCode(200)
+                .header("x-amz-storage-class", "STANDARD_IA");
+    }
+
+    /**
      * A form's KMS key is read where S3 reads it, in the account of the form's credential and the bucket's Region: an
      * alias of the same name naming another key in the Region the form is signed for, or in the default account, does
      * not stand in for it.

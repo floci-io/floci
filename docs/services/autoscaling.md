@@ -17,7 +17,7 @@ A scaling policy's or scheduled action's id is minted when it is created and kep
 updated, so a CloudWatch alarm or a stack naming its ARN keeps naming it. One stored before this
 format was used keeps its earlier ARN.
 
-## Supported Operations (55 total)
+## Supported Operations (62 total)
 
 ### Launch Configurations
 
@@ -104,7 +104,7 @@ EC2 instance can use a default subnet in a different zone.
 | Operation | Notes |
 |---|---|
 | `DescribeAutoScalingInstances` | Returns all ASG-tracked instances with their group name, lifecycle state and health status. Health is in capitals here: `HEALTHY`, as the AWS samples show, and `UNHEALTHY` by the same rule. `DescribeAutoScalingGroups` reports `Healthy` or `Unhealthy` |
-| `SetInstanceHealth` | Updates an instance's health status immediately; accepts but does not enforce the grace-period flag |
+| `SetInstanceHealth` | Marks an instance `Healthy` or `Unhealthy`; the reconciler terminates and replaces an unhealthy `InService` instance within 10 s. During the group's `HealthCheckGracePeriod` marking an instance `Unhealthy` has no effect unless `ShouldRespectGracePeriod` is `false`. See [Replacing Unhealthy Instances](#replacing-unhealthy-instances) |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
 | `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s |
 | `AttachInstances` | Attaches existing EC2 instances to a group; sets lifecycle state to `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
@@ -152,6 +152,27 @@ an instance whose move is still in progress, such as one in `EnteringStandby` or
 back, with `The instance <id> is not in InService or Standby.`, AWS's answer for a state it does not
 detach; Floci does not refuse the other such states yet. Floci does not wait for connection draining and
 does not write the activity's `Details` member.
+
+#### Replacing Unhealthy Instances
+
+The reconciler replaces an `InService` instance that
+[a custom health check](https://docs.aws.amazon.com/autoscaling/ec2/userguide/set-up-a-custom-health-check.html)
+marked `Unhealthy`: it deregisters the instance from the group's load balancers, terminates it, records
+a `Terminating EC2 instance` activity with AWS's cause, `At <time> an instance was taken out of service
+in response to a user health-check.`, and launches a replacement. Scale-in protection makes no
+difference, as on AWS. An instance marked `Healthy` again before the reconciler runs stays in service.
+
+- The grace period starts when the instance enters `InService`: after its launch, after `AttachInstances`
+  and after a return from standby. An instance saved by an older Floci version has no recorded time and
+  counts as past its grace period.
+- With `ReplaceUnhealthy` or `Terminate` suspended, the group goes on listing the instance as `Unhealthy`
+  and replaces it when neither is suspended any more. With `Launch` suspended, the instance is terminated
+  and its replacement waits. Marks set with `SetInstanceHealth` count while `HealthCheck` is suspended.
+- An instance marked in standby stays there and is replaced after it returns to service. A mark on an
+  instance that is still launching is lost: it enters service as `Healthy`.
+
+Floci does not mark instances `Unhealthy` from EC2 status checks or load balancer health checks, and
+runs no termination lifecycle hook before it terminates the instance.
 
 ### Instance Refresh
 
@@ -224,7 +245,35 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 |---|---|
 | `PutScheduledUpdateGroupAction` | Creates or updates a schedule: recurrence, time zone, start/end time, capacity bounds |
 | `DescribeScheduledActions` | Lists scheduled actions filtered by group or action name |
-| `DeleteScheduledAction` | Removes a scheduled action |
+| `DeleteScheduledAction` | Removes a scheduled action; an unknown name raises `ValidationError` |
+| `BatchPutScheduledUpdateGroupAction` | Writes up to 50 actions; those refused come back in `FailedScheduledUpdateGroupActions` and the others are stored |
+| `BatchDeleteScheduledAction` | Removes up to 50 actions; unknown names come back in `FailedScheduledActions` |
+
+An action's cron expression, IANA time zone and end time are checked when it is written, two actions of a
+group cannot share a start time, and a group has at most 125 actions. Actions are stored and listed; Floci
+does not run them.
+
+### Notifications
+
+| Operation | Notes |
+|---|---|
+| `PutNotificationConfiguration` | Sets the notification types an SNS topic is told of, replacing that topic's earlier ones, and sends the topic a test message. The topic must exist; a group has at most 10 |
+| `DescribeNotificationConfigurations` | One entry per topic and type, filtered by group name; `MaxRecords`/`NextToken` paging |
+| `DeleteNotificationConfiguration` | Removes a topic from the group |
+
+A group publishes to its topics when the reconciler launches or terminates an instance and when a launch or
+termination fails. Each instance gets a message of its own, with the fields of AWS's messages. A failure that
+repeats with the same error is sent once, as it is recorded once. An instance that stops before it comes into
+service counts as a failed launch. Deleting a group with `ForceDelete` sends
+nothing. The subjects of the two error types (`Auto Scaling: launch error for group "<name>"` and
+`termination error`) are Floci's wording.
+
+Auto Scaling publishes as the group's service-linked role. With IAM enforcement on, a topic of another account
+needs a policy that allows that role `sns:Publish`; without it the topic is refused as an invalid ARN, and a
+topic whose policy changes later gets no more messages. `IncludeManagedResources` has no effect, since Floci has
+no groups with an `Operator`.
+
+`NotificationConfigurations` of an `AWS::AutoScaling::AutoScalingGroup` sets the same topics from a template.
 
 ### Warm Pools
 
@@ -254,6 +303,8 @@ and unknown IDs are ignored. Omitting the filter returns the full matching activ
 | `DescribeAdjustmentTypes` | Returns the four standard adjustment types |
 | `DescribeMetricCollectionTypes` | Returns standard metric and granularity names |
 | `DescribeAutoScalingNotificationTypes` | Returns all notification type names |
+| `DescribeScalingProcessTypes` | Returns the nine scaling process names |
+| `DescribeAccountSettings` | Returns `launchBeforeTerminate`, the only setting AWS documents, as `disabled`: Floci has no `PutAccountSetting` |
 
 ## Suspended Process Reasons
 
@@ -274,7 +325,8 @@ Floci runs a background reconciler (10 s fixed rate) that keeps each group's InS
 
 - **Scale-out**: calls `RunInstances` with the group's launch configuration; new instances are tracked as `Pending` until the EC2 state transitions to `running`, at which point they move to `InService` and are registered with all attached ELB v2 target groups.
 - **Scale-in**: selects InService instances not protected from scale-in, deregisters them from target groups, then calls `TerminateInstances`.
-- Activity records are written on each scale-out and scale-in event.
+- **Unhealthy instances**: terminates InService instances marked `Unhealthy`, including those protected from scale-in, and launches replacements.
+- Activity records are written on each scale-out, scale-in and unhealthy-instance replacement event.
 - **EKS nodegroups**: the group EKS keeps for a managed nodegroup is left alone. Its instance is the cluster's node, which the reconciler never launches, terminates or replaces, so attaching a target group to such a group registers the node at once and detaching it deregisters the node, and operations that would terminate, replace or move the node are refused. See the [EKS nodegroup Auto Scaling group](eks.md#auto-scaling-group).
 
 `SuspendProcesses` pauses desired-capacity scale-out for `Launch` and scale-in for
@@ -288,6 +340,8 @@ reconciliation check.
 New owned refresh replacements also pause for `InstanceRefresh`, `Launch`, or
 `Terminate`, as described above. Explicitly requested termination and stale-instance
 cleanup continue independently.
+Suspending `ReplaceUnhealthy` or `Terminate` pauses
+[replacing unhealthy instances](#replacing-unhealthy-instances).
 Other suspended process names are stored and returned but do not pause their
 associated activities.
 

@@ -102,6 +102,28 @@ class CloudFormationApiGatewayV2RouteAuthorizerDropIntegrationTest {
     }
 
     @Test
+    void routeRequestParametersFollowTheTemplate() {
+        String stackName = "route-parameters-stack";
+        stackAction("CreateStack", stackName, template(",\"RequestParameters\":{"
+                + "\"route.request.querystring.a\":{\"Required\":true},"
+                + "\"route.request.querystring.b\":{\"Required\":\"false\"}}", ""));
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
+        getRouteResponse(stack(cloudFormationService, stackName)).body("requestParameters", equalTo(Map.of(
+                "route.request.querystring.a", Map.of("required", true),
+                "route.request.querystring.b", Map.of("required", false))));
+
+        stackAction("UpdateStack", stackName, template(",\"RequestParameters\":{"
+                + "\"route.request.querystring.b\":{\"Required\":true}}", ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        getRouteResponse(stack(cloudFormationService, stackName)).body("requestParameters",
+                equalTo(Map.of("route.request.querystring.b", Map.of("required", true))));
+
+        stackAction("UpdateStack", stackName, template("", ""));
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+        getRouteResponse(stack(cloudFormationService, stackName)).body("requestParameters", nullValue());
+    }
+
+    @Test
     void authorizationScopesTheTemplateDropsReadBackEmpty() {
         String stackName = "route-scopes-drop-stack";
         stackAction("CreateStack", stackName,

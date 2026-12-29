@@ -144,7 +144,7 @@ public final class SchedulerExpressionParser {
         return cron;
     }
 
-    private static ZoneId resolveZone(String timezone) {
+    static ZoneId resolveZone(String timezone) {
         if (timezone == null || timezone.isBlank()) {
             return ZoneOffset.UTC;
         }

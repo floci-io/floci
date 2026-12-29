@@ -25,14 +25,22 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ListHostedZonesByVPC` | `GET /2013-04-01/hostedzonesbyvpc?vpcid=…&vpcregion=…`. Paginates with `maxitems` / `nexttoken`. |
 | `GetHostedZoneCount` | `GET /2013-04-01/hostedzonecount` |
 | `ChangeResourceRecordSets` | `POST /2013-04-01/hostedzone/{Id}/rrset` |
-| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name` is refused with `InvalidInput`. |
+| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name`, or a `maxitems` below 1, is refused with `InvalidInput`. |
 | `GetChange` | `GET /2013-04-01/change/{Id}` |
 | `CreateHealthCheck` | `POST /2013-04-01/healthcheck` |
 | `GetHealthCheck` | `GET /2013-04-01/healthcheck/{HealthCheckId}` |
 | `DeleteHealthCheck` | `DELETE /2013-04-01/healthcheck/{HealthCheckId}` |
 | `ListHealthChecks` | `GET /2013-04-01/healthcheck` |
 | `UpdateHealthCheck` | `POST /2013-04-01/healthcheck/{HealthCheckId}` |
+| `GetHealthCheckCount` | `GET /2013-04-01/healthcheckcount` |
+| `CreateCidrCollection` | `POST /2013-04-01/cidrcollection`. A repeated name and `CallerReference` answers with the existing collection. |
+| `ChangeCidrCollection` | `POST /2013-04-01/cidrcollection/{CidrCollectionId}`. Makes up to 100 changes or none, against `CollectionVersion` when given. |
+| `DeleteCidrCollection` | `DELETE /2013-04-01/cidrcollection/{CidrCollectionId}`. Refuses a collection that holds a location or that a record set names. |
+| `ListCidrCollections` | `GET /2013-04-01/cidrcollection`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrLocations` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}`. Paginates with `maxresults` / `nexttoken`. |
+| `ListCidrBlocks` | `GET /2013-04-01/cidrcollection/{CidrCollectionId}/cidrblocks`. Filters by `location`; paginates with `maxresults` / `nexttoken`. |
 | `ListTagsForResource` | `GET /2013-04-01/tags/{ResourceType}/{ResourceId}` |
+| `ListTagsForResources` | `POST /2013-04-01/tags/{ResourceType}` |
 | `ChangeTagsForResource` | `POST /2013-04-01/tags/{ResourceType}/{ResourceId}` |
 | `GetAccountLimit` | `GET /2013-04-01/accountlimit/{Type}` |
 | `GetHealthCheckStatus` | `GET /2013-04-01/healthcheck/{HealthCheckId}/status` |
@@ -51,6 +59,8 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 - Hosted zone IDs are returned with the `/hostedzone/` prefix in XML responses (e.g. `/hostedzone/Z1PA6795UKMFR9`). The AWS SDK strips this prefix client-side.
 - Health check IDs are plain UUIDs without a prefix.
 - `CreateHealthCheck` with a `CallerReference` already in use returns that health check when the settings match, so an SDK retry succeeds, and fails with `HealthCheckAlreadyExists` when they differ. A deleted health check's reference can be reused at once; AWS keeps refusing it for some days.
+- A CIDR collection takes IPv4 blocks from /1 to /24 and IPv6 blocks from /1 to /48 without host bits. A block belongs to one location, and a location exists while it holds a block. AWS's default quotas of 5 collections per account and 1000 blocks per collection are not enforced.
+- A record set with a `CidrRoutingConfig` must name a `SetIdentifier`, an existing collection and one of its locations, or `*` for the default location. Record sets of the same name and type are either all routed by CIDR, through the same collection, or none is, and a private hosted zone takes none. Floci stores and lists these record sets, but its DNS server does not choose an answer by the client's address: it refuses such a query, as it does for every other routing policy.
 - Tags are supported for both `hostedzone` and `healthcheck` resource types.
 - A hosted zone is private when `CreateHostedZone` carries a `<VPC>` element; `HostedZoneConfig.PrivateZone` is response-only.
 - `AssociateVPCWithHostedZone` rejects public zones with `PublicZoneVPCAssociation`, and `DisassociateVPCFromHostedZone` rejects removing the last VPC with `LastVPCAssociation`.

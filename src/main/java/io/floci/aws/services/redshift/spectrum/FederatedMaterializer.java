@@ -162,7 +162,7 @@ public class FederatedMaterializer {
             }
         }
 
-        ResolvedBackend target = targetResolver.resolve(binding, session.accountId(), clusterRegion);
+        ResolvedBackend target = targetResolver.resolve(binding, session.roleCaller(), clusterRegion);
         try (BackendConnection handle = targetResolver.openConnection(target)) {
             Connection connection = handle.connection();
             connection.setAutoCommit(false);

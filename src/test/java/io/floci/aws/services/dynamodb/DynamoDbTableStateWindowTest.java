@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
@@ -407,6 +408,28 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
+    void updateTable_updatingWindow_disassociationWaitsForTheProtectionChange() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": "
+                + "[{\"Create\": {\"RegionName\": \"eu-west-1\"}}]}");
+        String disassociation = "{\"TableName\": \"Tbl\", \"ReplicaUpdates\": [{\"Disassociate\": "
+                + "{\"RegionName\": \"" + REGION + "\", \"DisassociationMode\": \"WAIT_FOR_REPLICATION\"}}]}";
+
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DisassociationProtectionEnabled\": false}")
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        AwsException refused = refused("UpdateTable", disassociation);
+        assertThat(refused.getErrorCode(), is("ResourceInUseException"));
+        assertThat(refused.getMessage(), is("Attempt to change a resource which is still in use: "
+                + "Table: Tbl is in the process of being updated."));
+        timer.endWindows();
+        assertThat(call("UpdateTable", disassociation)
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        timer.endWindows();
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+    }
+
+    @Test
     void updateTable_updatingWindow_protectionOnlyAndSameClassStayActive() {
         useWindows(0, 0, WINDOW_MS);
         call("CreateTable", createRequest("Tbl", ""));
@@ -653,7 +676,7 @@ class DynamoDbTableStateWindowTest {
         call("CreateTable", createRequest("Tbl", ""));
         call("UpdateTable", throughputUpdate(6, 7));
 
-        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null)
+        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null, null)
                 .updateThroughput("Tbl", new DynamoDbTableAccess.ThroughputChange(new DynamoDbTableAccess.ThroughputSpec(
                         new DynamoDbTableAccess.CapacityUnits(8, 9), null), Map.of()), REGION);
 
@@ -903,6 +926,7 @@ class DynamoDbTableStateWindowTest {
         when(config.services().dynamodb().tableCreatingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableDeletingMs()).thenReturn(WINDOW_MS);
         when(config.services().dynamodb().tableUpdatingMs()).thenReturn(WINDOW_MS);
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class)))
                 .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));

@@ -1,9 +1,22 @@
 {
   "_source": {
     "table": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_aws-services-that-work-with-iam.html",
-    "retrieved": "2026-12-20"
+    "retrieved": "2026-12-27"
   },
   "pages": {
+    "https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/stacksets-custom-execution-role.html": [
+      {
+        "sentence": "Trusted access with AWS Organizations activated, which creates the AWSServiceRoleForCloudFormationStackSetsOrgAdmin service-linked role in your management account.",
+        "roles": [
+          "AWSServiceRoleForCloudFormationStackSetsOrgAdmin"
+        ],
+        "principals": [
+          "stacksets.cloudformation.amazonaws.com"
+        ],
+        "rolePath": "role/aws-service-role/stacksets.cloudformation.amazonaws.com/AWSServiceRoleForCloudFormationStackSetsOrgAdmin",
+        "policies": []
+      }
+    ],
     "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/eice-slr.html": [
       {
         "sentence": "The AWSServiceRoleForEC2InstanceConnect service-linked role trusts the following service to assume the role: ec2-instance-connect.amazonaws.com",
@@ -23,6 +36,19 @@
             "sentence": "To view the permissions for the managed policy, see Ec2InstanceConnectEndpoint in the AWS Managed Policy Reference."
           }
         ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/service-linked-roles-spot-instance-requests.html": [
+      {
+        "sentence": "Amazon EC2 creates the AWSServiceRoleForEC2Spot service-linked role the first time you request a Spot Instance using the console.",
+        "roles": [
+          "AWSServiceRoleForEC2Spot"
+        ],
+        "principals": [
+          "spot.amazonaws.com"
+        ],
+        "rolePath": "role/aws-service-role/spot.amazonaws.com/AWSServiceRoleForEC2Spot",
+        "policies": []
       }
     ],
     "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/slr-windows-fast-launch.html": [
@@ -46,6 +72,24 @@
           {
             "policy": "EC2FastLaunchServiceRolePolicy",
             "sentence": "To view the permissions for this policy, see EC2FastLaunchServiceRolePolicy in the AWS Managed Policy Reference."
+          }
+        ]
+      }
+    ],
+    "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-fleet-prerequisites.html": [
+      {
+        "sentence": "Amazon EC2 creates the AWSServiceRoleForEC2SpotFleet service-linked role the first time you create a Spot Fleet using the console.",
+        "roles": [
+          "AWSServiceRoleForEC2SpotFleet"
+        ],
+        "principals": [
+          "spotfleet.amazonaws.com"
+        ],
+        "rolePath": "role/aws-service-role/spotfleet.amazonaws.com/AWSServiceRoleForEC2SpotFleet",
+        "policies": [
+          {
+            "policy": "AWSEC2SpotFleetServiceRolePolicy",
+            "sentence": "The EC2 - Spot Fleet use case will automatically create a policy with the required IAM permissions and will suggest AWSEC2SpotFleetServiceRolePolicy as the role name."
           }
         ]
       }
@@ -464,6 +508,19 @@
         ]
       }
     ],
+    "https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_roles.html": [
+      {
+        "sentence": "For example, Amazon EC2 Auto Scaling creates the AWSServiceRoleForAutoScaling service-linked role for you the first time that you create an Auto Scaling group.",
+        "roles": [
+          "AWSServiceRoleForAutoScaling"
+        ],
+        "principals": [
+          "autoscaling.amazonaws.com"
+        ],
+        "rolePath": "role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling",
+        "policies": []
+      }
+    ],
     "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/using-service-linked-roles-private-endpoint-health-checks.html": [
       {
         "sentence": "Route 53 uses the AWSServiceRoleForRoute53PrivateHealthChecks service-linked role to create and manage the network interfaces that connect Route 53 health checkers to the private endpoints in your VPCs. The role trusts the route53healthchecks.amazonaws.com service to assume the role",
@@ -538,6 +595,19 @@
         "principals": [
           "contributorinsights.dynamodb.amazonaws.com"
         ],
+        "policies": []
+      }
+    ],
+    "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html": [
+      {
+        "sentence": "Amazon DynamoDB automatically creates the AWSServiceRoleForDynamoDBReplication service-linked role (SLR) when you create your first global table.",
+        "roles": [
+          "AWSServiceRoleForDynamoDBReplication"
+        ],
+        "principals": [
+          "replication.dynamodb.amazonaws.com"
+        ],
+        "rolePath": "role/aws-service-role/replication.dynamodb.amazonaws.com/AWSServiceRoleForDynamoDBReplication",
         "policies": []
       }
     ],

@@ -2,8 +2,11 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.LocaleTestSupport;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -222,54 +225,6 @@ class ExpressionEvaluatorTest {
             ExpressionEvaluator.AndExpr and = (ExpressionEvaluator.AndExpr) expr;
             assertInstanceOf(ExpressionEvaluator.CompareExpr.class, and.operands().get(0));
             assertInstanceOf(ExpressionEvaluator.BetweenExpr.class, and.operands().get(1));
-        }
-    }
-
-    // ── splitKeyCondition tests ──
-
-    @Nested
-    class SplitKeyConditionTests {
-
-        @Test
-        void pkAndSkEquals() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk = :sk");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk = :sk", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenParenthesized() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND (sk BETWEEN :a AND :b)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("(sk BETWEEN :a AND :b)", result[1]);
-        }
-
-        @Test
-        void compactFormat() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("(#f0 = :v0)AND(#f1 BETWEEN :v1 AND :v2)");
-            assertEquals("(#f0 = :v0)", result[0]);
-            assertEquals("(#f1 BETWEEN :v1 AND :v2)", result[1]);
-        }
-
-        @Test
-        void pkOnly() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk");
-            assertEquals("pk = :pk", result[0]);
-            assertNull(result[1]);
-        }
-
-        @Test
-        void pkAndSkBeginsWith() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND begins_with(sk, :prefix)");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("begins_with(sk, :prefix)", result[1]);
-        }
-
-        @Test
-        void pkAndSkBetweenNoParen() {
-            String[] result = ExpressionEvaluator.splitKeyCondition("pk = :pk AND sk BETWEEN :a AND :b");
-            assertEquals("pk = :pk", result[0]);
-            assertEquals("sk BETWEEN :a AND :b", result[1]);
         }
     }
 
@@ -1097,5 +1052,25 @@ class ExpressionEvaluatorTest {
     void searchConditionLeavesRefusedFunctionsToTheLaterPass(String expression) {
         assertDoesNotThrow(() -> ExpressionEvaluator.validateSemantics(expression, "SearchConditionExpression",
                 null, null));
+    }
+
+    @Test
+    @ResourceLock(Resources.GLOBAL)
+    void rejectsReservedWordsAndEvaluatesFunctionsUnderTurkishLocale() {
+        LocaleTestSupport.withTurkishLocale(() -> {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> DynamoDbReservedWords.check("index = :v", "FilterExpression"));
+            assertEquals("ValidationException", ex.getErrorCode());
+            assertTrue(ex.getMessage().contains("reserved keyword: index"));
+
+            ObjectNode item = mapper.createObjectNode();
+            item.set("pk", mapper.createObjectNode().put("S", "a"));
+            ObjectNode values = mapper.createObjectNode();
+            values.set(":v", mapper.createObjectNode().put("S", "a"));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("attribute_exists(pk) AND pk IN (:v)"), item, null, values));
+            assertTrue(ExpressionEvaluator.evaluate(
+                    ExpressionEvaluator.parse("attribute_exists(pk) and pk in (:v)"), item, null, values));
+        });
     }
 }

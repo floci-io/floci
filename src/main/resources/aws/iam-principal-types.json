@@ -3,11 +3,14 @@
     "source": "tools/aws/sources/iam-principal-types.json",
     "pages": [
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_grammar.html",
-      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html"
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html",
+      "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_rename.html"
     ],
     "formats": "src/main/resources/aws/iam-action-resources.json",
+    "resourceFormats": "src/main/resources/aws/iam-request-resources.json",
     "generator": "tools/aws/regen_iam_principal_types.py",
-    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved."
+    "note": "The principal types a policy's Principal or NotPrincipal may name, in the order the IAM User Guide's policy grammar gives them, and the IAM resource type of each principal its page on the Principal element says IAM resolves the ARN of when the policy is saved, and of each entity it says a policy cannot name as a principal; and the principal a CloudFront origin access identity is named by, as the CloudFront Developer Guide gives it, with the variable of its id."
   },
   "principalTypes": [
     "AWS",
@@ -18,5 +21,14 @@
   "resolvedOnSave": [
     "role",
     "user"
-  ]
+  ],
+  "neverPrincipals": [
+    "group"
+  ],
+  "originAccessIdentity": {
+    "principal": "arn:${Partition}:iam::cloudfront:user/CloudFront Origin Access Identity ${Id}",
+    "id": "Id",
+    "type": "user",
+    "of": "cloudfront:origin-access-identity"
+  }
 }

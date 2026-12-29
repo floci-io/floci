@@ -8,7 +8,8 @@ public enum KmsKeyUsage {
     SIGN_VERIFY,
     ENCRYPT_DECRYPT,
     GENERATE_VERIFY_MAC,
-    KEY_AGREEMENT;
+    KEY_AGREEMENT,
+    ENCAPSULATE_DECAPSULATE;
 
     public static KmsKeyUsage fromString(String usage) {
         try {

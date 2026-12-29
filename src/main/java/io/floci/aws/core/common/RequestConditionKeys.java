@@ -101,6 +101,35 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys holding the pairs of a member of a request: {@code names} every pair's name, and {@code prefix} followed
+     * by a pair's name its value.
+     */
+    record PairKeys(String names, String prefix) {}
+
+    /**
+     * The keys that hold the pairs a request for {@code action} gives a member, one whose variable each pair's name
+     * fills and one taking every name ({@code kms:EncryptionContext:${EncryptionContextKey}} and
+     * {@code kms:EncryptionContextKeys}, of an Encrypt's {@code EncryptionContext}); null when it carries none.
+     */
+    static PairKeys pairKeys(String action) {
+        List<String> keys = requestKeys(action);
+        for (String filled : keys) {
+            int variable = filled.indexOf("${");
+            List<String> members = members(action, filled);
+            if (variable < 0 || members.stream()
+                    .noneMatch(member -> member.contains(IamConditionContextResolver.FILLING_STEP))) {
+                continue;
+            }
+            for (String names : keys) {
+                if (!names.contains("${") && memberNames(names).isEmpty() && members(action, names).equals(members)) {
+                    return new PairKeys(names, filled.substring(0, variable));
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * The keys a request for {@code action} carries in its own members, or in the lines of a raw message one holds
      * ({@link #memberHeaders}: SendRawEmail's {@code ses:FeedbackAddress}, its message's {@code Return-Path}); empty
      * when none.
@@ -128,6 +157,36 @@ final class RequestConditionKeys {
             }
         }
         return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold the value of a global key, each with that key, read from no member:
+     * the EC2 user guide has "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys".
+     * Empty when none.
+     */
+    static Map<String, String> equatedKeys(String action) {
+        Map<String, String> keys = new LinkedHashMap<>();
+        TABLE.path("equatedKeys").properties().forEach(key -> {
+            if (takes(action, key.getKey())) {
+                keys.put(key.getKey(), JsonNodes.asText(key.getValue()));
+            }
+        });
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold what the resource it acts on is configured with, each with the stored
+     * member it holds: the Service Authorization Reference gives {@code lambda:Resource/WebFunctionAuthType} as "the
+     * auth type configured on the web function endpoint resource". Empty when none.
+     */
+    static Map<String, String> storedMembers(String action) {
+        Map<String, String> members = new LinkedHashMap<>();
+        TABLE.path("storedMembers").properties().forEach(entry -> {
+            if (takes(action, entry.getKey())) {
+                members.put(entry.getKey(), JsonNodes.asText(entry.getValue().path("member")));
+            }
+        });
+        return members;
     }
 
     /**

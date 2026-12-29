@@ -54,10 +54,12 @@ public class AutoScalingQueryHandler {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
     private final AutoScalingService service;
+    private final AutoScalingNotifications notifications;
 
     @Inject
-    AutoScalingQueryHandler(AutoScalingService service) {
+    AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications) {
         this.service = service;
+        this.notifications = notifications;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -118,6 +120,12 @@ public class AutoScalingQueryHandler {
                 case "PutScheduledUpdateGroupAction" -> handlePutScheduledUpdateGroupAction(p, region);
                 case "DeleteScheduledAction"         -> handleDeleteScheduledAction(p, region);
                 case "DescribeScheduledActions"      -> handleDescribeScheduledActions(p, region);
+                case "BatchPutScheduledUpdateGroupAction" -> handleBatchPutScheduledUpdateGroupAction(p, region);
+                case "BatchDeleteScheduledAction"    -> handleBatchDeleteScheduledAction(p, region);
+                // Notifications
+                case "PutNotificationConfiguration"    -> handlePutNotificationConfiguration(p, region);
+                case "DeleteNotificationConfiguration" -> handleDeleteNotificationConfiguration(p, region);
+                case "DescribeNotificationConfigurations" -> handleDescribeNotificationConfigurations(p, region);
                 // Activities
                 case "DescribeScalingActivities"    -> handleDescribeScalingActivities(p, region);
                 // Metadata
@@ -125,6 +133,8 @@ public class AutoScalingQueryHandler {
                 case "DescribeTerminationPolicyTypes"       -> handleDescribeTerminationPolicyTypes();
                 case "DescribeAdjustmentTypes"              -> handleDescribeAdjustmentTypes();
                 case "DescribeAccountLimits"                -> handleDescribeAccountLimits();
+                case "DescribeAccountSettings"              -> handleDescribeAccountSettings(p, region);
+                case "DescribeScalingProcessTypes"          -> handleDescribeScalingProcessTypes();
                 case "DescribeLifecycleHookTypes"           -> handleDescribeLifecycleHookTypes();
                 case "DescribeMetricCollectionTypes"        -> handleDescribeMetricCollectionTypes();
                 default -> xmlError("UnsupportedOperation",
@@ -1490,14 +1500,98 @@ public class AutoScalingQueryHandler {
                 .start("DescribeAutoScalingNotificationTypesResponse", NS)
                   .start("DescribeAutoScalingNotificationTypesResult")
                     .start("AutoScalingNotificationTypes")
-                      .elem("member", "autoscaling:EC2_INSTANCE_LAUNCH")
-                      .elem("member", "autoscaling:EC2_INSTANCE_LAUNCH_ERROR")
-                      .elem("member", "autoscaling:EC2_INSTANCE_TERMINATE")
-                      .elem("member", "autoscaling:EC2_INSTANCE_TERMINATE_ERROR")
+                      .raw(notificationTypes())
                     .end("AutoScalingNotificationTypes")
                   .end("DescribeAutoScalingNotificationTypesResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("DescribeAutoScalingNotificationTypesResponse").build());
+    }
+
+    private static String notificationTypes() {
+        XmlBuilder xml = new XmlBuilder();
+        for (AutoScalingNotifications.Type type : AutoScalingNotifications.Type.values()) {
+            xml.elem("member", type.event());
+        }
+        return xml.build();
+    }
+
+    private Response handlePutNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("PutNotificationConfiguration", p);
+        notifications.put(region, p.getFirst("AutoScalingGroupName"), p.getFirst("TopicARN"),
+                memberList(p, "NotificationTypes"));
+        return emptyResponse("PutNotificationConfigurationResponse");
+    }
+
+    private Response handleDeleteNotificationConfiguration(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("DeleteNotificationConfiguration", p);
+        notifications.delete(region, p.getFirst("AutoScalingGroupName"), p.getFirst("TopicARN"));
+        return emptyResponse("DeleteNotificationConfigurationResponse");
+    }
+
+    private Response emptyResponse(String name) {
+        return ok(new XmlBuilder().start(name, NS).raw(AwsQueryResponse.responseMetadata()).end(name).build());
+    }
+
+    private Response handleDescribeNotificationConfigurations(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("DescribeNotificationConfigurations", p);
+        PaginatedResult<AutoScalingNotifications.Configuration> page = notifications.describe(region,
+                memberList(p, "AutoScalingGroupNames"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeNotificationConfigurationsResponse", NS)
+                  .start("DescribeNotificationConfigurationsResult")
+                    .start("NotificationConfigurations");
+        for (AutoScalingNotifications.Configuration configuration : page.items()) {
+            xml.start("member")
+               .elem("AutoScalingGroupName", configuration.group())
+               .elem("TopicARN", configuration.topicArn())
+               .elem("NotificationType", configuration.type())
+               .end("member");
+        }
+        xml.end("NotificationConfigurations");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        return ok(xml.end("DescribeNotificationConfigurationsResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeNotificationConfigurationsResponse").build());
+    }
+
+    private Response handleDescribeScalingProcessTypes() {
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeScalingProcessTypesResponse", NS)
+                  .start("DescribeScalingProcessTypesResult")
+                    .start("Processes");
+        for (String process : AutoScalingService.ALL_SCALING_PROCESSES.stream().sorted().toList()) {
+            xml.start("member").elem("ProcessName", process).end("member");
+        }
+        return ok(xml.end("Processes")
+                  .end("DescribeScalingProcessTypesResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeScalingProcessTypesResponse").build());
+    }
+
+    private Response handleDescribeAccountSettings(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("DescribeAccountSettings", p);
+        PaginatedResult<AutoScalingService.AccountSetting> page = AutoScalingService.describeAccountSettings(region,
+                p.getFirst("Name"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeAccountSettingsResponse", NS)
+                  .start("DescribeAccountSettingsResult")
+                    .start("Settings");
+        for (AutoScalingService.AccountSetting setting : page.items()) {
+            xml.start("member")
+               .elem("Name", setting.name())
+               .elem("Value", setting.value())
+               .elem("EnforcementType", setting.enforcementType())
+               .end("member");
+        }
+        xml.end("Settings");
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
+        }
+        return ok(xml.end("DescribeAccountSettingsResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("DescribeAccountSettingsResponse").build());
     }
 
     private Response handleDescribeTerminationPolicyTypes() {
@@ -2013,6 +2107,50 @@ public class AutoScalingQueryHandler {
                   .start("PutScheduledUpdateGroupActionResult").end("PutScheduledUpdateGroupActionResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("PutScheduledUpdateGroupActionResponse").build());
+    }
+
+    private Response handleBatchPutScheduledUpdateGroupAction(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("BatchPutScheduledUpdateGroupAction", p);
+        List<AutoScalingService.ScheduledActionRequest> requests =
+                AwsQueryLists.members(p, "ScheduledUpdateGroupActions", null).stream()
+                        .map(member -> scheduledActionRequest(p, member.prefix() + "."))
+                        .toList();
+        return failedScheduledActions("BatchPutScheduledUpdateGroupAction", "FailedScheduledUpdateGroupActions",
+                service.batchPutScheduledUpdateGroupAction(region, p.getFirst("AutoScalingGroupName"), requests));
+    }
+
+    private AutoScalingService.ScheduledActionRequest scheduledActionRequest(MultivaluedMap<String, String> p,
+                                                                             String prefix) {
+        return new AutoScalingService.ScheduledActionRequest(
+                p.getFirst(prefix + "ScheduledActionName"),
+                parseInstant("StartTime", p.getFirst(prefix + "StartTime")),
+                parseInstant("EndTime", p.getFirst(prefix + "EndTime")),
+                p.getFirst(prefix + "Recurrence"),
+                p.getFirst(prefix + "TimeZone"),
+                nullableIntParam(p, prefix + "MinSize"),
+                nullableIntParam(p, prefix + "MaxSize"),
+                nullableIntParam(p, prefix + "DesiredCapacity"));
+    }
+
+    private Response handleBatchDeleteScheduledAction(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("BatchDeleteScheduledAction", p);
+        return failedScheduledActions("BatchDeleteScheduledAction", "FailedScheduledActions",
+                service.batchDeleteScheduledAction(region, p.getFirst("AutoScalingGroupName"),
+                        memberList(p, "ScheduledActionNames")));
+    }
+
+    private Response failedScheduledActions(String operation, String list,
+                                            List<AutoScalingService.FailedScheduledAction> failed) {
+        XmlBuilder xml = new XmlBuilder().start(operation + "Response", NS).start(operation + "Result").start(list);
+        for (AutoScalingService.FailedScheduledAction action : failed) {
+            xml.start("member")
+               .elem("ScheduledActionName", action.name())
+               .elem("ErrorCode", action.errorCode())
+               .elem("ErrorMessage", action.errorMessage())
+               .end("member");
+        }
+        return ok(xml.end(list).end(operation + "Result").raw(AwsQueryResponse.responseMetadata())
+                .end(operation + "Response").build());
     }
 
     private Response handleDeleteScheduledAction(MultivaluedMap<String, String> p, String region) {

@@ -50,23 +50,35 @@ import java.util.function.Supplier;
  * <p>The query goes to Cortex as the client sent it, read from the Vert.x request: once the route filter has
  * moved the request, RESTEasy keeps its query decoded, so a {@code %26} or {@code %2B} in a PromQL expression would
  * otherwise reach Cortex as a separator or a space.
+ *
+ * <p>A workspace whose customer managed key AMP cannot use ({@link ApsWorkspaceKeys#access}) neither stores nor gives
+ * its data, as the AMP user guide's "Encryption at rest" page says: "the workspace data is no longer accessible. New
+ * data being sent to the workspace will not be accessible and may be permanently lost". A write is answered as one
+ * stored and dropped; a read of its samples is answered as for a workspace holding none. AWS documents no error for
+ * either.
  */
 @Path(ApsDataPlaneRouteFilter.INTERNAL_PREFIX + "/workspaces/{workspaceId}/{route: .+}")
 public class ApsDataPlaneController {
 
     private static final String WORKSPACES = "/workspaces/";
+    /** The API that stores samples in the workspace. */
+    private static final Set<String> STORES = Set.of("RemoteWrite");
+    /** The APIs that read the workspace's samples. */
+    private static final Set<String> READS = Set.of("QueryMetrics", "GetSeries", "GetLabels", "GetMetricMetadata");
 
     private final ApsService service;
     private final RegionResolver regionResolver;
     private final CortexSidecarClient cortex;
+    private final ApsWorkspaceKeys keys;
     private final ApsPrometheusApis apis;
     private final Supplier<String> rawQuery;
     private final BooleanSupplier iamEnforcement;
 
     @Inject
     public ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                                  CurrentVertxRequest currentVertxRequest, EmulatorConfig config) {
-        this(service, regionResolver, cortex, ApsPrometheusApis.table(),
+                                  ApsWorkspaceKeys keys, CurrentVertxRequest currentVertxRequest,
+                                  EmulatorConfig config) {
+        this(service, regionResolver, cortex, keys, ApsPrometheusApis.table(),
                 () -> currentVertxRequest.getCurrent().request().query(),
                 () -> config.services().iam().enforcementEnabled());
     }
@@ -76,10 +88,12 @@ public class ApsDataPlaneController {
      * whether IAM decides requests, which lets one reach another account's workspace, from {@code iamEnforcement}.
      */
     ApsDataPlaneController(ApsService service, RegionResolver regionResolver, CortexSidecarClient cortex,
-                           ApsPrometheusApis apis, Supplier<String> rawQuery, BooleanSupplier iamEnforcement) {
+                           ApsWorkspaceKeys keys, ApsPrometheusApis apis, Supplier<String> rawQuery,
+                           BooleanSupplier iamEnforcement) {
         this.service = service;
         this.regionResolver = regionResolver;
         this.cortex = cortex;
+        this.keys = keys;
         this.apis = apis;
         this.rawQuery = rawQuery;
         this.iamEnforcement = iamEnforcement;
@@ -147,6 +161,13 @@ public class ApsDataPlaneController {
         }
         String tenant = ApsService.tenant(AwsArnUtils.parse(workspace.getArn()).accountId(),
                 workspace.getWorkspaceId());
+        String api = route.get().api();
+        if (STORES.contains(api) && keys.access(workspace) != ApsWorkspaceKeys.Access.USABLE) {
+            return Response.ok().build();
+        }
+        if (READS.contains(api)) {
+            tenant = keys.readTenant(workspace, tenant);
+        }
         String below = path.substring(path.indexOf('/', WORKSPACES.length()) + 1);
         // Only a Cortex that holds every workspace's rules and alert manager is sent the request: one started for it,
         // or replacing one that stopped, is handed them first.

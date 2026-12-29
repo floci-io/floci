@@ -1,5 +1,7 @@
 package io.floci.aws.services.opensearch;
 
+import io.floci.aws.core.common.AwsException;
+
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -104,9 +106,26 @@ public final class OpenSearchInstanceTypes {
     private OpenSearchInstanceTypes() {
     }
 
-    /** Every supported instance type, in canonical (catalog) order. */
-    public static List<String> listAll() {
-        return List.copyOf(CATALOG.keySet());
+    /** The instance types {@code engineVersion} runs on, in catalog order; a version Floci has not is refused. */
+    public static List<String> listFor(String engineVersion) {
+        OpenSearchVersions.validate(engineVersion);
+        return CATALOG.keySet().stream().filter(type -> runs(type, engineVersion)).toList();
+    }
+
+    /**
+     * Refuses a version Floci has not, and an instance type {@code engineVersion} does not run on: "The OR1 instance
+     * types require OpenSearch 2.11 or later" (OpenSearch Service developer guide, supported instance types).
+     */
+    public static void requireSupported(String instanceType, String engineVersion) {
+        OpenSearchVersions.validate(engineVersion);
+        if (!runs(instanceType, engineVersion)) {
+            throw new AwsException("InvalidTypeException",
+                    "Instance type " + instanceType + " is not supported by " + engineVersion, 409);
+        }
+    }
+
+    private static boolean runs(String instanceType, String engineVersion) {
+        return !instanceType.startsWith("or1.") || OpenSearchVersions.isOpenSearchAtLeast(engineVersion, 2, 11);
     }
 
     /**

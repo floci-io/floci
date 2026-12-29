@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.0", "targetPrefix": "AmazonTimestreamInfluxDB", "endpointPrefix": "timestream-influxdb", "signingName": "timestream-influxdb"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.0", "targetPrefix": "AmazonTimestreamInfluxDB", "endpointPrefix": "timestream-influxdb", "signingName": "timestream-influxdb"},
  "operations": {
   "createDbBackup": {"input": "CreateDbBackupInput"},
   "createDbCluster": {"input": "CreateDbClusterInput"},

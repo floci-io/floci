@@ -399,13 +399,25 @@ class SecretsManagerJsonHandlerTest {
 
     @Test
     void listSecretsRejectsMaxResultsOutOfRange() {
+        assertMaxResultsRefused("ListSecrets", MAPPER.createObjectNode(), 100);
+    }
+
+    @Test
+    void batchGetSecretValueRejectsMaxResultsOutOfRange() {
         ObjectNode req = MAPPER.createObjectNode();
-        req.put("MaxResults", 101);
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        // ListSecrets does not model ValidationException; AWS returns InvalidParameterException.
-        assertThat(((AwsErrorResponse) response.getEntity()).type(),
-                is("InvalidParameterException"));
+        req.putArray("Filters").addObject().put("Key", "name").putArray("Values").add("any");
+        assertMaxResultsRefused("BatchGetSecretValue", req, 20);
+    }
+
+    private void assertMaxResultsRefused(String action, ObjectNode request, int limit) {
+        request.put("MaxResults", limit + 1);
+        AwsException refused = assertThrows(AwsException.class, () -> handler.handle(action, request, REGION));
+        assertThat(refused.getErrorCode(), is("ValidationException"));
+        assertThat(refused.getHttpStatus(), is(400));
+        assertThat(refused.getMessage(), is("1 validation error detected: Value '" + (limit + 1) + "' at 'maxResults' "
+                + "failed to satisfy constraint: Member must have value less than or equal to " + limit));
+        request.put("MaxResults", 0);
+        assertRefused("ValidationException", action, request);
     }
 
     @Test
@@ -413,6 +425,73 @@ class SecretsManagerJsonHandlerTest {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("NextToken", "not-a-number");
         assertThat(handler.handle("ListSecrets", req, REGION).getStatus(), is(400));
+    }
+
+    /**
+     * The Filter reference constrains a filter key to "description | name | tag-key | tag-value |
+     * primary-region | owning-service | all". Breaking a model constraint is what ValidationException is
+     * for, and Secrets Manager lists it among the errors common to every action ("The input fails to
+     * satisfy the constraints specified by the service"), so an unlisted key answers Smithy's enum
+     * violation under the member path. Before this a key outside the set matched nothing, and a caller
+     * filtering on {@code rotation-status} was told the account holds no secrets rather than that the key
+     * is wrong.
+     */
+    @Test
+    void listSecretsRejectsAFilterKeyOutsideTheDocumentedSet() {
+        createSecret("secret-1");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().put("Key", "rotation-status").putArray("Values").add("true");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(),
+                containsString("Value 'rotation-status' at 'filters.1.member.key' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [description, name, tag-key, tag-value, "
+                        + "primary-region, owning-service, all]"));
+    }
+
+    /** AWS numbers the offending member within {@code Filters}, so the second filter names itself. */
+    @Test
+    void listSecretsReportsThePositionOfTheFilterKeyItRejects() {
+        ObjectNode req = MAPPER.createObjectNode();
+        ArrayNode filters = req.putArray("Filters");
+        filters.addObject().put("Key", "tag-key").putArray("Values").add("Env");
+        filters.addObject().put("Key", "tag-values").putArray("Values").add("prod");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("at 'filters.2.member.key'"));
+    }
+
+    /** A filter that carries no key is an invalid parameter name, which ListSecrets does model. */
+    @Test
+    void listSecretsRejectsAFilterWithoutAKey() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().putArray("Values").add("x");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+    }
+
+    /**
+     * A JSON null is how a caller sends a key it has none of, and the reader this handler uses answers a
+     * missing or null node as no value, so {@code "Key": null} is the missing key rather than a key whose
+     * name is the word null, which the enum check would have reported as an unlisted value.
+     */
+    @Test
+    void listSecretsRejectsANullFilterKeyAsAMissingOne() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().putNull("Key").putArray("Values").add("x");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("InvalidParameterException"));
+    }
+
+    /** An empty key is a value the request does carry, and the Filter reference holds no such value. */
+    @Test
+    void listSecretsRejectsAnEmptyFilterKeyAsAnUnlistedOne() {
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putArray("Filters").addObject().put("Key", "").putArray("Values").add("x");
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("ListSecrets", req, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("Value '' at 'filters.1.member.key'"));
     }
 
     @Test
@@ -453,6 +532,21 @@ class SecretsManagerJsonHandlerTest {
         Response response = handler.handle("BatchGetSecretValue", batchReq, REGION);
         assertThat(response.getStatus(), is(400));
         assertThat(((AwsErrorResponse) response.getEntity()).message(), containsString("You cannot specify both SecretIdList and Filters"));
+    }
+
+    /**
+     * BatchGetSecretValue takes the Filter type ListSecrets takes, so the key check lives in the parser
+     * both actions share. The plural spelling is what a caller reaches for first, which is what a silent
+     * empty page used to hide.
+     */
+    @Test
+    void batchGetSecretValueRejectsAFilterKeyOutsideTheDocumentedSet() {
+        ObjectNode batchReq = MAPPER.createObjectNode();
+        batchReq.putArray("Filters").addObject().put("Key", "tag-keys").putArray("Values").add("Env");
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchGetSecretValue", batchReq, REGION));
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), containsString("at 'filters.1.member.key'"));
     }
 
     @Test
@@ -781,6 +875,40 @@ class SecretsManagerJsonHandlerTest {
         get.put("SecretId", arn);
         ObjectNode getBody = (ObjectNode) handler.handle("GetResourcePolicy", get, REGION).getEntity();
         assertThat(getBody.has("ResourcePolicy"), is(false));
+    }
+
+    @Test
+    void theDefaultPolicyIsTheOneListedAndNamed() {
+        String arn = createSecretReturningArn("listed-policy-secret");
+        ObjectNode request = MAPPER.createObjectNode().put("SecretId", arn);
+        assertThat(answer("ListResourcePolicies", request).get("ResourcePolicies").size(), is(0));
+
+        ObjectNode put = request.deepCopy().put("ResourcePolicy", SCOPED_RESOURCE_POLICY).put("PolicyName", "default");
+        assertThat(answer("PutResourcePolicy", put).get("PolicyName").asString(), is("default"));
+        ObjectNode listed = answer("ListResourcePolicies", request.deepCopy().put("MaxResults", 1));
+        assertThat(listed.get("ResourcePolicies").size(), is(1));
+        assertThat(listed.get("ResourcePolicies").get(0).get("PolicyName").asString(), is("default"));
+        assertThat(listed.has("NextToken"), is(false));
+        assertThat(answer("GetResourcePolicy", request).get("PolicyName").asString(), is("default"));
+
+        ObjectNode other = put.deepCopy().put("PolicyName", "other");
+        assertRefused("InvalidParameterException", "PutResourcePolicy", other);
+        assertRefused("InvalidParameterException", "DeleteResourcePolicy", other);
+        assertRefused("ResourceNotFoundException", "GetResourcePolicy", other);
+        assertMaxResultsRefused("ListResourcePolicies", request.deepCopy(), 100);
+        assertRefused("InvalidNextTokenException", "ListResourcePolicies", request.deepCopy().put("NextToken", "x"));
+
+        assertThat(answer("DeleteResourcePolicy", request).get("PolicyName").asString(), is("default"));
+        assertThat(answer("ListResourcePolicies", request).get("ResourcePolicies").size(), is(0));
+    }
+
+    private ObjectNode answer(String action, ObjectNode request) {
+        return (ObjectNode) handler.handle(action, request, REGION).getEntity();
+    }
+
+    private void assertRefused(String code, String action, ObjectNode request) {
+        assertThat(assertThrows(AwsException.class, () -> handler.handle(action, request, REGION)).getErrorCode(),
+                is(code));
     }
 
     @Test
@@ -1142,22 +1270,39 @@ class SecretsManagerJsonHandlerTest {
         assertThat(list.get("SecretList").get(2).get("Name").asString(), is("secret-c"));
     }
 
+    /** The whole message is fixed by {@code SmithyValidationErrors}, so it is pinned exactly. */
     @Test
     void listSecretsRejectsUnknownSortBy() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortBy", "sideways");
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        AwsException ex = expectAwsException("ListSecrets", req);
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortBy' failed to "
+                + "satisfy constraint: Member must satisfy enum value set: [created-date, last-accessed-date, "
+                + "last-changed-date, name]"));
     }
 
     @Test
     void listSecretsRejectsUnknownSortOrder() {
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SortOrder", "sideways");
-        Response response = handler.handle("ListSecrets", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        AwsException ex = expectAwsException("ListSecrets", req);
+        assertThat(ex.getErrorCode(), is("ValidationException"));
+        assertThat(ex.getMessage(), is("1 validation error detected: Value 'sideways' at 'sortOrder' failed to "
+                + "satisfy constraint: Member must satisfy enum value set: [asc, desc]"));
+    }
+
+    /** A null sort member leaves the request without a value, so unlike a filter key it is no violation. */
+    @Test
+    void listSecretsTreatsANullSortMemberAsUnspecified() {
+        createSecret("sort-default-secret");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.putNull("SortBy");
+        req.putNull("SortOrder");
+        ObjectNode list = listSecrets(req);
+
+        assertThat(list.get("SecretList").get(0).get("Name").asString(), is("sort-default-secret"));
     }
 
     @Test
@@ -1933,10 +2078,7 @@ class SecretsManagerJsonHandlerTest {
         createSecret("versioned");
         ObjectNode req = MAPPER.createObjectNode();
         req.put("SecretId", "versioned");
-        req.put("MaxResults", 101);
-        Response response = handler.handle("ListSecretVersionIds", req, REGION);
-        assertThat(response.getStatus(), is(400));
-        assertThat(((AwsErrorResponse) response.getEntity()).type(), is("InvalidParameterException"));
+        assertMaxResultsRefused("ListSecretVersionIds", req, 100);
     }
 
     // ─── ValidateResourcePolicy ────────────────────────────────────────────────

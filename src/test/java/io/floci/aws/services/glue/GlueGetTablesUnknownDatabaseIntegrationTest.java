@@ -1,6 +1,7 @@
 package io.floci.aws.services.glue;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.GlueCatalogFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -29,7 +30,7 @@ class GlueGetTablesUnknownDatabaseIntegrationTest {
 
     @Test
     void getTablesOfAnEmptyDatabaseIsAnEmptyList() {
-        GlueCatalogPaginationTestSupport.withCatalog("814800000003", "empty_tables_", (client, database) ->
+        GlueCatalogFixtures.withCatalog("814800000003", "empty_tables_", (client, database) ->
                 assertTrue(client.getTables(request -> request.databaseName(database)).tableList().isEmpty()));
     }
 }

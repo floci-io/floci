@@ -34,7 +34,9 @@ class MarketplaceServiceTest {
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 new AccountAwareStorageBackend<>(tagEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
-                null);
+                null,
+                new MarketplaceSellerTesting(mapper, new MarketplaceIntegrationCalls(mapper,
+                        AccountAwareStorageBackend.inMemory("000000000000"))));
     }
 
     /**

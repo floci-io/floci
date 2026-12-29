@@ -2,11 +2,13 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
+import io.floci.aws.services.emr.model.SecurityConfiguration;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -15,11 +17,14 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.PrimitiveIterator;
@@ -90,6 +95,244 @@ class EmrServiceTest {
                 + "{\"Classification\":\"spark\",\"Properties\":{\"maximizeResourceAllocation\":\"true\"}}]", merged);
         assertEquals("[{\"Classification\":\"spark\"}]", EmrService.mergedConfigurations(null,
                 "[{\"Classification\":\"spark\"}]"));
+    }
+
+    /**
+     * The primary node runs with the cluster's configurations and its master group's over them, a property the group
+     * names in the place of the cluster's, and the cluster's alone where its master group has none; another group's
+     * reach it in neither case.
+     */
+    @Test
+    void aClustersPrimaryNodeRunsWithItsMasterGroupsConfigurationsOverTheClustersAndNoOtherGroups() {
+        EmrCluster cluster = new EmrCluster();
+        cluster.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.driver.memory":"1g",\
+                "spark.executor.memory":"2g"}}]""");
+        EmrInstanceGroup master = group("MASTER", 1);
+        EmrInstanceGroup core = group("CORE", 2);
+        core.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"8g"}}]""");
+        cluster.setInstanceGroups(new ArrayList<>(List.of(core, master)));
+
+        assertEquals(cluster.getConfigurations(), EmrService.primaryConfigurations(cluster));
+        master.setConfigurations("""
+                [{"Classification":"spark-defaults","Properties":{"spark.executor.memory":"4g"}},\
+                {"Classification":"livy-conf","Properties":{"livy.server.port":"8999"}}]""");
+        assertEquals("[{\"Classification\":\"spark-defaults\",\"Properties\":{\"spark.driver.memory\":\"1g\","
+                + "\"spark.executor.memory\":\"4g\"}},"
+                + "{\"Classification\":\"livy-conf\",\"Properties\":{\"livy.server.port\":\"8999\"}}]",
+                EmrService.primaryConfigurations(cluster));
+        // A cluster created with none takes its master group's.
+        cluster.setConfigurations(null);
+        assertEquals(master.getConfigurations(), EmrService.primaryConfigurations(cluster));
+    }
+
+    @Test
+    void aSecurityConfigurationsInstanceMetadataSettingsStayWithinTheBoundsTheGuideGivesThem() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        // Each an integer, as the guide has them: no fraction, string, boolean or number past an int's range, each of
+        // which would read as one. A hop limit of 65 in EMR's own words, which AWS's evaluation suite records.
+        Map<String, String> refusals = new LinkedHashMap<>();
+        refusals.put("{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 65}",
+                "instance value (65) is not allowed; maximum allowed value is: 64.");
+        refusals.put("{\"MinimumInstanceMetadataServiceVersion\": 3}",
+                "instance value (3) is not allowed; maximum allowed value is: 2.");
+        refusals.put("{\"MinimumInstanceMetadataServiceVersion\": 0}",
+                "instance value (0) is not allowed; minimum allowed value is: 1.");
+        refusals.put("{\"MinimumInstanceMetadataServiceVersion\": 2.9}",
+                "instance value (2.9) is not allowed; an integer is required.");
+        refusals.put("{\"MinimumInstanceMetadataServiceVersion\": \"2\"}",
+                "instance value (2) is not allowed; an integer is required.");
+        refusals.put("{\"HttpPutResponseHopLimit\": 0}",
+                "instance value (0) is not allowed; minimum allowed value is: 1.");
+        refusals.put("{\"HttpPutResponseHopLimit\": true}",
+                "instance value (true) is not allowed; an integer is required.");
+        refusals.put("{\"HttpPutResponseHopLimit\": 1.5}",
+                "instance value (1.5) is not allowed; an integer is required.");
+        refusals.put("{\"HttpPutResponseHopLimit\": 4294967297}",
+                "instance value (4294967297) is not allowed; maximum allowed value is: 64.");
+        refusals.forEach((imds, message) -> {
+            AwsException refused = assertThrows(AwsException.class, () -> service.createSecurityConfiguration("imds",
+                    "{\"InstanceMetadataServiceConfiguration\": " + imds + "}", REGION));
+            assertInvalidSecurityConfiguration(message, refused);
+            // And none is kept.
+            assertThrows(AwsException.class, () -> service.describeSecurityConfiguration("imds", REGION));
+        });
+        // Its bounds themselves, and a configuration naming neither.
+        service.createSecurityConfiguration("imds-low", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 1, \"HttpPutResponseHopLimit\": 1}}", REGION);
+        service.createSecurityConfiguration("imds-high", "{\"InstanceMetadataServiceConfiguration\": "
+                + "{\"MinimumInstanceMetadataServiceVersion\": 2, \"HttpPutResponseHopLimit\": 64}}", REGION);
+        service.createSecurityConfiguration("imds-none", "{\"InstanceMetadataServiceConfiguration\": {}}", REGION);
+    }
+
+    @Test
+    void aSecurityConfigurationsS3EncryptionNeedsTheSettingsItsModeDoesAsEmrRefusesThem() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        Map<String, String> refusals = new LinkedHashMap<>();
+        refusals.put("{\"EncryptionMode\": \"SSE-XYZ\"}", "instance value (SSE-XYZ) is not allowed; allowed values: "
+                + "[SSE-S3, SSE-KMS, CSE-KMS, CSE-Custom].");
+        refusals.put("{\"EncryptionMode\": \"SSE-KMS\"}",
+                "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.");
+        refusals.put("{\"EncryptionMode\": \"CSE-KMS\", \"AwsKmsKey\": null}",
+                "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.");
+        refusals.put("{\"EncryptionMode\": \"CSE-Custom\", \"S3Object\": \"s3://keys/provider.jar\"}",
+                "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' EncryptionMode.");
+        refusals.put("{\"EncryptionMode\": \"CSE-Custom\", \"EncryptionKeyProviderClass\": \"com.example.Keys\"}",
+                "S3Object and EncryptionKeyProviderClass are required for 'CSE-Custom' EncryptionMode.");
+        // An override's, as the configuration's own.
+        refusals.put("{\"EncryptionMode\": \"SSE-S3\", \"Overrides\": [{\"BucketName\": \"b\", "
+                + "\"EncryptionMode\": \"SSE-KMS\"}]}",
+                "AwsKmsKey are required for 'SSE-KMS' or 'CSE-KMS' EncryptionMode.");
+        refusals.forEach((s3, message) -> {
+            AwsException refused = assertThrows(AwsException.class, () -> service.createSecurityConfiguration("s3",
+                    atRestS3(s3), REGION));
+            assertInvalidSecurityConfiguration(message, refused);
+            assertThrows(AwsException.class, () -> service.describeSecurityConfiguration("s3", REGION));
+        });
+        // JSON EMR cannot read, none at all, or JSON that is no object.
+        for (String unreadable : List.of("{not valid json", "", "   ", "[]")) {
+            assertInvalidSecurityConfiguration("Malformed Json string.", assertThrows(AwsException.class,
+                    () -> service.createSecurityConfiguration("s3", unreadable, REGION)));
+        }
+        // Each mode with what it needs.
+        service.createSecurityConfiguration("sse-s3", atRestS3("{\"EncryptionMode\": \"SSE-S3\"}"), REGION);
+        service.createSecurityConfiguration("sse-kms", atRestS3("{\"EncryptionMode\": \"SSE-KMS\", "
+                + "\"AwsKmsKey\": \"arn:aws:kms:us-east-1:111122223333:key/k\"}"), REGION);
+        service.createSecurityConfiguration("cse-custom", atRestS3("{\"EncryptionMode\": \"CSE-Custom\", "
+                + "\"S3Object\": \"s3://keys/provider.jar\", \"EncryptionKeyProviderClass\": \"com.example.Keys\"}"),
+                REGION);
+    }
+
+    @Test
+    void aSecurityConfigurationsNameHoldsOneConfigurationAsEmrAnswersForItAndPagesOfFifty() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        String json = "{\"EncryptionConfiguration\":{\"EnableInTransitEncryption\":false,"
+                + "\"EnableAtRestEncryption\":false}}";
+        SecurityConfiguration created = service.createSecurityConfiguration("sec", json, REGION);
+        // The same again is accepted and leaves the one created, its members in another order or spacing too; another
+        // under its name is refused.
+        assertEquals(created.getCreationDateTime(),
+                service.createSecurityConfiguration("sec", json, REGION).getCreationDateTime());
+        String reordered = "{ \"EncryptionConfiguration\": { \"EnableAtRestEncryption\": false, "
+                + "\"EnableInTransitEncryption\": false } }";
+        assertEquals(created.getCreationDateTime(),
+                service.createSecurityConfiguration("sec", reordered, REGION).getCreationDateTime());
+        AwsException duplicate = assertThrows(AwsException.class,
+                () -> service.createSecurityConfiguration("sec", "{}", REGION));
+        assertEquals("InvalidRequestException", duplicate.getErrorCode());
+        assertEquals("SecurityConfiguration with name 'sec' already exists.", duplicate.getMessage());
+        assertEquals(json, service.describeSecurityConfiguration("sec", REGION).getSecurityConfiguration());
+        assertEquals(1, service.listSecurityConfigurations(REGION).size());
+        // A name none has, described or deleted.
+        service.deleteSecurityConfiguration("sec", REGION);
+        for (AwsException missing : List.of(
+                assertThrows(AwsException.class, () -> service.describeSecurityConfiguration("sec", REGION)),
+                assertThrows(AwsException.class, () -> service.deleteSecurityConfiguration("sec", REGION)))) {
+            assertEquals("InvalidRequestException", missing.getErrorCode());
+            assertEquals("Security configuration with name \"sec\" does not exist.", missing.getMessage());
+            assertEquals(Map.of("ErrorCode", "ResourceNotFound"), missing.getExtendedData());
+        }
+
+        // 50 to a page, each once, by name, whatever order they were created in.
+        for (int i = 50; i >= 0; i--) {
+            service.createSecurityConfiguration(String.format("sec-%02d", i), "{}", REGION);
+        }
+        PaginatedResult<SecurityConfiguration> first = service.listSecurityConfigurations(REGION, null);
+        assertEquals(50, first.items().size());
+        assertEquals("sec-00", first.items().getFirst().getName());
+        PaginatedResult<SecurityConfiguration> second = service.listSecurityConfigurations(REGION,
+                first.nextToken());
+        assertEquals(List.of("sec-50"), second.items().stream().map(SecurityConfiguration::getName).toList());
+        assertNull(second.nextToken());
+        AwsException marker = assertThrows(AwsException.class,
+                () -> service.listSecurityConfigurations(REGION, "unissued"));
+        assertEquals("InvalidRequestException", marker.getErrorCode());
+        assertEquals("Marker 'unissued' is not valid.", marker.getMessage());
+        assertEquals(Map.of("ErrorCode", "MalformedMarker"), marker.getExtendedData());
+        // Nor one made up from a name, an empty one, or one given for another Region's list.
+        String madeUp = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                "security-configurations:sec-10".getBytes(StandardCharsets.UTF_8));
+        for (String unissued : List.of(madeUp, "")) {
+            assertEquals("MalformedMarker", assertThrows(AwsException.class,
+                    () -> service.listSecurityConfigurations(REGION, unissued)).getExtendedData().get("ErrorCode"));
+        }
+        assertEquals("MalformedMarker", assertThrows(AwsException.class,
+                () -> service.listSecurityConfigurations("eu-west-1", first.nextToken())).getExtendedData()
+                .get("ErrorCode"));
+    }
+
+    // A security configuration whose at rest encryption has this S3EncryptionConfiguration.
+    private static String atRestS3(String s3) {
+        return "{\"EncryptionConfiguration\": {\"EnableAtRestEncryption\": true, \"EnableInTransitEncryption\": false, "
+                + "\"AtRestEncryptionConfiguration\": {\"S3EncryptionConfiguration\": " + s3 + "}}}";
+    }
+
+    private static void assertInvalidSecurityConfiguration(String detail, AwsException refused) {
+        assertEquals("InvalidRequestException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals("Invalid security configuration; " + detail, refused.getMessage());
+        assertEquals(Map.of("ErrorCode", "INVALID_SECURITY_CONFIGURATION"), refused.getExtendedData());
+    }
+
+    @Test
+    void aClustersKerberosAttributesMatchTheKerberosSettingsOfItsSecurityConfigurationOrItIsNotCreated() {
+        EmrService service = new EmrServiceFixture(0, 0, 0).service;
+        service.createSecurityConfiguration("dedicated", "{\"AuthenticationConfiguration\": "
+                + "{\"KerberosConfiguration\": {\"Provider\": \"ClusterDedicatedKdc\", "
+                + "\"ClusterDedicatedKdcConfiguration\": {\"TicketLifetimeInHours\": 24}}}}", REGION);
+        service.createSecurityConfiguration("trusting", "{\"AuthenticationConfiguration\": {\"KerberosConfiguration\": "
+                + "{\"Provider\": \"ClusterDedicatedKdc\", \"ClusterDedicatedKdcConfiguration\": "
+                + "{\"TicketLifetimeInHours\": 24, \"CrossRealmTrustConfiguration\": {\"Realm\": \"AD.EXAMPLE.COM\", "
+                + "\"Domain\": \"ad.example.com\", \"AdminServer\": \"ad.example.com\", "
+                + "\"KdcServer\": \"ad.example.com\"}}}}}", REGION);
+        service.createSecurityConfiguration("external", "{\"AuthenticationConfiguration\": {\"KerberosConfiguration\": "
+                + "{\"Provider\": \"ExternalKdc\", \"ExternalKdcConfiguration\": {\"KdcServerType\": \"Single\", "
+                + "\"AdminServer\": \"kdc.example.com:749\", \"KdcServer\": \"kdc.example.com:88\"}}}}", REGION);
+        service.createSecurityConfiguration("plain", "{\"EncryptionConfiguration\": {\"EnableAtRestEncryption\": false,"
+                + " \"EnableInTransitEncryption\": false}}", REGION);
+        service.createSecurityConfiguration("empty-trust", "{\"AuthenticationConfiguration\": "
+                + "{\"KerberosConfiguration\": {\"Provider\": \"ClusterDedicatedKdc\", "
+                + "\"ClusterDedicatedKdcConfiguration\": {\"CrossRealmTrustConfiguration\": {}}}}}", REGION);
+
+        // Kerberos settings without KerberosAttributes, a cluster-dedicated KDC's or an external one's.
+        for (String kerberized : List.of("dedicated", "external")) {
+            EmrCluster without = cluster("without", true);
+            without.setSecurityConfiguration(kerberized);
+            AwsException refused = assertThrows(AwsException.class, () -> service.runJobFlow(without, REGION));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("A security configuration with Kerberos settings can only be used by a cluster created with "
+                    + "KerberosAttributes.", refused.getMessage());
+        }
+        // A cross-realm trust's principal password where the security configuration has no cross-realm trust, one
+        // that names no other realm, or where the cluster names no security configuration.
+        List<String> untrusting = new ArrayList<>(List.of("dedicated", "empty-trust"));
+        untrusting.add(null);
+        for (String name : untrusting) {
+            EmrCluster crossRealm = kerberized(name, true);
+            AwsException refused = assertThrows(AwsException.class, () -> service.runJobFlow(crossRealm, REGION));
+            assertEquals("ValidationException", refused.getErrorCode());
+            assertEquals("A CrossRealmTrustPrincipalPassword can only be used with a security configuration that has "
+                    + "a CrossRealmTrustConfiguration.", refused.getMessage());
+        }
+        assertEquals(List.of(), service.listClusters(REGION, null, null, null));
+
+        // Each with what it needs; and KerberosAttributes with a security configuration of no Kerberos settings.
+        for (EmrCluster created : List.of(kerberized("dedicated", false), kerberized("trusting", true),
+                kerberized("external", false), kerberized("plain", false))) {
+            EmrCluster ran = service.runJobFlow(created, REGION);
+            assertEquals("EC2.INTERNAL", service.describeCluster(ran.getId()).getKerberosRealm());
+        }
+    }
+
+    // A cluster with that security configuration and KerberosAttributes, with or without a cross-realm trust's
+    // principal password.
+    private static EmrCluster kerberized(String securityConfiguration, boolean crossRealm) {
+        EmrCluster cluster = cluster("kerberized", true);
+        cluster.setSecurityConfiguration(securityConfiguration);
+        cluster.setKerberosRealm("EC2.INTERNAL");
+        cluster.setKerberosCrossRealmTrust(crossRealm);
+        return cluster;
     }
 
     @Test

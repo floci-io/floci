@@ -15,6 +15,10 @@ Each page lists the exceptions to the services its credentials reach, as GetSess
 This copies each exception as written, and reads from it whether MFA information lets the session call IAM's
 operations and the STS operations it can call. An exception it cannot read is refused, so a new one is never dropped.
 
+Each page also says whose credentials call the operation itself, which is copied as well:
+
+    The GetSessionToken operation must be called by using the long-term AWS security credentials of an IAM user.
+
 Run from anywhere in the repo:
     python3 tools/aws/fetch_sts_session_limits.py            # rewrite the vendored file in place
     python3 tools/aws/fetch_sts_session_limits.py --verify   # exit 1 when the pages no longer say what it holds
@@ -46,6 +50,11 @@ STS_RE = re.compile(r"^You cannot call any AWS STS (?:API|operations) except (?P
                     r"(?:, [A-Z][A-Za-z]+)*,? or [A-Z][A-Za-z]+)\.$")
 
 
+# The sentence saying the operation takes long-term credentials alone, in the words of either page.
+CALLER_RE = re.compile(r"(?:You must call the (?P<called>[A-Z][A-Za-z]+) operation|The (?P<named>[A-Z][A-Za-z]+) operation "
+                       r"must be called by) using the long-term (?:AWS )?security credentials of an IAM user\.")
+
+
 def written(fragment: str) -> str:
     """A fragment of the page as text, as it reads: no space before the punctuation a tag left it beside."""
     return re.sub(r"\s+([.,])", r"\1", text(fragment))
@@ -68,18 +77,22 @@ def limits(operation: str, page: str) -> dict:
             raise ValueError(f"{PAGES[operation]} lists an exception this does not read: {sentence}")
     if len(iam) != 1 or len(sts) != 1:
         raise ValueError(f"{PAGES[operation]} lists {len(iam)} IAM and {len(sts)} STS exceptions, not one of each")
-    return {"iamWithMfa": iam[0].group("mfa") is not None,
+    callers = list(CALLER_RE.finditer(written(page)))
+    if [hit.group("called") or hit.group("named") for hit in callers] != [operation]:
+        raise ValueError(f"{PAGES[operation]} does not say once that {operation} is called with long-term credentials")
+    return {"longTermCaller": True,
+            "iamWithMfa": iam[0].group("mfa") is not None,
             "stsOperations": re.split(r",? or |, ", sts[0].group("operations")),
-            "sentences": [iam[0].group(0), sts[0].group(0)]}
+            "sentences": [callers[0].group(0), iam[0].group(0), sts[0].group(0)]}
 
 
 def build(pages: dict[str, str]) -> dict:
     return {"_source": {"pages": [PAGES[operation] for operation in sorted(PAGES)],
                         "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
                         "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
-                        "note": "By the operation creating the session, whether MFA information lets it call IAM's "
-                                "operations and the STS operations it can call, with the sentences saying so, copied "
-                                "as written."},
+                        "note": "By the operation creating the session, whether only long-term credentials call "
+                                "it, whether MFA information lets the session call IAM's operations and the STS "
+                                "operations it can call, with the sentences saying so, copied as written."},
             "limits": {operation: limits(operation, pages[operation]) for operation in sorted(PAGES)}}
 
 

@@ -301,7 +301,33 @@ commands waiting for an agent, so a command that is never delivered can remain p
 indefinitely. The document's execution allowance and internal CodeDeploy hook budgets
 are separate.
 
-If the target is not a Floci EC2 container, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`.
+If the target is not a Floci EC2 container in the Region of the request, or if the document is not supported for direct execution, Floci falls back to the SSM agent polling flow. In that mode, `SendCommand` queues an ec2messages payload and the invocation completes after an agent calls `SendReply`. A command for an instance of another Region stays pending, because the instance's agent asks for commands in its own Region.
+
+With IAM enforcement on, `ssm:SendCommand` requires permission on the document and on every instance or managed node in
+`InstanceIds`. A policy can name an instance by its ARN or by a tag, as in the
+[Run Command guide](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command-setting-up.html):
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ssm:*:*:document/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": "ssm:SendCommand",
+      "Resource": "arn:aws:ec2:*:*:instance/*",
+      "Condition": {"StringLike": {"ssm:resourceTag/Finance": ["WebServers"]}}
+    }
+  ]
+}
+```
+
+A command for an ID that is neither an instance's (`i-`) nor a managed node's (`mi-`) is then refused with
+`ValidationException`, as on AWS. Without enforcement such an ID is accepted.
 
 Background execution retains the issuing account and region. Agent queues and message correlations
 use that same account, region and instance identity; polling or completing a message from another

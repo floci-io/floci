@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudcontrol;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
@@ -42,8 +44,12 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,13 +86,27 @@ public class CloudControlService {
     private final AccountAwareStorageBackend<PersistedCreatedResource> createdStore;
     /** How many finished request tokens to keep before evicting the oldest. */
     private static final int MAX_RETAINED_REQUESTS = 1000;
+    /** "Resource operation requests expire after 7 days." */
+    private static final long REQUEST_LIFETIME_MILLIS = Duration.ofDays(7).toMillis();
+    private static final int MAX_NEXT_TOKEN_LENGTH = 2048;
+    private static final String CANCEL_MESSAGE = "User Initialized the Cancellation";
+    /** The newest request first, and those of one millisecond by their token. */
+    private static final Comparator<PersistedRequest> NEWEST_FIRST =
+            Comparator.comparingLong(PersistedRequest::createdAt).reversed()
+                    .thenComparing(request -> request.event().requestToken());
 
     /** These deletes need create-time attributes. The identifier alone would silently do nothing. */
     private static final Set<String> ATTRIBUTE_BACKED_DELETES =
             Set.of("AWS::EKS::Nodegroup", "AWS::IAM::Policy");
 
-    /** RequestToken → ProgressEvent. Cloud Control is async; clients poll by token. */
-    private final Map<String, ProgressEvent> requests = new ConcurrentHashMap<>();
+    /** RequestToken → request. Cloud Control is async; clients poll by token. */
+    private final Map<String, PersistedRequest> requests = new ConcurrentHashMap<>();
+    /** Held to move a create between waiting, running, cancelled and finished. */
+    private final Object requestLock = new Object();
+    /** The creates a worker has begun, which a cancellation lets finish. Guarded by {@link #requestLock}. */
+    private final Set<String> running = new HashSet<>();
+    private final SignedMarkers listMarkers = new SignedMarkers(MAX_NEXT_TOKEN_LENGTH);
+    private final Clock clock;
     /** Token insertion order, so the map can be bounded without losing in-flight requests. */
     private final ConcurrentLinkedQueue<String> requestOrder =
             new ConcurrentLinkedQueue<>();
@@ -171,15 +191,16 @@ public class CloudControlService {
             PersistedRequest persisted = entry.value();
             ProgressEvent event = persisted.event();
             String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
-            ProgressEvent normalized = event.accountId() == null
+            ProgressEvent normalized = (event.accountId() == null
                     ? new ProgressEvent(event.typeName(), event.identifier(), event.requestToken(),
                     event.operation(), event.operationStatus(), event.statusMessage(),
-                    event.resourceModel(), accountId) : event;
+                    event.resourceModel(), accountId) : event).at(persisted.createdAt());
             String requestToken = normalized.requestToken();
             CreatedResource recovered = created.values().stream()
                     .filter(resource -> requestToken.equals(resource.requestToken()))
                     .findFirst().orElse(null);
-            if (recovered != null && "IN_PROGRESS".equals(normalized.operationStatus())
+            boolean cancelling = "CANCEL_IN_PROGRESS".equals(normalized.operationStatus());
+            if (recovered != null && normalized.unfinished()
                     && "CREATE".equals(normalized.operation())) {
                 String identifier = created.entrySet().stream()
                         .filter(resource -> resource.getValue() == recovered)
@@ -189,12 +210,21 @@ public class CloudControlService {
                         .map(key -> key.split("\\|", 4)[3])
                         .findFirst().orElse(normalized.identifier());
                 normalized = new ProgressEvent(normalized.typeName(), identifier, normalized.requestToken(),
-                        normalized.operation(), "SUCCESS", null, recovered.model(), accountId);
+                        normalized.operation(), "SUCCESS", null, recovered.model(), accountId)
+                        .at(persisted.createdAt());
+                if (cancelling) {
+                    normalized = normalized.cancelled("CANCEL_COMPLETE");
+                }
                 persistRequest(new PersistedRequest(normalized, persisted.region(), persisted.desiredStateJson(),
                         persisted.createdAt()));
             }
-            requests.put(normalized.requestToken(), normalized);
+            requests.put(normalized.requestToken(), new PersistedRequest(normalized, persisted.region(),
+                    persisted.desiredStateJson(), persisted.createdAt(), persisted.deleteAttributes()));
             requestOrder.add(normalized.requestToken());
+            if ("CANCEL_IN_PROGRESS".equals(normalized.operationStatus())) {
+                record(normalized.cancelled("CANCEL_COMPLETE"), attributesOf(persisted));
+                continue;
+            }
             if ("IN_PROGRESS".equals(normalized.operationStatus())
                     && "CREATE".equals(normalized.operation())
                     && persisted.desiredStateJson() != null) {
@@ -202,14 +232,17 @@ public class CloudControlService {
                 try {
                     props = mapper.readTree(persisted.desiredStateJson());
                 } catch (JacksonException e) {
-                    record(normalized.failed("Persisted DesiredState is not valid JSON."),
-                            persisted.deleteAttributes() == null ? Map.of() : persisted.deleteAttributes());
+                    record(normalized.failed("Persisted DesiredState is not valid JSON."), attributesOf(persisted));
                     continue;
                 }
                 submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
             }
         }
         trimPersistedRequests();
+    }
+
+    private static Map<String, String> attributesOf(PersistedRequest request) {
+        return request.deleteAttributes() == null ? Map.of() : request.deleteAttributes();
     }
 
     private void persistRequest(PersistedRequest persisted) {
@@ -257,14 +290,15 @@ public class CloudControlService {
     @Inject
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
                                IamService iamService, CfnResourceDispatcher provisioner,
-                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config) {
+                               ObjectMapper mapper, StorageFactory storageFactory, EmulatorConfig config,
+                               Clock clock) {
         this(s3Service, ec2Service, iamService, provisioner, mapper,
                 storageFactory.create("cloudcontrol", "cloudcontrol-requests.json",
                         new TypeReference<Map<String, PersistedRequest>>() {}),
                 storageFactory.create("cloudcontrol", "cloudcontrol-created.json",
                         new TypeReference<Map<String, PersistedCreatedResource>>() {}),
                 config.services().cloudcontrol().createWorkerThreads(),
-                config.services().cloudcontrol().createQueueCapacity());
+                config.services().cloudcontrol().createQueueCapacity(), clock);
     }
 
     public CloudControlService(S3Service s3Service, Ec2Service ec2Service,
@@ -281,7 +315,7 @@ public class CloudControlService {
                                 AccountAwareStorageBackend<PersistedRequest> requestStore,
                                 AccountAwareStorageBackend<PersistedCreatedResource> createdStore) {
         this(s3Service, ec2Service, iamService, provisioner, mapper, requestStore, createdStore,
-                DEFAULT_WORKER_COUNT, DEFAULT_QUEUE_CAPACITY);
+                DEFAULT_WORKER_COUNT, DEFAULT_QUEUE_CAPACITY, Clock.systemUTC());
     }
 
     CloudControlService(S3Service s3Service, Ec2Service ec2Service,
@@ -289,7 +323,7 @@ public class CloudControlService {
                                 ObjectMapper mapper,
                                 AccountAwareStorageBackend<PersistedRequest> requestStore,
                                 AccountAwareStorageBackend<PersistedCreatedResource> createdStore,
-                                int workerCount, int queueCapacity) {
+                                int workerCount, int queueCapacity, Clock clock) {
         this.s3Service = s3Service;
         this.ec2Service = ec2Service;
         this.iamService = iamService;
@@ -297,6 +331,7 @@ public class CloudControlService {
         this.mapper = mapper;
         this.requestStore = requestStore;
         this.createdStore = createdStore;
+        this.clock = clock;
         AtomicInteger workerNumber = new AtomicInteger();
         this.executor = new ThreadPoolExecutor(workerCount, workerCount, 0L, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(queueCapacity),
@@ -354,14 +389,20 @@ public class CloudControlService {
         JsonNode named = authorization.named(props);
         Optional<Refusal> refusal = authorization.refusal(named);
         String token = UUID.randomUUID().toString();
-        ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
+        long now = clock.millis();
+        ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId)
+                .at(now);
         if (refusal.isPresent()) {
-            record(pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
+            record(region, pending.failed(HANDLER_ACCESS_DENIED, deniedCreateMessage(refusal.get())));
             return pending;
         }
-        persistRequest(new PersistedRequest(pending, region, named.toString(), System.currentTimeMillis()));
-        remember(pending);
-        submitCreate(region, pending, named, null, false);
+        PersistedRequest request = new PersistedRequest(pending, region, named.toString(), now);
+        // Held until a worker's queue takes the create, so none is cancelled that a full queue then refuses.
+        synchronized (requestLock) {
+            persistRequest(request);
+            remember(request);
+            submitCreate(region, pending, named, null, false);
+        }
         return pending;
     }
 
@@ -370,6 +411,9 @@ public class CloudControlService {
         String accountId = pending.accountId();
         String token = pending.requestToken();
         Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
+            if (!begin(token)) {
+                return;
+            }
             ProgressEvent attempt = pending;
             if (interruptedAttributes != null && !interruptedAttributes.isEmpty()) {
                 try {
@@ -380,7 +424,9 @@ public class CloudControlService {
                     return;
                 }
                 attempt = pending.withIdentifier(null);
-                record(attempt);
+                if (!continueAfterCleanup(attempt)) {
+                    return;
+                }
             }
             if (!executor.isShutdown()) {
                 provisionCreate(region, attempt, props);
@@ -409,6 +455,47 @@ public class CloudControlService {
         }
     }
 
+    /** Whether a worker may run the create, which it may not once the create was cancelled while it waited. */
+    private boolean begin(String token) {
+        synchronized (requestLock) {
+            return "IN_PROGRESS".equals(statusOf(token)) && running.add(token);
+        }
+    }
+
+    /**
+     * Records that nothing is left of the attempt a restart interrupted. A create cancelled during that cleanup ends
+     * here, before anything is made again.
+     */
+    private boolean continueAfterCleanup(ProgressEvent attempt) {
+        synchronized (requestLock) {
+            if (cancelling(attempt.requestToken())) {
+                settle(attempt, Map.of());
+                return false;
+            }
+            record(attempt);
+            return true;
+        }
+    }
+
+    /** Records how a running create ended, as cancelled when it was cancelled meanwhile. */
+    private void settle(ProgressEvent outcome, Map<String, String> deleteAttributes) {
+        synchronized (requestLock) {
+            ProgressEvent settled = cancelling(outcome.requestToken())
+                    ? outcome.cancelled("CANCEL_COMPLETE") : outcome;
+            record(settled, deleteAttributes);
+            running.remove(outcome.requestToken());
+        }
+    }
+
+    private boolean cancelling(String token) {
+        return "CANCEL_IN_PROGRESS".equals(statusOf(token));
+    }
+
+    private String statusOf(String token) {
+        PersistedRequest request = requests.get(token);
+        return request == null ? null : request.event().operationStatus();
+    }
+
     private void provisionCreate(String region, ProgressEvent pending, JsonNode props) {
         String typeName = pending.typeName();
         String accountId = pending.accountId();
@@ -425,8 +512,8 @@ public class CloudControlService {
                         resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model);
                 created.put(createdKey(accountId, region, typeName, identifier), createdResource);
                 persistCreated(accountId, region, typeName, identifier, createdResource);
-                record(new ProgressEvent(typeName, identifier, pending.requestToken(),
-                        "CREATE", "SUCCESS", null, model, accountId));
+                settle(new ProgressEvent(typeName, identifier, pending.requestToken(),
+                        "CREATE", "SUCCESS", null, model, accountId), Map.of());
             }
         } catch (Exception e) {
             recordCreateFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
@@ -447,20 +534,23 @@ public class CloudControlService {
     /**
      * Records a create as FAILED, unless Cloud Control is shutting down. Shutdown interrupts in-flight
      * provisioning, so a failure then is the shutdown's, not the request's: the request stays
-     * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue.
+     * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue. A
+     * cancelled create has nothing to replay, so it ends here either way.
      */
     private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
-        if (!executor.isShutdown()) {
-            record(pending.failed(message), deleteAttributes);
-        } else if (!deleteAttributes.isEmpty()) {
-            // The interrupted worker may need a file channel to persist its cleanup state.
-            boolean interrupted = Thread.interrupted();
-            try {
-                record(pending, deleteAttributes);
-            } finally {
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
+        // A worker interrupted by the shutdown may need a file channel to persist its state.
+        boolean interrupted = executor.isShutdown() && Thread.interrupted();
+        try {
+            synchronized (requestLock) {
+                if (!executor.isShutdown() || cancelling(pending.requestToken())) {
+                    settle(pending.failed(message), deleteAttributes);
+                } else if (!deleteAttributes.isEmpty()) {
+                    record(pending, deleteAttributes);
                 }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -622,7 +712,7 @@ public class CloudControlService {
         CreatedResource state = created.get(key);
         Optional<Refusal> refusal = authorization.apply(modelOf(state));
         if (refusal.isPresent()) {
-            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
                     "IN_PROGRESS", null, null, accountId)
                     .failed(HANDLER_GENERAL_SERVICE_EXCEPTION, failedCallMessage(refusal.get())));
         }
@@ -635,7 +725,7 @@ public class CloudControlService {
                 .filter(request -> accountId.equals(request.event().accountId())).toList();
         if (state == null && owned.isEmpty() && (!matching.isEmpty()
                 || hasCreatedResourceForAnotherAccount(region, typeName, identifier, accountId))) {
-            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
+            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
                     "DELETE", "FAILED", "Resource belongs to another account.", null, accountId));
         }
         boolean custom = typeName != null
@@ -645,7 +735,7 @@ public class CloudControlService {
                 && (custom || ATTRIBUTE_BACKED_DELETES.contains(typeName))) {
             // The delete would no-op. Reporting SUCCESS over a resource that is still there is the
             // worse failure, so surface it instead.
-            return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
+            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
                     "DELETE", "FAILED",
                     "DeleteResource for " + typeName + " needs create-time state that Cloud Control does "
                     + "not hold for " + identifier + ".", null, accountId));
@@ -664,7 +754,7 @@ public class CloudControlService {
             created.remove(key);
             removePersistedCreated(accountId, region, typeName, identifier);
         }
-        return record(new ProgressEvent(typeName, identifier,
+        return record(region, new ProgressEvent(typeName, identifier,
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
     }
 
@@ -693,15 +783,92 @@ public class CloudControlService {
         return requestStatus(DEFAULT_ACCOUNT, requestToken);
     }
 
-    /** Cloud Control {@code GetResourceRequestStatus}. */
+    /** Compatibility entry point for direct callers without a region, which finds the token in any. */
     public ProgressEvent requestStatus(String accountId, String requestToken) {
-        ProgressEvent event = requests.get(requestToken);
-        if (event == null || !accountId.equals(event.accountId())) {
-            throw new AwsException("RequestTokenNotFoundException",
-                    "Request token " + requestToken + " was not found.", 404);
-        }
-        return event;
+        return requestStatus(null, accountId, requestToken);
     }
+
+    /** Cloud Control {@code GetResourceRequestStatus}. */
+    public ProgressEvent requestStatus(String region, String accountId, String requestToken) {
+        return trackedRequest(region, accountId, requestToken).event();
+    }
+
+    private PersistedRequest trackedRequest(String region, String accountId, String requestToken) {
+        dropExpiredRequests();
+        PersistedRequest request = requests.get(requestToken);
+        if (request == null || !accountId.equals(request.event().accountId()) || expired(request)
+                || (region != null && request.region() != null && !region.equals(request.region()))) {
+            throw new AwsException("RequestTokenNotFoundException",
+                    "Request with token " + requestToken + " was not found", 400);
+        }
+        return request;
+    }
+
+    private boolean expired(PersistedRequest request) {
+        return !request.event().unfinished() && clock.millis() - request.createdAt() >= REQUEST_LIFETIME_MILLIS;
+    }
+
+    /**
+     * Cloud Control {@code CancelResourceRequest}. A create still waiting for a worker is cancelled at once and makes
+     * nothing. One a worker is running cannot be interrupted safely, so it is CANCEL_IN_PROGRESS until the call to
+     * the service returns, then CANCEL_COMPLETE, and what that call made stays, as nothing is rolled back.
+     */
+    ProgressEvent cancelRequest(String region, String accountId, String requestToken) {
+        synchronized (requestLock) {
+            PersistedRequest request = trackedRequest(region, accountId, requestToken);
+            ProgressEvent event = request.event();
+            return switch (event.operationStatus()) {
+                case "CANCEL_IN_PROGRESS", "CANCEL_COMPLETE" -> event;
+                case "IN_PROGRESS" -> record(event.cancelled(
+                        running.contains(requestToken) ? "CANCEL_IN_PROGRESS" : "CANCEL_COMPLETE"),
+                        attributesOf(request));
+                default -> throw new AwsException("ValidationException",
+                        "Request " + requestToken + " is already in status " + event.operationStatus(), 400);
+            };
+        }
+    }
+
+    /**
+     * One page of Cloud Control {@code ListResourceRequests}, the newest request first. An empty set of operations or
+     * statuses keeps every one.
+     */
+    RequestPage listRequests(String region, String accountId, Set<String> operations, Set<String> statuses,
+                             int maxResults, String nextToken) {
+        dropExpiredRequests();
+        String scope = String.join("|", accountId, region, operations.toString(), statuses.toString());
+        PersistedRequest last = nextToken == null ? null : lastListed(scope, nextToken);
+        List<PersistedRequest> remaining = requests.values().stream()
+                .filter(request -> accountId.equals(request.event().accountId()) && region.equals(request.region())
+                        && !expired(request))
+                .filter(request -> operations.isEmpty() || operations.contains(request.event().operation()))
+                .filter(request -> statuses.isEmpty() || statuses.contains(request.event().operationStatus()))
+                .filter(request -> last == null || NEWEST_FIRST.compare(request, last) > 0)
+                .sorted(NEWEST_FIRST)
+                .limit(maxResults + 1L)
+                .toList();
+        boolean more = remaining.size() > maxResults;
+        List<PersistedRequest> page = more ? remaining.subList(0, maxResults) : remaining;
+        String next = null;
+        if (more) {
+            PersistedRequest end = page.getLast();
+            // The token alphabet Cloud Control models has a slash where base64url has an underscore.
+            next = listMarkers.issue(scope, end.createdAt() + "|" + end.event().requestToken()).replace('_', '/');
+        }
+        return new RequestPage(page.stream().map(PersistedRequest::event).toList(), next);
+    }
+
+    /** The position the page before ended on, which holds even when that request is no longer kept. */
+    private PersistedRequest lastListed(String scope, String nextToken) {
+        String cursor = listMarkers.cursorOf(scope, nextToken.replace('/', '_'));
+        if (cursor == null) {
+            throw new AwsException("ValidationException", "Invalid NextToken", 400);
+        }
+        int separator = cursor.indexOf('|');
+        return new PersistedRequest(new ProgressEvent(null, null, cursor.substring(separator + 1), null, null, null,
+                null), null, null, Long.parseLong(cursor.substring(0, separator)));
+    }
+
+    record RequestPage(List<ProgressEvent> requests, String nextToken) {}
 
     /** Compatibility entry point for direct callers without request account context. */
     public ResourceDescription getResource(String region, String typeName, String identifier) {
@@ -755,34 +922,65 @@ public class CloudControlService {
     }
 
     private ProgressEvent record(ProgressEvent event, Map<String, String> deleteAttributes) {
-        String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
-        String token = event.requestToken();
+        return record(null, event, deleteAttributes);
+    }
+
+    /** As {@link #record(ProgressEvent)}, for a request made in {@code region} that ends as it is made. */
+    private ProgressEvent record(String region, ProgressEvent event) {
+        return record(region, event, Map.of());
+    }
+
+    private ProgressEvent record(String requestRegion, ProgressEvent latest, Map<String, String> deleteAttributes) {
+        String accountId = latest.accountId() == null ? DEFAULT_ACCOUNT : latest.accountId();
+        String token = latest.requestToken();
         PersistedRequest previous = requestStore.getForAccount(accountId, token).orElse(null);
-        String region = previous == null ? null : previous.region();
+        String region = previous == null ? requestRegion : previous.region();
         String desiredState = previous == null ? null : previous.desiredStateJson();
-        long createdAt = previous == null ? System.currentTimeMillis() : previous.createdAt();
-        if (deleteAttributes.isEmpty() || "IN_PROGRESS".equals(event.operationStatus())) {
-            persistRequest(new PersistedRequest(event, region, desiredState, createdAt,
-                    deleteAttributes.isEmpty() ? null : deleteAttributes));
+        long createdAt = previous == null ? clock.millis() : previous.createdAt();
+        ProgressEvent event = latest.at(createdAt);
+        PersistedRequest next;
+        if (deleteAttributes.isEmpty() || event.unfinished()) {
+            next = new PersistedRequest(event, region, desiredState, createdAt,
+                    deleteAttributes.isEmpty() ? null : deleteAttributes);
+            persistRequest(next);
         } else {
-            PersistedRequest next = new PersistedRequest(event, region, desiredState, createdAt);
+            next = new PersistedRequest(event, region, desiredState, createdAt);
             PersistedRequest cleanup = new PersistedRequest(event, region, null, createdAt, deleteAttributes);
             requestStore.putAllAtomicallyForAccount(accountId,
                     Map.of(token, next, CLEANUP_KEY_PREFIX + token, cleanup));
             partialCreates.put(token, cleanup);
         }
-        remember(event);
+        remember(next);
         return event;
     }
 
-    private void remember(ProgressEvent event) {
-        if (requests.put(event.requestToken(), event) == null) {
-            requestOrder.add(event.requestToken());
+    private void remember(PersistedRequest request) {
+        String token = request.event().requestToken();
+        if (requests.put(token, request) == null) {
+            requestOrder.add(token);
         }
         trimPersistedRequests();
     }
 
+    /** An unfinished request does not expire, so the finished ones made after it are looked at all the same. */
+    private void dropExpiredRequests() {
+        for (Iterator<String> oldest = requestOrder.iterator(); oldest.hasNext(); ) {
+            PersistedRequest request = requests.get(oldest.next());
+            if (request != null) {
+                if (request.event().unfinished()) {
+                    continue;
+                }
+                if (!expired(request)) {
+                    break;
+                }
+                forget(request);
+            }
+            oldest.remove();
+        }
+    }
+
     private void trimPersistedRequests() {
+        dropExpiredRequests();
         int inspected = 0;
         int candidates = requestOrder.size();
         while (requests.size() > MAX_RETAINED_REQUESTS && inspected < candidates) {
@@ -790,29 +988,35 @@ public class CloudControlService {
             if (oldest == null) {
                 break;
             }
-            ProgressEvent existing = requests.get(oldest);
+            PersistedRequest existing = requests.get(oldest);
             inspected++;
-            if (existing != null && "IN_PROGRESS".equals(existing.operationStatus())) {
+            if (existing != null && existing.event().unfinished()) {
                 requestOrder.add(oldest); // still running — keep it and move on
                 continue;
             }
             if (existing != null) {
-                requests.remove(oldest);
-                String accountId = existing.accountId() == null ? DEFAULT_ACCOUNT : existing.accountId();
-                requestStore.deleteForAccount(accountId, oldest);
+                forget(existing);
             }
         }
+    }
+
+    private void forget(PersistedRequest request) {
+        String token = request.event().requestToken();
+        requests.remove(token);
+        String accountId = request.event().accountId() == null ? DEFAULT_ACCOUNT : request.event().accountId();
+        requestStore.deleteForAccount(accountId, token);
     }
 
     @RegisterForReflection
     public record ProgressEvent(String typeName, String identifier, String requestToken,
                                 String operation, String operationStatus, String statusMessage,
-                                String resourceModel, String accountId, String errorCode) {
+                                String resourceModel, String accountId, String errorCode,
+                                @JsonInclude(JsonInclude.Include.NON_NULL) Long eventTime) {
         public ProgressEvent(String typeName, String identifier, String requestToken,
                              String operation, String operationStatus, String statusMessage,
                              String resourceModel, String accountId) {
             this(typeName, identifier, requestToken, operation, operationStatus, statusMessage,
-                    resourceModel, accountId, null);
+                    resourceModel, accountId, null, null);
         }
 
         public ProgressEvent(String typeName, String identifier, String requestToken,
@@ -829,12 +1033,28 @@ public class CloudControlService {
         /** The event ended FAILED with {@code handlerErrorCode}, or with none when the failure gives none. */
         ProgressEvent failed(String handlerErrorCode, String message) {
             return new ProgressEvent(typeName, identifier, requestToken, operation, "FAILED", message, resourceModel,
-                    accountId, handlerErrorCode);
+                    accountId, handlerErrorCode, eventTime);
+        }
+
+        /** The event as {@code CancelResourceRequest} leaves it, in {@code status}. */
+        ProgressEvent cancelled(String status) {
+            return new ProgressEvent(typeName, identifier, requestToken, operation, status, CANCEL_MESSAGE,
+                    resourceModel, accountId, null, eventTime);
+        }
+
+        /** The event of a request made at {@code epochMillis}. */
+        ProgressEvent at(long epochMillis) {
+            return new ProgressEvent(typeName, identifier, requestToken, operation, operationStatus, statusMessage,
+                    resourceModel, accountId, errorCode, epochMillis);
+        }
+
+        boolean unfinished() {
+            return "IN_PROGRESS".equals(operationStatus) || "CANCEL_IN_PROGRESS".equals(operationStatus);
         }
 
         ProgressEvent withIdentifier(String resourceIdentifier) {
             return new ProgressEvent(typeName, resourceIdentifier, requestToken, operation, operationStatus,
-                    statusMessage, resourceModel, accountId, errorCode);
+                    statusMessage, resourceModel, accountId, errorCode, eventTime);
         }
     }
 

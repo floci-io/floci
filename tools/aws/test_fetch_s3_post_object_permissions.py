@@ -9,6 +9,7 @@ Parameters that are passed to <code class="code">PUT</code> through HTTP headers
   <code class="code">POST</code> in the multipart/form-data encoded message body. To add an object to a bucket, you must have
   <code class="code">WRITE</code> access on the bucket. Amazon S3 never stores partial objects.</p>
 <h3 id="RESTObjectPOST-requests-form-fields">Form Fields</h3>
+<p>This operation can use the following form fields.</p>
 <table><tr><td tabindex="-1"><code class="code">Cache-Control</code></td>
 <td tabindex="-1"><p>The REST-specific headers. For more information, see
   <a href="https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html">PutObject</a>.</p></td></tr></table>
@@ -133,12 +134,40 @@ CANNED = """<table id="d0e5"><thead>
 
 ACL = GROUPS + DEFAULT + ACL + CANNED
 
-PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING, f.DELETE_PAGE: DELETE}
+OWNERSHIP = """<p>Object Ownership has three settings that you can use to control ownership of objects
+\t\tuploaded to your bucket and to disable or enable ACLs:</p><div class="itemizedlist">
+\t\t<h6 class="awsdocs-block-title">ACLs disabled</h6>
+\t<ul class="itemizedlist"><li class="listitem">
+\t\t\t<p><b>Bucket owner enforced (default)</b> \u2013 ACLs
+\t\t\t\tare disabled, and the bucket owner automatically owns and has full control over
+\t\t\t\tevery object in the bucket. ACLs no longer affect permissions to data in the S3
+\t\t\t\tbucket.</p>
+\t\t</li></ul></div><div class="itemizedlist">
+\t\t<h6 class="awsdocs-block-title">ACLs enabled</h6>
+\t<ul class="itemizedlist"><li class="listitem">
+\t\t\t<p><b>Bucket owner preferred</b> \u2013 The bucket owner
+\t\t\t\towns and has full control over new objects that other accounts write to the bucket
+\t\t\t\twith the <code class="code">bucket-owner-full-control</code> canned ACL. </p>
+\t\t</li><li class="listitem">
+\t\t\t<p><b>Object writer</b> \u2013 The
+\t\t\t\tAWS account that uploads an object owns the object.</p>
+\t\t</li></ul></div>
+<h6 class="awsdocs-block-title">Related</h6><ul><li><p>Not a setting.</p></li></ul>
+<p>Before you disable ACLs, we recommend that you review your bucket policy.
+\t\tAfter you disable ACLs, your bucket accepts only <code class="code">PUT</code> requests that do not
+\t\tspecify an ACL or <code class="code">PUT</code> requests with bucket owner full control ACLs, for
+\t\texample, the <code class="code">bucket-owner-full-control</code> canned ACL or equivalent forms of this
+\t\tACL expressed in XML. Existing applications that support bucket owner full control ACLs see
+\t\tno impact.</p>"""
+
+PAGES = {f.POST_PAGE: POST, f.ACL_PAGE: ACL, f.TAGGING_PAGE: TAGGING, f.DELETE_PAGE: DELETE,
+         f.OWNERSHIP_PAGE: OWNERSHIP}
 
 
 def test_reads_the_access_a_post_needs_and_every_acl_permission_it_maps_to():
     document = f.build(PAGES.__getitem__)
     assert document["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
+                                      "formFields": ["Cache-Control", "tagging", "x-amz-server-side-encryption"],
                                       "tagging": {"field": "tagging", "document": "Tagging",
                                                   "header": "x-amz-tagging"}}
     assert document["aclPermissions"] == {
@@ -177,6 +206,19 @@ def test_reads_the_operation_whose_headers_the_form_fields_are_from_their_sectio
         f.read_fields(POST.replace("instead passed as form fields", "sent as form fields"))
     with pytest.raises(ValueError, match="layout changed"):
         f.read_fields(POST.replace(">Form Fields<", ">Fields<"))
+
+
+def test_reads_every_form_field_the_section_names_its_subsections_included():
+    assert f.read_form_fields(POST) == ["Cache-Control", "tagging", "x-amz-server-side-encryption"]
+    several = POST.replace('<code class="code">Cache-Control</code>',
+                           '<code class="code">Cache-Control</code>, <code class="code">Expires</code>')
+    assert f.read_form_fields(several) == ["Cache-Control", "Expires", "tagging", "x-amz-server-side-encryption"]
+    described = POST.replace("<p>The REST-specific headers.", '<p>The <code class="code">If-None-Match</code> header.')
+    assert "If-None-Match" not in f.read_form_fields(described)
+    with pytest.raises(ValueError, match="wording changed"):
+        f.read_form_fields(POST.replace("can use the following form fields", "takes these fields"))
+    with pytest.raises(ValueError, match="layout changed"):
+        f.read_form_fields(POST.replace("<td", "<th").replace("</td>", "</th>"))
 
 
 def test_reads_the_form_field_an_objects_tags_are_given_in():
@@ -286,11 +328,48 @@ def test_refuses_an_access_the_acl_page_maps_to_nothing():
         f.build({**PAGES, f.POST_PAGE: POST.replace(">WRITE<", ">WRITE_ACP<")}.__getitem__)
 
 
+def test_reads_each_object_ownership_setting_and_what_a_bucket_without_acls_accepts():
+    document = f.build(PAGES.__getitem__)
+    assert document["objectOwnership"] == {
+        "settings": [
+            {"setting": "Bucket owner enforced (default)", "acls": "ACLs disabled",
+             "sentences": ["ACLs are disabled, and the bucket owner automatically owns and has full control over every "
+                           "object in the bucket.", "ACLs no longer affect permissions to data in the S3 bucket."]},
+            {"setting": "Bucket owner preferred", "acls": "ACLs enabled",
+             "sentences": ["The bucket owner owns and has full control over new objects that other accounts write to "
+                           "the bucket with the bucket-owner-full-control canned ACL."]},
+            {"setting": "Object writer", "acls": "ACLs enabled",
+             "sentences": ["The AWS account that uploads an object owns the object."]}],
+        "aclsDisabled": "After you disable ACLs, your bucket accepts only PUT requests that do not specify an ACL or "
+                        "PUT requests with bucket owner full control ACLs, for example, the bucket-owner-full-control "
+                        "canned ACL or equivalent forms of this ACL expressed in XML."}
+    assert not f.stale(document, dict(PAGES))
+    assert f.stale(document, {**PAGES, f.OWNERSHIP_PAGE: OWNERSHIP.replace(
+        "the <code class=\"code\">bucket-owner-full-control</code> canned ACL or", "the private canned ACL or")})
+
+
+@pytest.mark.parametrize("changes", [
+    [("accepts only <code class=\"code\">PUT</code>", "accepts <code class=\"code\">PUT</code>")],
+    [("<p><b>Object writer</b> \u2013 The", "<p>Object writer: The")],
+    [(">ACLs disabled<", ">Disabled ACLs<"), (">ACLs enabled<", ">Enabled ACLs<")],
+])
+def test_refuses_an_ownership_page_whose_settings_or_acls_disabled_sentence_moved(changes):
+    rewritten = OWNERSHIP
+    for old, new in changes:
+        rewritten = rewritten.replace(old, new)
+    with pytest.raises(ValueError, match="layout changed"):
+        f.build({**PAGES, f.OWNERSHIP_PAGE: rewritten}.__getitem__)
+
+
 def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_checked_as():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    fields = vendored["postObject"].pop("formFields")
     assert vendored["postObject"] == {"permission": "WRITE", "on": "bucket", "fields": "PutObject",
                                       "tagging": {"field": "tagging", "document": "Tagging",
                                                   "header": "x-amz-tagging"}}
+    assert {"x-amz-server-side-encryption", "x-amz-server-side-encryption-aws-kms-key-id",
+            "x-amz-website-redirect-location", "tagging"} <= set(fields)
+    assert not {"If-None-Match", "If-Match", "x-amz-acl"} & set(fields)
     assert vendored["aclPermissions"]["WRITE"]["bucket"] == ["s3:PutObject"]
     assert {key: vendored["newObjectsOnly"][key] for key in ("permission", "on")} == {"permission": "WRITE",
                                                                                      "on": "bucket"}
@@ -299,3 +378,6 @@ def test_the_vendored_file_maps_the_access_a_post_needs_to_the_action_it_is_chec
     assert {row["acl"] for row in vendored["cannedAcls"]["rows"]} >= {"private", "public-read", "log-delivery-write"}
     assert {group["uri"].rsplit("/", 1)[-1] for group in vendored["predefinedGroups"]["groups"]} == {
         "AuthenticatedUsers", "AllUsers", "LogDelivery"}
+    assert [setting["acls"] for setting in vendored["objectOwnership"]["settings"]] == [
+        "ACLs disabled", "ACLs enabled", "ACLs enabled"]
+    assert "bucket-owner-full-control canned ACL" in vendored["objectOwnership"]["aclsDisabled"]

@@ -1,0 +1,76 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cognito_identity_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "DeleteIdentities": "DeleteIdentitiesInput",
+    "DescribeIdentity": "DescribeIdentityInput",
+    "ListIdentities": "ListIdentitiesInput"
+  },
+  "shapes": {
+    "DeleteIdentitiesInput": {
+      "type": "structure",
+      "required": [
+        "IdentityIdsToDelete"
+      ],
+      "members": {
+        "IdentityIdsToDelete": "IdentityIdList"
+      }
+    },
+    "DescribeIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId"
+      }
+    },
+    "HideDisabled": {
+      "type": "boolean"
+    },
+    "IdentityId": {
+      "type": "string",
+      "min": 1,
+      "max": 55,
+      "pattern": "[\\w-]+:[0-9a-f-]+"
+    },
+    "IdentityIdList": {
+      "type": "list",
+      "min": 1,
+      "max": 60,
+      "member": "IdentityId"
+    },
+    "IdentityPoolId": {
+      "type": "string",
+      "min": 1,
+      "max": 55,
+      "pattern": "[\\w-]+:[0-9a-f-]+"
+    },
+    "ListIdentitiesInput": {
+      "type": "structure",
+      "required": [
+        "IdentityPoolId",
+        "MaxResults"
+      ],
+      "members": {
+        "IdentityPoolId": "IdentityPoolId",
+        "MaxResults": "QueryLimit",
+        "NextToken": "PaginationKey",
+        "HideDisabled": "HideDisabled"
+      }
+    },
+    "PaginationKey": {
+      "type": "string",
+      "min": 1,
+      "max": 65535,
+      "pattern": "[\\S]+"
+    },
+    "QueryLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 60
+    }
+  }
+}

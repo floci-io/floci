@@ -21,8 +21,11 @@ public class AwsQueryServiceResolver {
 
     /**
      * The service named by a Query-capable signing scope, else the one the action and the request's
-     * declared {@code Version} lead to. Both callers read {@code Version} from the form body, as they
-     * do the action, so they cannot disagree about which service a request is for.
+     * declared {@code Version} lead to. Such a scope wins over a {@code Version} of another service,
+     * so the result is the service the request is signed for, which may not define the action.
+     *
+     * @param version the {@code Version} the request declares, or {@code null} when it declares none, read from
+     *                where its action is: the query string of a GET, the form body of a POST
      */
     public String resolve(String authorization, String action, String version) {
         ServiceDescriptor descriptor = SigV4CredentialScope.serviceName(authorization)

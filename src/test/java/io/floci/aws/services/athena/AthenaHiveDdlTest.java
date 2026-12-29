@@ -122,6 +122,14 @@ class AthenaHiveDdlTest {
     }
 
     @Test
+    void aQueryThatStartsWithFromMakesACtasInDuckDbSqlAlone() {
+        String sql = "CREATE TABLE t AS FROM u SELECT a";
+        assertNull(AthenaHiveDdl.parse(sql, true));
+        assertTrue(AthenaHiveDdl.isCreateTableAs(sql));
+        assertThrows(AwsException.class, () -> AthenaHiveDdl.parse(sql));
+    }
+
+    @Test
     void anIcebergCreateTableKeepsItsColumnsPartitionTransformsLocationAndProperties() {
         AthenaHiveDdl.CreateIcebergTable create = assertInstanceOf(AthenaHiveDdl.CreateIcebergTable.class,
                 AthenaHiveDdl.parse("""

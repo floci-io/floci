@@ -1,5 +1,5 @@
 {
- "metadata": {"jsonVersion": "1.1", "targetPrefix": "CertificateManager", "endpointPrefix": "acm", "signingName": "acm"},
+ "metadata": {"protocol": "json", "jsonVersion": "1.1", "targetPrefix": "CertificateManager", "endpointPrefix": "acm", "signingName": "acm"},
  "operations": {
   "addTagsToCertificate": {"input": "AddTagsToCertificateRequest"},
   "createAcmeDomainValidation": {"input": "CreateAcmeDomainValidationRequest"},
@@ -61,7 +61,7 @@
   "AccountIdList": {"type": "list", "member": "string"},
   "AccountScope": {"type": "structure", "members": {"Mode": {"shape": "string"}, "OrganizationalUnitIds": {"shape": "OrganizationalUnitIdList"}, "AccountIds": {"shape": "AccountIdList"}}},
   "AcmCertificateArnPredicate": {"type": "structure", "members": {"Value": {"shape": "string"}, "Match": {"shape": "string"}}},
-  "AcmCertificateMetadataFilter": {"type": "structure", "members": {"Status": {"shape": "string"}, "RenewalStatus": {"shape": "string"}, "Type": {"shape": "string"}, "InUse": {"shape": "boolean"}, "Exported": {"shape": "boolean"}, "ExportOption": {"shape": "string"}, "ManagedBy": {"shape": "string"}, "ValidationMethod": {"shape": "string"}, "CertificateKeyPairOrigin": {"shape": "string"}, "AcmeEndpointArn": {"shape": "string"}, "AcmeAccountId": {"shape": "string"}, "RootHierarchyType": {"shape": "string"}}},
+  "AcmCertificateMetadataFilter": {"type": "structure", "members": {"Status": {"shape": "string"}, "RenewalStatus": {"shape": "string"}, "Type": {"shape": "string", "sdkName": "TypeValue"}, "InUse": {"shape": "boolean"}, "Exported": {"shape": "boolean"}, "ExportOption": {"shape": "string"}, "ManagedBy": {"shape": "string"}, "ValidationMethod": {"shape": "string"}, "CertificateKeyPairOrigin": {"shape": "string"}, "AcmeEndpointArn": {"shape": "string"}, "AcmeAccountId": {"shape": "string"}, "RootHierarchyType": {"shape": "string"}}},
   "AcmCertificateOptions": {"type": "structure", "members": {"Export": {"shape": "string"}, "ValidationMethod": {"shape": "string"}}},
   "AddTagsToCertificateRequest": {"type": "structure", "members": {"CertificateArn": {"shape": "string"}, "Tags": {"shape": "TagList"}}},
   "CertificateAuthority": {"type": "structure", "members": {"PublicCertificateAuthority": {"shape": "PublicCertificateAuthority"}}},

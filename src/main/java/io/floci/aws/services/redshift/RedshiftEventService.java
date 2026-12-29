@@ -9,6 +9,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
 import io.floci.aws.services.redshift.model.EventSubscription;
@@ -55,8 +56,6 @@ public class RedshiftEventService {
     private static final long DEFAULT_WINDOW_MINUTES = 60;
     private static final int MAX_SUBSCRIPTIONS = 20;
     private static final int MAX_TAGS = 50;
-    private static final int PAGE_MIN = 20;
-    private static final int PAGE_MAX = 100;
     private static final int PRUNE_EVERY = 200;
     private static final String SNS_SUBJECT = "Amazon Redshift Notification";
     private static final Pattern SUBSCRIPTION_NAME = Pattern.compile("[A-Za-z](?:-?[A-Za-z0-9])*");
@@ -204,7 +203,8 @@ public class RedshiftEventService {
         String subscriptionArn = regionResolver.buildArn("redshift", region, accountId,
                 "eventsubscription:" + subscription.getCustSubscriptionId());
         // The topic's policy decides alone, as for any service publishing on its own behalf.
-        if (serviceCallAuthorizer.authorize("redshift", "sns:Publish", topicArn, subscriptionArn, accountId)
+        if (serviceCallAuthorizer.authorize("redshift", IamAuthorizedActions.actionFor("sns", "Publish"), topicArn,
+                subscriptionArn, accountId)
                 != Decision.ALLOW) {
             updateFailureStatus(delivery.stored(), topicArn, "no-permission", accountId, region);
             LOG.warnv("The policy of {0} does not let Redshift publish event {1}", topicArn, event.getEventId());
@@ -259,7 +259,7 @@ public class RedshiftEventService {
     public PaginatedResult<RedshiftEvent> describeEvents(String sourceIdentifier, String sourceType, Instant startTime,
                                                          Instant endTime, Integer duration, Integer maxRecords,
                                                          String marker) {
-        validatePageSize(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         boolean hasType = sourceType != null && !sourceType.isBlank();
         boolean hasId = sourceIdentifier != null && !sourceIdentifier.isBlank();
         if (hasType) {
@@ -293,8 +293,8 @@ public class RedshiftEventService {
                         && sourceIdentifier.equals(event.getSourceIdentifier()))
                 .sorted(Comparator.comparing(RedshiftEvent::getKey))
                 .toList();
-        return Pagination.paginate(matching, RedshiftEvent::getKey, maxRecords, marker, PAGE_MAX, PAGE_MAX,
-                "InvalidParameterValue", "Marker");
+        return Pagination.paginate(matching, RedshiftEvent::getKey, pageSize, marker,
+                RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
     }
 
     /** The emitted events grouped by source type; a source type that raises none still appears, empty. */
@@ -318,13 +318,6 @@ public class RedshiftEventService {
         if (!RedshiftEventCatalog.SOURCE_TYPES.contains(sourceType)) {
             throw new AwsException("InvalidParameterValue", "SourceType must be one of "
                     + RedshiftEventCatalog.SOURCE_TYPES.stream().sorted().toList() + ".", 400);
-        }
-    }
-
-    private static void validatePageSize(Integer maxRecords) {
-        if (maxRecords != null && (maxRecords < PAGE_MIN || maxRecords > PAGE_MAX)) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + PAGE_MIN + " and " + PAGE_MAX + ".", 400);
         }
     }
 
@@ -403,7 +396,7 @@ public class RedshiftEventService {
     public PaginatedResult<EventSubscription> describeSubscriptions(String name, List<String> tagKeys,
                                                                     List<String> tagValues, Integer maxRecords,
                                                                     String marker) {
-        validatePageSize(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         List<EventSubscription> matching;
         if (blankToNull(name) != null) {
             matching = List.of(requireSubscription(name));
@@ -414,8 +407,8 @@ public class RedshiftEventService {
                     .sorted(Comparator.comparing(EventSubscription::getCustSubscriptionId))
                     .toList();
         }
-        return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, maxRecords, marker,
-                PAGE_MAX, PAGE_MAX, "InvalidParameterValue", "Marker");
+        return Pagination.paginate(matching, EventSubscription::getCustSubscriptionId, pageSize, marker,
+                RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS, "InvalidParameterValue", "Marker");
     }
 
     private static boolean hasAnyTag(EventSubscription subscription, List<String> keys, List<String> values) {

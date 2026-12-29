@@ -7,6 +7,7 @@ import org.junit.jupiter.api.*;
 import java.time.Duration;
 import java.util.List;
 
+import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -221,6 +222,14 @@ class CodeDeployServerIntegrationTest {
                 .body("deploymentTargets[0].deploymentTargetType", equalTo("InstanceTarget"))
                 .body("deploymentTargets[0].instanceTarget.targetId", equalTo("on-prem-test-1"))
                 .body("deploymentTargets[0].instanceTarget.status", equalTo("Succeeded"));
+
+        awsAction("CodeDeploy_20141006", "GetDeploymentTarget",
+                "{\"deploymentId\":\"" + deploymentId + "\",\"targetId\":\"on-prem-test-1\"}")
+                .then().statusCode(200)
+                .body("deploymentTarget.deploymentTargetType", equalTo("InstanceTarget"))
+                .body("deploymentTarget.instanceTarget.deploymentId", equalTo(deploymentId))
+                .body("deploymentTarget.instanceTarget.targetId", equalTo("on-prem-test-1"))
+                .body("deploymentTarget.instanceTarget.status", equalTo("Succeeded"));
     }
 
     @Test

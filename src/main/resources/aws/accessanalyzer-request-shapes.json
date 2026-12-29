@@ -1,0 +1,291 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_accessanalyzer_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateAnalyzer": "CreateAnalyzerRequest",
+    "CreateArchiveRule": "CreateArchiveRuleRequest",
+    "DeleteAnalyzer": "DeleteAnalyzerRequest",
+    "DeleteArchiveRule": "DeleteArchiveRuleRequest",
+    "GetAnalyzer": "GetAnalyzerRequest",
+    "GetArchiveRule": "GetArchiveRuleRequest",
+    "ListAnalyzers": "ListAnalyzersRequest",
+    "ListArchiveRules": "ListArchiveRulesRequest",
+    "UpdateArchiveRule": "UpdateArchiveRuleRequest"
+  },
+  "shapes": {
+    "AccountIdsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "AnalysisRule": {
+      "type": "structure",
+      "members": {
+        "exclusions": "AnalysisRuleCriteriaList"
+      }
+    },
+    "AnalysisRuleCriteria": {
+      "type": "structure",
+      "members": {
+        "accountIds": "AccountIdsList",
+        "resourceTags": "TagsList"
+      }
+    },
+    "AnalysisRuleCriteriaList": {
+      "type": "list",
+      "member": "AnalysisRuleCriteria"
+    },
+    "AnalyzerConfiguration": {
+      "type": "structure",
+      "members": {
+        "unusedAccess": "UnusedAccessConfiguration",
+        "internalAccess": "InternalAccessConfiguration"
+      }
+    },
+    "AnalyzerName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[A-Za-z_][A-Za-z0-9_.-]*"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "CreateAnalyzerRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName",
+        "type"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "type": "Type",
+        "archiveRules": "InlineArchiveRulesList",
+        "tags": "TagsMap",
+        "clientToken": "String",
+        "configuration": "AnalyzerConfiguration"
+      }
+    },
+    "CreateArchiveRuleRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName",
+        "ruleName",
+        "filter"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "ruleName": "Name",
+        "filter": "FilterCriteriaMap",
+        "clientToken": "String"
+      }
+    },
+    "Criterion": {
+      "type": "structure",
+      "members": {
+        "eq": "ValueList",
+        "neq": "ValueList",
+        "contains": "ValueList",
+        "exists": "Boolean"
+      }
+    },
+    "DeleteAnalyzerRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "clientToken": "String"
+      }
+    },
+    "DeleteArchiveRuleRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName",
+        "ruleName"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "ruleName": "Name",
+        "clientToken": "String"
+      }
+    },
+    "FilterCriteriaMap": {
+      "type": "map",
+      "key": "String",
+      "value": "Criterion"
+    },
+    "GetAnalyzerRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName"
+      }
+    },
+    "GetArchiveRuleRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName",
+        "ruleName"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "ruleName": "Name"
+      }
+    },
+    "InlineArchiveRule": {
+      "type": "structure",
+      "required": [
+        "ruleName",
+        "filter"
+      ],
+      "members": {
+        "ruleName": "Name",
+        "filter": "FilterCriteriaMap"
+      }
+    },
+    "InlineArchiveRulesList": {
+      "type": "list",
+      "member": "InlineArchiveRule"
+    },
+    "Integer": {
+      "type": "integer"
+    },
+    "InternalAccessAnalysisRule": {
+      "type": "structure",
+      "members": {
+        "inclusions": "InternalAccessAnalysisRuleCriteriaList"
+      }
+    },
+    "InternalAccessAnalysisRuleCriteria": {
+      "type": "structure",
+      "members": {
+        "accountIds": "AccountIdsList",
+        "resourceTypes": "ResourceTypeList",
+        "resourceArns": "ResourceArnsList"
+      }
+    },
+    "InternalAccessAnalysisRuleCriteriaList": {
+      "type": "list",
+      "member": "InternalAccessAnalysisRuleCriteria"
+    },
+    "InternalAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "analysisRule": "InternalAccessAnalysisRule"
+      }
+    },
+    "ListAnalyzersRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "Token",
+        "maxResults": "Integer",
+        "type": "Type"
+      }
+    },
+    "ListArchiveRulesRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "nextToken": "Token",
+        "maxResults": "Integer"
+      }
+    },
+    "Name": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[A-Za-z][A-Za-z0-9_.-]*"
+    },
+    "ResourceArnsList": {
+      "type": "list",
+      "member": "String"
+    },
+    "ResourceType": {
+      "type": "string",
+      "enum": [
+        "AWS::S3::Bucket",
+        "AWS::IAM::Role",
+        "AWS::SQS::Queue",
+        "AWS::Lambda::Function",
+        "AWS::Lambda::LayerVersion",
+        "AWS::KMS::Key",
+        "AWS::SecretsManager::Secret",
+        "AWS::EFS::FileSystem",
+        "AWS::EC2::Snapshot",
+        "AWS::ECR::Repository",
+        "AWS::RDS::DBSnapshot",
+        "AWS::RDS::DBClusterSnapshot",
+        "AWS::SNS::Topic",
+        "AWS::S3Express::DirectoryBucket",
+        "AWS::DynamoDB::Table",
+        "AWS::DynamoDB::Stream",
+        "AWS::IAM::User"
+      ]
+    },
+    "ResourceTypeList": {
+      "type": "list",
+      "member": "ResourceType"
+    },
+    "String": {
+      "type": "string"
+    },
+    "TagsList": {
+      "type": "list",
+      "member": "TagsMap"
+    },
+    "TagsMap": {
+      "type": "map",
+      "key": "String",
+      "value": "String"
+    },
+    "Token": {
+      "type": "string"
+    },
+    "Type": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "ORGANIZATION",
+        "ACCOUNT_UNUSED_ACCESS",
+        "ORGANIZATION_UNUSED_ACCESS",
+        "ACCOUNT_INTERNAL_ACCESS",
+        "ORGANIZATION_INTERNAL_ACCESS"
+      ]
+    },
+    "UnusedAccessConfiguration": {
+      "type": "structure",
+      "members": {
+        "unusedAccessAge": "Integer",
+        "analysisRule": "AnalysisRule"
+      }
+    },
+    "UpdateArchiveRuleRequest": {
+      "type": "structure",
+      "required": [
+        "analyzerName",
+        "ruleName",
+        "filter"
+      ],
+      "members": {
+        "analyzerName": "AnalyzerName",
+        "ruleName": "Name",
+        "filter": "FilterCriteriaMap",
+        "clientToken": "String"
+      }
+    },
+    "ValueList": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "String"
+    }
+  }
+}

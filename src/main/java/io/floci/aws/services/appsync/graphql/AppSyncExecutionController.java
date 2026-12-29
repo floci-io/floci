@@ -166,15 +166,16 @@ public class AppSyncExecutionController {
             }
 
             Optional<String> sdlOpt = schemaRegistry.getSdl(apiId);
-            if (sdlOpt.isEmpty()) {
-                return graphqlError(502, "GraphQLSchemaException",
-                        AppSyncErrorFormatter.MSG_NO_SCHEMA);
-            }
-
             try {
+                if (sdlOpt.isEmpty()) {
+                    fieldAuthorizationPlanner.requirePermission(null, authContext);
+                    return graphqlError(502, "GraphQLSchemaException",
+                            AppSyncErrorFormatter.MSG_NO_SCHEMA);
+                }
                 String preparedSdl = schemaCompiler.withDirectivesAndScalars(sdlOpt.get());
                 Map<String, String> scalars = schemaCompiler.scalarKindMapping();
                 PlanResult plan = sidecarClient.plan(preparedSdl, scalars, parsed.query(), parsed.operationName());
+                fieldAuthorizationPlanner.requirePermission(plan, authContext);
                 if ("SUBSCRIPTION".equals(plan.operationType())) {
                     // Real AppSync serves subscriptions over its separate realtime endpoint, not
                     // this plain-HTTP one; graphql-java itself has no opinion on that, so Floci

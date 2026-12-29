@@ -67,7 +67,10 @@ public class TableDefinition {
     private Map<String, Long> replicaReadCapacity = new LinkedHashMap<>();
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
+    private boolean stronglyConsistent;
+    private String witnessRegion;
     private String globalTableHomeRegion;
+    private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
@@ -355,6 +358,17 @@ public class TableDefinition {
         this.globalTableHomeRegion = globalTableHomeRegion;
     }
 
+    public boolean isStronglyConsistent() { return stronglyConsistent; }
+    public void setStronglyConsistent(boolean stronglyConsistent) { this.stronglyConsistent = stronglyConsistent; }
+
+    public String getWitnessRegion() { return witnessRegion; }
+    public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
+
+    public boolean isDisassociationProtectionEnabled() { return disassociationProtectionEnabled; }
+    public void setDisassociationProtectionEnabled(boolean disassociationProtectionEnabled) {
+        this.disassociationProtectionEnabled = disassociationProtectionEnabled;
+    }
+
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
     public void setOnDemandMaxReadRequestUnits(Integer v) { this.onDemandMaxReadRequestUnits = v; }
 
@@ -398,23 +412,6 @@ public class TableDefinition {
             }
         }
         return null;
-    }
-
-    /**
-     * Returns all sort key attribute names in key-schema order. For a composite sort key this
-     * contains more than one element; ordering must consider all of them, not just the first.
-     *
-     * <p>{@code @JsonIgnore}d: it is derived from {@code keySchema} (redundant with
-     * {@link #getSortKeyName()}), and without a backing setter Jackson's getter-as-setter
-     * fallback tries to append into the immutable list this method returns, throwing
-     * {@code UnsupportedOperationException} on deserialization whenever the table has a sort key.
-     */
-    @JsonIgnore
-    public List<String> getSortKeyNames() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .toList();
     }
 
     public Optional<GlobalSecondaryIndex> findGsi(String indexName) {

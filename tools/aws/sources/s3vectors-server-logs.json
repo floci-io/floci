@@ -1,0 +1,45 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-server-logs.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3vectors_server_logs.py",
+    "retrieved": "2026-12-27",
+    "note": "Each sentence of the S3 User Guide's page on server access logging for S3 Vectors saying what is needed on a bucket, with the actions it names, and each statement of its policies that allows a service principal, with the sentence before the policy."
+  },
+  "permissions": [
+    {
+      "bucket": "vector",
+      "sentence": "On the vector bucket, you need s3vectors:PutVectorBucketLogging to turn logging on or off, and s3vectors:GetVectorBucketLogging to view the logging configuration.",
+      "actions": [
+        "s3vectors:PutVectorBucketLogging",
+        "s3vectors:GetVectorBucketLogging"
+      ]
+    },
+    {
+      "bucket": "destination",
+      "sentence": "On the destination bucket, you need s3:ListBucket, s3:GetBucketLocation, s3:GetEncryptionConfiguration, and s3:GetBucketObjectLockConfiguration. S3 Vectors uses these permissions to check the destination bucket requirements when you turn on logging.",
+      "actions": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketObjectLockConfiguration"
+      ]
+    },
+    {
+      "bucket": "destination",
+      "sentence": "If you use the Amazon S3 console to turn on logging, you also need s3:GetBucketPolicy and s3:PutBucketPolicy on the destination bucket so that the console can update the bucket policy.",
+      "actions": [
+        "s3:GetBucketPolicy",
+        "s3:PutBucketPolicy"
+      ]
+    }
+  ],
+  "policies": [
+    {
+      "sentence": "If you use the Amazon S3 console to turn on server access logging, the console automatically updates the bucket policy on the destination bucket to grant this permission. If you turn on logging with the AWS SDKs, the AWS CLI, or the S3 Vectors API, you must add the bucket policy to the destination bucket yourself.",
+      "service": "logging.s3.amazonaws.com",
+      "action": "s3:PutObject"
+    }
+  ]
+}

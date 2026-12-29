@@ -369,7 +369,11 @@ public final class DynamoDbTableNames {
      * report them, the length first. The length counts UTF-16 units, so an emoji counts twice.
      */
     static List<String> nameViolations(String tableName) {
-        return violations(tableName, "tableName", "Member must ", tableName, tableName.length());
+        return olderNameViolations(tableName, "tableName");
+    }
+
+    static List<String> olderNameViolations(String name, String memberPath) {
+        return violations(name, memberPath, "Member must ", name, name.length());
     }
 
     /** The length problem, then the pattern problem, of a table name the error quotes as {@code value}. */

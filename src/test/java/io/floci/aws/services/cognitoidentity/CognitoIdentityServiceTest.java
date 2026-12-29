@@ -9,7 +9,9 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
+import io.floci.aws.services.cognitoidentity.model.PooledIdentity;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ManualClock;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -23,6 +25,7 @@ import java.security.KeyFactory;
 import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.X509EncodedKeySpec;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -30,11 +33,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -52,17 +58,20 @@ class CognitoIdentityServiceTest {
     private static final String NORTH = "cognito-idp.us-east-1.amazonaws.com/us-east-1_north";
     private static final String SOUTH = "cognito-idp.us-east-1.amazonaws.com/us-east-1_south";
     private static final String IDENTITY_ID = "us-east-1:[0-9a-f-]{36}";
+    private static final String IDENTITY = "us-east-1:00000000-0000-4000-8000-00000000000a";
     private static final String SIGNATURE = "c2lnbmF0dXJl";
     private static final String DEVELOPER = "login.example.com";
 
     private final InMemoryStorage<String, IdentityPool> raw = new InMemoryStorage<>();
     private final CognitoService userPools = userPools();
+    private final ManualClock clock = new ManualClock(Instant.parse("2026-12-27T10:00:00.123456Z"));
     private final CognitoIdentityService service = new CognitoIdentityService(
             new InMemoryStorageFactory(ACCOUNT).withStore("cognitoidentity-pools.json",
                     new AccountAwareStorageBackend<>(raw, null, ACCOUNT)),
             new RegionResolver(REGION, ACCOUNT),
             JacksonConfig.jsonMapper(),
-            userPools);
+            userPools,
+            clock);
 
     // A user pool issues its tokens under Floci's base URL, as CognitoService.getIssuer gives it, and a token here
     // carries the signature of the user pool its iss names when its signature part is SIGNATURE.
@@ -94,6 +103,135 @@ class CognitoIdentityServiceTest {
         assertNotEquals(first, second);
         assertRefused("NotAuthorizedException", "Unauthenticated access is not supported for this identity pool.",
                 () -> service.getId(closed, null, REGION));
+    }
+
+    @Test
+    void aGuestIsDescribedWithoutLoginsUntilOneIsLinkedToIt() {
+        String poolId = developerPool();
+        String guest = service.getId(poolId, null, REGION);
+        Instant created = Instant.parse("2026-12-27T10:00:00.123Z");
+        assertEquals(new PooledIdentity(guest, poolId, created, created, List.of()),
+                service.describeIdentity(guest, REGION));
+
+        clock.advance(Duration.ofSeconds(5));
+        signIn(poolId, guest, "member");
+        PooledIdentity linked = new PooledIdentity(guest, poolId, created, created.plusSeconds(5), List.of(DEVELOPER));
+        assertEquals(linked, service.describeIdentity(guest, REGION));
+
+        clock.advance(Duration.ofSeconds(5));
+        signIn(poolId, guest, "member");
+        assertEquals(linked, service.describeIdentity(guest, REGION), "a login it already has changes nothing");
+        assertRefused("ResourceNotFoundException", "Identity '" + guest + "' not found.",
+                () -> service.describeIdentity(guest, "eu-west-1"));
+    }
+
+    @Test
+    void anIdentityOfAnotherPoolTakesNoLogin() {
+        String guest = service.getId(developerPool(), null, REGION);
+        String other = developerPool();
+        assertRefused("ResourceNotFoundException", "Identity '" + guest + "' not found.",
+                () -> signIn(other, guest, "member"));
+    }
+
+    @Test
+    void identitiesAreListedNewestFirstAPageAtATime() {
+        String poolId = developerPool();
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            ids.addFirst(service.getId(poolId, null, REGION));
+            clock.advance(Duration.ofSeconds(1));
+        }
+        service.getId(developerPool(), null, REGION);
+
+        CognitoIdentityService.IdentityPage first = service.listIdentities(poolId, 1, null, REGION);
+        assertEquals(ids.subList(0, 1), ids(first));
+        service.deleteIdentities(ids.subList(0, 1), REGION);
+        CognitoIdentityService.IdentityPage rest = service.listIdentities(poolId, 2, first.nextToken(), REGION);
+        assertEquals(ids.subList(1, 3), ids(rest));
+        assertNull(rest.nextToken());
+
+        String otherPool = developerPool();
+        assertRefused("InvalidParameterException", "Invalid NextToken: " + first.nextToken(),
+                () -> service.listIdentities(otherPool, 1, first.nextToken(), REGION));
+    }
+
+    @Test
+    void aDeletedIdentityLosesItsLoginsAndUnknownIdsArePassedOver() {
+        String poolId = developerPool();
+        String identity = signIn(poolId, null, "member");
+        String kept = signIn(poolId, null, "other");
+        String unknown = "us-east-1:00000000-0000-4000-8000-000000000001";
+
+        assertRefused("InvalidParameterException", "List of identityIds contains duplicates.",
+                () -> service.deleteIdentities(List.of(identity, unknown, identity), REGION));
+        service.deleteIdentities(List.of(unknown, identity), REGION);
+
+        assertRefused("ResourceNotFoundException", "Identity '" + identity + "' not found.",
+                () -> service.describeIdentity(identity, REGION));
+        assertEquals(kept, signIn(poolId, null, "other"));
+        assertNotEquals(identity, signIn(poolId, null, "member"));
+    }
+
+    @Test
+    void theIdentitiesOfADeletedPoolAreGone() {
+        String poolId = developerPool();
+        String guest = service.getId(poolId, null, REGION);
+        service.deleteIdentityPool(poolId, REGION);
+        assertRefused("ResourceNotFoundException", "Identity '" + guest + "' not found.",
+                () -> service.describeIdentity(guest, REGION));
+    }
+
+    @Test
+    void anIdentityAnEarlierFlociLinkedIsReadFromItsPool() {
+        String poolId = pool(true, provider(NORTH, false)).getIdentityPoolId();
+        IdentityPool pool = service.describeIdentityPool(poolId, REGION);
+        pool.getDeveloperIdentities().put(NORTH + ":user:1", IDENTITY);
+        pool.getDeveloperIdentities().put("retired.example.com:user", IDENTITY);
+
+        PooledIdentity identity = service.describeIdentity(IDENTITY, REGION);
+        assertEquals(List.of(NORTH, "retired.example.com"), identity.logins());
+        assertEquals(Instant.parse("2026-12-27T10:00:00.123Z"), identity.creationDate());
+        assertEquals(List.of(identity), service.listIdentities(poolId, 60, null, REGION).identities());
+
+        service.deleteIdentities(List.of(IDENTITY), REGION);
+        assertEquals(List.of(), service.listIdentities(poolId, 60, null, REGION).identities());
+    }
+
+    @Test
+    void anIdentityAnEarlierFlociLinkedKeepsTheProvidersThePoolDrops() {
+        String poolId = pool(true, provider("host.example.com:8443/oidc", false)).getIdentityPoolId();
+        Map<String, String> linked = service.describeIdentityPool(poolId, REGION).getDeveloperIdentities();
+        linked.put("host.example.com:8443/oidc:user", IDENTITY);
+        String retired = REGION + ":0b6b2c1e-1f6e-4d7a-9a51-3c1f7f0e2d4a";
+        linked.put("https://retired.example.com:user:1", retired);
+        IdentityPool update = new IdentityPool();
+        update.setIdentityPoolId(poolId);
+        update.setIdentityPoolName("get id");
+        update.setAllowUnauthenticatedIdentities(true);
+
+        service.updateIdentityPool(update, REGION);
+
+        assertEquals(List.of("host.example.com:8443/oidc"), service.describeIdentity(IDENTITY, REGION).logins());
+        assertEquals(List.of("https://retired.example.com"), service.describeIdentity(retired, REGION).logins());
+        assertEquals(Set.of(IDENTITY, retired),
+                Set.copyOf(ids(service.listIdentities(poolId, 60, null, REGION))));
+    }
+
+    private String developerPool() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("developer");
+        spec.setAllowUnauthenticatedIdentities(true);
+        spec.setDeveloperProviderName(DEVELOPER);
+        return service.createIdentityPool(spec, REGION).getIdentityPoolId();
+    }
+
+    private String signIn(String poolId, String identityId, String user) {
+        return service.getOpenIdTokenForDeveloperIdentity(poolId, identityId, Map.of(DEVELOPER, user), Map.of(), null,
+                REGION).identityId();
+    }
+
+    private static List<String> ids(CognitoIdentityService.IdentityPage page) {
+        return page.identities().stream().map(PooledIdentity::identityId).toList();
     }
 
     @Test
@@ -382,13 +520,6 @@ class CognitoIdentityServiceTest {
         long now = Long.parseLong(message.group(1));
         assertTrue(before <= now && now <= after, refused.getMessage());
         assertEquals("NotAuthorizedException", refused.getErrorCode());
-        assertEquals(400, refused.getHttpStatus());
-    }
-
-    private static void assertRefused(String code, String message, Executable call) {
-        AwsException refused = assertThrows(AwsException.class, call);
-        assertEquals(code, refused.getErrorCode());
-        assertEquals(message, refused.getMessage());
         assertEquals(400, refused.getHttpStatus());
     }
 

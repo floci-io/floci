@@ -1,9 +1,11 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -51,6 +53,19 @@ public class AccountResolver {
             return akid;
         }
         return defaultAccountId;
+    }
+
+    /**
+     * The account whose root user Floci takes {@code accessKeyId} for: the account it is the ID of, or
+     * {@code requestAccountId}, the request's own, for the local {@code test} key. Empty for any other key, which is
+     * one IAM holds or none.
+     */
+    public static Optional<String> rootAccountOf(String accessKeyId, String requestAccountId) {
+        if (isAccountId(accessKeyId)) {
+            return Optional.of(accessKeyId);
+        }
+        return SigV4RequestValidator.LEGACY_ACCESS_KEY_ID.equals(accessKeyId) ? Optional.of(requestAccountId)
+                : Optional.empty();
     }
 
     /**

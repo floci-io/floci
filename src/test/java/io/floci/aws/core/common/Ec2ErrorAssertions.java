@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.SignedRestRequests;
 import io.floci.aws.testutil.AwsRequestSigner;
 
 import java.net.URI;
@@ -20,8 +21,7 @@ final class Ec2ErrorAssertions {
                                int expectedStatus, String expectedCode, String expectedMessage) throws Exception {
         Map<String, String> query = Map.of("Action", "DescribeVpcs", "Version", "2016-11-15");
         if (presigned) {
-            given().urlEncodingEnabled(false)
-                    .get(signer.presignedUri("GET", endpoint, query, new byte[0])).then()
+            SignedRestRequests.getPresigned(endpoint, signer, query).then()
                     .statusCode(expectedStatus).body("Response.Errors.Error.Code", equalTo(expectedCode))
                     .body("Response.Errors.Error.Message", startsWith(expectedMessage))
                     .body("Response.RequestID", not(emptyOrNullString()));

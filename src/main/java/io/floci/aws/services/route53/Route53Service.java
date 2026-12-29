@@ -3,6 +3,7 @@ package io.floci.aws.services.route53;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConditionSpelling;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
@@ -12,6 +13,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrCollection;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
@@ -43,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class Route53Service implements Resettable, RequestConditionSpelling {
@@ -52,6 +56,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private static final List<String> DEFAULT_NAME_SERVERS = List.of("ns-1.awsdns-01.org", "ns-2.awsdns-02.net",
             "ns-3.awsdns-03.com", "ns-4.awsdns-04.co.uk");
     private static final List<String> NAME_SERVER_TLDS = List.of("org", "net", "com", "co.uk");
+    private static final int MAX_HEALTH_CHECK_ID_LENGTH = 64;
     private static final int MAX_VPC_ASSOCIATIONS_PER_ZONE = 300;
     private static final int MAX_VPC_ASSOCIATION_AUTHORIZATIONS = 1000;
 
@@ -65,6 +70,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     private final StorageBackend<String, ChangeInfo> changeStore;
     private final StorageBackend<String, Map<String, String>> tagStore;
     private final StorageBackend<String, List<VpcAssociation>> vpcAuthorizationStore;
+    private final CidrCollections cidrCollections;
     private final List<String> nameServers;
     private final List<Boolean> configuredNameServerSlots;
     private final String defaultAccountId;
@@ -93,6 +99,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         this.vpcAuthorizationStore = factory.create("route53", "route53-vpc-association-authorizations.json",
                 new TypeReference<Map<String, List<VpcAssociation>>>() {});
+        this.cidrCollections = new CidrCollections(factory, regionResolver);
 
         EmulatorConfig.Route53ServiceConfig r53 = config.services().route53();
         List<Optional<String>> configuredNames = List.of(
@@ -633,7 +640,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         for (Map<String, Object> change : changes) {
             String action = (String) change.get("action");
             ResourceRecordSet rrs = (ResourceRecordSet) change.get("rrs");
-            validateChange(action, rrs, current, zone.getName());
+            validateChange(action, rrs, current, zone);
             applyChange(action, rrs, current);
         }
 
@@ -732,6 +739,10 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return hc;
     }
 
+    public long getHealthCheckCount() {
+        return healthCheckStore.keys().size();
+    }
+
     public HealthCheck getHealthCheck(String id) {
         return healthCheckStore.get(id).orElseThrow(() ->
                 new AwsException("NoSuchHealthCheck",
@@ -767,6 +778,18 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     public Map<String, String> listTagsForResource(String resourceType, String resourceId) {
         requireTaggedResource(resourceType, resourceId);
         return tagStore.get(resourceType + "/" + resourceId).orElse(Collections.emptyMap());
+    }
+
+    /** The tags of each of {@code resourceIds}, in the order given; one that does not exist fails them all. */
+    public Map<String, Map<String, String>> listTagsForResources(String resourceType, List<String> resourceIds) {
+        Map<String, Map<String, String>> tags = new LinkedHashMap<>();
+        for (String resourceId : resourceIds) {
+            if ("healthcheck".equals(resourceType)) {
+                Route53RequestShapes.requireLength("healthCheckId", resourceId, MAX_HEALTH_CHECK_ID_LENGTH);
+            }
+            tags.put(resourceId, listTagsForResource(resourceType, resourceId));
+        }
+        return tags;
     }
 
     public void changeTagsForResource(String resourceType, String resourceId,
@@ -819,6 +842,81 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         return AccountAwareStorageBackend.readInAccount(tagStore, accountId, type + "/" + id)
                 .<Map<String, String>>map(LinkedHashMap::new)
                 .orElse(Map.of());
+    }
+
+    // ── CIDR collections ──────────────────────────────────────────────────────
+
+    synchronized CidrCollection createCidrCollection(String name, String callerReference) {
+        return cidrCollections.create(name, callerReference);
+    }
+
+    synchronized ChangeInfo changeCidrCollection(String id, Long version, List<CidrCollections.Change> changes) {
+        cidrCollections.change(id, version, changes);
+        return newChange(null);
+    }
+
+    synchronized void deleteCidrCollection(String id) {
+        cidrCollections.delete(id, recordStore.scan(zoneId -> true).stream()
+                .flatMap(List::stream)
+                .map(ResourceRecordSet::getCidrRoutingConfig)
+                .anyMatch(routing -> routing != null && id.equals(routing.collectionId())));
+    }
+
+    PaginatedResult<CidrCollection> listCidrCollections(String maxResults, String nextToken) {
+        return cidrCollections.list(maxResults, nextToken);
+    }
+
+    PaginatedResult<String> listCidrLocations(String id, String maxResults, String nextToken) {
+        return cidrCollections.locations(id, maxResults, nextToken);
+    }
+
+    PaginatedResult<CidrCollections.Block> listCidrBlocks(String id, String locationName, String maxResults,
+                                                          String nextToken) {
+        return cidrCollections.blocks(id, locationName, maxResults, nextToken);
+    }
+
+    /**
+     * A record set routed by CIDR names a location of a collection, the one its siblings, the record sets of the same
+     * name and type, name. They are all routed by CIDR or none is, and a private hosted zone cannot route by CIDR.
+     */
+    private void validateCidrRouting(ResourceRecordSet rrs, List<ResourceRecordSet> current, HostedZone zone) {
+        CidrRoutingConfig routing = rrs.getCidrRoutingConfig();
+        String name = normalizeRecordName(rrs.getName());
+        List<ResourceRecordSet> siblings = current.stream()
+                .filter(sibling -> !sameRecord(sibling, rrs) && rrs.getType().equals(sibling.getType())
+                        && name.equals(normalizeRecordName(sibling.getName())))
+                .toList();
+        if (siblings.stream().anyMatch(sibling -> (sibling.getCidrRoutingConfig() == null) != (routing == null))) {
+            throw refusedRecordSet(name, rrs, " cannot be created because IP-based and other RRSets cannot have the "
+                    + "same name and type");
+        }
+        if (routing == null) {
+            return;
+        }
+        if (blankToNull(rrs.getSetIdentifier()) == null) {
+            throw refusedRecordSet(name, rrs, " has a CidrRoutingConfig and requires a SetIdentifier");
+        }
+        if (zone.isPrivateZone()) {
+            throw refusedRecordSet(name, rrs, " cannot use IP-based routing in a private hosted zone");
+        }
+        for (ResourceRecordSet sibling : siblings) {
+            CidrRoutingConfig held = sibling.getCidrRoutingConfig();
+            if (!held.collectionId().equals(routing.collectionId())) {
+                throw refusedRecordSet(name, rrs, ", SetIdentifier " + sibling.getSetIdentifier()
+                        + ", and routing to CidrCollectionId=" + routing.collectionId() + " CidrLocationId="
+                        + routing.locationName() + " cannot be created because a CIDR RRSets with a different "
+                        + "collection id (" + held.collectionId() + ") already exist");
+            }
+        }
+        if (!cidrCollections.holds(routing)) {
+            throw refusedRecordSet(name, rrs, " routes to CidrCollectionId=" + routing.collectionId()
+                    + " CidrLocationId=" + routing.locationName() + ", which does not exist");
+        }
+    }
+
+    private static AwsException refusedRecordSet(String name, ResourceRecordSet rrs, String reason) {
+        return new AwsException("InvalidChangeBatch",
+                "[RRSet with DNS name " + name + ", type " + rrs.getType() + reason + "]", 400);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1012,6 +1110,20 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
     public boolean hasAuthoritativePublicZone(String name) {
         return authoritativePublicZone(name).isPresent();
+    }
+
+    /**
+     * The name servers that the closest public hosted zone above {@code name} delegates it to, none when it does not.
+     * Empty when no public zone is authoritative there.
+     */
+    public Optional<List<String>> delegatedNameServers(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(normalized.substring(normalized.indexOf('.') + 1))
+                .map(zone -> zone.records().stream()
+                        .filter(record -> "NS".equals(record.getType())
+                                && normalizeName(record.getName()).equalsIgnoreCase(normalized))
+                        .flatMap(record -> Stream.ofNullable(record.getRecords()).flatMap(List::stream))
+                        .map(ResourceRecord::getValue).toList());
     }
 
     private Optional<PublicDnsZone> authoritativePublicZone(String name) {
@@ -1290,7 +1402,8 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     }
 
     private void validateChange(String action, ResourceRecordSet rrs,
-                                List<ResourceRecordSet> current, String zoneName) {
+                                List<ResourceRecordSet> current, HostedZone hostedZone) {
+        String zoneName = hostedZone.getName();
         String recordName = normalizeRecordName(rrs.getName());
         String zone = normalizeRecordName(zoneName);
         if (!".".equals(zone) && !DomainNames.isWithin(recordName, zone)) {
@@ -1301,6 +1414,9 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if ("DELETE".equals(action) && isApexSoaOrNs(rrs, zoneName)) {
             throw new AwsException("InvalidChangeBatch",
                     "Invalid resource record set: Deleting the SOA or NS record at the zone apex is not permitted.", 400);
+        }
+        if (!"DELETE".equals(action)) {
+            validateCidrRouting(rrs, current, hostedZone);
         }
         if ("CREATE".equals(action)) {
             boolean exists = current.stream().anyMatch(r -> sameRecord(r, rrs));
@@ -1383,6 +1499,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
                 && Objects.equals(a.getFailover(), b.getFailover())
                 && Objects.equals(a.getHealthCheckId(), b.getHealthCheckId())
                 && Objects.equals(a.getMultiValueAnswer(), b.getMultiValueAnswer())
+                && Objects.equals(a.getCidrRoutingConfig(), b.getCidrRoutingConfig())
                 && aliasTargetsMatch(a.getAliasTarget(), b.getAliasTarget())
                 && recordValuesMatch(a.getRecords(), b.getRecords());
     }

@@ -28,7 +28,6 @@ import io.floci.aws.core.common.dns.DnsClientVpcSource;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.dns.DnsForwardingRule;
 import io.floci.aws.core.common.dns.DnsForwardingRuleSource;
-import io.floci.aws.core.common.dns.DnsRecord;
 import io.floci.aws.core.common.dns.DnsRecordSource;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExitWatcher;
@@ -80,6 +79,7 @@ import io.floci.aws.services.eks.model.NodegroupStatus;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.DockerHostResolver;
@@ -198,6 +198,14 @@ public class EksClusterManager
     static final String SERVICE_LB_LABEL = "io.floci.eks.service-lb";
     /** On a node whose API server dials kubelets directly ({@code --egress-selector-mode=disabled}): {@code disabled}. */
     static final String EGRESS_SELECTOR_LABEL = "io.floci.eks.egress-selector";
+    /**
+     * On a node whose API server asks the token webhook's access-entries route and the authorization webhook:
+     * {@code true}. A node started before access entries were applied asks neither, so its callers keep the legacy
+     * identity; one started after that but before the label asks both without carrying it and, where access entries
+     * decide who callers are (the token webhook on and {@link EksWorkerAuthentication#entriesApply}), is replaced once
+     * on its volume when the cluster is restored, which changes nothing for its callers.
+     */
+    static final String ACCESS_ENTRIES_WEBHOOK_LABEL = "io.floci.eks.access-entries-webhook";
     private static final Pattern HOSTNAME = Pattern.compile(
             "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*");
 
@@ -1425,7 +1433,9 @@ public class EksClusterManager
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-config-file="
                             + AUTHORIZATION_WEBHOOK_CONFIG_PATH);
                     serverArgs.add("--kube-apiserver-arg=authorization-webhook-version=v1");
+                    specBuilder.withLabels(Map.of(ACCESS_ENTRIES_WEBHOOK_LABEL, "true"));
                 } else {
+                    LOG.warnv("EKS token-webhook disabled for cluster {0}", cluster.getName());
                     webhookLocalFile = null;
                     authorizationWebhookLocalFile = null;
                 }
@@ -1666,7 +1676,22 @@ public class EksClusterManager
         // port-forward fail: with Auto Mode compute on, it's replaced too. Without it, no such node can join.
         boolean egressTunnelled = computeOn(cluster) && (existingLabels == null
                 || !"disabled".equals(existingLabels.get(EGRESS_SELECTOR_LABEL)));
-        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || onAnotherNetwork(existing.get())
+        // A node from before its API server asked the access-entries webhooks authenticates every IAM caller of the
+        // cluster's account as the legacy cluster-admin identity: where access entries decide who callers are, it's
+        // replaced too, so its callers are the identities their entries name, as on a cluster created now.
+        // A replacement that couldn't write the webhooks' kubeconfigs would come up without them, and without the
+        // label, to be replaced again at every restore: the survivor is kept until they can be written.
+        boolean entriesUnasked = config.services().eks().iamAuthWebhook()
+                && EksWorkerAuthentication.entriesApply(config, cluster) && (existingLabels == null
+                || !"true".equals(existingLabels.get(ACCESS_ENTRIES_WEBHOOK_LABEL)));
+        if (entriesUnasked && (writeWebhookKubeconfig(cluster) == null
+                || writeAuthorizationWebhookKubeconfig(cluster) == null)) {
+            LOG.warnv("EKS cluster {0}: replacing its node for the access-entries webhooks is put off until their "
+                    + "kubeconfigs can be written", cluster.getName());
+            entriesUnasked = false;
+        }
+        if (capacityChanged || privateMounts || serviceLbChanged || egressTunnelled || entriesUnasked
+                || onAnotherNetwork(existing.get())
                 || !endpointHost.equals(certificateHost(existingLabels)) || podNetworkChanged(cluster, existingLabels)
                 || registryMirrorChanged(cluster, existingLabels) || privateEndpointUnnamed(cluster, existingLabels)) {
             replaceClusterContainer(cluster, null);
@@ -3091,8 +3116,9 @@ public class EksClusterManager
     /**
      * Writes the token-webhook kubeconfig for the given cluster to Floci's local filesystem and
      * returns its path (basename {@value #WEBHOOK_CONFIG_FILE}), or {@code null} if it could not be
-     * written (in which case the caller skips the webhook so cluster creation still succeeds). The
-     * file is later streamed into the container via the Docker API, so no host path is involved.
+     * written. On {@code null} a new node starts without the webhooks, so cluster creation still
+     * succeeds, and a surviving node is kept as it is rather than replaced. The file is later
+     * streamed into the container via the Docker API, so no host path is involved.
      */
     private String writeWebhookKubeconfig(Cluster cluster) {
         String clusterName = cluster.getName();
@@ -3102,7 +3128,7 @@ public class EksClusterManager
             Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
                     + config.port() + accessEntriesWebhookPath(cluster, clusterRegion(cluster))));
         } catch (IOException e) {
-            LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write kubeconfig: {1}",
+            LOG.warnv("EKS cluster {0}: could not write the token webhook kubeconfig: {1}",
                     clusterName, e.getMessage());
             return null;
         }
@@ -3111,7 +3137,7 @@ public class EksClusterManager
 
     /**
      * As {@link #writeWebhookKubeconfig}, for the authorization webhook (basename
-     * {@value #AUTHORIZATION_WEBHOOK_CONFIG_FILE}); {@code null} turns both webhooks off for the cluster.
+     * {@value #AUTHORIZATION_WEBHOOK_CONFIG_FILE}); its callers treat {@code null} as for the token webhook.
      */
     private String writeAuthorizationWebhookKubeconfig(Cluster cluster) {
         Path localFile = localClusterFile(cluster, "webhook", AUTHORIZATION_WEBHOOK_CONFIG_FILE);
@@ -3120,8 +3146,8 @@ public class EksClusterManager
             Files.writeString(localFile, buildWebhookKubeconfig("http://" + dockerHostResolver.resolve() + ":"
                     + config.port() + authorizationWebhookPath(cluster, clusterRegion(cluster))));
         } catch (IOException e) {
-            LOG.warnv("EKS token-webhook disabled for cluster {0}: could not write the authorization webhook "
-                    + "kubeconfig: {1}", cluster.getName(), e.getMessage());
+            LOG.warnv("EKS cluster {0}: could not write the authorization webhook kubeconfig: {1}",
+                    cluster.getName(), e.getMessage());
             return null;
         }
         return localFile.toString();

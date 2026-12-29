@@ -441,6 +441,79 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * An EKS cluster request is checked with {@code eks:kubeApiServerConfig}, "whether the kube-api-server
+     * configuration is present in the create / update cluster request", true where it carries the
+     * {@code kubeApiServerConfig}: a deny on it refuses a cluster made with one, and serves one made without it.
+     */
+    @Test
+    void anEksClusterMadeWithAnApiServerConfigurationIsCheckedAsOne() {
+        UserCredentials user = deniedWhen("eks:CreateCluster", "{\"Bool\":{\"eks:kubeApiServerConfig\":\"true\"}}");
+        String cluster = "{\"name\":\"%s\",\"roleArn\":\"arn:aws:iam::%s:role/eks-role\",\"version\":\"1.29\"%s}";
+        rest(user.accessKeyId(), "eks").body(cluster.formatted("named-keys-" + suffix(), ACCOUNT,
+                        ",\"kubeApiServerConfig\":{\"eventTtl\":\"10m\"}"))
+                .post("/clusters").then().statusCode(403)
+                .body(containsString("eks:CreateCluster")).body(containsString("with an explicit deny"));
+        String plain = "named-keys-" + suffix();
+        cleanup.register(() -> rest(ACCOUNT, "eks").delete("/clusters/" + plain));
+        rest(user.accessKeyId(), "eks").body(cluster.formatted(plain, ACCOUNT, "")).post("/clusters").then()
+                .statusCode(200);
+    }
+
+    /**
+     * ECS's keys whose members its documentation names: a deny where {@code ecs:fargate-ephemeral-storage-kms-key} is
+     * null, the Fargate ephemeral storage page's own example, refuses a cluster made without a
+     * {@code fargateEphemeralStorageKmsKeyId} and serves one made with it; and a deny on
+     * {@code ecs:enable-execute-command} being {@code true} refuses a service made with ECS Exec turned on, and not one
+     * made without it, while the ECS Exec page's allow where the key is {@code false}, so that "users can only launch
+     * tasks when ECS Exec is turned off", serves a service leaving ECS Exec out, which has it off, and refuses one
+     * turning it on.
+     */
+    @Test
+    void anEcsRequestIsCheckedWithTheMembersItsDocumentationNames() {
+        UserCredentials clusters = deniedWhen("ecs:CreateCluster",
+                "{\"Null\":{\"ecs:fargate-ephemeral-storage-kms-key\":\"true\"}}");
+        String cluster = "{\"clusterName\":\"%s\"%s}";
+        json("ecs", ECS + "CreateCluster", clusters.accessKeyId(), cluster.formatted("named-keys-" + suffix(), ""))
+                .statusCode(400).body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+        String keyed = "named-keys-" + suffix();
+        cleanup.register(() -> json("ecs", ECS + "DeleteCluster", ACCOUNT, "{\"cluster\":\"" + keyed + "\"}"));
+        json("ecs", ECS + "CreateCluster", clusters.accessKeyId(), cluster.formatted(keyed,
+                ",\"configuration\":{\"managedStorageConfiguration\":"
+                        + "{\"fargateEphemeralStorageKmsKeyId\":\"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111\"}}"))
+                .statusCode(200);
+        String family = "named-keys-" + suffix();
+        json("ecs", ECS + "RegisterTaskDefinition", ACCOUNT, ("{\"family\":\"%s\",\"containerDefinitions\":"
+                + "[{\"name\":\"web\",\"image\":\"nginx\",\"memory\":128}]}").formatted(family)).statusCode(200);
+        cleanup.register(() -> json("ecs", ECS + "DeregisterTaskDefinition", ACCOUNT,
+                "{\"taskDefinition\":\"" + family + ":1\"}"));
+        String service = "{\"cluster\":\"" + keyed + "\",\"serviceName\":\"%s\",\"taskDefinition\":\"" + family
+                + "\",\"desiredCount\":0%s}";
+        UserCredentials services = deniedWhen("ecs:CreateService",
+                "{\"StringEquals\":{\"ecs:enable-execute-command\":\"true\"}}");
+        json("ecs", ECS + "CreateService", services.accessKeyId(), service.formatted("exec",
+                ",\"enableExecuteCommand\":true")).statusCode(400).body(containsString("AccessDenied"))
+                .body(containsString("with an explicit deny"));
+        createService(services, service.formatted("plain", ""), keyed, "plain");
+        String authorization = auth(ACCOUNT, "iam");
+        String name = "named-keys-" + suffix();
+        UserCredentials execOff = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ecs:RunTask","ecs:StartTask",
+                "ecs:CreateService","ecs:UpdateService"],"Resource":"*",
+                "Condition":{"StringEquals":{"ecs:enable-execute-command":"false"}}}]}""");
+        createService(execOff, service.formatted("off", ""), keyed, "off");
+        json("ecs", ECS + "CreateService", execOff.accessKeyId(), service.formatted("on",
+                ",\"enableExecuteCommand\":true")).statusCode(400).body(containsString("AccessDenied"));
+    }
+
+    /** A service {@code user} makes in {@code cluster}, deleted after the test. */
+    private void createService(UserCredentials user, String body, String cluster, String service) {
+        cleanup.register(() -> json("ecs", ECS + "DeleteService", ACCOUNT,
+                "{\"cluster\":\"" + cluster + "\",\"service\":\"" + service + "\",\"force\":true}"));
+        json("ecs", ECS + "CreateService", user.accessKeyId(), body).statusCode(200);
+    }
+
+    /**
      * {@code ecs:namespace} of a request naming the Cloud Map namespace of its Service Connect configuration, or the
      * one whose services it lists, by its name is the ARN Cloud Map holds that namespace under, so a condition on that
      * ARN refuses a request naming the namespace either way, and serves one naming another namespace.
@@ -706,6 +779,39 @@ class NamedRequestConditionKeysIntegrationTest {
                 .statusCode(400)
                 .body(containsString("SerializationException"))
                 .body(containsString("NUMBER_VALUE can not be converted to a Boolean"));
+    }
+
+    /**
+     * A create giving no {@code TLSEnabled} is checked with {@code memorydb:TLSEnabled} true, as the Service
+     * Authorization Reference's row says the key "defaults to true value if parameter is not present".
+     */
+    @Test
+    void aMemoryDbCreateGivingNoTlsIsCheckedAsTrue() {
+        UserCredentials user = deniedWhen("memorydb:CreateCluster", "{\"Bool\":{\"memorydb:TLSEnabled\":\"true\"}}");
+
+        json("memorydb", "AmazonMemoryDB.CreateCluster", user.accessKeyId(), "{\"ClusterName\":\"named-keys-"
+                + suffix() + "\",\"NodeType\":\"db.t4g.small\",\"ACLName\":\"open-access\"}")
+                .statusCode(400).body(containsString("AccessDenied"));
+    }
+
+    /**
+     * {@code memorydb:UserAuthenticationMode} is the {@code Type} of a new user's {@code AuthenticationMode}, which the
+     * Service Authorization Reference's row names "the UserAuthenticationMode.Type parameter in the request".
+     */
+    @Test
+    void aMemoryDbUserIsCheckedOnTheTypeOfItsAuthenticationMode() {
+        UserCredentials user = deniedWhen("memorydb:CreateUser",
+                "{\"StringEquals\":{\"memorydb:UserAuthenticationMode\":\"iam\"}}");
+        String name = "named-keys-" + suffix();
+        String create = "{\"UserName\":\"" + name + "\",\"AccessString\":\"on ~* +@all\",\"AuthenticationMode\":%s}";
+        cleanup.register(() -> json("memorydb", "AmazonMemoryDB.DeleteUser", ACCOUNT,
+                "{\"UserName\":\"" + name + "\"}"));
+
+        json("memorydb", "AmazonMemoryDB.CreateUser", user.accessKeyId(), create.formatted("{\"Type\":\"iam\"}"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("memorydb", "AmazonMemoryDB.CreateUser", user.accessKeyId(),
+                create.formatted("{\"Type\":\"password\",\"Passwords\":[\"named-keys-password\"]}"))
+                .statusCode(200);
     }
 
     /**
@@ -1304,9 +1410,74 @@ class NamedRequestConditionKeysIntegrationTest {
         return user;
     }
 
+    /**
+     * A Payment Cryptography export is checked with {@code payment-cryptography:WrappingKeyIdentifier}, "the
+     * WrappingKeyIdentifier specified in the request", in whichever member of its key material holds one, and with
+     * {@code payment-cryptography:ExportKeyMaterial}, "the type of key material being exported [Tr34KeyBlock,
+     * Tr31KeyBlock, ...]", the name of the member it gives: a deny on either refuses the export it names, and lets an
+     * export naming another past IAM to the service.
+     */
+    @Test
+    void aPaymentCryptographyExportIsCheckedOnItsWrappingKeyAndTheTypeOfItsKeyMaterial() {
+        String export = "{\"ExportKeyIdentifier\":\"alias/named-keys-" + suffix() + "\",\"KeyMaterial\":%s}";
+        String tr31 = "{\"Tr31KeyBlock\":{\"WrappingKeyIdentifier\":\"%s\"}}";
+        String tr34 = "{\"Tr34KeyBlock\":{\"CertificateAuthorityPublicKeyIdentifier\":\"alias/named-keys-ca\","
+                + "\"WrappingKeyCertificate\":\"Y2VydA==\",\"ExportToken\":\"export-token\","
+                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}";
+        UserCredentials wrapping = deniedWhen("payment-cryptography:ExportKey",
+                "{\"StringEquals\":{\"payment-cryptography:WrappingKeyIdentifier\":\"alias/named-keys-kek\"}}");
+
+        paymentCryptographyExport(wrapping.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-kek")))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(wrapping.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-other")))
+                .body(not(containsString("AccessDenied")));
+
+        UserCredentials material = deniedWhen("payment-cryptography:ExportKey",
+                "{\"StringEquals\":{\"payment-cryptography:ExportKeyMaterial\":\"Tr34KeyBlock\"}}");
+        paymentCryptographyExport(material.accessKeyId(), export.formatted(tr34))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(material.accessKeyId(),
+                export.formatted(tr31.formatted("alias/named-keys-kek")))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * A Payment Cryptography export is checked with {@code payment-cryptography:ExportDukptInitialKey}, "whether the
+     * request is to export a DUKPT initial key", true where it carries the ExportDukptInitialKey of its
+     * ExportAttributes, as the user guide's sample of exporting one does: a deny on it refuses that export, and lets an
+     * export of the key itself past IAM to the service.
+     */
+    @Test
+    void aPaymentCryptographyExportOfADukptInitialKeyIsCheckedAsOne() {
+        String export = "{\"ExportKeyIdentifier\":\"alias/named-keys-" + suffix() + "\",\"KeyMaterial\":"
+                + "{\"Tr31KeyBlock\":{\"WrappingKeyIdentifier\":\"alias/named-keys-kek\"}}%s}";
+        UserCredentials initial = deniedWhen("payment-cryptography:ExportKey",
+                "{\"Bool\":{\"payment-cryptography:ExportDukptInitialKey\":\"true\"}}");
+
+        paymentCryptographyExport(initial.accessKeyId(), export.formatted(",\"ExportAttributes\":"
+                + "{\"ExportDukptInitialKey\":{\"KeySerialNumber\":\"12345678901234560001\"}}"))
+                .body(containsString("AccessDenied"));
+        paymentCryptographyExport(initial.accessKeyId(), export.formatted(""))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /** A Payment Cryptography export, to its control plane, an awsJson 1.0 API, signed as {@code accessKeyId}. */
+    private ValidatableResponse paymentCryptographyExport(String accessKeyId, String body) {
+        return json("payment-cryptography", "PaymentCryptographyControlPlane.ExportKey", accessKeyId, body,
+                "application/x-amz-json-1.0");
+    }
+
     /** A JSON request to {@code target}, as {@code <prefix>.<Operation>}, signed as {@code accessKeyId}. */
     private ValidatableResponse json(String service, String target, String accessKeyId, String body) {
-        return given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1").header("X-Amz-Target", target)
+        return json(service, target, accessKeyId, body, "application/x-amz-json-1.1");
+    }
+
+    /** As {@link #json(String, String, String, String)}, in the awsJson version {@code contentType} names. */
+    private ValidatableResponse json(String service, String target, String accessKeyId, String body,
+                                     String contentType) {
+        return given().port(endpoint.getPort()).contentType(contentType).header("X-Amz-Target", target)
                 .header("Authorization", auth(accessKeyId, service)).body(body.getBytes(StandardCharsets.UTF_8))
                 .post("/").then();
     }

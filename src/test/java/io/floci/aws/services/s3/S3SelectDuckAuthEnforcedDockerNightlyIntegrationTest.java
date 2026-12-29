@@ -4,7 +4,6 @@ import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.testing.EventStreamMessages;
-import io.floci.aws.testing.EventStreamMessages.Message;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testing.SidecarServiceSettingsProfile;
@@ -19,7 +18,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -124,12 +122,6 @@ class S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest {
                 .statusCode(200)
                 .extract()
                 .asByteArray();
-        StringBuilder records = new StringBuilder();
-        for (Message message : EventStreamMessages.decode(stream)) {
-            if ("Records".equals(message.type())) {
-                records.append(new String(message.payload(), StandardCharsets.UTF_8));
-            }
-        }
-        return records.toString();
+        return EventStreamMessages.records(EventStreamMessages.decode(stream));
     }
 }

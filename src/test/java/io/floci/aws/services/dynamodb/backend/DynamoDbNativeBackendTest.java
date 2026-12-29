@@ -1,12 +1,14 @@
 package io.floci.aws.services.dynamodb.backend;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.EmulatorConfig.DynamoDbServiceConfig.NativeEngine;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.DynamoDbBulkOperationService;
+import io.floci.aws.services.dynamodb.DynamoDbCallerAccess;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbReplicaAutoScalingService;
 import io.floci.aws.services.dynamodb.DynamoDbService;
@@ -24,6 +26,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess.TimeToLive;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.core.storage.StorageBackend;
 import jakarta.ws.rs.core.Response;
@@ -75,16 +78,18 @@ class DynamoDbNativeBackendTest {
             stores.add(store);
             return store;
         });
-        EmulatorConfig streamConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(streamConfig.services().dynamodb().streamShardCount()).thenReturn(1);
-        when(streamConfig.services().dynamodb().streamMaxRecords()).thenReturn(1000);
-        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storageFactory, streamConfig);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().streamShardCount()).thenReturn(1);
+        when(config.services().dynamodb().streamMaxRecords()).thenReturn(1000);
+        when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storageFactory, config);
         DynamoDbService service = new DynamoDbService(storageFactory, new RegionResolver(REGION, ACCOUNT), streams,
-                forwarder, null, mapper, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
-        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
+                forwarder, null, mapper, config);
+        NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams,
+                mock(KinesisService.class), null);
         backend = new NativeDynamoDbBackend(new NativeDynamoDbJsonHandler(service, tables, mapper,
                         mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(DynamoDbBulkOperationService.class),
-                        mock(DynamoDbReplicaAutoScalingService.class)),
+                        mock(DynamoDbReplicaAutoScalingService.class), null),
                 new NativeDynamoDbStreamsJsonHandler(streams, service, new RegionResolver(REGION, ACCOUNT), mapper),
                 tables, service, streams, ttl, mapper);
     }
@@ -445,8 +450,11 @@ class DynamoDbNativeBackendTest {
         RegionResolver resolver = new RegionResolver("eu-west-1", "111122223333");
         JsonNode request = mapper.createObjectNode();
 
-        Response response = new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, "ap-south-1");
-        new DynamoDbJsonHandler(recording, resolver).handle("GetItem", request, null);
+        CreatedServiceLinkedRoles roles = mock(CreatedServiceLinkedRoles.class);
+        DynamoDbCallerAccess access = mock(DynamoDbCallerAccess.class);
+        Response response = new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request,
+                "ap-south-1");
+        new DynamoDbJsonHandler(recording, resolver, roles, access).handle("GetItem", request, null);
         new DynamoDbStreamsJsonHandler(recording, resolver).handle("ListStreams", request, "ap-south-1");
 
         assertEquals(new Call(new Scope("111122223333", "ap-south-1"), Api.DYNAMODB, "GetItem", request),

@@ -38,6 +38,7 @@
 | `BatchGetRepositoryScanningConfiguration` | Report each repository's `scanOnPush` setting with a derived `scanFrequency` (`SCAN_ON_PUSH` or `MANUAL`); a missing repository fails the whole batch instead of appearing in `failures` |
 | `TagResource` / `UntagResource` / `ListTagsForResource` | Resource tagging |
 | `PutLifecyclePolicy` / `GetLifecyclePolicy` / `DeleteLifecyclePolicy` | Lifecycle policies, applied by a background sweep (see [Lifecycle policies](#lifecycle-policies)) |
+| `StartLifecyclePolicyPreview` / `GetLifecyclePolicyPreview` | Preview which images a lifecycle policy expires, without applying it (see [Lifecycle policy previews](#lifecycle-policy-previews)) |
 | `SetRepositoryPolicy` / `GetRepositoryPolicy` / `DeleteRepositoryPolicy` | Repository policy round-trip (stored, not enforced) |
 | `PutRegistryPolicy` / `GetRegistryPolicy` / `DeleteRegistryPolicy` | Registry policy round-trip (stored, not enforced) |
 | `PutReplicationConfiguration` / `DescribeRegistry` | Store the registry's replication rules and return them with the registry ID (stored, not acted on) |
@@ -158,6 +159,30 @@ never starts the backing registry, so nothing expires while the registry is not 
 Blobs of expired images stay on disk until garbage collection runs; see
 [Troubleshooting](#troubleshooting). Set `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED=false` to keep
 policies without applying them.
+
+## Lifecycle policy previews
+
+`StartLifecyclePolicyPreview` evaluates the policy text it is given, or the repository's own policy
+when it is given none, against the repository's images by the same rules the sweep applies, and
+changes nothing. The text is checked as `PutLifecyclePolicy` checks it. With no text and no policy on
+the repository it answers `LifecyclePolicyNotFoundException`. The preview needs the backing
+registry, as `DescribeImages` does. Like the sweep, it reads the images without holding up pushes;
+when a write lands while it reads, it reads them again, so a preview never mixes two states of the
+repository.
+
+The evaluation finishes before `StartLifecyclePolicyPreview` answers. It answers `IN_PROGRESS`, as
+the AWS example does, and `GetLifecyclePolicyPreview` then answers `COMPLETE`, so the
+`LifecyclePolicyPreviewComplete` waiter returns on its first poll. A repository keeps its last
+preview, in memory, until the next one, its deletion, or a restart. `GetLifecyclePolicyPreview`
+before any preview answers `LifecyclePolicyPreviewNotFoundException`.
+
+- `previewResults` lists the images a rule expires, by digest, each with its tags, push time,
+  `EXPIRE` action, `appliedRulePriority` and `STANDARD` storage class. An artifact the sweep removes
+  only because the image it names is gone is not listed, as no rule applies to it.
+- `filter.tagStatus` and `imageIds` narrow the results. `maxResults` and `nextToken` page them, and
+  cannot be combined with `imageIds`. A `nextToken` belongs to the preview it came from: once a new
+  preview replaces it, the token is refused as invalid.
+- `summary.expiringImageTotalCount` counts the whole preview, whatever the request narrows.
 
 ## Pull-time update exclusions
 

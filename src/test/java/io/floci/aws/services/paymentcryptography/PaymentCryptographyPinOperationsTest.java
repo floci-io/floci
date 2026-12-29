@@ -553,20 +553,39 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
-    void theEmvPinChangeMacIsRefused() {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> pin.generateMacEmvPinChange(request(Map.of(
-                        "NewPinPekIdentifier", "arn:aws:payment-cryptography:us-east-1:000000000000:key/x",
-                        "SecureMessagingIntegrityKeyIdentifier",
-                        "arn:aws:payment-cryptography:us-east-1:000000000000:key/y",
-                        "SecureMessagingConfidentialityKeyIdentifier",
-                        "arn:aws:payment-cryptography:us-east-1:000000000000:key/z",
-                        "NewEncryptedPinBlock", "0000000000000000",
-                        "PinBlockFormat", "ISO_FORMAT_0",
-                        "MessageData", "0000",
-                        "DerivationMethodAttributes", Map.of("DerivationMethod", "V2"))),
-                        "us-east-1"));
+    void aFormat1BlockTranslatesToTheFormatsBoundToTheAccount() {
+        PaymentCryptographyKey pek = pinEncryptionKey();
+        byte[] key = HexFormat.of().parseHex(pek.getKeyMaterialHex());
+        String block1 = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_1, PIN, null, key,
+                new SecureRandom());
+
+        Map<String, Object> translated = pin.translatePinData(request(Map.of(
+                "EncryptedPinBlock", block1,
+                "IncomingKeyIdentifier", pek.getArn(),
+                "OutgoingKeyIdentifier", pek.getArn(),
+                "IncomingTranslationAttributes", nested("IsoFormat1"),
+                "OutgoingTranslationAttributes", nested("IsoFormat0", "PrimaryAccountNumber", PAN))),
+                "us-east-1");
+
+        assertEquals(PIN, PinCrypto.decipherPinBlock(PinBlockFormat.ISO_FORMAT_0,
+                (String) translated.get("PinBlock"), PAN, key));
+    }
+
+    @Test
+    void aBlockBoundToTheAccountDoesNotTranslateToFormat1() {
+        PaymentCryptographyKey pek = pinEncryptionKey();
+        String block0 = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, PIN, PAN,
+                HexFormat.of().parseHex(pek.getKeyMaterialHex()), new SecureRandom());
+
+        AwsException refused = assertThrows(AwsException.class, () -> pin.translatePinData(request(Map.of(
+                "EncryptedPinBlock", block0,
+                "IncomingKeyIdentifier", pek.getArn(),
+                "OutgoingKeyIdentifier", pek.getArn(),
+                "IncomingTranslationAttributes", nested("IsoFormat0", "PrimaryAccountNumber", PAN),
+                "OutgoingTranslationAttributes", nested("IsoFormat1"))), "us-east-1"));
+
         assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("ISO-1"), refused.getMessage());
     }
 
     @Test

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -47,6 +48,13 @@ class ApsWorkspaceReceiptTest {
                 () -> "http://floci.test:4566");
     }
 
+    /** A workspace's keys that, with no key named, make no grant. */
+    private static ApsWorkspaceKeys keys() {
+        ApsWorkspaceKeys keys = mock(ApsWorkspaceKeys.class);
+        when(keys.make(any(), any(), any())).thenReturn(ApsWorkspaceKeys.Grants.NONE);
+        return keys;
+    }
+
     @BeforeEach
     void setUp() {
         when(factory.<PrometheusWorkspace>create(eq("aps"), eq("aps-workspaces.json"), any())).thenReturn(workspaces);
@@ -56,13 +64,13 @@ class ApsWorkspaceReceiptTest {
     void tokenReceiptSurvivesJsonRoundTripAndServiceRecreation() throws Exception {
         String token = "receipt-reload";
         Map<String, Object> request = Map.of("alias", "receipt", "clientToken", token, "tags", Map.of("team", "one"));
-        ApsController first = new ApsController(service(), resolver, mapper, mock(ApsWorkspaceKeys.class));
+        ApsController first = new ApsController(service(), resolver, mapper, keys());
         JsonNode initial = (JsonNode) first.createWorkspace(headers, uriInfo, request).getEntity();
         String receiptKey = ":CreateWorkspace::" + REGION + "::" + token;
         PrometheusWorkspace receipt = workspaces.get(receiptKey).orElse(null);
         assertNotNull(receipt, "the receipt belongs in StorageFactory storage, not a service-local cache");
         workspaces.put(receiptKey, mapper.readValue(mapper.writeValueAsBytes(receipt), PrometheusWorkspace.class));
-        ApsController recreated = new ApsController(service(), resolver, mapper, mock(ApsWorkspaceKeys.class));
+        ApsController recreated = new ApsController(service(), resolver, mapper, keys());
         JsonNode replay = (JsonNode) recreated.createWorkspace(headers, uriInfo, request).getEntity();
         assertEquals(initial, replay);
         assertEquals(1, workspaces.scan(key -> key.startsWith(REGION + "::")).size());
@@ -81,7 +89,7 @@ class ApsWorkspaceReceiptTest {
             return null;
         }).when(workspaces).putAllAtomically(any());
         Map<String, Object> request = Map.of("alias", "original", "clientToken", "publication", "tags", Map.of("team", "one"));
-        ApsController controller = new ApsController(service(), resolver, mapper, mock(ApsWorkspaceKeys.class));
+        ApsController controller = new ApsController(service(), resolver, mapper, keys());
         JsonNode initial = (JsonNode) controller.createWorkspace(headers, uriInfo, request).getEntity();
         PrometheusWorkspace receipt = workspaces.get(":CreateWorkspace::" + REGION + "::publication").orElseThrow();
         assertEquals("original", receipt.getAlias());
@@ -98,10 +106,25 @@ class ApsWorkspaceReceiptTest {
         ApsService service = service();
 
         IllegalStateException failed = assertThrows(IllegalStateException.class, () -> service.createWorkspace(REGION,
-                "unstored", Map.of(), null, "unstored", () -> undone::incrementAndGet));
+                "unstored", Map.of(), null, "unstored",
+                () -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), undone::incrementAndGet)));
 
         assertEquals("store refused", failed.getMessage());
         assertEquals(1, undone.get());
         assertTrue(workspaces.scan(key -> true).isEmpty());
+    }
+
+    // Catches: the grants AMP made on the workspace's key forgotten, which leaves a revoked one unseen.
+    @Test
+    void aStoredWorkspaceKeepsTheGrantsItsCreateMade() {
+        ApsService service = service();
+
+        String keyArn = "arn:aws:kms:" + REGION + ":" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+
+        PrometheusWorkspace created = service.createWorkspace(REGION, "granted", Map.of(), keyArn, null,
+                () -> new ApsWorkspaceKeys.Grants(List.of("grant-1"), () -> { }));
+
+        assertEquals(List.of("grant-1"), created.getKmsGrantIds());
+        assertEquals(List.of("grant-1"), workspaces.scan(key -> true).getFirst().getKmsGrantIds());
     }
 }

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -569,6 +570,10 @@ public class S3ControlController {
         try {
             Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
+            // The tags read before a parse error would be added, so a cut-off body is refused here.
+            if (XmlBodies.isMalformed(xml)) {
+                throw malformedXml();
+            }
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
             Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
             if (accessPoint.isPresent()) {
@@ -684,6 +689,12 @@ public class S3ControlController {
                 .start("Error")
                 .elem("Code", e.getErrorCode())
                 .elem("Message", e.getMessage());
+        // A policy refused for a statement carries the Detail locating it, as S3 Control sent it to the callers AWS's
+        // evaluation suite recorded (S3BucketPolicyValidator); it travels through AwsException.extendedData.
+        Object detail = e.getExtendedData() != null ? e.getExtendedData().get("Detail") : null;
+        if (detail != null) {
+            xml.elem("Detail", detail.toString());
+        }
         if (("NoSuchAccessPoint".equals(e.getErrorCode()) || "NoSuchAccessPointPolicy".equals(e.getErrorCode()))
                 && accessPointName != null && !accessPointName.isBlank()) {
             xml.elem("AccessPointName", accessPointName);

@@ -12,6 +12,8 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.SqsRedrivePolicies.MISSING_TARGET;
+import static io.floci.aws.testing.SqsRedrivePolicies.redrivePolicyRefusal;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1347,6 +1349,28 @@ class SqsJsonProtocolTest {
         .then().statusCode(200)
             .body("Attributes.RedrivePolicy",
                     equalTo("{\"deadLetterTargetArn\":\"" + dlqArn + "\",\"maxReceiveCount\":3}"));
+    }
+
+    @Test
+    void redrivePolicyNamingAMissingQueueIsRejected() {
+        String policy = "{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:" + ACCOUNT_ID
+                + ":json-no-such-dlq\",\"maxReceiveCount\":1}";
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.CreateQueue")
+            .body("{\"QueueName\":\"json-missing-dlq-source\",\"Attributes\":{\"RedrivePolicy\":\""
+                    + policy.replace("\"", "\\\"") + "\"}}")
+        .when().post("/")
+        .then().statusCode(400)
+            .body("__type", containsString("InvalidParameterValue"))
+            .body("message", equalTo(redrivePolicyRefusal(policy, MISSING_TARGET)));
+
+        given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AmazonSQS.GetQueueUrl")
+            .body("{\"QueueName\":\"json-missing-dlq-source\"}")
+        .when().post("/")
+        .then().statusCode(400);
     }
 
     @Test

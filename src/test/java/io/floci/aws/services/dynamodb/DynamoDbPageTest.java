@@ -12,7 +12,6 @@ import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbPageTest {
@@ -30,13 +29,14 @@ class DynamoDbPageTest {
     }
 
     @Test
-    void aFullPageNamesTheRowAfterIt() {
+    void aFullPageTellsThatThereIsMore() {
         DynamoDbPage page = read(rows, item -> true, 2, NO_LIMIT);
 
         assertEquals(List.of(1, 2), values(page));
         assertEquals(20, page.bytes());
-        assertEquals(3, page.next().item().intValue());
-        assertEquals(HASH, page.next().hash());
+        assertEquals(HASH, page.rows().getFirst().hash());
+        assertEquals(10, page.rows().getFirst().size());
+        assertTrue(page.hasNext());
         assertTrue(page.nextMatches());
     }
 
@@ -51,7 +51,7 @@ class DynamoDbPageTest {
         DynamoDbPage page = read(rows, item -> item.intValue() != 3, NO_LIMIT, NO_LIMIT);
 
         assertEquals(List.of(1, 2), values(page));
-        assertEquals(3, page.next().item().intValue());
+        assertTrue(page.hasNext());
         assertFalse(page.nextMatches());
     }
 
@@ -66,7 +66,7 @@ class DynamoDbPageTest {
         DynamoDbPage page = read(rows, item -> true, 5, NO_LIMIT);
 
         assertEquals(List.of(1, 2, 3, 4, 5), values(page));
-        assertNull(page.next());
+        assertFalse(page.hasNext());
         assertFalse(page.nextMatches());
         assertEquals(List.of(), values(read(new TreeMap<>(), item -> true, 5, NO_LIMIT)));
     }
@@ -78,7 +78,7 @@ class DynamoDbPageTest {
 
     private static DynamoDbPage read(NavigableMap<String, JsonNode> range, Predicate<JsonNode> matches,
                                      int maxRows, int maxBytes) {
-        return DynamoDbPage.read(range, matches, item -> 10, maxRows, maxBytes);
+        return DynamoDbPage.read(range.entrySet(), matches, item -> 10, maxRows, maxBytes);
     }
 
     private static List<Integer> values(DynamoDbPage page) {

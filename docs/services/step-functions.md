@@ -671,7 +671,8 @@ key that does not exist the same way, as a configuration KMS cannot encrypt with
 permissions in the execution role if the caller provides a null value for both error and cause fields because no data
 needs to be encrypted"; a task's output goes into the execution's history, which "will be encrypted with the key
 applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
-`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
+`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under. A
+multi-Region primary key in `PendingReplicaDeletion`, which the model lacks, is `PENDING_DELETION` too.
 
 A running execution asks KMS for a data key again once the one it has has been used for the key's
 `kmsDataKeyReusePeriodSeconds`, 300 unless the configuration names another: "Maximum duration that Step Functions will
@@ -884,13 +885,25 @@ The `aws-sdk:dynamodb` form is checked as a direct DynamoDB request under enforc
 Every permission is evaluated before the call, so one refused table in a batch or a transaction writes
 nothing.
 
+A call on the items of a table encrypted under a customer managed key, or of its index, also needs what DynamoDB asks
+AWS KMS for as the role, as a [direct request](dynamodb.md#iam-enforcement) does: `kms:Decrypt` on that key through
+DynamoDB, with the table's encryption context. It is the role the task's `Credentials` name that needs it, or else the
+execution role. A table under the AWS managed key needs nothing of the role's own. A key KMS no longer uses refuses the
+task whatever its role may do. Either refusal fails the task with the integration's `AccessDeniedException`, after its
+own permissions are allowed.
+
+An `aws-sdk:dynamodb` task starting an import, an export or a bulk put items operation calls DynamoDB as the same
+role, which is then the operation's caller: its reads and writes in Amazon S3, and what S3 asks AWS KMS for them, are
+decided against that role's policies, as for a [direct request](dynamodb.md#iam-enforcement).
+
 The `aws-sdk:redshiftdata` form's statement operations (`describeStatement`, `cancelStatement`,
 `getStatementResult`, `getStatementResultV2`, `listStatements`, `listSessions`) act on no resource in
 the service reference, so they are checked on `*`. The others are checked on the cluster
 `ClusterIdentifier` names, the workgroup `WorkgroupName` names, or the target of the session
 `SessionId` names, with what an [EventBridge target](eventbridge.md) needs to authenticate:
 `secretsmanager:GetSecretValue` on `SecretArn`, `redshift-serverless:GetCredentials` on the workgroup,
-or `redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`. A workgroup Floci does
+`redshift:GetClusterCredentials` on the `dbuser` and `dbname` of a `DbUser`, or
+`redshift:GetClusterCredentialsWithIAM` on the `dbname` for a cluster named with neither. A workgroup Floci does
 not hold is evaluated on `workgroup/*`.
 
 `secretsmanager:GetSecretValue` on an RDS Data `SecretArn` is what the Aurora user guide says the Data API needs of its

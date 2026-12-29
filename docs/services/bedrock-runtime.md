@@ -5,7 +5,7 @@
 
 Floci emulates the AWS Bedrock Runtime data-plane API. The response shape matches the real AWS Converse and InvokeModel contracts so AWS SDK and CLI clients accept the reply without error.
 
-Three backends are available, selected via `floci.services.bedrock-runtime.backend`:
+Three backends are available, selected globally via `floci.services.bedrock-runtime.backend` or per model ID prefix via `floci.services.bedrock-runtime.backend-routes` (see [Model-specific backend routing](#model-specific-backend-routing)):
 
 - `stub` (default) — no real model inference: every call returns a fixed assistant turn plus synthetic token usage metadata.
 - `proxy`: forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` is not supported in this mode and returns `400 ValidationException`. See [Proxy Backend](#proxy-backend) below.
@@ -76,15 +76,15 @@ InvokeModel and InvokeModelWithResponseStream refuse an `X-Amzn-Bedrock-Trace` h
 [iban]: https://www.iban.com/structure
 [aba]: https://en.wikipedia.org/wiki/ABA_routing_transit_number#Check_digit
 
-Every other PII type needs context to be told apart from ordinary text and is not evaluated: `ADDRESS`, `AGE`, `NAME`, `PHONE`, `USERNAME`, `PASSWORD`, `DRIVER_ID`, `LICENSE_PLATE`, `CREDIT_DEBIT_CARD_CVV`, `CREDIT_DEBIT_CARD_EXPIRY`, `PIN`, `SWIFT_CODE` (an eight-letter uppercase word fits its format), `AWS_SECRET_KEY` (AWS documents no format), `US_BANK_ACCOUNT_NUMBER`, `US_PASSPORT_NUMBER`, `CA_HEALTH_NUMBER` and `UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER`. AWS detects PII with a model that reads context, so it may flag text these rules miss, and miss text they find. With the [semantic checks](#semantic-checks) on, a model reads the text for these types instead, which are billed either way; with them off they never intervene.
+Every other PII type needs context to be told apart from ordinary text and is not evaluated: `ADDRESS`, `AGE`, `NAME`, `PHONE`, `USERNAME`, `PASSWORD`, `DRIVER_ID`, `LICENSE_PLATE`, `CREDIT_DEBIT_CARD_CVV`, `CREDIT_DEBIT_CARD_EXPIRY`, `PIN`, `SWIFT_CODE` (an eight-letter uppercase word fits its format), `AWS_SECRET_KEY` (AWS documents no format), `US_BANK_ACCOUNT_NUMBER`, `US_PASSPORT_NUMBER`, `CA_HEALTH_NUMBER` and `UK_UNIQUE_TAXPAYER_REFERENCE_NUMBER`. AWS detects PII with a model that reads context, so it may flag text these rules miss, and miss text they find. With the [semantic checks](#semantic-checks) on, a model reads the text for these types instead; with them off they never intervene. They are billed either way, unless a custom word or denied topic already blocked the request.
 
-AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, `piiEntities` answered as `[]` beside a regex match, an `EMAIL` entity whose `action` is `NONE` and that sets no `inputAction` blocking `INPUT` like `BLOCK`, and an entity with `inputAction` `NONE` reporting its match with `detected` true and action `NONE` without intervening. Everything else here is Floci's choice:
+AWS was recorded only on an `EMAIL` entity anonymizing `OUTPUT` and passing `INPUT` unbilled, benign `OUTPUT` text billing one unit, a `US_SOCIAL_SECURITY_NUMBER` entity blocking with the configured message, `piiEntities` answered as `[]` beside a regex match, an `EMAIL` entity whose `action` is `NONE` and that sets no `inputAction` blocking `INPUT` like `BLOCK`, and an entity with `inputAction` `NONE` reporting its match with `detected` true and action `NONE` without intervening. Two more were recorded with the PII types that need context, see [Semantic checks](#semantic-checks): `outputScope` `FULL` listing every configured entity not found with `match` empty, `action` `NONE` and `detected` false, and a request already blocked by a denied topic or a custom word not evaluated or billed for PII. Floci skips PII after a block for every type. Under `FULL` it lists each entity evaluated for the `source` that was not found: an entity disabled for the `source`, or one with only `action` `ANONYMIZE` on an `INPUT`, is not listed, and the types that need context are listed only with the semantic checks on. Everything else here is Floci's choice:
 
 - The two `INPUT` exceptions above for every type other than `EMAIL`, and an explicit `inputAction` `ANONYMIZE` masking `INPUT` and billing.
-- An entity disabled for the `source` (`inputEnabled` or `outputEnabled` false) bills nothing; an entity of a type Floci does not evaluate still bills but never intervenes.
+- An entity disabled for the `source` (`inputEnabled` or `outputEnabled` false) bills nothing; an entity of a type Floci does not evaluate still bills, unless a custom word or denied topic already blocked the request, but never intervenes.
 - An entity whose action for the `source` is `NONE` reports each match with `detected` true; a hit of PII entities only answers `regexes` as `[]`.
 - Which separators each type accepts, and the case: an email address, a MAC address and a URL's host match in any case, a URL's `http`, `https` and `www.` only in lowercase, and the other types' letters only in uppercase. The user guide's NHS numbers of 11 to 17 digits, credit card numbers given by their last four digits, IPv6 addresses and URLs whose host is one are not found.
-- A regex match and a PII match that overlap are masked together by the earlier one, the regex's on the same start. `outputScope` `FULL` does not list undetected PII entities, since the model requires each entry's `match`. Within each text block, entities are reported in the order they are configured, each one's matches in text order.
+- A regex match and a PII match that overlap are masked together by the earlier one, the regex's on the same start. Under `FULL`, the entities not found come after the ones found, and are listed only once a guarded block was evaluated. A request a custom word, or with the [semantic checks](#semantic-checks) a denied topic, already blocks still has its regexes evaluated. Within each text block, entities are reported in the order they are configured, each one's matches in text order.
 
 A `BLOCK` answers `blockedInputMessaging` or `blockedOutputsMessaging`, by `source`; otherwise an `ANONYMIZE` answers each text block masked. `outputScope` `FULL` also lists the words and regexes that were not found. Text qualified only as `grounding_source` or `query` is not evaluated. Usage counts one unit per started 1,000 evaluated characters for each policy the guardrail configures, for PII entities only when one is evaluated on the `source`, whether or not it matched (see above); regexes count as free sensitive information units, only when one matched. The content and grounding units follow what AWS was recorded billing, though neither policy is evaluated:
 
@@ -148,14 +148,13 @@ Floci's own choices:
 - A filter disabled for the `source` (`inputEnabled` or `outputEnabled` false) is not evaluated, like one at strength `NONE`. Its units were not recorded: Floci still bills them, like a disabled topic's.
 - A filter with no `inputModalities` or `outputModalities` for the `source` is treated as including `TEXT`. This was not measured: the API reference makes the member optional. A filter whose modalities leave out `TEXT` is not asked of the classifier either.
 - The check runs wherever the guardrail is evaluated. `ApplyGuardrail` runs it whenever the setting is on, whether or not `guardrails.enabled` is; Converse, ConverseStream and InvokeModel run it, on the input and on the answer, only with `guardrails.enabled=true`.
-- A request already blocked by a denied topic or a custom word is still evaluated, and billed, for PII, which differs from the recording above. The classifier is still asked when a custom word or regex blocks, since AWS was recorded reporting the topics of a request a custom word blocked.
-- For the format-checked types Floci still does not list undetected entities under `FULL`, which differs from the recording above.
-- A PII type that needs context is asked of the classifier with the Bedrock user guide's definition of the type, and the answer lists the exact substrings of the texts for each type. A string that does not occur verbatim (same case and spacing, with that word boundary) in a guarded block, or is shorter than two characters, is dropped. At most 1,000 matches of one type are reported for a text block, though every match is masked or blocks, and a type's matches are held to the one-second budget of the regexes. Every occurrence of a kept string, in every block, that is not preceded or followed by a Latin, Greek or Cyrillic letter (accented ones included), a combining mark, an ASCII digit or an underscore is a match of that type (so `Li` is not found in `Like` or `Liège`, nor `30` in `$300`, while a name written in Chinese, Japanese or Korean is found next to other characters of those scripts): it is masked as `{TYPE}`, blocks or is left alone as the entity's action says, and is reported in `piiEntities` in text order, after the format-checked entities. A match that overlaps a regex's or another entity's is masked together with it by the earliest, as the format-checked ones are. Under `FULL`, a type the classifier answered with no match is listed with an empty match; with no guarded text nothing is asked and nothing is listed.
-- Which classifier-evaluated types apply to the `source`, and with which action, follows the rules recorded above (`action` `ANONYMIZE` alone is not evaluated on an `INPUT`, `action` `NONE` alone blocks it). With the checks off, these types are billed and never intervene, as before.
+- A request already blocked by a denied topic or a custom word is not evaluated or billed for PII, as recorded above, and the PII the classifier found in it is dropped. Its regexes are still evaluated: the recording does not show whether that guardrail had one. The classifier is still asked when a custom word or regex blocks, since AWS was recorded reporting the topics of a request a custom word blocked.
+- A PII type that needs context is asked of the classifier with the Bedrock user guide's definition of the type, and the answer lists the exact substrings of the texts for each type. A string that does not occur verbatim (same case and spacing, with that word boundary) in a guarded block, or is shorter than two characters, is dropped. At most 1,000 matches of one type are reported for a text block, though every match is masked or blocks, and a type's matches are held to the one-second budget of the regexes. Every occurrence of a kept string, in every block, that is not preceded or followed by a Latin, Greek or Cyrillic letter (accented ones included), a combining mark, an ASCII digit or an underscore is a match of that type (so `Li` is not found in `Like` or `Liège`, nor `30` in `$300`, while a name written in Chinese, Japanese or Korean is found next to other characters of those scripts): it is masked as `{TYPE}`, blocks or is left alone as the entity's action says, and is reported in `piiEntities` in text order, after the format-checked entities. A match that overlaps a regex's or another entity's is masked together with it by the earliest, as the format-checked ones are. An occurrence inside a longer match of the same type, such as `Doe` in `Jane Doe`, is not reported again. Under `FULL`, a type the classifier answered with no match is listed with an empty match; with no guarded text nothing is asked and nothing is listed.
+- Which classifier-evaluated types apply to the `source`, and with which action, follows the rules recorded above (`action` `ANONYMIZE` alone is not evaluated on an `INPUT`, `action` `NONE` alone blocks it). With the checks off, these types are billed and never intervene, as before, unless a custom word already blocked the request, when no PII units are billed.
 - One request per evaluation asks about every topic, content filter and PII type enabled for the `source` and every guarded text block. It is made even when a custom word or a regex already blocks, and not made when no policy applies or no text is guarded (grounding sources and queries are sent only to score contextual grounding). Each takes a command slot and runs under `cli.request-timeout-seconds`, so a guarded Converse costs up to two extra command runs and an `ApplyGuardrail` one.
 - The request has fixed instructions, then each topic's name, definition and examples, each filter's type and definition, each grounding check's type and definition, and each PII type's type and definition, as JSON, then each text between lines carrying a token generated for that request, the grounding sources and queries marked as such after them, with `temperature` 0 and no tools. The command must answer one JSON object with one member for each policy asked, `{"topics":[{"name":"...","detected":true}],"contentFilters":[{"type":"HATE","confidence":"HIGH"}],"contextualGrounding":[{"type":"GROUNDING","score":0.5}],"pii":[{"type":"NAME","matches":["Jane Doe"]}]}`, one entry for every topic, filter, check and PII type asked and no other; a single surrounding `json` code fence is accepted.
 - A refusal is never turned into a pass, and nothing is retried. A throttling or access denied error from the command keeps its status (`429` or `403`). Any other failure, a timeout, or an answer that is not what was asked (a `stopReason` other than `end_turn` or `stop_sequence`, not JSON, a missing, unknown or repeated entry, a repeated key in the JSON, a non-boolean `detected`, a `confidence` that is not one of the four, a `score` that is not a number from 0 to 1, `matches` that are not a list of strings) is `500 InternalServerException`, `The semantic guardrail check failed: ...`: for a failure of the command the message holds only Floci's text and the command's error code, never the command's own message.
-- Usage units do not depend on the checks, but on the policies configured and the text length; `contextualGroundingPolicyUnits` follows the recorded rule above even with the checks off.
+- Usage units do not depend on the checks, but on the policies configured and the text length, with one exception: when a denied topic the classifier detects blocks the request, `sensitiveInformationPolicyUnits` is 0, as described above. `contextualGroundingPolicyUnits` follows the recorded rule above even with the checks off.
 
 What to expect: a verdict approximates AWS's and can differ from it, and from one run to the next on the same text. The text being checked can try to steer the classifier: Floci tells the model that the text is data, which lowers the risk without removing it, so treat a verdict as a development aid, not a security control. IAM is not checked for the classifier's model id, as AWS asks no model permission to apply a guardrail: a caller needs only what the operation itself needs (`bedrock:ApplyGuardrail` for `ApplyGuardrail` under IAM enforcement), and the command runs the model for any request that reaches a guardrail with a policy a model reads: a topic policy, a content filter, contextual grounding on an output, or a PII type that needs context.
 
@@ -164,7 +163,9 @@ What to expect: a verdict approximates AWS's and can differ from it, and from on
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | `stub`, `proxy` or `cli` |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | Global fallback backend: `stub`, `proxy` or `cli` |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX` | _(none)_ | Model ID prefix for route entry `0` (increment the index for more); see [Model-specific backend routing](#model-specific-backend-routing) |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__BACKEND` | _(none)_ | Backend for route entry `0`: `stub`, `proxy` or `cli` |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL` | _(none)_ | Base URL of the OpenAI-compatible backend, e.g. `http://localhost:11434/v1`. Required when `backend=proxy`. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_API_KEY` | _(none)_ | Sent as `Authorization: Bearer {value}` when set |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL` | _(none)_ | Fallback OpenAI-side model id when no mapping matches and passthrough is disabled |
@@ -178,6 +179,78 @@ What to expect: a verdict approximates AWS's and can differ from it, and from on
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_ENABLED` | `false` | Apply a Converse or ConverseStream request's `guardrailConfig`, see [Guardrails on Converse and ConverseStream](#guardrails-on-converse-and-conversestream), and the guardrail headers of InvokeModel and InvokeModelWithResponseStream, see [Guardrails on InvokeModel](#guardrails-on-invokemodel). Off, they are ignored. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_SEMANTIC_CHECKS` | `none` | `none` or `cli`. With `cli`, a model run through the cli command reads the text for the policies no pattern can check, see [Semantic checks](#semantic-checks). Not `off`, which YAML reads as a boolean. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_GUARDRAILS_SEMANTIC_CHECKS_MODEL_ID` | _(none)_ | The model id sent to the command for those checks. Required when `semantic-checks=cli`, and not an ARN. Floci refuses to start with `semantic-checks=cli` unless `cli.command` is set and resolves, with any `backend`. |
+
+## Model-specific backend routing
+
+By default, `floci.services.bedrock-runtime.backend` applies one backend (`stub`, `proxy`, or `cli`) to every Bedrock model ID. To use different backends for different models in the same Floci instance, for example by routing Claude models to `cli` and Llama and GPT-OSS models to `proxy`, configure an optional ordered list under `floci.services.bedrock-runtime.backend-routes`:
+
+```yaml
+floci:
+  services:
+    bedrock-runtime:
+      backend: stub
+      cli:
+        command: /usr/local/bin/bedrock-cli
+      proxy:
+        url: http://localhost:8000/v1
+        passthrough: true
+
+      backend-routes:
+        - model-prefix: anthropic.claude-
+          backend: cli
+
+        - model-prefix: meta.llama
+          backend: proxy
+
+        - model-prefix: openai.gpt-oss
+          backend: proxy
+```
+
+Install your CLI executable at the configured path and replace the proxy URL with your OpenAI-compatible endpoint. The proxy uses the incoming model ID when no mapping matches.
+
+With that configuration, `anthropic.claude-sonnet-4-5` and `anthropic.claude-opus-4-5` route to `cli`, `meta.llama3-3-70b-instruct-v1:0` and `openai.gpt-oss-120b-1:0` route to `proxy`, and any unmatched model falls back to `stub`.
+
+### Matching, ordering, and fallback
+
+- **Literal prefix matching:** Floci checks the incoming Bedrock `modelId` directly with `modelId.startsWith(modelPrefix)`, with no regular expressions or normalization or rewriting of the `modelId`. Plain model IDs (`anthropic.claude-sonnet-4-5`), inference-profile and cross-region inference-profile IDs (`us.anthropic.claude-sonnet-4-5`), and full Bedrock ARNs (`arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5`) are matched as-is and passed unchanged to the selected backend.
+- **Ordered first-match semantics:** Routes are evaluated in their configured order, and the first route whose `model-prefix` matches wins. If you configure overlapping prefixes such as `anthropic.` before `anthropic.claude-`, the `anthropic.` route always wins for `anthropic.claude-*`.
+- **Global fallback:** If no route matches, Floci falls back to `floci.services.bedrock-runtime.backend`. For example, to use `cli` as the default for unmatched models while overriding Llama models to `proxy`:
+
+```yaml
+floci:
+  services:
+    bedrock-runtime:
+      backend: cli
+      cli:
+        command: /usr/local/bin/bedrock-cli
+      proxy:
+        url: http://localhost:8000/v1
+        passthrough: true
+
+      backend-routes:
+        - model-prefix: meta.llama
+          backend: proxy
+```
+
+- **Applied across all inference operations:** Model-specific routing applies consistently to `Converse`, `ConverseStream`, `InvokeModel`, and `InvokeModelWithResponseStream`, using one resolved backend for the entire request or stream. `CountTokens` remains backend-independent. Guardrails on `Converse`, `ConverseStream`, `InvokeModel`, and `InvokeModelWithResponseStream` continue to follow the selected backend (`InvokeModel` and `InvokeModelWithResponseStream` guardrail translation still applies only when the selected backend is `cli`).
+- **Backend operation limitations:** Selecting a backend for a model does not add operations that backend does not support. Routing a model to `proxy` still returns `400 ValidationException` for `InvokeModel` and `501 UnsupportedOperationException` for `InvokeModelWithResponseStream`; routing a model to `stub` still returns `501 UnsupportedOperationException` for `InvokeModelWithResponseStream`.
+- **Startup validation:** Every configured route must specify a non-blank `model-prefix` and a `backend` of `stub`, `proxy`, or `cli` (case-insensitive). Invalid routes fail startup with an `IllegalStateException` rather than silently falling back to `stub`. If any route targets `cli`, Floci validates `floci.services.bedrock-runtime.cli.command` at startup even when the global `backend` is `stub` or `proxy`.
+- **Environment variables and properties:** Because SmallRye Config binds indexed configuration lists with double underscores after the index, routes can also be set via environment variables (or indexed properties `floci.services.bedrock-runtime.backend-routes[0].model-prefix`):
+
+```bash
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=stub
+export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/bedrock-cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL=http://localhost:8000/v1
+export FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_PASSTHROUGH=true
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX=anthropic.claude-
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__BACKEND=cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__MODEL_PREFIX=meta.llama
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_1__BACKEND=proxy
+```
+
+Set the CLI command to an installed executable and the proxy URL to your OpenAI-compatible endpoint.
+
+- **Backward compatibility:** `backend-routes` is completely optional. Omitting it or setting an empty list (`[]`) preserves the existing global `backend` behavior unchanged.
 
 ## Guardrails on Converse and ConverseStream
 

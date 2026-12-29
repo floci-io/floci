@@ -1,12 +1,20 @@
 package io.floci.aws.services.fis;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.kinesis.model.ProvisionedThroughputExceededException;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -18,6 +26,7 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -485,7 +494,7 @@ class FisIntegrationTest {
                 .statusCode(200)
                 .extract().path("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
 
-        String templateId = awsRequest(account, REGION).contentType("application/json").body("""
+        String templateId = createTemplate(account, """
                 {
                   "clientToken":"%s",
                   "description":"throttle the checkout role's EC2 calls",
@@ -498,17 +507,8 @@ class FisIntegrationTest {
                     "parameters":{"service":"ec2","operations":"DescribeInstances","percentage":"100",
                                   "duration":"PT10M"}}}
                 }
-                """.formatted(UUID.randomUUID(), account, roleArn))
-                .post("/experimentTemplates")
-                .then()
-                .statusCode(200)
-                .extract().path("experimentTemplate.id");
-        String experimentId = awsRequest(account, REGION).contentType("application/json").body("""
-                {"clientToken":"%s","experimentTemplateId":"%s"}
-                """.formatted(UUID.randomUUID(), templateId))
-                .post("/experiments")
-                .then()
-                .statusCode(200)
+                """.formatted(UUID.randomUUID(), account, roleArn));
+        String experimentId = startExperiment(account, templateId)
                 .body("experiment.actions.throttle.state.status", equalTo("running"))
                 .extract().path("experiment.id");
 
@@ -533,20 +533,74 @@ class FisIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        awsRequest(account, REGION)
-                .delete("/experiments/" + experimentId)
-                .then()
-                .statusCode(200);
+        stopExperiment(account, experimentId);
         given().header("Authorization", authorization(sessionKey, REGION, "ec2"))
                 .formParam("Action", "DescribeInstances")
                 .formParam("Version", "2016-11-15")
                 .post("/")
                 .then()
                 .statusCode(200);
-        awsRequest(account, REGION)
-                .delete("/experimentTemplates/" + templateId)
-                .then()
-                .statusCode(200);
+        deleteTemplate(account, templateId);
+    }
+
+    @Test
+    void aRunningKinesisThroughputActionFailsItsStreamsCallsUntilTheExperimentStops() {
+        String account = "000000000313";
+        String orders = "orders-" + UUID.randomUUID();
+        String other = "other-" + UUID.randomUUID();
+        try (KinesisClient kinesis = AwsTestClients.create(KinesisClient.builder(), account, Region.of(REGION))) {
+            for (String stream : List.of(orders, other)) {
+                kinesis.createStream(request -> request.streamName(stream).shardCount(1));
+            }
+            String iterator = shardIterator(kinesis, orders);
+
+            String templateId = createTemplate(account, """
+                    {
+                      "clientToken":"%s",
+                      "description":"throttle the orders stream",
+                      "roleArn":"arn:aws:iam::%s:role/fis-role",
+                      "stopConditions":[{"source":"none"}],
+                      "targets":{"streams":{"resourceType":"aws:kinesis:stream","selectionMode":"ALL",
+                                            "resourceArns":["arn:aws:kinesis:%s:%s:stream/%s"]}},
+                      "actions":{"throttle":{
+                        "actionId":"aws:kinesis:stream-provisioned-throughput-exception",
+                        "targets":{"KinesisStreams":"streams"},
+                        "parameters":{"percentage":"100","duration":"PT10M"}}}
+                    }
+                    """.formatted(UUID.randomUUID(), account, REGION, account, orders));
+            String experimentId = startExperiment(account, templateId).extract().path("experiment.id");
+            try {
+                for (Executable call : List.<Executable>of(
+                        () -> putRecord(kinesis, orders),
+                        () -> kinesis.putRecords(request -> request.streamName(orders).records(
+                                record -> record.partitionKey("k").data(SdkBytes.fromUtf8String("v")))),
+                        () -> shardIterator(kinesis, orders),
+                        () -> kinesis.getRecords(request -> request.shardIterator(iterator)))) {
+                    assertThrows(ProvisionedThroughputExceededException.class, call);
+                }
+                kinesis.describeStreamSummary(request -> request.streamName(orders));
+                putRecord(kinesis, other);
+            } finally {
+                stopExperiment(account, experimentId);
+                deleteTemplate(account, templateId);
+            }
+
+            putRecord(kinesis, orders);
+            assertEquals(1, kinesis.getRecords(request -> request.shardIterator(iterator)).records().size());
+            for (String stream : List.of(orders, other)) {
+                kinesis.deleteStream(request -> request.streamName(stream));
+            }
+        }
+    }
+
+    private static void putRecord(KinesisClient kinesis, String stream) {
+        kinesis.putRecord(request -> request.streamName(stream).partitionKey("k")
+                .data(SdkBytes.fromUtf8String("v")));
+    }
+
+    private static String shardIterator(KinesisClient kinesis, String stream) {
+        return kinesis.getShardIterator(request -> request.streamName(stream).shardId("shardId-000000000000")
+                .shardIteratorType("TRIM_HORIZON")).shardIterator();
     }
 
     @Test
@@ -575,7 +629,7 @@ class FisIntegrationTest {
                     .body("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name",
                             equalTo("running"));
 
-            templateId = jsonRequest("""
+            templateId = createTemplate(ACCOUNT_ID, """
                     {
                       "clientToken":"%s",
                       "description":"cross-service safety proof",
@@ -595,18 +649,9 @@ class FisIntegrationTest {
                         }
                       }
                     }
-                    """.formatted(UUID.randomUUID(), ROLE_ARN, REGION, ACCOUNT_ID, instanceId))
-                    .post("/experimentTemplates")
-                    .then()
-                    .statusCode(200)
-                    .extract().path("experimentTemplate.id");
+                    """.formatted(UUID.randomUUID(), ROLE_ARN, REGION, ACCOUNT_ID, instanceId));
 
-            experimentId = jsonRequest("""
-                    {"clientToken":"%s","experimentTemplateId":"%s","experimentOptions":{"actionsMode":"run-all"}}
-                    """.formatted(UUID.randomUUID(), templateId))
-                    .post("/experiments")
-                    .then()
-                    .statusCode(200)
+            experimentId = startExperiment(ACCOUNT_ID, templateId)
                     .body("experiment.state.status", equalTo("running"))
                     .body("experiment.state.reason", containsString("safe emulation mode"))
                     .body("experiment.actions.stop.state.status", equalTo("running"))
@@ -624,10 +669,10 @@ class FisIntegrationTest {
                             equalTo("running"));
         } finally {
             if (experimentId != null) {
-                awsRequest().delete("/experiments/" + experimentId);
+                stopExperiment(ACCOUNT_ID, experimentId);
             }
             if (templateId != null) {
-                awsRequest().delete("/experimentTemplates/" + templateId);
+                deleteTemplate(ACCOUNT_ID, templateId);
             }
             if (instanceId != null) {
                 ec2Request()
@@ -636,6 +681,31 @@ class FisIntegrationTest {
                         .post("/");
             }
         }
+    }
+
+    private static String createTemplate(String account, String body) {
+        return awsRequest(account, REGION).contentType("application/json").body(body)
+                .post("/experimentTemplates")
+                .then()
+                .statusCode(200)
+                .extract().path("experimentTemplate.id");
+    }
+
+    private static ValidatableResponse startExperiment(String account, String templateId) {
+        return awsRequest(account, REGION).contentType("application/json").body("""
+                {"clientToken":"%s","experimentTemplateId":"%s"}
+                """.formatted(UUID.randomUUID(), templateId))
+                .post("/experiments")
+                .then()
+                .statusCode(200);
+    }
+
+    private static void stopExperiment(String account, String experimentId) {
+        awsRequest(account, REGION).delete("/experiments/" + experimentId).then().statusCode(200);
+    }
+
+    private static void deleteTemplate(String account, String templateId) {
+        awsRequest(account, REGION).delete("/experimentTemplates/" + templateId).then().statusCode(200);
     }
 
     private static RequestSpecification awsRequest() {

@@ -31,6 +31,22 @@ This script copies the row of each key the table gives in one of those three for
   member of the resource's botocore shape documented as holding those aliases (an image's `ImageOwnerAlias`, "The owner
   alias (amazon | aws-backup-vault | aws-marketplace)").
 
+The same table gives a key a few values, in parentheses after what it holds, and other keys only what they hold:
+
+    ec2:PlacementGroupStrategy    Filters access by the instance placement strategy used by the placement group
+                                  (cluster, spread, or partition)
+    ec2:VolumeSize                Filters access by the size of the volume, in GiB
+
+This script copies those too, as they stand:
+
+- "<what> (<value>, <value>, or <value>)", with the values, other than an alias row's: the key holds one of them,
+  which regen_iam_request_resources.py reads, where no member of a resource's botocore shape is named as the key,
+  from the one member whose enum holds every value (a placement group's `Strategy`).
+- "the <what>", any other row ("the the" where the page doubles the article), with what the key holds past the
+  article: regen_iam_request_resources.py reads it, where no member of a resource's botocore shape is named as the key
+  and the row ends with the resource's type ("of the volume, in GiB"), from the one member whose documentation's head
+  is the row's (a volume's `Size`, "The size of the volume, in GiBs").
+
 A row in none of these forms is not read here.
 
 The same page's table of actions says, of an action launching from launch templates, under which action EC2 checks
@@ -93,6 +109,11 @@ OVERRIDE_RE = re.compile(rf"^Filters access by whether users are able to overrid
 NAMED = r"[A-Za-z]+(?: [A-Za-z]+)*"
 ALIASES_RE = re.compile(rf"^Filters access by the {NAMED} of the {NAMED} \((?P<aliases>[a-z-]+(?:, [a-z-]+)*), or an "
                         rf"AWS account ID\)$")
+# A row giving the key's value as one of a few values, in parentheses after what it holds: "the type of volume (gp2,
+# gp3, io1, io2, st1, sc1, or standard)", "whether tokens are required ... (optional or required)".
+VALUES_RE = re.compile(r"^Filters access by [^()]+ \((?P<values>[^()]+?),? or (?P<last>[^()]+)\)$")
+# A row giving what the key holds, past the article the page may double: "the size of the volume, in GiB".
+DESCRIBES_RE = re.compile(r"^Filters access by (?:the )+(?P<what>.+)$")
 KEY_RE = re.compile(r"^ec2:[A-Za-z/${}]+$")
 # An action of the page's table of actions, by the anchor its row starts with.
 ACTION_RE = re.compile(r'<span id="list_ec2-action-(?P<action>[A-Za-z0-9]+)"></span>')
@@ -156,15 +177,23 @@ def build(fetch) -> dict:
     keys = []
     for key, row in key_rows(page, KEY_RE, PAGE):
         arn_of, overridden, aliases = ARN_OF_RE.match(row), OVERRIDE_RE.match(row), ALIASES_RE.match(row)
+        values, describes = VALUES_RE.match(row), DESCRIBES_RE.match(row)
         if arn_of:
             keys.append({"key": key, "arnOf": arn_of.group("thing"), "row": row})
         elif overridden:
             keys.append({"key": key, "specifiedIn": overridden.group("thing"), "row": row})
         elif aliases:
             keys.append({"key": key, "aliases": aliases.group("aliases").split(", "), "row": row})
-    if not all(any(form in entry for entry in keys) for form in ("arnOf", "specifiedIn", "aliases")):
+        elif values:
+            keys.append({"key": key, "values": [*values.group("values").split(", "), values.group("last")],
+                         "row": row})
+        elif describes:
+            keys.append({"key": key, "describes": describes.group("what"), "row": row})
+    if not all(any(form in entry for entry in keys)
+               for form in ("arnOf", "specifiedIn", "aliases", "values", "describes")):
         raise ValueError(f"{PAGE} gives no key on the ARN of a thing a request uses, none on whether a resource is "
-                         f"one a thing specifies, or none holding an alias or an account: its layout changed")
+                         f"one a thing specifies, none holding an alias or an account, none of a few values or none "
+                         f"holding what a thing has: its layout changed")
     actions = checked_as_rows(page)
     if not actions:
         raise ValueError(f"{PAGE} gives no action whose resources a thing specifies are checked under another action's "
@@ -179,7 +208,8 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a "
                     "request uses, with the thing, on whether users are able to override resources a thing "
-                    "specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, "
+                    "specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, on "
+                    "one of a few values, with the values, or on what it describes, with that past the article, "
                     "each with the row; and each action whose description in the page's table of actions says the "
                     "resources a thing specifies are checked under another action's statement, with the thing and "
                     "that action, each with the description; and each sentence of the second page listing the "

@@ -1,3 +1,22 @@
+AWS::AmplifyGen3::App	AppName	create-only	required by AWS
+AWS::AmplifyGen3::App	Backend	clear	the backend goes, with the backend settings of the environments
+AWS::AmplifyGen3::App	PreviewEnvironment	keep:required by AWS
+AWS::AmplifyGen3::App	ProductionEnvironment	keep:required by AWS
+AWS::AmplifyGen3::App	SourceConfig	create-only	its ProductionBranch is create-only, so a drop fails unless the app is renamed
+AWS::AmplifyGen3::App	Tags	clear	driven to the template's set
+AWS::AmplifyGen3::App	Web	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	AppName	create-only	required by AWS
+AWS::AmplifyGen3::Environment	Backend	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	EnvironmentName	create-only	required by AWS
+AWS::AmplifyGen3::Environment	EnvironmentRoleArn	keep:required by AWS
+AWS::AmplifyGen3::Environment	EnvironmentRolePermissionMode	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	EnvironmentVariables	clear	every variable is deleted
+AWS::AmplifyGen3::Environment	GradualRolloutConfig	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	NetworkConfig	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	SourceConfig	clear	the environment tracks no branch
+AWS::AmplifyGen3::Environment	Tags	clear	driven to the template's set
+AWS::AmplifyGen3::Environment	WafLogConfigs	keep:the update leaves it out, so the stored value stays
+AWS::AmplifyGen3::Environment	Web	keep:the update leaves it out, so the stored value stays
 AWS::ApiGateway::Authorizer	AuthorizerResultTtlInSeconds	default:300
 AWS::ApiGateway::Authorizer	AuthorizerUri	keep:the patch cannot remove it
 AWS::ApiGateway::Authorizer	IdentitySource	clear	the field reads back absent; a drop from a TOKEN or COGNITO_USER_POOLS authorizer fails, as AWS requires it there
@@ -6,11 +25,14 @@ AWS::ApiGateway::Authorizer	ProviderARNs	clear	the field reads back empty
 AWS::ApiGateway::Authorizer	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Authorizer	Type	keep:required by AWS
 AWS::ApiGateway::Stage	AccessLogSetting	clear	clear members declared by the prior template, keeping never-declared members
+AWS::ApiGateway::Stage	ClientCertificateId	clear	the field reads back absent
 AWS::ApiGateway::Stage	DeploymentId	keep:the patch cannot remove it
 AWS::ApiGateway::Stage	Description	clear	the field reads back absent
+AWS::ApiGateway::Stage	DocumentationVersion	clear	the field reads back absent
 AWS::ApiGateway::Stage	MethodSettings	clear	remove methods declared by the prior template, keeping other methods
 AWS::ApiGateway::Stage	RestApiId	create-only	a drop fails: the rest api is not found
 AWS::ApiGateway::Stage	StageName	create-only	a drop fails: the stage name is required
+AWS::ApiGateway::Stage	Variables	clear	remove variables declared by the prior template, keeping never-declared ones
 AWS::ApiGatewayV2::Authorizer	ApiId	create-only	a drop fails: the authorizer is not found
 AWS::ApiGatewayV2::Authorizer	AuthorizerCredentialsArn	clear	only credentials previously declared by the stack are cleared
 AWS::ApiGatewayV2::Authorizer	AuthorizerPayloadFormatVersion	clear	a create without it accepts the authorizer
@@ -42,6 +64,7 @@ AWS::ApiGatewayV2::Route	ApiId	create-only	a drop fails: the route is not found
 AWS::ApiGatewayV2::Route	AuthorizationScopes	clear	an update also clears it when the stack never declared it, so a value set outside the stack is lost
 AWS::ApiGatewayV2::Route	AuthorizationType	default:NONE
 AWS::ApiGatewayV2::Route	AuthorizerId	clear	the field reads back absent, except that a route that stays JWT or CUSTOM keeps it
+AWS::ApiGatewayV2::Route	RequestParameters	clear	delete parameters declared by the prior template, keeping other parameters
 AWS::ApiGatewayV2::Route	RouteKey	keep:required by AWS
 AWS::ApiGatewayV2::Route	Target	clear	the field reads back absent
 AWS::ApiGatewayV2::Stage	ApiId	create-only	a drop fails: the stage is not found
@@ -176,11 +199,16 @@ AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy
 AWS::ECS::Service	Cluster	create-only
 AWS::ECS::Service	DeploymentConfiguration	clear	it is stored as none, so it reads back as never set; a declared {} is stored as given
 AWS::ECS::Service	DesiredCount	keep:AWS omits it from the update, so the stored count stays
+AWS::ECS::Service	EnableECSManagedTags	keep:the update leaves it out, so the stored value stays, as measured on AWS
+AWS::ECS::Service	EnableExecuteCommand	keep:the update leaves it out, so the stored value stays, as measured on AWS
+AWS::ECS::Service	HealthCheckGracePeriodSeconds	keep:the update leaves it out, so the stored value stays, as measured on AWS
 AWS::ECS::Service	LaunchType	keep:the provisioner leaves it out of the update, so the stored value stays
 AWS::ECS::Service	LoadBalancers	keep:the provisioner leaves it out of the update, so the stored value stays
 AWS::ECS::Service	NetworkConfiguration	keep:the update leaves a missing network configuration unchanged
+AWS::ECS::Service	PropagateTags	keep:the update leaves it out, so the stored value stays, as measured on AWS
 AWS::ECS::Service	ServiceName	keep:the prior name is reused
 AWS::ECS::Service	ServiceRegistries	keep:AWS removes registries only through a declared empty list
+AWS::ECS::Service	Tags	clear	only the keys the stack wrote
 AWS::ECS::Service	TaskDefinition	keep:required for the ECS controller
 AWS::Events::Connection	AuthParameters	keep:refused with a ValidationError, EventBridge keeps the value it has; a real AWS account fails the update too
 AWS::Events::Connection	AuthorizationType	keep:refused with a ValidationError, EventBridge keeps the value it has; a real AWS account fails the update too
@@ -196,6 +224,8 @@ AWS::KMS::Key	KeySpec	keep:a drop names the create default, so a key holding ano
 AWS::KMS::Key	KeyUsage	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	MultiRegion	keep:a drop names the create default, so a key holding another value fails the update, as a change does
 AWS::KMS::Key	Origin	keep:a drop names the create default, so a key holding another value fails the update, as a change does
+AWS::KMS::Key	PendingWindowInDays	default:30	the CloudFormation page: PendingWindowInDays defaults to 30
+AWS::KMS::Key	RotationPeriodInDays	default:365	the CloudFormation page: RotationPeriodInDays defaults to 365
 AWS::KMS::Key	Tags	clear	every update drives the stack's own tag keys to the template; tags added outside the stack stay
 AWS::Lambda::Alias	Description	clear
 AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requires it
@@ -203,6 +233,7 @@ AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored v
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
+AWS::Logs::LogGroup	DeletionProtectionEnabled	clear	the protection is turned off; one the stack never declared is kept
 AWS::Logs::LogGroup	KmsKeyId	clear	disassociates the key; a key the stack never declared is kept
 AWS::Logs::LogGroup	LogGroupClass	keep:a class change is refused, an omitted class is STANDARD
 AWS::Logs::LogGroup	LogGroupName	default:generated name
@@ -223,8 +254,11 @@ AWS::SNS::Topic	FifoThroughputScope	default:Topic	on a FIFO topic
 AWS::SNS::Topic	FifoTopic	create-only
 AWS::SNS::Topic	KmsMasterKeyId	clear	remove the attribute only when the stack drops the key on the same topic
 AWS::SNS::Topic	MaximumMessageSize	default:262144	only where the topic carried the attribute
+AWS::SNS::Topic	SignatureVersion	default:1	on the same topic
 AWS::SNS::Topic	Subscription	clear	the inline subscriptions the stack created are unsubscribed
+AWS::SNS::Topic	Tags	clear	every update drives the stack's own tag keys to the template; tags added outside the stack stay
 AWS::SNS::Topic	TopicName	create-only
+AWS::SNS::Topic	TracingConfig	default:PassThrough	on the same topic
 AWS::SecretsManager::Secret	Description	clear
 AWS::SecretsManager::Secret	GenerateSecretString	keep:a dropped configuration adds no version, so the stored value stays
 AWS::SecretsManager::Secret	KmsKeyId	keep:the update skips a null, so the stored key stays

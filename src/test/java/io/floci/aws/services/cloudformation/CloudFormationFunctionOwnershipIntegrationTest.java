@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -44,7 +45,8 @@ class CloudFormationFunctionOwnershipIntegrationTest {
                 cfn.updateStack(r -> r.stackName(name).templateBody(updated));
                 CfnStackWaits.awaitStatus(cfn, name, "UPDATE_COMPLETE");
                 String revision = lambda.getFunctionConfiguration(r -> r.functionName(name)).revisionId();
-                assertConflict(cfn, name + "-other", template);
+                assertConflict(cfn, name + "-other", template,
+                        event -> event.resourceStatusReason().contains("Function already exist"));
                 assertEquals(revision, lambda.getFunctionConfiguration(r -> r.functionName(name)).revisionId());
                 assertEquals("updated", lambda.getFunctionConfiguration(r -> r.functionName(name)).description());
             } finally {
@@ -59,7 +61,8 @@ class CloudFormationFunctionOwnershipIntegrationTest {
         String template = "Resources:\n" + FUNCTION.formatted("First", name) + FUNCTION.formatted("Second", name);
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT, REGION);
              LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, REGION)) {
-            List<StackEvent> events = assertConflict(cfn, name, template);
+            List<StackEvent> events = assertConflict(cfn, name, template,
+                    event -> (name + " already exists in stack " + event.stackId()).equals(event.resourceStatusReason()));
             assertEquals(1, events.stream().filter(event -> "DELETE_COMPLETE".equals(event.resourceStatusAsString())).count());
             assertThrows(ResourceNotFoundException.class, () -> lambda.getFunctionConfiguration(r -> r.functionName(name)));
         }
@@ -81,13 +84,14 @@ class CloudFormationFunctionOwnershipIntegrationTest {
         }
     }
 
-    private List<StackEvent> assertConflict(CloudFormationClient cfn, String name, String template) {
+    private List<StackEvent> assertConflict(CloudFormationClient cfn, String name, String template,
+                                            Predicate<StackEvent> matchesReason) {
         cfn.createStack(r -> r.stackName(name).templateBody(template));
         try {
             CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
             List<StackEvent> events = cfn.describeStackEvents(r -> r.stackName(name)).stackEvents();
-            assertEquals(1, events.stream().filter(event -> "CREATE_FAILED".equals(event.resourceStatusAsString())
-                    && event.resourceStatusReason().contains("Function already exist")).count());
+            assertEquals(1, events.stream().filter(event -> "CREATE_FAILED".equals(event.resourceStatusAsString()))
+                    .filter(matchesReason).count());
             return events;
         } finally {
             CfnStackWaits.deleteStack(cfn, name);

@@ -1,7 +1,9 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.IamTestPolicies;
 import io.floci.aws.testing.SamlMetadata;
 import io.floci.aws.testutil.LogCapture;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -100,8 +102,11 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     @Inject
     SAMLProviderService samlProviders;
 
+    @Inject
+    IamPolicyEvaluator policyEvaluator;
+
     private static KeyPair signingKeys;
-    private static String certificateBase64;
+    static String certificateBase64;
     private static boolean providerRegistered;
 
     @BeforeAll
@@ -119,6 +124,25 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         X509Certificate certificate = new JcaX509CertificateConverter().setProvider("BC").getCertificate(holder);
         certificate.verify(signingKeys.getPublic());
         certificateBase64 = Base64.getEncoder().encodeToString(certificate.getEncoded());
+    }
+
+    /**
+     * "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles. These roles' names start with
+     * AWSReservedSSO_" (AWS STS API Reference, AssumeRoleWithSAML), even one whose trust policy allows the assertion.
+     */
+    @Test
+    void aRoleIdentityCenterManagesIsRefusedAValidAssertion() {
+        String role = createRole("AWSReservedSSO_ReadOnly_", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":"
+                + "\"Allow\",\"Principal\":{\"Federated\":\"" + PROVIDER
+                + "\"},\"Action\":\"sts:AssumeRoleWithSAML\"}]}");
+        try {
+            assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                    .statusCode(403).body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        } finally {
+            given().contentType("application/x-www-form-urlencoded").formParam("Action", "DeleteRole")
+                    .formParam("RoleName", role.substring(role.lastIndexOf('/') + 1))
+                    .header("Authorization", auth("iam")).when().post("/").then().statusCode(200);
+        }
     }
 
     @Test
@@ -185,6 +209,32 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String role = createRoleWithCondition("{\"StringEquals\":{\"saml:aud\":\"https://signin.example.test/saml\"}}");
         assume(role, assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
                 .statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    /** The session is restricted by the request's {@code Policy} and {@code PolicyArns} together. */
+    @Test
+    void theRequestsInlineAndManagedPoliciesRestrictTheSession() {
+        String role = createRole(true);
+        iamService.putRolePolicy(role.substring(role.lastIndexOf('/') + 1), "all",
+                IamTestPolicies.allow("\"*\"", "*"));
+        String accessKeyId = assumeRequest(role,
+                        assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true), PROVIDER)
+                .formParam("Policy", IamTestPolicies.allow("\"s3:ListAllMyBuckets\"", "*"))
+                .formParam("PolicyArns.member.1.arn", "arn:aws:iam::aws:policy/AmazonSSMReadOnlyAccess")
+                .when().post("/").then().statusCode(200)
+                .extract().path("AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.Credentials.AccessKeyId");
+        try {
+            CallerContext session = iamService.resolveCallerContext(accessKeyId);
+            Map<String, IamPolicyEvaluator.Decision> decisions = new LinkedHashMap<>();
+            for (String action : List.of("s3:ListAllMyBuckets", "ssm:DescribeParameters", "sqs:ListQueues")) {
+                decisions.put(action, policyEvaluator.evaluate(session, List.of(), action, "*", Map.of()));
+            }
+            assertEquals(Map.of("s3:ListAllMyBuckets", IamPolicyEvaluator.Decision.ALLOW,
+                    "ssm:DescribeParameters", IamPolicyEvaluator.Decision.ALLOW,
+                    "sqs:ListQueues", IamPolicyEvaluator.Decision.DENY), decisions);
+        } finally {
+            iamService.unregisterSession(ACCOUNT, accessKeyId);
+        }
     }
 
     /**
@@ -973,7 +1023,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 .body("ErrorResponse.Error.Message", equalTo("Response signature invalid"));
     }
 
-    private static Transform enveloped(XMLSignatureFactory factory) {
+    static Transform enveloped(XMLSignatureFactory factory) {
         return transform(factory, Transform.ENVELOPED, null);
     }
 
@@ -1167,12 +1217,12 @@ class AssumeRoleWithSamlValidationIntegrationTest {
                 factory -> List.of(enveloped(factory)), null, Map.of(), List.of(), Map.of(), recipient);
     }
 
-    private static String assertion(String role, String provider, Instant expiry, String audience,
-                                    String issuer, boolean sign, boolean unrelatedConfirmation,
-                                    Function<XMLSignatureFactory, List<Transform>> transforms,
-                                    String roleSessionName, Map<String, List<String>> principalTags,
-                                    List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
-                                    String recipient) {
+    static String assertion(String role, String provider, Instant expiry, String audience,
+                            String issuer, boolean sign, boolean unrelatedConfirmation,
+                            Function<XMLSignatureFactory, List<Transform>> transforms,
+                            String roleSessionName, Map<String, List<String>> principalTags,
+                            List<String> transitiveTagKeys, Map<String, List<String>> otherAttributes,
+                            String recipient) {
         String sessionNameAttribute = roleSessionName == null ? ""
                 : "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\"><saml:AttributeValue>"
                         + roleSessionName + "</saml:AttributeValue></saml:Attribute>";

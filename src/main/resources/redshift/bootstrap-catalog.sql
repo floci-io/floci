@@ -757,3 +757,1055 @@ CREATE OR REPLACE FUNCTION pg_catalog.json_typeof(value pg_catalog.super)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT jsonb_typeof(value)
 $floci$;
+
+-- 19. Redshift ML model metadata and SVV_ML_MODEL_INFO catalog view
+CREATE TABLE IF NOT EXISTS floci_internal.ml_models (
+    schema_name text NOT NULL,
+    model_name text NOT NULL,
+    user_name text NOT NULL,
+    model_state text NOT NULL DEFAULT 'Model is Ready',
+    life_cycle text NOT NULL,
+    is_refreshable integer NOT NULL DEFAULT 0,
+    PRIMARY KEY (schema_name, model_name)
+);
+
+ALTER TABLE floci_internal.ml_models ADD COLUMN IF NOT EXISTS model_state text NOT NULL DEFAULT 'Model is Ready';
+
+REVOKE ALL ON TABLE floci_internal.ml_models FROM PUBLIC;
+
+DROP FUNCTION IF EXISTS floci_internal.upsert_ml_model(text, text, text, text, integer);
+
+CREATE OR REPLACE FUNCTION floci_internal.upsert_ml_model(
+    p_schema_name text,
+    p_model_name text,
+    p_user_name text,
+    p_model_state text,
+    p_life_cycle text,
+    p_is_refreshable integer
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
+    v_existing_owner text;
+    v_owner text;
+BEGIN
+    IF NOT v_is_super AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_namespace n
+        WHERE n.nspname = p_schema_name
+          AND pg_catalog.has_schema_privilege(v_role, n.oid, 'CREATE')
+    ) THEN
+        RAISE EXCEPTION 'permission denied for schema %', p_schema_name USING ERRCODE = '42501';
+    END IF;
+    SELECT m.user_name INTO v_existing_owner
+    FROM floci_internal.ml_models m
+    WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
+    IF FOUND AND NOT v_is_super AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles r
+        WHERE r.rolname = v_existing_owner
+          AND pg_catalog.pg_has_role(v_role, r.oid, 'USAGE')
+    ) THEN
+        RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
+    END IF;
+    v_owner := CASE WHEN v_is_super THEN COALESCE(NULLIF(p_user_name, ''), v_role) ELSE v_role END;
+    INSERT INTO floci_internal.ml_models (schema_name, model_name, user_name, model_state, life_cycle, is_refreshable)
+    VALUES (p_schema_name, p_model_name, v_owner, p_model_state, p_life_cycle, p_is_refreshable)
+    ON CONFLICT (schema_name, model_name) DO UPDATE SET
+        user_name = EXCLUDED.user_name,
+        model_state = EXCLUDED.model_state,
+        life_cycle = EXCLUDED.life_cycle,
+        is_refreshable = EXCLUDED.is_refreshable;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.upsert_ml_model(text, text, text, text, text, integer) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.delete_ml_model(p_schema_name text, p_model_name text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
+    v_existing_owner text;
+BEGIN
+    SELECT m.user_name INTO v_existing_owner
+    FROM floci_internal.ml_models m
+    WHERE m.schema_name = p_schema_name AND m.model_name = p_model_name;
+    IF FOUND AND NOT v_is_super
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_roles r
+                WHERE r.rolname = v_existing_owner
+                  AND pg_catalog.pg_has_role(v_role, r.oid, 'USAGE')
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname = p_schema_name
+                  AND pg_catalog.pg_has_role(v_role, n.nspowner, 'USAGE')
+            ) THEN
+        RAISE EXCEPTION 'must be owner of model "%"', p_model_name USING ERRCODE = '42501';
+    END IF;
+    DELETE FROM floci_internal.ml_models WHERE schema_name = p_schema_name AND model_name = p_model_name;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_model(text, text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.delete_ml_models_in_schema(p_schema_name text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_role text := CASE
+        WHEN NULLIF(pg_catalog.current_setting('role', true), '') IS NOT NULL
+             AND pg_catalog.current_setting('role', true) <> 'none'
+        THEN pg_catalog.current_setting('role', true)
+        ELSE session_user
+    END;
+    v_is_super boolean := COALESCE((SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = v_role), false);
+BEGIN
+    IF NOT v_is_super
+            AND EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = p_schema_name)
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_namespace n
+                WHERE n.nspname = p_schema_name
+                  AND pg_catalog.pg_has_role(v_role, n.nspowner, 'USAGE')
+            ) THEN
+        RAISE EXCEPTION 'must be owner of schema %', p_schema_name USING ERRCODE = '42501';
+    END IF;
+    DELETE FROM floci_internal.ml_models WHERE schema_name = p_schema_name;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.delete_ml_models_in_schema(text) TO PUBLIC;
+
+CREATE OR REPLACE VIEW pg_catalog.svv_ml_model_info WITH (security_barrier = true) AS
+SELECT
+    current_database()::char(128) AS database_name,
+    m.schema_name::char(128) AS schema_name,
+    m.user_name::char(128) AS user_name,
+    m.model_name::char(128) AS model_name,
+    m.life_cycle::char(20) AS life_cycle,
+    m.is_refreshable::integer AS is_refreshable,
+    m.model_state::char(128) AS model_state
+FROM floci_internal.ml_models m
+JOIN pg_catalog.pg_namespace n ON n.nspname = m.schema_name
+WHERE pg_catalog.has_schema_privilege(n.oid, 'USAGE');
+
+GRANT SELECT ON pg_catalog.svv_ml_model_info TO PUBLIC;
+
+-- 20. Date and time functions PostgreSQL does not have. Each takes a TIMESTAMP and has a TIMESTAMPTZ form that
+-- reads the value in the session time zone, as Redshift's implicit conversion does. Each has a DATE form too: a
+-- DATE would otherwise resolve to the TIMESTAMPTZ one, and a midnight the session time zone skips would move it.
+-- An untyped literal resolves to the TIMESTAMPTZ form, except in CONVERT_TIMEZONE, DATEADD, and DATEDIFF.
+
+-- The start of the current statement, not of the transaction as now() is, in whole seconds.
+CREATE OR REPLACE FUNCTION pg_catalog.getdate()
+RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
+    SELECT date_trunc('second', statement_timestamp()::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (value AT TIME ZONE source) AT TIME ZONE target
+$floci$;
+
+-- A TIMESTAMPTZ converts to a TIMESTAMP in the session time zone first, as Redshift's implicit conversion does, and
+-- that TIMESTAMP is the value in the source time zone.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- An untyped literal resolves to the text form and a DATE to its own, not to the TIMESTAMPTZ one, which would
+-- take either through the session time zone: an offset written in the literal would move it, and so would a
+-- local time that zone skips.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(source text, target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone(source, target, value::timestamp without time zone)
+$floci$;
+
+-- Without a source time zone the value is in UTC.
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.convert_timezone(target text, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.convert_timezone('UTC', target, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT (date_trunc('month', value) + interval '1 month' - interval '1 day')::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.last_day(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.last_day(value::timestamp without time zone)
+$floci$;
+
+-- The last day of a month stays the last day of the result month, so April 30 plus one month is May 31,
+-- where an interval gives May 30.
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp without time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT CASE
+        WHEN value::date = pg_catalog.last_day(value)
+            THEN date_trunc('month', value) + make_interval(months => months + 1) - interval '1 day'
+                 + (value - date_trunc('day', value))
+        ELSE value + make_interval(months => months)
+    END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value timestamp with time zone, months integer)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.add_months(value date, months integer)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.add_months(value::timestamp without time zone, months)
+$floci$;
+
+-- Whole months from the year and month, plus the days and time of day over a 31-day month. The same day of
+-- the month, or the last day of both months, is a whole number whatever the time of day.
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp without time zone, earlier timestamp without time zone)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM months.whole) * 12 + extract(month FROM months.whole)
+           + CASE
+                 WHEN extract(day FROM later) = extract(day FROM earlier)
+                      OR (later::date = pg_catalog.last_day(later) AND earlier::date = pg_catalog.last_day(earlier))
+                     THEN 0
+                 ELSE (extract(day FROM later) - extract(day FROM earlier)
+                       + extract(epoch FROM (later::time - earlier::time)) / 86400.0) / 31.0
+             END
+    -- age() counts 1 BC to 1 AD as one year, where the difference of the two years, -1 and 1, is two.
+    FROM (SELECT age(date_trunc('month', later), date_trunc('month', earlier)) AS whole) AS months
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later timestamp with time zone, earlier timestamp with time zone)
+RETURNS double precision LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.months_between(later date, earlier date)
+RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.months_between(later::timestamp without time zone, earlier::timestamp without time zone)
+$floci$;
+
+-- The first such day of the week after the value, a week later when the value is that day.
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp without time zone, day text)
+RETURNS date LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    wanted integer;
+BEGIN
+    wanted := CASE
+        WHEN lower(day) IN ('su', 'sun', 'sunday') THEN 0
+        WHEN lower(day) IN ('m', 'mo', 'mon', 'monday') THEN 1
+        WHEN lower(day) IN ('tu', 'tue', 'tues', 'tuesday') THEN 2
+        WHEN lower(day) IN ('w', 'we', 'wed', 'wednesday') THEN 3
+        WHEN lower(day) IN ('th', 'thu', 'thurs', 'thursday') THEN 4
+        WHEN lower(day) IN ('f', 'fr', 'fri', 'friday') THEN 5
+        WHEN lower(day) IN ('sa', 'sat', 'saturday') THEN 6
+    END;
+    IF wanted IS NULL THEN
+        RAISE EXCEPTION 'invalid day "%" for NEXT_DAY', day USING ERRCODE = '22023';
+    END IF;
+    RETURN value::date + ((wanted - extract(dow FROM value)::integer + 6) % 7 + 1);
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value timestamp with time zone, day text)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.next_day(value date, day text)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.next_day(value::timestamp without time zone, day)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp without time zone)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT extract(year FROM value)::integer
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value timestamp with time zone)
+RETURNS integer LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.date_part_year(value date)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.date_part_year(value::timestamp without time zone)
+$floci$;
+
+-- Beside PostgreSQL's numeric trunc: the date of a timestamp.
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp without time zone)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value timestamp with time zone)
+RETURNS date LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT value::timestamp without time zone::date
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.trunc(value date)
+RETURNS date LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value
+$floci$;
+
+-- 21. Redshift date/time functions: SYSDATE, DATEADD, DATEDIFF
+CREATE OR REPLACE FUNCTION pg_catalog.sysdate()
+RETURNS timestamp without time zone LANGUAGE sql STABLE AS $floci$
+    SELECT pg_catalog.transaction_timestamp()::timestamp without time zone
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.normalize_datepart(part text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    CASE lower(btrim(part))
+        WHEN 'millennium', 'millennia', 'mil', 'mils' THEN
+            RETURN 'millennium';
+        WHEN 'century', 'centuries', 'c', 'cent', 'cents' THEN
+            RETURN 'century';
+        WHEN 'decade', 'decades', 'dec', 'decs' THEN
+            RETURN 'decade';
+        WHEN 'year', 'years', 'y', 'yr', 'yrs' THEN
+            RETURN 'year';
+        WHEN 'quarter', 'quarters', 'qtr', 'qtrs' THEN
+            RETURN 'quarter';
+        WHEN 'month', 'months', 'mon', 'mons' THEN
+            RETURN 'month';
+        WHEN 'week', 'weeks', 'w' THEN
+            RETURN 'week';
+        WHEN 'day', 'days', 'd' THEN
+            RETURN 'day';
+        WHEN 'hour', 'hours', 'h', 'hr', 'hrs' THEN
+            RETURN 'hour';
+        WHEN 'minute', 'minutes', 'm', 'min', 'mins' THEN
+            RETURN 'minute';
+        WHEN 'second', 'seconds', 's', 'sec', 'secs' THEN
+            RETURN 'second';
+        WHEN 'millisecond', 'milliseconds', 'ms', 'msec', 'msecs',
+             'msecond', 'mseconds', 'millisec', 'millisecs', 'millisecon' THEN
+            RETURN 'millisecond';
+        WHEN 'microsecond', 'microseconds', 'microsec', 'microsecs',
+             'usecond', 'useconds', 'us', 'usec', 'usecs' THEN
+            RETURN 'microsecond';
+        ELSE
+            RAISE EXCEPTION 'Datepart "%" is not supported', part USING ERRCODE = '0A000';
+    END CASE;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.normalize_datepart(text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.dateadd_interval(datepart text, amount bigint)
+RETURNS interval LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    CASE unit
+        WHEN 'millennium' THEN RETURN ((amount * 1000)::text || ' years')::interval;
+        WHEN 'century' THEN RETURN ((amount * 100)::text || ' years')::interval;
+        WHEN 'decade' THEN RETURN ((amount * 10)::text || ' years')::interval;
+        WHEN 'year' THEN RETURN (amount::text || ' years')::interval;
+        WHEN 'quarter' THEN RETURN ((amount * 3)::text || ' months')::interval;
+        WHEN 'month' THEN RETURN (amount::text || ' months')::interval;
+        WHEN 'week' THEN RETURN (amount::text || ' weeks')::interval;
+        WHEN 'day' THEN RETURN (amount::text || ' days')::interval;
+        WHEN 'hour' THEN RETURN (amount::text || ' hours')::interval;
+        WHEN 'minute' THEN RETURN (amount::text || ' minutes')::interval;
+        WHEN 'second' THEN RETURN (amount::text || ' seconds')::interval;
+        WHEN 'millisecond' THEN RETURN (amount::text || ' milliseconds')::interval;
+        WHEN 'microsecond' THEN RETURN (amount::text || ' microseconds')::interval;
+    END CASE;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.dateadd_interval(text, bigint) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.require_time_datepart(datepart text)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    IF unit NOT IN ('hour', 'minute', 'second', 'millisecond', 'microsecond') THEN
+        RAISE EXCEPTION 'Datepart "%" is not supported for time', datepart USING ERRCODE = '0A000';
+    END IF;
+    RETURN unit;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.require_time_datepart(text) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value timestamp without time zone)
+RETURNS timestamp without time zone LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+    result timestamp without time zone := value + floci_internal.dateadd_interval(unit, amount);
+BEGIN
+    -- Adding years to Feb 29 in a non-leap year lands on Mar 1 in Redshift; month, 12 stays Feb 28.
+    IF unit IN ('year', 'decade', 'century', 'millennium')
+            AND EXTRACT(MONTH FROM value) = 2 AND EXTRACT(DAY FROM value) = 29
+            AND EXTRACT(MONTH FROM result) = 2 AND EXTRACT(DAY FROM result) = 28 THEN
+        RETURN result + interval '1 day';
+    END IF;
+    RETURN result;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value date)
+RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value text)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value timestamp with time zone)
+RETURNS timestamp without time zone LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.dateadd(datepart, amount, value::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value time without time zone)
+RETURNS time without time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value + floci_internal.dateadd_interval(floci_internal.require_time_datepart(datepart), amount)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.dateadd(datepart text, amount bigint, value time with time zone)
+RETURNS time with time zone LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT value + floci_internal.dateadd_interval(floci_internal.require_time_datepart(datepart), amount)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp without time zone,
+    end_val timestamp without time zone
+) RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    unit text := floci_internal.normalize_datepart(datepart);
+BEGIN
+    CASE unit
+        WHEN 'millennium' THEN
+            RETURN EXTRACT(MILLENNIUM FROM end_val)::bigint
+                 - EXTRACT(MILLENNIUM FROM start_val)::bigint;
+        WHEN 'century' THEN
+            RETURN EXTRACT(CENTURY FROM end_val)::bigint
+                 - EXTRACT(CENTURY FROM start_val)::bigint;
+        WHEN 'decade' THEN
+            RETURN floor(EXTRACT(YEAR FROM end_val) / 10.0)::bigint
+                 - floor(EXTRACT(YEAR FROM start_val) / 10.0)::bigint;
+        WHEN 'year' THEN
+            RETURN EXTRACT(YEAR FROM end_val)::bigint - EXTRACT(YEAR FROM start_val)::bigint;
+        WHEN 'quarter' THEN
+            RETURN (EXTRACT(YEAR FROM end_val)::bigint * 4 + EXTRACT(QUARTER FROM end_val)::bigint)
+                 - (EXTRACT(YEAR FROM start_val)::bigint * 4 + EXTRACT(QUARTER FROM start_val)::bigint);
+        WHEN 'month' THEN
+            RETURN (EXTRACT(YEAR FROM end_val)::bigint * 12 + EXTRACT(MONTH FROM end_val)::bigint)
+                 - (EXTRACT(YEAR FROM start_val)::bigint * 12 + EXTRACT(MONTH FROM start_val)::bigint);
+        WHEN 'week' THEN
+            RETURN ((end_val::date - EXTRACT(DOW FROM end_val)::integer)
+                  - (start_val::date - EXTRACT(DOW FROM start_val)::integer))::bigint / 7;
+        WHEN 'day' THEN
+            RETURN (end_val::date - start_val::date)::bigint;
+        WHEN 'hour' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 24
+                 + EXTRACT(HOUR FROM end_val)::bigint - EXTRACT(HOUR FROM start_val)::bigint;
+        WHEN 'minute' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 1440
+                 + (EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint)
+                 - (EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint);
+        WHEN 'second' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400
+                 + (EXTRACT(HOUR FROM end_val)::bigint * 3600
+                    + EXTRACT(MINUTE FROM end_val)::bigint * 60
+                    + trunc(EXTRACT(SECOND FROM end_val))::bigint)
+                 - (EXTRACT(HOUR FROM start_val)::bigint * 3600
+                    + EXTRACT(MINUTE FROM start_val)::bigint * 60
+                    + trunc(EXTRACT(SECOND FROM start_val))::bigint);
+        WHEN 'millisecond' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400000
+                 + ((EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint) * 60000
+                    + trunc(EXTRACT(MILLISECONDS FROM end_val))::bigint)
+                 - ((EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint) * 60000
+                    + trunc(EXTRACT(MILLISECONDS FROM start_val))::bigint);
+        WHEN 'microsecond' THEN
+            RETURN (end_val::date - start_val::date)::bigint * 86400000000
+                 + ((EXTRACT(HOUR FROM end_val)::bigint * 60 + EXTRACT(MINUTE FROM end_val)::bigint) * 60000000
+                    + trunc(EXTRACT(MICROSECONDS FROM end_val))::bigint)
+                 - ((EXTRACT(HOUR FROM start_val)::bigint * 60 + EXTRACT(MINUTE FROM start_val)::bigint) * 60000000
+                    + trunc(EXTRACT(MICROSECONDS FROM start_val))::bigint);
+    END CASE;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val date, end_val date)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val text)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val text,
+    end_val timestamp without time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp without time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val text, end_val date)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(datepart text, start_val date, end_val text)
+RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(datepart, start_val::timestamp without time zone, end_val::timestamp without time zone)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val text,
+    end_val timestamp with time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp with time zone::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp with time zone,
+    end_val text
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp with time zone::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val timestamp with time zone,
+    end_val timestamp with time zone
+) RETURNS bigint LANGUAGE sql STABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        start_val::timestamp without time zone,
+        end_val::timestamp without time zone
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val time without time zone,
+    end_val time without time zone
+) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        floci_internal.require_time_datepart(datepart),
+        '2000-01-01'::date + start_val,
+        '2000-01-01'::date + end_val
+    )
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.datediff(
+    datepart text,
+    start_val time with time zone,
+    end_val time with time zone
+) RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.datediff(
+        datepart,
+        (start_val AT TIME ZONE 'UTC')::time without time zone,
+        (end_val AT TIME ZONE 'UTC')::time without time zone
+    )
+$floci$;
+
+-- 22. String, hash, and JSON text functions PostgreSQL 15 does not have.
+-- All hash helpers are pure SQL/PL/pgSQL so bootstrap requires no PostgreSQL extensions.
+
+CREATE OR REPLACE FUNCTION pg_catalog.len(value text)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT char_length(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.len(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT octet_length(value)
+$floci$;
+
+-- PostgreSQL's built-in textlen, char_length, and character_length already match LEN for CHAR and VARCHAR.
+CREATE OR REPLACE FUNCTION pg_catalog.textlen(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.char_length(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.character_length(value pg_catalog.varbyte)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.len(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.charindex(sub text, str text)
+RETURNS integer LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT strpos(str, sub)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.strtol(numbs text, base integer)
+RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    digits constant text := '0123456789abcdefghijklmnopqrstuvwxyz';
+    cleaned text := lower(btrim(numbs));
+    negative boolean := false;
+    acc numeric := 0;
+    limit_val numeric := 9223372036854775807;
+    i integer;
+    d integer;
+    signed_val numeric;
+BEGIN
+    IF base < 2 OR base > 36 THEN
+        RAISE EXCEPTION 'Invalid base % for STRTOL; expected a value between 2 and 36', base USING ERRCODE = '22023';
+    END IF;
+    IF numbs = '' OR cleaned = '' OR left(numbs, 2) = '\0' THEN
+        RETURN 0;
+    END IF;
+    IF left(cleaned, 1) = '-' THEN
+        negative := true;
+        limit_val := 9223372036854775808;
+        cleaned := substr(cleaned, 2);
+    ELSIF left(cleaned, 1) = '+' THEN
+        cleaned := substr(cleaned, 2);
+    END IF;
+    IF base = 16 AND left(cleaned, 2) = '0x' THEN
+        cleaned := substr(cleaned, 3);
+    END IF;
+    IF cleaned = '' THEN
+        RAISE EXCEPTION 'Invalid input syntax for STRTOL: "%"', numbs USING ERRCODE = '22P02';
+    END IF;
+    FOR i IN 1 .. char_length(cleaned) LOOP
+        d := strpos(digits, substr(cleaned, i, 1)) - 1;
+        IF d < 0 OR d >= base THEN
+            RAISE EXCEPTION 'Invalid input syntax for base %: "%"', base, numbs USING ERRCODE = '22P02';
+        END IF;
+        acc := acc * base + d;
+        IF acc > limit_val THEN
+            RAISE EXCEPTION 'Value "%" is out of range for type bigint', numbs USING ERRCODE = '22003';
+        END IF;
+    END LOOP;
+    signed_val := CASE WHEN negative THEN -acc ELSE acc END;
+    RETURN signed_val::bigint;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.int_to_bytes(value bigint, byte_count integer, big_endian boolean DEFAULT false)
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    result bytea := ''::bytea;
+    i integer;
+    shift_index integer;
+BEGIN
+    FOR i IN 0 .. byte_count - 1 LOOP
+        shift_index := CASE WHEN big_endian THEN byte_count - 1 - i ELSE i END;
+        result := result || set_byte('\x00'::bytea, 0, ((value >> (shift_index * 8)) & 255)::integer);
+    END LOOP;
+    RETURN result;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.int_to_bytes(bigint, integer, boolean) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.sha1_bytes(data bytea)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    mask constant bigint := 4294967295;
+    bit_len bigint := length(data)::bigint * 8;
+    padded bytea := data || '\x80'::bytea;
+    pad_len integer;
+    h0 bigint := 1732584193;
+    h1 bigint := 4023233417;
+    h2 bigint := 2562383102;
+    h3 bigint := 271733878;
+    h4 bigint := 3285377520;
+    a bigint;
+    b bigint;
+    c bigint;
+    d bigint;
+    e bigint;
+    f bigint;
+    k bigint;
+    temp bigint;
+    w bigint[] := array_fill(0::bigint, ARRAY[80]);
+    offset_pos integer;
+    i integer;
+BEGIN
+    pad_len := (56 - (length(padded) % 64) + 64) % 64;
+    IF pad_len > 0 THEN
+        padded := padded || decode(repeat('00', pad_len), 'hex');
+    END IF;
+    padded := padded || floci_internal.int_to_bytes(bit_len, 8, true);
+
+    offset_pos := 0;
+    WHILE offset_pos < length(padded) LOOP
+        FOR i IN 0 .. 15 LOOP
+            w[i + 1] := ((get_byte(padded, offset_pos + i * 4)::bigint << 24)
+                       | (get_byte(padded, offset_pos + i * 4 + 1)::bigint << 16)
+                       | (get_byte(padded, offset_pos + i * 4 + 2)::bigint << 8)
+                       |  get_byte(padded, offset_pos + i * 4 + 3)::bigint) & mask;
+        END LOOP;
+        FOR i IN 16 .. 79 LOOP
+            temp := w[i - 2] # w[i - 7] # w[i - 13] # w[i - 15];
+            w[i + 1] := ((temp << 1) | (temp >> 31)) & mask;
+        END LOOP;
+
+        a := h0;
+        b := h1;
+        c := h2;
+        d := h3;
+        e := h4;
+
+        FOR i IN 0 .. 79 LOOP
+            IF i < 20 THEN
+                f := (b & c) | ((mask # b) & d);
+                k := 1518500249;
+            ELSIF i < 40 THEN
+                f := b # c # d;
+                k := 1859775393;
+            ELSIF i < 60 THEN
+                f := (b & c) | (b & d) | (c & d);
+                k := 2400959708;
+            ELSE
+                f := b # c # d;
+                k := 3395469782;
+            END IF;
+            temp := ((((a << 5) | (a >> 27)) & mask) + f + e + k + w[i + 1]) & mask;
+            e := d;
+            d := c;
+            c := ((b << 30) | (b >> 2)) & mask;
+            b := a;
+            a := temp;
+        END LOOP;
+
+        h0 := (h0 + a) & mask;
+        h1 := (h1 + b) & mask;
+        h2 := (h2 + c) & mask;
+        h3 := (h3 + d) & mask;
+        h4 := (h4 + e) & mask;
+
+        offset_pos := offset_pos + 64;
+    END LOOP;
+
+    RETURN lpad(to_hex(h0), 8, '0')
+        || lpad(to_hex(h1), 8, '0')
+        || lpad(to_hex(h2), 8, '0')
+        || lpad(to_hex(h3), 8, '0')
+        || lpad(to_hex(h4), 8, '0');
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.sha1_bytes(bytea) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.fnv_hash_bytes(data bytea, seed bigint DEFAULT -3750763034362895579)
+RETURNS bigint LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    fnv_prime constant numeric := 1099511628211;
+    two_64 constant numeric := 18446744073709551616;
+    two_63 constant numeric := 9223372036854775808;
+    h bigint := seed;
+    u numeric;
+    i integer;
+BEGIN
+    FOR i IN 0 .. length(data) - 1 LOOP
+        h := h # get_byte(data, i)::bigint;
+        u := CASE WHEN h < 0 THEN h::numeric + two_64 ELSE h::numeric END;
+        u := mod(u * fnv_prime, two_64);
+        h := CASE WHEN u >= two_63 THEN (u - two_64)::bigint ELSE u::bigint END;
+    END LOOP;
+    RETURN h;
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.fnv_hash_bytes(bytea, bigint) TO PUBLIC;
+
+-- Casting character(n) to text strips its blank padding, so the padding is added back from the stored length.
+CREATE OR REPLACE FUNCTION floci_internal.char_to_bytes(value character)
+RETURNS bytea LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT convert_to(value::text || repeat(' ', octet_length(value) - octet_length(value::text)), 'UTF8')
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.char_to_bytes(character) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION floci_internal.crc32c_bytes(data bytea)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+DECLARE
+    mask constant bigint := 4294967295;
+    poly constant bigint := 2197175160;
+    crc bigint := mask;
+    i integer;
+    j integer;
+BEGIN
+    FOR i IN 0 .. length(data) - 1 LOOP
+        crc := crc # get_byte(data, i)::bigint;
+        FOR j IN 1 .. 8 LOOP
+            IF (crc & 1) = 1 THEN
+                crc := (crc >> 1) # poly;
+            ELSE
+                crc := crc >> 1;
+            END IF;
+        END LOOP;
+    END LOOP;
+    RETURN lpad(to_hex(crc # mask), 8, '0');
+END
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.crc32c_bytes(bytea) TO PUBLIC;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha2(value pg_catalog.varbyte, bits integer)
+RETURNS text LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    CASE bits
+        WHEN 0, 256 THEN RETURN encode(sha256(value), 'hex');
+        WHEN 224 THEN RETURN encode(sha224(value), 'hex');
+        WHEN 384 THEN RETURN encode(sha384(value), 'hex');
+        WHEN 512 THEN RETURN encode(sha512(value), 'hex');
+        ELSE
+            RETURN '';
+    END CASE;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha2(value text, bits integer)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.sha2(convert_to(value, 'UTF8')::pg_catalog.varbyte, bits)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.func_sha1(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.sha1_bytes(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.func_sha1(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.sha1_bytes(convert_to(value, 'UTF8'))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha1(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha1(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.sha(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.func_sha1(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value text)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(convert_to(value, 'UTF8'))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value text, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(convert_to(value, 'UTF8'), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value character)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.char_to_bytes(value))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value character, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.char_to_bytes(value), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value pg_catalog.varbyte)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value pg_catalog.varbyte, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(value, seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value smallint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 2))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value smallint, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 2), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value integer)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 4))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value integer, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value::bigint, 4), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value, 8))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value bigint, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(floci_internal.int_to_bytes(value, 8), seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value boolean)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(CASE WHEN value THEN '\x01'::bytea ELSE '\x00'::bytea END)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.fnv_hash(value boolean, seed bigint)
+RETURNS bigint LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.fnv_hash_bytes(CASE WHEN value THEN '\x01'::bytea ELSE '\x00'::bytea END, seed)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.crc32(value pg_catalog.varbyte)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.crc32c_bytes(value)
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.crc32(value text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT floci_internal.crc32c_bytes(convert_to(value, 'UTF8'))
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.is_valid_json(json_string text)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    RETURN jsonb_typeof(json_string::jsonb) = 'object';
+EXCEPTION WHEN OTHERS THEN
+    RETURN false;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.is_valid_json_array(json_string text)
+RETURNS boolean LANGUAGE plpgsql IMMUTABLE STRICT AS $floci$
+BEGIN
+    RETURN jsonb_typeof(json_string::jsonb) = 'array';
+EXCEPTION WHEN OTHERS THEN
+    RETURN false;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.json_extract_array_element_text(
+    json_string text,
+    pos integer,
+    null_if_invalid boolean
+) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $floci$
+DECLARE
+    doc json;
+    elem json;
+BEGIN
+    IF json_string IS NULL OR pos IS NULL THEN
+        RETURN NULL;
+    END IF;
+    BEGIN
+        doc := json_string::json;
+    EXCEPTION WHEN OTHERS THEN
+        IF COALESCE(null_if_invalid, false) THEN
+            RETURN NULL;
+        END IF;
+        RAISE EXCEPTION 'Invalid JSON string for JSON_EXTRACT_ARRAY_ELEMENT_TEXT' USING ERRCODE = '22023';
+    END;
+    IF json_typeof(doc) <> 'array' THEN
+        IF COALESCE(null_if_invalid, false) THEN
+            RETURN NULL;
+        END IF;
+        RAISE EXCEPTION 'JSON value is not an array for JSON_EXTRACT_ARRAY_ELEMENT_TEXT' USING ERRCODE = '22023';
+    END IF;
+    IF pos < 0 OR pos >= json_array_length(doc) THEN
+        RETURN NULL;
+    END IF;
+    elem := doc -> pos;
+    IF json_typeof(elem) = 'null' THEN
+        RETURN NULL;
+    END IF;
+    IF json_typeof(elem) = 'string' THEN
+        RETURN doc ->> pos;
+    END IF;
+    RETURN elem::text;
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION pg_catalog.json_extract_array_element_text(json_string text, pos integer)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
+    SELECT pg_catalog.json_extract_array_element_text(json_string, pos, false)
+$floci$;
+
+-- 23. Conditional expressions
+-- The proxy rewrites DECODE with several search values into a CASE over this lookup. Element 1 is the expression and
+-- the rest are its search values. Returns the subscript of the first match, treating two NULLs as equal, or NULL.
+CREATE OR REPLACE FUNCTION floci_internal.decode_index(candidates anyarray)
+RETURNS integer LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT array_position(candidates, candidates[1], 2)
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.decode_index(anyarray) TO PUBLIC;

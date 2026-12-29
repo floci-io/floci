@@ -29,9 +29,10 @@ import json
 import re
 import sys
 import tarfile
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+import vendored_sources
 
 REPOSITORY = "https://github.com/aws/api-models-aws"
 ARCHIVE = "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main"
@@ -102,9 +103,7 @@ def build(archive: bytes, commit: str) -> dict:
 
 
 def fetch_url(url: str, accept: str | None = None) -> bytes:
-    headers = {"User-Agent": "floci-tools", **({"Accept": accept} if accept else {})}
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=300) as response:
-        return response.read()
+    return vendored_sources.fetch_bytes(url, headers={"Accept": accept} if accept else None, timeout=300)
 
 
 def fetch_all(fetch=fetch_url) -> tuple[bytes, str]:

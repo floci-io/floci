@@ -3,6 +3,10 @@
     "DomainName",
     "BasePath"
   ],
+  "AWS::ApiGateway::DocumentationVersion": [
+    "DocumentationVersion",
+    "RestApiId"
+  ],
   "AWS::ApiGateway::DomainName": [
     "DomainName"
   ],
@@ -266,6 +270,9 @@
   ],
   "AWS::Redshift::EventSubscription": [
     "SubscriptionName"
+  ],
+  "AWS::Redshift::ScheduledAction": [
+    "ScheduledActionName"
   ],
   "AWS::RedshiftServerless::Namespace": [
     "NamespaceName"

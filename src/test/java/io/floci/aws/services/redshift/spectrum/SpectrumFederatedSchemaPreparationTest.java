@@ -66,12 +66,11 @@ class SpectrumFederatedSchemaPreparationTest {
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                null, null, null, Clock.systemUTC());
+                null, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
                 new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                new LambdaUdfEvaluator(
-                        new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                        new LambdaUdfInvoker(null, null, null, null, null, null)),
+                LambdaUdfEvaluatorFixtures.evaluator(
+                        new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT))),
                 materializer, federatedMaterializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
                 new ExternalCatalogLocks(), views, MskStreamingViews.inMemory(),
                 (accountId, clusterIdentifier) -> null, (statement, session, sql) -> { });

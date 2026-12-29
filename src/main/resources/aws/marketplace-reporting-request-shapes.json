@@ -1,0 +1,159 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_marketplace_reporting_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateDataSubscription": "CreateDataSubscriptionInput",
+    "DeleteDataSubscription": "DeleteDataSubscriptionInput",
+    "GetDataSubscription": "GetDataSubscriptionInput",
+    "ListDataSubscriptions": "ListDataSubscriptionsInput",
+    "ListTagsForResource": "ListTagsForResourceInput",
+    "TagResource": "TagResourceInput",
+    "UntagResource": "UntagResourceInput"
+  },
+  "shapes": {
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\x21-\\x7E]+"
+    },
+    "CreateDataSubscriptionInput": {
+      "type": "structure",
+      "required": [
+        "datasetIdentifier",
+        "deliveryMethod",
+        "s3Arn",
+        "kmsKeyArn"
+      ],
+      "members": {
+        "datasetIdentifier": "SellerDatasetIdentifier",
+        "deliveryMethod": "DeliveryMethod",
+        "s3Arn": "S3BucketArn",
+        "kmsKeyArn": "KmsKeyArn",
+        "clientToken": "ClientToken",
+        "tags": "TagMap"
+      }
+    },
+    "DataSubscriptionIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 1023,
+      "pattern": "arn:aws:aws-marketplace::[0-9]{12}:AWSMarketplace/ReportingData/(BillingEvent_V1|Agreement_V1|TaxItem_V1|Usage_V1|Marketing_V1)/DataSubscription/ds-[0-9a-z]{15}"
+    },
+    "DeleteDataSubscriptionInput": {
+      "type": "structure",
+      "required": [
+        "dataSubscriptionIdentifier"
+      ],
+      "members": {
+        "dataSubscriptionIdentifier": "DataSubscriptionIdentifier"
+      }
+    },
+    "DeliveryMethod": {
+      "type": "string",
+      "enum": [
+        "S3"
+      ]
+    },
+    "GetDataSubscriptionInput": {
+      "type": "structure",
+      "required": [
+        "dataSubscriptionIdentifier"
+      ],
+      "members": {
+        "dataSubscriptionIdentifier": "DataSubscriptionIdentifier"
+      }
+    },
+    "KmsKeyArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:aws[a-zA-Z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+"
+    },
+    "ListDataSubscriptionsInput": {
+      "type": "structure",
+      "members": {
+        "maxResults": "ListDataSubscriptionsInputMaxResultsInteger",
+        "nextToken": "NextToken"
+      }
+    },
+    "ListDataSubscriptionsInputMaxResultsInteger": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "ListTagsForResourceInput": {
+      "type": "structure",
+      "required": [
+        "resourceArn"
+      ],
+      "members": {
+        "resourceArn": "DataSubscriptionIdentifier"
+      }
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 4096
+    },
+    "S3BucketArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "arn:aws[a-zA-Z-]*:s3:::[a-z0-9][a-z0-9.\\-]{1,61}[a-z0-9]"
+    },
+    "SellerDatasetIdentifier": {
+      "type": "string",
+      "min": 1,
+      "max": 1023,
+      "pattern": "arn:aws:aws-marketplace::[0-9]{12}:AWSMarketplace/ReportingData/(BillingEvent_V1/Dataset/(BilledRevenue_V1|CollectionsAndDisbursements_V1)|Agreement_V1/Dataset/AgreementsAndRenewals_V1|TaxItem_V1/Dataset/Tax_V1|Usage_V1/Dataset/Usage_V1|Marketing_V1/Dataset/(CustomerAgreements_V1|ListingPerformance_V1|SearchPerformance_V1|BuyWithAws_V1))"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagKeyList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "TagKey"
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 0,
+      "max": 50,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagResourceInput": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tags"
+      ],
+      "members": {
+        "resourceArn": "DataSubscriptionIdentifier",
+        "tags": "TagMap"
+      }
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    },
+    "UntagResourceInput": {
+      "type": "structure",
+      "required": [
+        "resourceArn",
+        "tagKeys"
+      ],
+      "members": {
+        "resourceArn": "DataSubscriptionIdentifier",
+        "tagKeys": "TagKeyList"
+      }
+    }
+  }
+}

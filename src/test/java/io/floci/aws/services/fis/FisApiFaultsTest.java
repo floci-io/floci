@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The {@code aws:fis:inject-api-*} actions in {@link FisService}: the parameters a template must give them, the
- * faults a running one puts in force, and how each completes once its duration runs out.
+ * The {@code aws:fis:inject-api-*} and Kinesis stream fault actions in {@link FisService}: the parameters a
+ * template must give them, the faults a running one puts in force, and how each completes once its duration runs out.
  */
 class FisApiFaultsTest {
 
@@ -34,6 +34,7 @@ class FisApiFaultsTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT_ID + ":role/fis-role";
     private static final String TARGET_ROLE = "arn:aws:iam::" + ACCOUNT_ID + ":role/app/checkout";
+    private static final String STREAM_ARN = "arn:aws:kinesis:" + REGION + ":" + ACCOUNT_ID + ":stream/orders";
     private static final String THROTTLE = "aws:fis:inject-api-throttle-error";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
@@ -210,6 +211,35 @@ class FisApiFaultsTest {
         assertTrue(service.activeApiFaults(REGION).isEmpty());
     }
 
+    @Test
+    void aStreamActionIsAFaultOnItsStreamsUntilItsDurationRunsOut() throws Exception {
+        String id = start(createStreamTemplate("40", "PT1M"));
+
+        assertEquals(List.of(new FisStreamFault(40, Set.of(STREAM_ARN))), service.activeStreamFaults(REGION));
+        assertTrue(service.activeApiFaults(REGION).isEmpty());
+
+        clock.advance(Duration.ofSeconds(61));
+        assertTrue(service.activeStreamFaults(REGION).isEmpty());
+        assertEquals("completed", experiment(id).path("state").path("status").asString());
+    }
+
+    @Test
+    void aStreamActionsParametersAreChecked() {
+        AwsException percentage = assertThrows(AwsException.class, () -> createStreamTemplate("101", "PT1M"));
+        assertTrue(percentage.getMessage().contains("from 1 to 100"), percentage.getMessage());
+        AwsException duration = assertThrows(AwsException.class, () -> createStreamTemplate("100", "PT13H"));
+        assertTrue(duration.getMessage().contains("one minute to 12 hours"), duration.getMessage());
+    }
+
+    private String createStreamTemplate(String percentage, String duration) throws Exception {
+        return createTemplate("""
+                {"streams":{"resourceType":"aws:kinesis:stream","resourceArns":["%s"],"selectionMode":"ALL"}}
+                """.formatted(STREAM_ARN), actions("throttle", """
+                {"actionId":"%s","targets":{"KinesisStreams":"streams"},
+                 "parameters":{"percentage":"%s","duration":"%s"}}
+                """.formatted(FisStreamFault.ACTION_ID, percentage, duration)));
+    }
+
     private FisService service(boolean anyService) {
         stores = FisStores.inMemory();
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
@@ -236,16 +266,22 @@ class FisApiFaultsTest {
     }
 
     private String createTemplate(String actions) throws Exception {
+        return createTemplate("""
+                {"roles":{"resourceType":"aws:iam:role","resourceArns":["%s"],"selectionMode":"ALL"}}
+                """.formatted(TARGET_ROLE), actions);
+    }
+
+    private String createTemplate(String targets, String actions) throws Exception {
         ObjectNode template = (ObjectNode) mapper.readTree("""
                 {
                   "clientToken":"%s",
                   "description":"inject-api template",
                   "roleArn":"%s",
                   "stopConditions":[{"source":"none"}],
-                  "targets":{"roles":{"resourceType":"aws:iam:role","resourceArns":["%s"],"selectionMode":"ALL"}},
+                  "targets":%s,
                   "actions":%s
                 }
-                """.formatted(UUID.randomUUID(), ROLE_ARN, TARGET_ROLE, actions));
+                """.formatted(UUID.randomUUID(), ROLE_ARN, targets, actions));
         return service.createExperimentTemplate(REGION, template).path("experimentTemplate").path("id").asString();
     }
 

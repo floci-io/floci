@@ -34,6 +34,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A request made through an access point is checked on the access point and on the bucket under it, and both must allow
@@ -74,6 +75,10 @@ class S3AccessPointIamEnforcementIntegrationTest {
             """;
     private static final String GRANT_READS = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+             "Action":"s3:GetObject","Resource":"%s/object/*"}]}
+            """;
+    private static final String GRANT_USER_READS = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
              "Action":"s3:GetObject","Resource":"%s/object/*"}]}
             """;
     private static final String GRANT_BLUE_READS = """
@@ -209,6 +214,39 @@ class S3AccessPointIamEnforcementIntegrationTest {
                     .policy(DELEGATE_TO_ACCESS_POINTS.formatted(bucket, ACCOUNT)));
             assertEquals("hello", read(reader, point.alias()));
             assertAwsError("AccessDenied", 403, () -> read(reader, bucket));
+        }
+    }
+
+    /**
+     * An access point policy keeps the user it names by its unique id, as a bucket policy does: the IAM User Guide says
+     * "the principal ID appears in resource-based policies because AWS can no longer map it back to a valid ARN", and
+     * the S3 User Guide names "S3 resource-based policies (bucket policies and access point policies)". A user deleted
+     * and created again under the same name is not granted what the policy granted the one deleted ("The policy no
+     * longer applies, even if you recreate the user"), and {@code GetAccessPointPolicy} shows the deleted one's id.
+     */
+    @Test
+    void aUserCreatedAgainUnderADeletedOnesNameIsNotGrantedWhatTheAccessPointPolicyGrantedIt() {
+        UserCredentials ownerKeys = user(ACCOUNT, ALLOW_S3);
+        String readerName = "access-points-reader-" + UUID.randomUUID();
+        String readerArn = "arn:aws:iam::" + OTHER_ACCOUNT + ":user/" + readerName;
+        UserCredentials readerKeys = user(OTHER_ACCOUNT, readerName, ALLOW_S3);
+        try (S3Client owner = client(ownerKeys); S3Client reader = client(readerKeys)) {
+            String bucket = bucket(owner, ownerKeys);
+            AccessPoint point = accessPoint(ownerKeys, bucket, "");
+            owner.putBucketPolicy(request -> request.bucket(bucket)
+                    .policy(DELEGATE_TO_ACCESS_POINTS.formatted(bucket, ACCOUNT)));
+            putAccessPointPolicy(ownerKeys, point.name(), GRANT_USER_READS.formatted(readerArn, point.arn()));
+            assertEquals("hello", read(reader, point.alias()));
+
+            EnforcementFixtures.removeUser(endpoint.getPort(), auth(OTHER_ACCOUNT, "iam"), readerName);
+            UserCredentials againKeys = user(OTHER_ACCOUNT, readerName, ALLOW_S3);
+            try (S3Client again = client(againKeys)) {
+                assertAwsError("AccessDenied", 403, () -> read(again, point.alias()));
+            }
+            String shown = XmlParser.extractFirst(given().filter(signer(ownerKeys))
+                    .header("x-amz-account-id", ACCOUNT).when().get("/v20180820/accesspoint/" + point.name()
+                            + "/policy").then().statusCode(200).extract().asString(), "Policy", null);
+            assertTrue(shown.matches("(?s).*\"Principal\":\\{\"AWS\":\"AIDA[A-Z0-9]+\"}.*"), shown);
         }
     }
 
@@ -523,7 +561,10 @@ class S3AccessPointIamEnforcementIntegrationTest {
     }
 
     UserCredentials user(String account, String policy) {
-        String name = "access-points-" + UUID.randomUUID();
+        return user(account, "access-points-" + UUID.randomUUID(), policy);
+    }
+
+    private UserCredentials user(String account, String name, String policy) {
         UserCredentials credentials = EnforcementFixtures.createUser(
                 cleanup, endpoint.getPort(), auth(account, "iam"), name);
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), auth(account, "iam"), name, "s3", policy);

@@ -55,6 +55,12 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
     public static final String RECORDED_PROPERTY = S3CloudTrailFilter.class.getName() + ".recorded";
     /** Set on a request IAM enforcement refused, to the refusal its record carries as {@code errorMessage}. */
     public static final String DENIAL_MESSAGE_PROPERTY = S3CloudTrailFilter.class.getName() + ".denialMessage";
+    /**
+     * Set on a request a filter refused before {@code S3Controller} took it, which so records none of the events it
+     * records itself: this filter records the refusal, as it records the events the controller does not.
+     */
+    static final String REFUSED_BEFORE_CONTROLLER_PROPERTY =
+            S3CloudTrailFilter.class.getName() + ".refusedBeforeController";
 
     private static final Logger LOG = Logger.getLogger(S3CloudTrailFilter.class);
     private static final String BODY_PROPERTY = S3CloudTrailFilter.class.getName() + ".body";
@@ -133,6 +139,7 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             // The event history holds management events without a trail; a data event only a trail records.
             if (event == null || event.category() == S3CloudTrailEvents.Category.DATA && !cloudTrail.hasTrails()
                     || S3CloudTrailEvents.RECORDED_BY_CONTROLLER.contains(event.name())
+                            && request.getProperty(REFUSED_BEFORE_CONTROLLER_PROPERTY) == null
                     || isServiceRootCompanion(request)) {
                 return;
             }

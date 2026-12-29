@@ -308,9 +308,15 @@ class SqsTest {
         ReceiveMessageResponse r3 = sqs.receiveMessage(b -> b.queueUrl(queueUrl).maxNumberOfMessages(1));
         assertThat(r3.messages()).isEmpty();
 
-        ReceiveMessageResponse dlqRcv = sqs.receiveMessage(b -> b.queueUrl(dlqUrl).maxNumberOfMessages(1));
+        ReceiveMessageResponse dlqRcv = sqs.receiveMessage(b -> b.queueUrl(dlqUrl).maxNumberOfMessages(1)
+                .messageSystemAttributeNames(MessageSystemAttributeName.ALL));
         assertThat(dlqRcv.messages()).isNotEmpty();
         assertThat(dlqRcv.messages().get(0).body()).isEqualTo("dlq-test");
+        // Two receives from the source and this one: the receive that moved the message does not count
+        assertThat(dlqRcv.messages().get(0).attributes())
+                .containsEntry(MessageSystemAttributeName.APPROXIMATE_RECEIVE_COUNT, "3")
+                .containsEntry(MessageSystemAttributeName.DEAD_LETTER_QUEUE_SOURCE_ARN,
+                        dlqArn.replace("sdk-test-dlq", queueUrl.substring(queueUrl.lastIndexOf('/') + 1)));
 
         // Cleanup
         sqs.deleteMessage(b -> b.queueUrl(dlqUrl).receiptHandle(dlqRcv.messages().get(0).receiptHandle()));
@@ -458,6 +464,61 @@ class SqsTest {
                             assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidAttributeValue"));
         } finally {
             sqs.deleteQueue(DeleteQueueRequest.builder().queueUrl(url).build());
+        }
+    }
+
+    @Test
+    @DisplayName("A standard queue refuses only the message with a deduplication ID")
+    void standardQueueRefusesDeduplicationId() {
+        String url = sqs.createQueue(b -> b.queueName(TestFixtures.uniqueName("sqs-standard-ids"))).queueUrl();
+        try {
+            String reason = "The request include parameter that is not valid for this queue type";
+            assertThatThrownBy(() -> sqs.sendMessage(b -> b.queueUrl(url).messageBody("bad").messageDeduplicationId("d")))
+                    .isInstanceOfSatisfying(SqsException.class, e -> {
+                        assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidParameterValue");
+                        assertThat(e.awsErrorDetails().errorMessage()).isEqualTo(
+                                "Value d for parameter MessageDeduplicationId is invalid. Reason: " + reason + ".");
+                    });
+
+            SendMessageBatchResponse batch = sqs.sendMessageBatch(b -> b.queueUrl(url).entries(
+                    SendMessageBatchRequestEntry.builder().id("a").messageBody("ok").messageGroupId("g").build(),
+                    SendMessageBatchRequestEntry.builder().id("b").messageBody("bad").messageDeduplicationId("d").build()));
+            assertThat(batch.successful()).extracting(SendMessageBatchResultEntry::id).containsExactly("a");
+            assertThat(batch.failed()).singleElement().satisfies(failure -> {
+                assertThat(failure.id()).isEqualTo("b");
+                assertThat(failure.code()).isEqualTo("InvalidParameterValue");
+                assertThat(failure.message()).isEqualTo(reason);
+                assertThat(failure.senderFault()).isTrue();
+            });
+            assertThat(sqs.receiveMessage(b -> b.queueUrl(url).maxNumberOfMessages(10)).messages())
+                    .extracting(Message::body).containsExactly("ok");
+        } finally {
+            sqs.deleteQueue(b -> b.queueUrl(url));
+        }
+    }
+
+    @Test
+    void fifoBatchWithAnEntryLackingItsDeduplicationIdSendsNothing() {
+        String url = sqs.createQueue(b -> b.queueName(TestFixtures.uniqueName("sqs-fifo-ids") + ".fifo")
+                .attributes(Map.of(QueueAttributeName.FIFO_QUEUE, "true"))).queueUrl();
+        try {
+            SendMessageBatchRequestEntry complete = SendMessageBatchRequestEntry.builder()
+                    .id("a").messageBody("complete").messageGroupId("g").messageDeduplicationId("d").build();
+            SendMessageBatchRequestEntry lacking = SendMessageBatchRequestEntry.builder()
+                    .id("b").messageBody("lacking").messageGroupId("g").build();
+
+            assertThatThrownBy(() -> sqs.sendMessageBatch(b -> b.queueUrl(url).entries(complete, lacking)))
+                    .isInstanceOfSatisfying(SqsException.class, e -> {
+                        assertThat(e.awsErrorDetails().errorCode()).isEqualTo("InvalidParameterValue");
+                        assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("The queue should either have "
+                                + "ContentBasedDeduplication enabled or MessageDeduplicationId provided explicitly");
+                    });
+            assertThat(sqs.sendMessageBatch(b -> b.queueUrl(url).entries(complete)).successful()).hasSize(1);
+
+            assertThat(sqs.receiveMessage(b -> b.queueUrl(url).maxNumberOfMessages(10)).messages())
+                    .extracting(Message::body).containsExactly("complete");
+        } finally {
+            sqs.deleteQueue(b -> b.queueUrl(url));
         }
     }
 }

@@ -166,9 +166,15 @@ aws events put-events \
 ## Target Settings
 
 `PutTargets` defaults omitted ECS `TaskCount` to `1`, and `EnableECSManagedTags` and
-`EnableExecuteCommand` to `false`. Explicit values are preserved. A task count below
-one or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
-`ValidationException` before any targets in the request are stored.
+`EnableExecuteCommand` to `false`. Explicit values are preserved. When the rule fires, the
+target's `Group`, `Tags`, `PropagateTags`, `EnableECSManagedTags`, `EnableExecuteCommand`,
+`PlatformVersion`, `ReferenceId` and `CapacityProviderStrategy` go to `RunTask` with the task
+definition, the count, the launch type and the network configuration; `PlacementConstraints` and
+`PlacementStrategy` are stored only. A target with both `LaunchType` and `CapacityProviderStrategy` is
+stored, but `RunTask` refuses the pair, so the rule launches no task: leave the launch type out. A task count below
+one, an ECS tag key over 128 or value over 256 characters, or a malformed target `RoleArn` or `DeadLetterConfig.Arn` returns a
+`ValidationException` before any targets in the request are stored. An ECS `CapacityProviderStrategy`
+or `Tags` that is not a list is refused with a `SerializationException`, whose wording was not measured on AWS.
 Role ARNs must identify an IAM role with a non-empty name; dead-letter ARNs must
 identify an SQS queue with a region. Both require a published AWS partition and a
 12-digit account ID. Queue names are limited to 80 characters, including a FIFO
@@ -358,7 +364,8 @@ of the target can do what EventBridge does with it:
   on the cluster or workgroup ARN of the target;
 - it is allowed the action that authenticates the statement: `secretsmanager:GetSecretValue` on the
   secret for `SecretManagerArn`, `redshift-serverless:GetCredentials` on the workgroup for a Serverless
-  target, or `redshift:GetClusterCredentials` on the database user and the database for `DbUser`.
+  target, `redshift:GetClusterCredentials` on the database user and the database for `DbUser`, or
+  `redshift:GetClusterCredentialsWithIAM` on the database for a cluster target with neither.
 
 The role's identity policies, permissions boundary and the account's service control policies all apply.
 A refused delivery fails with `AccessDeniedException`, which the dispatcher records as `NO_PERMISSIONS`
@@ -367,9 +374,7 @@ EventBridge, is refused as in [Target Roles](#target-roles). The role is
 checked before a bad JSONPath in `Sql`, `Sqls` or `StatementName` is reported, but after the paths in
 `Database`, `DbUser` and `SecretManagerArn` are resolved, since the permissions depend on them. A
 `SecretManagerArn` that is not an ARN adds no permission to check: the Data API rejects it as an invalid
-`SecretArn`. The check
-does not cover `redshift:GetClusterCredentialsWithIAM`, which AWS also requires of a cluster target with
-neither `DbUser` nor `SecretManagerArn`. With enforcement off the role is not checked.
+`SecretArn`. With enforcement off the role is not checked.
 
 String parameters, including entries in `Sqls`, can be complete JSONPath references such as
 `$.detail.database`, `$.detail.query` or `$.detail.queries[0]`. Paths resolve against the original event, before

@@ -117,7 +117,7 @@ public class ApsAnomalyDetectorService {
                                      RegionResolver regionResolver, AnomalyDetectorScoring scoring,
                                      EmulatorConfig config) {
         this(store, workspaces, regionResolver, scoring, workspaces::syncedCortex, evaluationThread(),
-                System::currentTimeMillis, new AnomalyDetectorActivity(ApsAnomalyDetectorMetrics.enabled(config)),
+                System::currentTimeMillis, new AnomalyDetectorActivity(ApsVendedMetrics.enabled(config)),
                 config.services().aps().enabled());
     }
 

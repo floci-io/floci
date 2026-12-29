@@ -41,6 +41,7 @@ import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.ClusterStatus;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
+import software.amazon.awssdk.services.opensearch.model.CreateDomainRequest;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -49,6 +50,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
@@ -77,9 +79,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics; one scraping an open
  * monitoring cluster's brokers at their addresses in their subnets writes each broker's node exporter metrics; one
  * with a managed OpenSearch exporter runs elasticsearch_exporter against an OpenSearch domain's node, and writes its
- * metrics under the guide's {@code opensearch_} names. It pulls k3s, Cortex, Prometheus, the collector,
- * kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter and OpenSearch, so it runs with the
- * nightly checks.
+ * metrics under the guide's {@code opensearch_} names; one of a domain with fine-grained access control stays ACTIVE
+ * while the domain's Security plugin refuses the exporter's unsigned reads. It pulls k3s, Cortex, Prometheus, the
+ * collector, kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter and OpenSearch, so it runs
+ * with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -514,6 +517,47 @@ class ApsScraperDockerNightlyIntegrationTest {
 
     @Test
     void aScraperOfAVpcSourceWritesTheOpenSearchExportersMetricsUnderTheGuidesNames() {
+        withAnOpenSearchScraper("10.185", domain -> { }, workspaceId -> {
+            await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                    .pollInterval(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
+                            hasItem("1")));
+            await("the domain's node, under the guide's name").atMost(Duration.ofMinutes(1))
+                    .pollInterval(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                            "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"), hasItem("1")));
+            assertThat("no metric keeps the exporter's own name", values(given().header("Authorization", APS),
+                    "/workspaces/" + workspaceId, "{__name__=~\"elasticsearch_.+\"}"), empty());
+        });
+    }
+
+    @Test
+    void aScraperOfADomainWithFineGrainedAccessControlStaysActiveWhileItsUnsignedReadsAreRefused() {
+        withAnOpenSearchScraper("10.186", domain -> domain.advancedSecurityOptions(options -> options.enabled(true)
+                .internalUserDatabaseEnabled(true)
+                .masterUserOptions(user -> user.masterUserName("master").masterUserPassword("Master-Pass1!"))),
+                workspaceId -> {
+                    await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
+                                    hasItem("1")));
+                    await("the domain refusing the exporter's cluster info call").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId, "opensearch_clusterinfo_up"), hasItem("0")));
+                    assertThat("none of the domain's metrics", values(given().header("Authorization", APS),
+                            "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"), empty());
+                });
+    }
+
+    /**
+     * Creates an OpenSearch domain with VPC access, in a VPC of its own ({@code prefix}.0.0/16), with what
+     * {@code domain} adds to its request, and a scraper of that VPC whose managed OpenSearch exporter reads it, writing
+     * to a new workspace. Once the scraper is ACTIVE with its collector and exporter running, runs {@code checks} on
+     * the workspace's ID, then deletes the scraper and finds both gone.
+     */
+    private void withAnOpenSearchScraper(String prefix, Consumer<CreateDomainRequest.Builder> domain,
+                                         Consumer<String> checks) {
         SidecarContainersProfile.requireDockerAndImage("floci.services.aps.opensearch-exporter-image");
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         List<Runnable> cleanup = new ArrayList<>();
@@ -524,9 +568,9 @@ class ApsScraperDockerNightlyIntegrationTest {
                      endpoint)) {
             Throwable failure = null;
             try {
-                String vpcId = ec2.createVpc(r -> r.cidrBlock("10.185.0.0/16")).vpc().vpcId();
+                String vpcId = ec2.createVpc(r -> r.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
                 cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
-                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock("10.185.1.0/24")).subnet()
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock(prefix + ".1.0/24")).subnet()
                         .subnetId();
                 cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
                 String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("collector-" + suffix)
@@ -534,9 +578,11 @@ class ApsScraperDockerNightlyIntegrationTest {
                 cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
 
                 String domainName = "aps-os-" + suffix;
-                String domainArn = openSearch.createDomain(r -> r.domainName(domainName)
-                        .engineVersion(OpenSearchVersions.DEFAULT_VERSION)
-                        .vpcOptions(v -> v.subnetIds(subnetId).securityGroupIds(groupId))).domainStatus().arn();
+                String domainArn = openSearch.createDomain(r -> {
+                    r.domainName(domainName).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+                            .vpcOptions(v -> v.subnetIds(subnetId).securityGroupIds(groupId));
+                    domain.accept(r);
+                }).domainStatus().arn();
                 cleanup.add(() -> openSearch.deleteDomain(r -> r.domainName(domainName)));
                 await("OpenSearch domain ready").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(2))
                         .until(() -> !openSearch.describeDomain(r -> r.domainName(domainName)).domainStatus()
@@ -560,19 +606,7 @@ class ApsScraperDockerNightlyIntegrationTest {
                 assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
                 assertThat("the collector and its exporter", collectors(scraperId), hasSize(2));
 
-                showingTheCollectorsLog(scraperId, () -> {
-                    await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
-                            .pollInterval(Duration.ofSeconds(5))
-                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
-                                    hasItem("1")));
-                    await("the domain's node, under the guide's name").atMost(Duration.ofMinutes(1))
-                            .pollInterval(Duration.ofSeconds(5))
-                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
-                                    "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"),
-                                    hasItem("1")));
-                    assertThat("no metric keeps the exporter's own name", values(given().header("Authorization",
-                            APS), "/workspaces/" + workspaceId, "{__name__=~\"elasticsearch_.+\"}"), empty());
-                });
+                showingTheCollectorsLog(scraperId, () -> checks.accept(workspaceId));
 
                 amp.deleteScraper(r -> r.scraperId(scraperId));
                 cleanup.removeLast(); // The scraper's own step, which would find nothing left to delete.

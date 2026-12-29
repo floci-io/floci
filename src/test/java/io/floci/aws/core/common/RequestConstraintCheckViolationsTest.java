@@ -20,7 +20,8 @@ class RequestConstraintCheckViolationsTest {
     private static final String MODEL = """
             {"operations": {"Put": "PutInput", "Blobby": "BlobbyInput", "Listy": "ListyInput", "Mappy": "MappyInput",
                             "Loop": "LoopInput", "Raw": "RawInput", "Bounded": "BoundedInput", "Paged": "PagedInput",
-                            "Listed": "ListedInput", "Paired": "PairedInput"},
+                            "Listed": "ListedInput", "Paired": "PairedInput", "Upload": "UploadInput",
+                            "Tagged": "TaggedInput"},
              "shapes": {
                "PutInput": {"type": "structure", "required": ["Name", "Inner"],
                             "members": {"Name": "Name", "Inner": "Inner", "Kind": "Kind", "Count": "Count",
@@ -48,6 +49,8 @@ class RequestConstraintCheckViolationsTest {
                "RawInput": {"type": "structure", "required": ["Data", "Key", "Secret"],
                             "members": {"Data": "Data", "Key": "Secrets", "Secret": "Secret"}},
                "ListyInput": {"type": "structure", "members": {"Items": "Items"}},
+               "UploadInput": {"type": "structure", "required": ["File"], "members": {"File": "Upload"}},
+               "Upload": {"type": "structure", "required": ["Body", "Name"], "members": {"Name": "Name"}},
                "PagedInput": {"type": "structure", "members": {"Data": "Stamp", "Count": "Count"}},
                "ListedInput": {"type": "structure", "members": {"Few": "Few"}},
                "Few": {"type": "list", "min": 1, "max": 2, "member": "Inner"},
@@ -56,18 +59,20 @@ class RequestConstraintCheckViolationsTest {
                "Items": {"type": "list", "member": "Inner"},
                "MappyInput": {"type": "structure", "members": {"Marks": "Marks"}},
                "Marks": {"type": "map", "key": "Name", "value": "Inner"},
+               "TaggedInput": {"type": "structure", "members": {"TagSets": "TagSets"}},
+               "TagSets": {"type": "list", "min": 0, "max": 2, "member": "Tags"},
                "LoopInput": {"type": "structure", "members": {"Self": "LoopInput", "Name": "Name"}}
              }}
             """;
 
     private static final RequestConstraintCheck CHECK =
-            check(new RequestConstraintCheck.ViolationOrder(true, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, true, true), null, null);
     private static final RequestConstraintCheck STANDARD =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, null, null);
     private static final RequestConstraintCheck PATTERN_FIRST =
-            check(new RequestConstraintCheck.ViolationOrder(true, false), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(true, false, true), null, null);
     private static final RequestConstraintCheck HASH_ORDER =
-            check(new RequestConstraintCheck.ViolationOrder(false, true), null, null);
+            check(new RequestConstraintCheck.ViolationOrder(false, true, true), null, null);
     private static final RequestConstraintCheck QUOTED =
             check(RequestConstraintCheck.ViolationOrder.STANDARD, (shapeName, value) -> shapeName + value, null);
     private static final RequestConstraintCheck WITHOUT_VALUES =
@@ -121,6 +126,16 @@ class RequestConstraintCheckViolationsTest {
     void jsonNullMemberIsAbsentAndUnknownMembersAreIgnored() {
         assertEquals(List.of("Value null at 'inner' failed to satisfy constraint: Member must not be null"),
                 CHECK.violations("Put", json("{\"Name\": \"abc\", \"Inner\": null, \"Kind\": null, \"Extra\": 1}")));
+    }
+
+    @Test
+    void aRequiredMemberTheModelLeavesOutIsRefusedOnlyWhenMissing() {
+        assertEquals(List.of(
+                "Value null at 'file.name' failed to satisfy constraint: Member must not be null",
+                "Value null at 'file.body' failed to satisfy constraint: Member must not be null"),
+                CHECK.violations("Upload", json("{\"File\": {}}")));
+        assertEquals(List.of(),
+                CHECK.violations("Upload", json("{\"File\": {\"Name\": \"abc\", \"Body\": \"AAAA\"}}")));
     }
 
     @Test
@@ -198,6 +213,40 @@ class RequestConstraintCheckViolationsTest {
         assertEquals(List.of(
                 "Value 'C' at 'kind' failed to satisfy constraint: Member must satisfy enum value set: [B, A]"),
                 CHECK.violations("Put", json("{" + REQUIRED_OK + ", \"Kind\": \"C\"}")));
+    }
+
+    @Test
+    void nullRuleOfAnElementIsNamedOnlyForANullOneWhereTheServiceSaysSo() {
+        RequestConstraintCheck check =
+                check(new RequestConstraintCheck.ViolationOrder(true, false, false), null, null);
+        String rules = "Member must satisfy constraint: [Member must have length less than or equal to 5, "
+                + "Member must have length greater than or equal to 2, "
+                + "Member must satisfy regular expression pattern: [a-z]+";
+
+        assertEquals(List.of("Value '[A1]' at 'names' failed to satisfy constraint: " + rules + "]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"A1\"]}")));
+        assertEquals(List.of("Value '[ab, null]' at 'names' failed to satisfy constraint: " + rules
+                + ", Member must not be null]"),
+                check.violations("Put", json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null]}")));
+    }
+
+    @Test
+    void nullElementsPassWhereTheServiceSaysSo() {
+        RequestConstraintCheck.ViolationOrder passing =
+                new RequestConstraintCheck.ViolationOrder(false, false, false, true);
+        RequestConstraintCheck check = check(passing, null, null);
+        RequestConstraintCheck quoting = check(passing, (shape, value) -> "Inner", null);
+
+        assertEquals(List.of(), check.violations("Put",
+                json("{" + REQUIRED_OK + ", \"Names\": [\"ab\", null], \"Tags\": {\"a\": null}}")));
+        assertEquals(List.of(), check.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of(), quoting.violations("Listed", json("{\"Few\": [null]}")));
+        assertEquals(List.of("Value '{a=null, b=toolong}' at 'tags' failed to satisfy constraint: "
+                + "Map value must satisfy constraint: [Member must have length less than or equal to 4, "
+                + "Member must have length greater than or equal to 0, "
+                + "Member must satisfy regular expression pattern: [a-z]*]"),
+                check.violations("Put",
+                        json("{" + REQUIRED_OK + ", \"Tags\": {\"a\": null, \"b\": \"toolong\"}}")));
     }
 
     @Test
@@ -431,6 +480,20 @@ class RequestConstraintCheckViolationsTest {
     }
 
     @Test
+    void listOfMapsWordsItsSizeAndEachElementAtItsPosition() {
+        assertEquals(List.of(), CHECK.violations("Tagged", json("{\"TagSets\": [{\"a\": \"x\"}, {}]}")));
+        assertEquals(List.of(
+                "Value at 'tagSets' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value null at 'tagSets.1.member' failed to satisfy constraint: Member must not be null",
+                "Value '{a=toolong}' at 'tagSets.3.member' failed to satisfy constraint: "
+                        + "Map value must satisfy constraint: [Member must have length less than or equal to 4, "
+                        + "Member must have length greater than or equal to 0, "
+                        + "Member must satisfy regular expression pattern: [a-z]*, Member must not be null]"),
+                CHECK.violations("Tagged", json("{\"TagSets\": [null, {\"a\": \"x\"}, {\"a\": \"toolong\"}]}")));
+        assertTrue(CHECK.canWord("Tagged"));
+    }
+
+    @Test
     void listOfStructuresWordsItsSizeWithoutQuotingIt() {
         String inner = "{\"Leaf\": \"abc\"}";
 
@@ -485,6 +548,17 @@ class RequestConstraintCheckViolationsTest {
                 "Value at 'count' failed to satisfy constraint: Member must have value less than or equal to 900"),
                 WITHOUT_VALUES.violations("Put", json("{\"Name\": \"abcdef\", \"Inner\": {\"Leaf\": \"abc\"}, "
                         + "\"Kind\": \"C\", \"Count\": 901}")));
+    }
+
+    @Test
+    void collectionFormLeavesEveryListAndMapValueOut() {
+        String request = "{" + REQUIRED_OK + ", \"Names\": [\"abc\", \"def\", \"ghi\"], "
+                + "\"Tags\": {\"a\": \"x\", \"b\": \"y\", \"c\": \"z\"}}";
+        assertEquals(List.of(
+                "Value at 'tags' failed to satisfy constraint: Member must have length less than or equal to 2",
+                "Value at 'names' failed to satisfy constraint: Member must have length less than or equal to 2"),
+                WITHOUT_VALUES.withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES)
+                        .violations("Put", json(request)));
     }
 
     @Test
@@ -667,6 +741,31 @@ class RequestConstraintCheckViolationsTest {
         IllegalStateException error = assertThrows(IllegalStateException.class,
                 () -> CHECK.violations("Bounded", json("{}")));
         assertEquals("Bounded's Longs[] is a long, which this check does not word yet", error.getMessage());
+    }
+
+    @Test
+    void listOfListsOfStructuresWordsEachMemberAtItsPositionInBoth() {
+        RequestConstraintCheck check = RequestConstraintCheck.of(json("""
+                {"operations": {"Nested": "NestedInput", "Texts": "TextsInput"},
+                 "shapes": {
+                   "NestedInput": {"type": "structure", "members": {"Groups": "Groups"}},
+                   "Groups": {"type": "list", "member": "Group"},
+                   "Group": {"type": "list", "member": "Filter"},
+                   "Filter": {"type": "structure", "required": ["Type"], "members": {"Type": "Text"}},
+                   "TextsInput": {"type": "structure", "members": {"Rows": "Rows"}},
+                   "Rows": {"type": "list", "member": "Row"},
+                   "Row": {"type": "list", "member": "Text"},
+                   "Text": {"type": "string"}}}
+                """), RequestConstraintCheck.standardMessages("InvalidInputException"));
+
+        assertEquals(List.of(), check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}], []]}")));
+        assertEquals(List.of(
+                "Value null at 'groups.1.member.2.member.type' failed to satisfy constraint: Member must not be null",
+                "Value null at 'groups.2.member' failed to satisfy constraint: Member must not be null"),
+                check.violations("Nested", json("{\"Groups\": [[{\"Type\": \"a\"}, {}], null]}")));
+        assertThrows(AwsException.class, () -> check.violations("Nested", json("{\"Groups\": [{}]}")));
+        assertEquals("Texts's Rows[] is a list, which this check does not word yet",
+                assertThrows(IllegalStateException.class, () -> check.violations("Texts", json("{}"))).getMessage());
     }
 
     @Test

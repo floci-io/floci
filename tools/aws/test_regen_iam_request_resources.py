@@ -4,6 +4,7 @@ Run with: pytest tools/aws -q  (or: make iam-request-resources-test)
 """
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -500,7 +501,7 @@ def test_a_resource_member_taking_only_an_arn_holds_the_resource_the_action_acts
     formats = {"distribution": "arn:${Partition}:svc::${Account}:distribution/${DistributionId}",
                "function": "arn:${Partition}:svc::${Account}:function/${Name}"}
     entry = r.entry_for("svc:TagResource", {"action": "svc:TagResource", "types": ["distribution", "function"]},
-                        formats, {"svc": model})
+                        formats, {"svc": model}, {})
     assert entry["resources"] == [{"types": ["distribution", "function"], "arn": "Resource"}]
     assert entry["located"] == {"Resource": "?Resource"}
 
@@ -523,6 +524,39 @@ def model(operations: dict[str, dict[str, str]], protocol: str = "json") -> dict
         shapes[name + "In"] = {"type": "structure", "members": {field: {"shape": shape} for field, shape in fields.items()}}
         ops[name] = {"input": {"shape": name + "In"}}
     return {"metadata": {"apiVersion": "2020-01-01", "protocol": protocol}, "operations": ops, "shapes": shapes}
+
+
+def test_response_actions_read_the_documented_selector_and_its_reference_condition_key(tmp_path, monkeypatch):
+    source = tmp_path / "discovery.json"
+    source.write_text(json.dumps({
+        "discovery": {"operation": "ListThings", "member": "ActionScope", "actions": ["GetThing"]},
+        "condition": "svc:Dimensions",
+    }), encoding="utf-8")
+    monkeypatch.setattr(r, "DIMENSION_SOURCES", {"svc": source})
+    service = model({"ListThings": {"ActionScope": "ActionList"}, "GetThing": {}})
+    service["shapes"].update(ActionList={"type": "list", "member": {"shape": "Action"}},
+                             Action={"type": "string", "enum": ["GetThing"]})
+    write_models(tmp_path, {"svc": service})
+    document = reference("svc", {"ListThings": ["thing"], "GetThing": ["thing"]}, {"thing": FORMATS["thing"]})
+    document["Operations"][0]["AuthorizedActions"].append({"Service": "svc", "Name": "GetThing"})
+    document["Actions"][1]["ActionConditionKeys"] = ["aws:ResourceTag/${TagKey}", "svc:Dimensions"]
+    namespaces = {"svc": ["svc"]}
+    assert r.response_actions([document], namespaces, tmp_path) == {
+        "svc:ListThings": {"GetThing": {"action": "svc:GetThing", "keys": ["svc:Dimensions"]}}}
+    document["Actions"].pop()
+    with pytest.raises(ValueError, match="documented selector differs"):
+        r.response_actions([document], namespaces, tmp_path)
+
+
+def test_a_response_selector_value_needs_another_action_of_its_namespace_and_its_keys():
+    operations = {"svc:ListThings": {}, "svc:GetThing": {}, "other:GetThing": {}}
+    given = {"action": "svc:GetThing", "keys": ["svc:Dimensions"]}
+    assert r._response_action_problems({"svc:ListThings": {"GetThing": given}}, operations) == []
+    for broken in ({**given, "action": "svc:ListThings"}, {**given, "action": "other:GetThing"},
+                   {**given, "action": "svc:Unlisted"}, {**given, "keys": []}, {**given, "keys": ["other:Key"]},
+                   ["svc:Dimensions"]):
+        assert len(r._response_action_problems({"svc:ListThings": {"GetThing": broken}}, operations)) == 1
+    assert len(r._response_action_problems({"svc:Unlisted": {"GetThing": given}}, operations)) == 1
 
 
 def test_a_row_only_some_clients_read_applies_to_the_requests_of_their_apis():
@@ -901,7 +935,7 @@ def isolated(monkeypatch):
 
 
 def rest_models(monkeypatch, scopes: dict[str, str]):
-    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    """The REST models whose routes are read, each under the namespace its model signs for, as a test's botocore holds them."""
     monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
     monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
@@ -963,7 +997,7 @@ def test_a_type_ending_in_a_minted_id_is_found_by_the_path_members_naming_it():
 
     def resources(operation: str, types: list[str]) -> list[dict]:
         return r.entry_for(f"s3tables:{operation}", {"action": f"s3tables:{operation}", "types": types},
-                           formats, models)["resources"]
+                           formats, models, {})["resources"]
 
     # Its table bucket's ARN scopes the table rather than holding the table's ARN, and the table's name fills no
     # variable of the bucket: the table is found by all three, documented as its name or holding a `TableName`.
@@ -1009,6 +1043,52 @@ def test_a_member_documented_as_stored_as_a_lowercase_string_fills_its_variable_
     assert any("lowercasedVariables differs from botocore" in problem for problem in r.derive(document, tmp_path))
     document["lowercasedVariables"] = {"svc": {"group": ["Account"]}}
     assert r.validate(document) == ["lowercasedVariables names no ARN variables for svc:group"]
+
+
+def suffixed_model(documentation: str) -> dict:
+    api = model({"DeleteLogGroup": {"name": "String"}})
+    api["shapes"]["LogGroup"] = {"type": "structure", "members": {"arn": {"shape": "String",
+                                                                         "documentation": documentation}}}
+    api["shapes"]["LogGroupName"] = {"type": "string", "pattern": "[a-z]+"}
+    return api
+
+
+SUFFIXED = ("<p>The Amazon Resource Name (ARN) of the log group. This version of the ARN includes a trailing "
+            "<code>:*</code> after the log group name. </p> <p>Use this version to refer to the ARN in IAM policies when "
+            "specifying permissions for most API actions. The exception is when specifying permissions for "
+            '<a href="https://docs/API_TagResource.html">TagResource</a>, <a>UntagResource</a>, and '
+            "<a>ListTags</a>. The permissions for those three actions require the ARN version that doesn't include a "
+            "trailing <code>:*</code>.</p>")
+
+
+def test_an_arn_documented_with_a_suffix_is_named_by_it_for_every_action_but_the_excepted(isolated, tmp_path):
+    formats = {"log-group": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}",
+               "stream": "arn:${Partition}:svc:${Region}:${Account}:log-group:${LogGroupName}:log-stream:${Name}"}
+    actions = {"DeleteLogGroup": ["log-group"], "TagResource": ["log-group"], "UntagResource": ["log-group"],
+               "ListTags": ["log-group"], "PutEvents": ["stream"], "DescribeStreams": ["log-group"]}
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED)})
+    document = r.build([reference("svc", actions, formats)], "test", tmp_path, "botocore test")
+    assert document["suffixedFormats"] == {
+        "svc": {"log-group": {"suffix": ":*", "name": "[a-z]+", "actions": ["DeleteLogGroup", "DescribeStreams"]}}}
+    assert r.derive(document, tmp_path) == []
+    document["suffixedFormats"] = {}
+    assert any("suffixedFormats differ from botocore" in problem for problem in r.derive(document, tmp_path))
+    for entry in ({"suffix": "", "name": "a", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "", "actions": ["DeleteLogGroup"]},
+                  {"suffix": ":*", "name": "a", "actions": []}, {"suffix": ":*", "name": "a", "actions": ["PutEvents"]},
+                  {"suffix": ":*", "actions": ["DeleteLogGroup"]}):
+        document["suffixedFormats"] = {"svc": {"log-group": entry}}
+        assert any(problem.startswith("suffixedFormats is not") for problem in r.validate(document)), entry
+
+
+@pytest.mark.parametrize("said, instead", [
+    ("for most API actions", "for some API actions"), ("of the log group. This", "of the thing. This"),
+    ("<a>ListTags</a>", "<a>ListEverything</a>")])
+def test_an_arn_suffix_documented_in_other_words_is_refused(isolated, tmp_path, said, instead):
+    write_models(tmp_path, {"svc": suffixed_model(SUFFIXED.replace(said, instead))})
+    listed = {"svc": {action: ["log-group"] for action in ("TagResource", "UntagResource", "ListTags")}}
+    with pytest.raises(ValueError, match="an ARN with a suffix, but its type or the actions"):
+        r.suffixed_formats({"svc": ["svc"]}, tmp_path, {"svc": {"log-group": "arn:${LogGroupName}"}}, listed)
 
 
 def test_an_arn_member_a_raw_message_header_stands_in_for_names_the_header_and_the_member_holding_it(isolated,
@@ -1531,6 +1611,62 @@ def test_a_record_names_the_types_it_links_beside_the_id_a_request_names_it_by(t
     assert r.with_record_through([], MEMBERSHIP_FORMATS, reached, {"Group", "User"}) == []
 
 
+def peering_record_model(documentation):
+    string = {"shape": "String"}
+    side = {"VpcId": string, "OwnerId": string, "Region": string}
+    return {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+            "operations": {"AcceptPeering": {"input": {"shape": "AcceptPeeringIn"}, "documentation": documentation}},
+            "shapes": {
+                "String": {"type": "string"},
+                "AcceptPeeringIn": {"type": "structure", "members": {"PeeringId": string}},
+                "Peering": {"type": "structure", "members": {
+                    "PeeringId": string,
+                    "AccepterVpcInfo": {"shape": "VpcInfo",
+                                        "documentation": "<p>Information about the accepter VPC. CIDR blocks are "
+                                                         "returned once active.</p>"},
+                    "RequesterVpcInfo": {"shape": "VpcInfo",
+                                         "documentation": "<p>Information about the requester VPC.</p>"}}},
+                "VpcInfo": {"type": "structure", "members": side}}}
+
+
+PEERING_RECORD_FORMATS = {"peering": "arn:${Partition}:svc:${Region}:${Account}:peering/${PeeringId}",
+                          "vpc": "arn:${Partition}:svc:${Region}:${Account}:vpc/${VpcId}"}
+
+
+def test_a_type_a_record_gives_in_two_fields_is_the_one_the_operations_documentation_names(tmp_path):
+    types = ["peering", "vpc"]
+    named = [{"type": "peering", "fill": {"PeeringId": "PeeringId"}}]
+
+    def through(documentation):
+        data = tmp_path / str(len(list(tmp_path.iterdir())))
+        write_models(data, {"svc": peering_record_model(documentation)})
+        models = r.load_models(data, {"svc"})
+        reached = r.record_reached(models, "AcceptPeering", types)
+        assert reached == {"PeeringId": {"peering": ["vpc"]}}
+        return r.record_described(models, "AcceptPeering",
+                                  r.with_record_through(named, PEERING_RECORD_FORMATS, reached, {"vpc"}), types)
+
+    # AcceptVpcPeeringConnection's documentation names the accepter VPC, the words AccepterVpcInfo's documentation
+    # leads with past those both sides' lead with ("information about the"), and not the requester VPC.
+    assert through("<p>You must accept the connection in the Region of the accepter VPC. If the requester allows "
+                   "it, so does the accepter VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId", "described": "AccepterVpcInfo"}]
+    # Naming both sides, or neither, tells none apart, and the VPC stays named by every field giving one.
+    assert through("<p>Either the accepter VPC or the requester VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+    assert through("<p>Accepts a peering request.</p>") == named + [{"types": ["vpc"], "through": "PeeringId"}]
+    # A type the record gives in one field needs no telling apart.
+    model = peering_record_model("<p>In the Region of the accepter VPC.</p>")
+    del model["shapes"]["Peering"]["members"]["RequesterVpcInfo"]
+    data = tmp_path / "one"
+    write_models(data, {"svc": model})
+    models = r.load_models(data, {"svc"})
+    rows = r.with_record_through(named, PEERING_RECORD_FORMATS, r.record_reached(models, "AcceptPeering", types),
+                                 {"vpc"})
+    assert r.record_described(models, "AcceptPeering", rows, types) == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+
+
 def test_a_lookup_finds_the_type_whose_id_it_returns_by_what_its_request_names(tmp_path):
     # GetGroupMembershipId returns the id of the membership of its GroupId and MemberId.UserId.
     write_models(tmp_path, {"svc": membership_model()})
@@ -1692,6 +1828,40 @@ def test_a_create_makes_each_type_its_action_requires_that_its_request_names_non
     assert r.with_required_made([], "ec2:DisassociateIamInstanceProfile", {"instance"}) == []
 
 
+def test_a_create_does_not_make_what_it_may_make_its_own_from():
+    source = {"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}}
+    scope = {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}}
+    named = [dict(source, made=True), scope]
+    pool = {"type": "ipam-pool", "fill": {}, "made": True}
+
+    def models(answered: str, *required: str) -> dict[str, dict]:
+        text = {"shape": "String"}
+        return {"ec2": {"metadata": {"protocol": "ec2"}, "operations": {
+            "CreateIpamPool": {"input": {"shape": "Request"}, "output": {"shape": "Result"}}}, "shapes": {
+                "String": {"type": "string"},
+                "Request": {"type": "structure", "required": list(required), "members": {"SourceIpamPoolId": text}},
+                "Result": {"type": "structure", "members": {"IpamPool": {"shape": "IpamPool"}}},
+                "IpamPool": {"type": "structure", "members": {"SourceIpamPoolId": text, answered: text}}}}}
+
+    def required_made(kinds: set[str], models: dict[str, dict]) -> list[dict]:
+        return r.with_required_made(named, "ec2:CreateIpamPool", kinds, models)
+
+    kinds = {"ipam-pool", "ipam-scope"}
+    assert required_made(kinds, models("IpamPoolId")) == [source, scope, pool]
+    # The reference requires no pool, every request names the source, or the answer gives no other pool.
+    assert required_made({"ipam-scope"}, models("IpamPoolId")) == named
+    assert required_made(kinds, models("IpamPoolId", "SourceIpamPoolId")) == named
+    assert required_made(kinds, models("State")) == named
+
+
+def test_the_vendored_table_checks_a_new_ipam_pool_beside_its_source():
+    resources = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:CreateIpamPool"]["resources"]
+    apis = {"apis": ["ec2/2016-11-15"]}
+    assert resources == [{"type": "ipam-pool", "fill": {"IpamPoolId": "SourceIpamPoolId"}, **apis},
+                         {"type": "ipam-scope", "fill": {"IpamScopeId": "IpamScopeId"}, **apis},
+                         {"type": "ipam-pool", "fill": {}, "made": True, **apis}]
+
+
 def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
     table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     assert {"type": "instance", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
@@ -1760,8 +1930,10 @@ def test_the_vendored_table_checks_a_create_read_through_its_targets_on_what_it_
     flow_logs = table["ec2:CreateFlowLogs"]
     assert flow_logs["resources"] == [{"type": "vpc-flow-log", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]}]
     assert "vpc-flow-log" not in flow_logs["targets"]["prefixes"]
-    # No other operation read through its targets makes anything: a type its targets read is named.
-    makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]]
+    # No other operation read through its targets makes anything: a type its targets read is named. Outside
+    # EC2 an id list stands beside the request's named resources, which the entry keeps.
+    makers = [operation for operation, entry in table.items() if "targets" in entry and entry["resources"]
+              and r.namespace_of(operation) == "ec2"]
     assert makers == ["ec2:CreateFlowLogs"]
 
 
@@ -1880,6 +2052,80 @@ def test_a_structure_named_after_the_type_inside_a_request_structure_selects_it_
     assert r.ARN_PATH_RE.match("Content.Template.TemplateArn")
 
 
+def test_each_list_element_holding_a_structure_named_after_the_type_names_it_by_its_identifier(tmp_path):
+    # Marketplace's StartChangeSet names the entity each change acts on in ChangeSet[].Entity.Identifier.
+    service = model({"StartThing": {"Catalog": "String", "Changes": "Changes"}})
+    service["shapes"]["Changes"] = {"type": "list", "member": {"shape": "Change"}}
+    service["shapes"]["Change"] = {"type": "structure", "members": {"ChangeType": {"shape": "String"},
+                                                                    "Entity": {"shape": "Entity"}}}
+    service["shapes"]["Entity"] = {"type": "structure", "members": {"Type": {"shape": "String"},
+                                                                    "Identifier": {"shape": "String"}}}
+    service["shapes"]["StartThingIn"]["required"] = ["Catalog", "Changes"]
+    write_models(tmp_path, {"svc": service})
+    models = r.load_models(tmp_path, {"svc"})
+    identifiers = r.entry_identifiers(models, "StartThing", ["entity"])
+    assert identifiers == {"entity": "Changes[].Entity.Identifier"}
+    formats = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${EntityType}/${ResourceId}"}
+    assert r.read_resources("svc:StartThing", ["entity"], formats, models) == [
+        {"type": "entity", "fill": {"Catalog": "Catalog", "ResourceId": "Changes[].Entity.Identifier"}}]
+    # A type no row names yet is named by it alone, one whose id a member fills already keeps it, and a format of
+    # other than one id variable says nothing about which one it fills.
+    assert r.with_entry_identifiers([], formats, identifiers) == [
+        {"type": "entity", "fill": {"ResourceId": "Changes[].Entity.Identifier"}}]
+    given = [{"type": "entity", "fill": {"ResourceId": "EntityId"}}]
+    assert r.with_entry_identifiers(given, formats, identifiers) == given
+    two = {"entity": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/${GroupId}/${ResourceId}"}
+    assert r.with_entry_identifiers([], two, identifiers) == []
+    # Two lists holding such a structure say nothing about which one names it.
+    service["shapes"]["StartThingIn"]["members"]["Undo"] = {"shape": "Changes"}
+    write_models(tmp_path / "two", {"svc": service})
+    assert r.entry_identifiers(r.load_models(tmp_path / "two", {"svc"}), "StartThing", ["entity"]) == {}
+
+
+def test_a_batch_checked_as_another_operations_action_names_in_each_entry_what_its_request_names(tmp_path):
+    # Marketplace's BatchDescribeEntities is checked as DescribeEntity, each EntityRequestList entry giving a Catalog
+    # and an EntityId as DescribeEntity's request does.
+    def service(protocol: str = "rest-json", both: bool = False) -> dict:
+        built = model({"DescribeThing": {"Catalog": "String", "ThingId": "String"},
+                       "BatchDescribeThings": {"Requests": "Requests", "Others": "Others"}}, protocol)
+        built["shapes"]["Requests"] = {"type": "list", "member": {"shape": "Request"}}
+        built["shapes"]["Request"] = {"type": "structure", "members": {"Catalog": {"shape": "String"},
+                                                                       "ThingId": {"shape": "String"}}}
+        built["shapes"]["Others"] = {"type": "list", "member": {"shape": "Other"}}
+        built["shapes"]["Other"] = {"type": "structure", "members": {"Catalog": {"shape": "String"}}}
+        if both:
+            built["shapes"]["Other"]["members"]["ThingId"] = {"shape": "String"}
+        return built
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:${Catalog}/thing/${ThingId}"}
+    write_models(tmp_path, {"svc": service()})
+    models = r.load_models(tmp_path, {"svc"})
+    batch = "svc:BatchDescribeThings"
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats, models) == [
+        {"type": "thing", "fill": {"Catalog": "Requests[].Catalog", "ThingId": "Requests[].ThingId"}}]
+    # A request the rules read already, one checked as its own action or one of another namespace stays as it is.
+    given = [{"type": "thing", "fill": {"ThingId": "Id"}}]
+    assert r.with_batch_entries(given, batch, "svc:DescribeThing", ["thing"], formats, models) == given
+    assert r.with_batch_entries([], batch, batch, ["thing"], formats, models) == []
+    assert r.with_batch_entries([], batch, "other:DescribeThing", ["thing"], formats, models) == []
+    # Two lists whose elements hold every member say nothing about which one names the entries.
+    write_models(tmp_path / "both", {"svc": service(both=True)})
+    assert r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                                r.load_models(tmp_path / "both", {"svc"})) == []
+    # A request of another protocol than JSON, whose elements the reader does not read one at a time, is refused.
+    write_models(tmp_path / "query", {"svc": service("query")})
+    with pytest.raises(ValueError, match="one element at a time"):
+        r.with_batch_entries([], batch, "svc:DescribeThing", ["thing"], formats,
+                             r.load_models(tmp_path / "query", {"svc"}))
+
+
+def test_fields_of_each_of_one_lists_structures_may_fill_several_variables():
+    document = good_document()
+    document["operations"]["svc:B"]["resources"][0]["fill"] = {"GroupName": "Groups[].Name", "GroupId": "Groups[].Id"}
+    assert r.validate(document) == []
+    document["operations"]["svc:B"]["resources"][0]["fill"]["GroupId"] = "Others[].Id"
+    assert any("more than one list" in problem for problem in r.validate(document))
+
+
 def test_an_account_member_of_a_types_own_structure_gives_that_types_account_alone(tmp_path):
     service = model({"RestoreThing": {"ThingName": "String", "PoolId": "String", "OwnerAccount": "String"}})
     service["shapes"]["Thing"] = {"type": "structure", "members": {"OwnerAccount": {"shape": "String"}}}
@@ -1980,7 +2226,7 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
         upstream = {"action": entry["action"], "types": entry["types"], **(
             {"actions": entry["actions"], "authorized": sorted(entry["actions"])} if "actions" in entry else {})}
         derived = r.with_read_apis(r.entry_for(operation, upstream, document["arnFormats"]["redshift-serverless"],
-                                               models, None, document["forwardedActions"]), operation, models)
+                                               models, {}, document["forwardedActions"]), operation, models)
         assert derived == entry, operation
         if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
@@ -2394,11 +2640,11 @@ def with_a_create() -> dict:
 
 @pytest.mark.parametrize("change, problem", [
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(types=["pool"]), "not resource types"),
-    (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a.b.c.d"), "no member"),
+    (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a..d"), "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(arn="a[][]"), "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "Ids[][]"}),
      "no member"),
-    (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "a.b.c.d"}),
+    (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "a..d"}),
      "no member"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "SessionId",
                                                                      "when": {"Ids[]": ["a"]}}), "no member's values"),
@@ -2408,8 +2654,8 @@ def with_a_create() -> dict:
      "not resource types"),
     (lambda d: d["operations"]["svc:A"]["resources"].__setitem__(0, {"types": ["thing"], "through": "SessionId",
                                                                      "before": "#"}), "neither an ARN member"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Names[]"), "no variables"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A.B.C.Name"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A..Names[]"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="A..Name"), "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"Other": "x"}), "fixes"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"GroupName": "x"}), "fixes"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fixed={"GroupId": 1}), "fixes"),
@@ -2417,9 +2663,9 @@ def with_a_create() -> dict:
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(fixed={"GroupId": "x"}), "neither an ARN member"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(made=False), "not true"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(made="true"), "not true"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Values[]"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[][]"),
      "no variables"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value.Item.Name"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[]..Name"),
      "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupId="Groups[].Id"), "more than one list"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(arnOf={"Groups[].Name": "thing"}), "types of one variable"),
@@ -2575,21 +2821,30 @@ def test_the_vendored_file_is_well_formed():
     # Lambda is read whole: a partial ARN names a function, a provisioned concurrency config acts on the version or
     # alias its Qualifier names, the action the reference gives it, and AddPermission's SourceAccount is its source's.
     # An invoke acts on the version or alias its Qualifier names, which the guide's page on policies says, and on the
-    # function when it gives none.
+    # function when it gives none, each in the account its ARN names, as the guide lists what other accounts are granted.
     assert "lambda" in document["namespaces"]
     assert without_apis(operations["lambda:Invoke"]["resources"]) == [
         {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
-         "when": {"Qualifier": [None]}},
+         "when": {"Qualifier": [None]}, "inItsAccount": True},
         *({"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
-           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]}}
+           "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]},
+           "inItsAccount": True}
           for kind, variable in (("function alias", "Alias"), ("function version", "Version")))]
     assert without_apis(operations["lambda:PublishVersion"]["resources"]) == [
-        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True}]
+        {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True, "inItsAccount": True}]
     assert without_apis(operations["lambda:GetProvisionedConcurrencyConfig"]["resources"]) == [
         {"type": kind, "fill": {"FunctionName": "FunctionName", variable: "Qualifier"},
-         "arnOf": {"FunctionName": "function"}, "partialArn": True}
+         "arnOf": {"FunctionName": "function"}, "partialArn": True, "inItsAccount": True}
         for kind, variable in (("function alias", "Alias"), ("function version", "Version"))]
     assert not any("account" in resource for resource in operations["lambda:AddPermission"]["resources"])
+    # Every operation of the guide's list is read in the account the ARN names alone; the others are not.
+    for operation in ("lambda:GetFunction", "lambda:ListAliases"):
+        assert without_apis(operations[operation]["resources"]) == [
+            {"type": "function", "fill": {"FunctionName": "FunctionName"}, "partialArn": True,
+             "inItsAccount": True}], operation
+    assert not any("inItsAccount" in resource for resource in operations["lambda:AddPermission"]["resources"])
+    assert without_apis(operations["lambda:InvokeWithResponseStream"]["resources"]) == without_apis(
+        operations["lambda:Invoke"]["resources"])
     assert without_apis(operations["lambda:GetMicrovm"]["resources"]) == [{"types": ["microvmImage"], "through": "microvmIdentifier"}]
     assert without_apis(operations["lambda:SendDurableExecutionCallbackSuccess"]["resources"]) == [
         {"types": ["durable execution"], "through": "CallbackId"}]
@@ -3220,6 +3475,13 @@ def with_instance_example(model_: dict) -> dict:
     return model_
 
 
+def ec2_entry(operation: str, types: list[str], formats: dict[str, str], ec2: dict) -> dict:
+    """The entry of an EC2 operation that is its own action, with the id prefixes the model's documentation gives."""
+    action, models = "ec2:" + operation, {"ec2": ec2}
+    return r.entry_for(action, {"action": action, "types": types}, formats, models,
+                       r.namespace_id_prefixes("ec2", models, tuple(formats)))
+
+
 def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
     ec2 = model({"CreateVpc": {"CidrBlock": "String", "Ipv4IpamPoolId": "IpamPoolId",
                                "Ipv6IpamPoolId": "IpamPoolId", "Ipv6Pool": "Ipv6PoolEc2Id"}}, "ec2")
@@ -3228,8 +3490,7 @@ def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
     formats = {"vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}",
                "ipam-pool": "arn:${Partition}:ec2::${Account}:ipam-pool/${IpamPoolId}",
                "ipv6pool-ec2": "arn:${Partition}:ec2:${Region}:${Account}:ipv6pool-ec2/${Ipv6PoolEc2Id}"}
-    upstream = {"action": "ec2:CreateVpc", "types": ["ipam-pool", "ipv6pool-ec2", "vpc"]}
-    entry = r.entry_for("ec2:CreateVpc", upstream, formats, {"ec2": ec2})
+    entry = ec2_entry("CreateVpc", ["ipam-pool", "ipv6pool-ec2", "vpc"], formats, ec2)
     assert entry["resources"] == [
         {"type": "ipam-pool", "fill": {"IpamPoolId": "Ipv4IpamPoolId"}},
         {"type": "ipv6pool-ec2", "fill": {"Ipv6PoolEc2Id": "Ipv6Pool"}},
@@ -3243,19 +3504,19 @@ def test_id_targets_follow_the_model_and_resource_types_not_operation_names():
     member = ec2["shapes"]["AnnotateResourcesIn"]["members"]["Resources"]
     member["locationName"] = "resourceId"
     formats = {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"}
-    upstream = {"action": "ec2:AnnotateResources", "types": ["instance", "volume"]}
-    entry = r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    types = ["instance", "volume"]
+    entry = ec2_entry("AnnotateResources", types, formats, ec2)
     assert entry["targets"] == {"member": "Resources[]", "query": "ResourceId", "prefixes": {"instance": "i-"}}
     member["queryName"] = "ExactWireName"
-    assert r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})["targets"]["query"] == "ExactWireName"
+    assert ec2_entry("AnnotateResources", types, formats, ec2)["targets"]["query"] == "ExactWireName"
     # Neither a resource type the action does not authorize nor a scalar masquerading as a list is read.
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", {**upstream, "types": ["volume"]}, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", ["volume"], formats, ec2)
     member["shape"] = "String"
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", types, formats, ec2)
     # With no example of an instance id in botocore's documentation, nothing tells an instance id apart.
     member["shape"] = "Strings"
     del ec2["shapes"]["Filter"]
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", types, formats, ec2)
 
 
 @pytest.mark.parametrize("operation,target", [(operation, entry["targets"])
@@ -3280,7 +3541,10 @@ def test_generated_targets_match_botocores_actual_serialization(operation, targe
         # The skeleton's other members are placeholders (an empty tag key), so only the serialization is checked.
         request = create_serializer(model.metadata["protocol"], include_validation=False).serialize_to_request(
             parameters, operation_model)
-        assert [request["body"][target["query"] + "." + str(i)] for i in range(1, 4)] == ids
+        if model.metadata["protocol"] == "ec2":
+            assert [request["body"][target["query"] + "." + str(i)] for i in range(1, 4)] == ids
+        else:
+            assert json.loads(request["body"])[target["member"].removesuffix("[]")] == ids
         checked += 1
     assert checked > 0
 
@@ -3292,21 +3556,18 @@ def test_instance_target_member_is_derived_from_the_arn_variable_not_the_action_
     for name in names:
         member = ec2["shapes"][name + "In"]["members"]["InstanceIds"]
         member["locationName"] = "instanceId"
-        upstream = {"action": "ec2:" + name, "types": ["instance"]}
-        entry = r.entry_for("ec2:" + name, upstream, formats, {"ec2": ec2})
+        entry = ec2_entry(name, ["instance"], formats, ec2)
         assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceId", "prefixes": {"instance": "i-"}}
         member["queryName"] = "ExactWireName"
-        assert r.entry_for("ec2:" + name, upstream, formats, {"ec2": ec2})["targets"]["query"] == "ExactWireName"
+        assert ec2_entry(name, ["instance"], formats, ec2)["targets"]["query"] == "ExactWireName"
     # Unrelated lists cannot become instance targets, even with a familiar action name.
     del ec2["shapes"]["StartInstancesIn"]["members"]["InstanceIds"]
     del ec2["shapes"]["StartInstancesIn"]["members"]["Resources"]
     ec2["shapes"]["StartInstancesIn"]["members"]["DecoyInstanceIds"] = {"shape": "Strings"}
-    assert "targets" not in r.entry_for("ec2:StartInstances",
-            {"action": "ec2:StartInstances", "types": ["instance"]}, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("StartInstances", ["instance"], formats, ec2)
     renamed = with_instance_example(model({"InventedAction": {"MachineIds": "Strings"}}, "ec2"))
     renamed_formats = {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${MachineId}"}
-    assert r.entry_for("ec2:InventedAction", {"action": "ec2:InventedAction", "types": ["instance"]},
-                       renamed_formats, {"ec2": renamed})["targets"]["member"] == "MachineIds[]"
+    assert ec2_entry("InventedAction", ["instance"], renamed_formats, renamed)["targets"]["member"] == "MachineIds[]"
 
 
 def test_resource_tag_prefixes_cover_every_type_with_a_format_of_the_namespaces_read_from_the_reference():
@@ -3343,16 +3604,16 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
             "shape": "Boolean"}}},
         "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
-    monkeypatch.setattr(r, "ID_TARGETS", {"ec2": ()})
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
     document = {"Name": "ram", "ConditionKeys": [], "Resources": [
         {"Name": "resource-share", "ARNFormats": ["arn:${Partition}:ram:${Region}:${Account}:resource-share/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "ram:ResourceShareName",
                            "ram:RetainSharingOnAccountLeaveOrganization", "ram:Principal"]}]}
-    # A namespace with no ids read and no vendored key source still gives the keys its type's shape names: one named
-    # as a member after the shape's own name, and one a structure the shape holds names a field of.
+    # A namespace with no ids read and no vendored key source still gives the keys its type's shape names: one a
+    # structure the shape holds names a field of. A key named as a member after the shape's own name is not read: no
+    # page says the name is made so.
     assert r.resource_keys([document], Path("."), {"ram": ["ram"]}) == {"ram": {"resource-share": {
-        "ram:ResourceShareName": {"member": "name"},
         "ram:RetainSharingOnAccountLeaveOrganization": {
             "member": "resourceShareConfiguration.retainSharingOnAccountLeaveOrganization"}}}}
 
@@ -3360,7 +3621,7 @@ def test_every_namespace_read_gives_the_keys_a_member_of_its_types_shape_names(m
 def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(monkeypatch):
     model = {"shapes": {
         "NetworkInterface": {"type": "structure", "members": {
-            "VpcId": {"shape": "String"}, "SubnetId": {"shape": "String"},
+            "VpcId": {"shape": "String", "documentation": "<p>The ID of the VPC.</p>"}, "SubnetId": {"shape": "String"},
             "NetworkInterfaceId": {"shape": "String"}, "Groups": {"shape": "GroupList"}}},
         "String": {"type": "string"}, "GroupList": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
@@ -3374,8 +3635,9 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
                                "ec2:Region", "ec2:Groups", "ec2:Attribute/${AttributeName}"]},
             {"Name": "vpc", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"],
              "ConditionKeys": []}]}
-    # A key named as the member or as it without its Id; a list member, a key no member names, an ARN key with no
-    # type named as it and a key with a variable are left out.
+    # A key named as the member, and an ARN key the member botocore documents as the ID of the type the key names
+    # holds, with that type's ARN; a list member, a key no member names, an ARN key with no type named as it and a key
+    # with a variable are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
     assert r.resource_keys([document], Path("."), {}) == {}
@@ -3385,6 +3647,90 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    # A member named as the key with `Id` after it, which botocore does not document as the type's ID, is not the key.
+    undocumented = {"shapes": {**model["shapes"], "NetworkInterface": {"type": "structure", "members": {
+        **model["shapes"]["NetworkInterface"]["members"], "VpcId": {"shape": "String"}}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": undocumented})
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
+        "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}}}}
+
+
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_id_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
+    model = {"shapes": {
+        "Subnet": {"type": "structure", "members": {
+            "SubnetId": documented("The ID of the subnet."),
+            "VpcId": documented("The ID of the VPC the subnet is in."),
+            "Ipv6Pool": documented("The ID of the VPC endpoint the subnet routes to."),
+            "OutpostArn": documented("The Amazon Resource Name (ARN) of the Outpost.")}},
+        "SecurityGroup": {"type": "structure", "members": {
+            "GroupId": documented("The ID of the security group."),
+            "VpcId": documented("The ID of the VPC for the security group.")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"
+
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": "ec2:Vpc", "Types": ["ARN"]},
+                                                 {"Name": "ec2:Outpost", "Types": ["ARN"]}],
+                "Resources": [{"Name": "subnet", "ARNFormats": [arn("subnet")], "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "security-group", "ARNFormats": [arn("security-group")],
+                               "ConditionKeys": ["ec2:Vpc"]},
+                              {"Name": "vpc", "ARNFormats": [arn("vpc")]}]}
+    # What the ID is of ends before a clause of its own ("the VPC the subnet is in") or a "for" clause; a member
+    # documented as the ID of another type (the VPC endpoint's) is not the key's.
+    expected = {"ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}},
+                        "subnet": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == expected
+    # Two members documented as one type's ID name none of them.
+    model["shapes"]["Subnet"]["members"]["DefaultVpcId"] = documented("The ID of the default VPC.")
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {
+        "ec2": {"security-group": {"ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+
+
+def test_an_arn_key_no_member_names_is_the_member_botocore_documents_as_the_arn_of_its_type(monkeypatch):
+    def documented(text):
+        return {"shape": "String", "documentation": f"<p>{text}</p>"}
+
+    model = {"shapes": {
+        "ServiceDeployment": {"type": "structure", "members": {
+            "serviceDeploymentArn": documented("The ARN of the service deployment."),
+            "clusterArn": documented("The ARN of the cluster that hosts the service."),
+            "serviceArn": documented("The ARN of the service for this service deployment."),
+            "hostArn": documented("The Amazon Resource Name (ARN) of the cluster placement group in which it ran."),
+            "taskSetArn": documented("The ARN of the deployment it replaced."),
+            "alarmArn": {"shape": "Names", "documentation": "<p>The ARN of the alarm.</p>"}}},
+        "String": {"type": "string"}, "Names": {"type": "list", "member": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ecs": model})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+
+    def arn(kind):
+        return f"arn:${{Partition}}:ecs:${{Region}}:${{Account}}:{kind}/${{Name}}"
+
+    keys = ["ecs:cluster", "ecs:service", "ecs:PlacementGroup", "ecs:task-set", "ecs:alarm", "ecs:gateway"]
+    document = {"Name": "ecs", "ConditionKeys": [
+        {"Name": "ecs:cluster", "Types": ["ARN"]}, {"Name": "ecs:service", "Types": ["String"]},
+        {"Name": "ecs:PlacementGroup", "Types": ["ARN"]}, {"Name": "ecs:task-set", "Types": ["ARN"]},
+        {"Name": "ecs:alarm", "Types": ["ARN"]}, {"Name": "ecs:gateway", "Types": ["ARN"]}],
+        "Resources": [{"Name": "service-deployment", "ARNFormats": [arn("service-deployment")],
+                       "ConditionKeys": ["aws:ResourceTag/${TagKey}", *keys]},
+                      *({"Name": kind, "ARNFormats": [arn(kind)]}
+                        for kind in ("cluster", "service", "placement-group", "task-set", "alarm"))]}
+    # The member botocore documents as the ARN of the type the key names holds the ARN the key gives, read as it
+    # stands, whatever its name: "the cluster placement group" is a placement group. A key typed as no ARN, a member
+    # documented as another type's ARN (`taskSetArn`, the deployment's), a list member and a key no member is
+    # documented for are left out.
+    expected = {"ecs": {"service-deployment": {"ecs:cluster": {"member": "clusterArn"},
+                                               "ecs:PlacementGroup": {"member": "hostArn"}}}}
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == expected
+    # Two members documented as one type's ARN name none of them.
+    members = model["shapes"]["ServiceDeployment"]["members"]
+    members["hostClusterArn"] = documented("The ARN of the cluster that hosts it.")
+    assert r.resource_keys([document], Path("."), {"ecs": ["ecs"]}) == {
+        "ecs": {"service-deployment": {"ecs:PlacementGroup": {"member": "hostArn"}}}}
 
 
 def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_holds(monkeypatch):
@@ -3408,12 +3754,13 @@ def test_a_key_no_member_names_may_name_a_field_of_a_structure_the_types_shape_h
                 "Resources": [{"Name": "instance",
                                "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"],
                                "ConditionKeys": keys}]}
-    # The field of its name, after its structure's name, or after the shape's. A key the shape's own member ends as
-    # (`TotalWidgetCount`) is not a field's; one two structures hold (`Shade`) is neither's; a structure is no value.
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", ())
+    # The field of its name. One named after its structure's name (`ec2:CpuOptionsAmdSevSnp`) or the shape's
+    # (`ec2:InstanceBandwidthWeighting`) is not read: no page says the name is made so. A key the shape's own member
+    # ends as (`TotalWidgetCount`) is not a field's; one two structures hold (`Shade`) is neither's; a structure is no
+    # value.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"instance": {
         "ec2:AvailabilityZone": {"member": "Placement.AvailabilityZone"},
-        "ec2:CpuOptionsAmdSevSnp": {"member": "CpuOptions.AmdSevSnp"},
-        "ec2:InstanceBandwidthWeighting": {"member": "NetworkPerformanceOptions.BandwidthWeighting"},
         "ec2:InstanceID": {"member": "InstanceId"}, "ec2:Tenancy": {"member": "Placement.Tenancy"}}}}
 
 
@@ -3421,6 +3768,9 @@ def test_the_vendored_table_reads_an_instances_zone_and_tenancy_from_its_placeme
     keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]["ec2"]
     assert keys["instance"]["ec2:AvailabilityZone"] == {"member": "Placement.AvailabilityZone"}
     assert keys["instance"]["ec2:Tenancy"] == {"member": "Placement.Tenancy"}
+    # Named after a structure's name or the shape's, which no page says, a key is not read.
+    for key in ("ec2:CpuOptionsAmdSevSnp", "ec2:InstanceBandwidthWeighting", "ec2:InstanceAutoRecovery"):
+        assert key not in keys["instance"]
     # A Capacity Reservation's own TotalInstanceCount may be what ec2:InstanceCount names: no field of a structure is.
     assert "ec2:InstanceCount" not in keys["capacity-reservation"]
 
@@ -3430,7 +3780,9 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     source.write_text(json.dumps({"keys": [
         {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
         {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
-        {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
+        {"key": "svc:absent", "member": "absent"},
+        {"key": "svc:configured", "names": ["configured"], "given": "configured", "value": "true"}]}),
+        encoding="utf-8")
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
         "AccessEntry": {"type": "structure", "members": {
@@ -3441,9 +3793,10 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     document = {"Name": "svc", "ConditionKeys": [], "Resources": [
         {"Name": "access-entry", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:access-entry/${Id}"],
          "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:entryType", "svc:groups", "svc:scope", "svc:absent",
-                           "svc:other"]}]}
+                           "svc:other", "svc:configured"]}]}
     # A key at the member its source names, a scalar or a list of scalars, whatever the key is called; not a key the
-    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for.
+    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for,
+    # one its source reads from a request's names (svc:configured) included.
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
         "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
@@ -3608,8 +3961,9 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
         "KeyId": {"shape": "String", "documentation": "<p>Lists aliases of a KMS key.</p>"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
                                                                          "shapes": reworded}})
-    with pytest.raises(ValueError, match="answers 0 lists of AliasName .* properties.json names for "
-                                         "svc:ResourceAliases"):
+    with pytest.raises(ValueError, match="answers no list for a request of only what is associated with the "
+                                         "specified resource of a type svc lists svc:ResourceAliases on, which "
+                                         "properties.json names"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
     # A policy type naming neither both policies nor identity policies alone is refused.
     for entries, reworded_type in (("associations", "Key policies only"), ("properties", "Some policies")):
@@ -3627,6 +3981,56 @@ def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": doubled, "shapes": shapes}})
     with pytest.raises(ValueError, match="answers 2 lists of AliasName"):
         r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_a_key_of_what_is_associated_with_a_resource_is_held_by_the_type_its_listing_names(monkeypatch, tmp_path):
+    source = tmp_path / "associations.json"
+    source.write_text(json.dumps({"associations": [
+        {"key": "svc:ResourceAliases", "plural": "aliases", "kind": "alias", "held": "name"}]}), encoding="utf-8")
+    # A namespace with no record source of its own.
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (source, "associations")})
+    listing = "<p>The <code>keyARN</code> for which you want to list all aliases.</p>"
+    shapes = {
+        "ListAliasesInput": {"type": "structure", "members": {
+            "KeyArn": {"shape": "String", "documentation": listing}, "NextToken": {"shape": "String"}}},
+        "ListAliasesOutput": {"type": "structure", "members": {
+            "Aliases": {"shape": "Aliases"}, "NextToken": {"shape": "String"}}},
+        "Aliases": {"type": "list", "member": {"shape": "Alias"}},
+        "Alias": {"type": "structure", "members": {"AliasName": {"shape": "String"}, "KeyArn": {"shape": "String"}}},
+        "Key": {"type": "structure", "members": {"KeyArn": {"shape": "String"}, "KeyState": {"shape": "String"}}},
+        "String": {"type": "string"}}
+    operations = {"ListAliases": {"input": {"shape": "ListAliasesInput"}, "output": {"shape": "ListAliasesOutput"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "alias", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:alias/${Alias}"],
+         "ConditionKeys": ["svc:ResourceAliases"]},
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeyState", "svc:ResourceAliases"]}]}
+    # The key holds the names of the aliases listed for it beside the key its shape names a member of; the alias, which
+    # the listing names nothing of, holds none.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+        "svc:KeyState": {"member": "KeyState"}, "svc:ResourceAliases": {"member": "Aliases.AliasName"}}}}
+    # A key its shape names a member of and its listing gives too is read two ways, which is refused.
+    named = {**shapes, "Key": {"type": "structure", "members": {"ResourceAliases": {"shape": "String"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": named}})
+    with pytest.raises(ValueError, match="svc:ResourceAliases on svc's key is read as .* and as .*, not one way"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    # A listing whose member names no type the key is listed on gives no type the key, which is refused.
+    named = {**shapes, "ListAliasesInput": {"type": "structure", "members": {
+        "TargetArn": {"shape": "String", "documentation": listing}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": named}})
+    with pytest.raises(ValueError, match="answers no list .* of a type svc lists svc:ResourceAliases on"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
+def test_the_vendored_table_reads_the_aliases_of_a_payment_cryptography_key():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    # Payment Cryptography's alias, whose ARN names no key, holds no such key.
+    assert table["resourceKeys"]["payment-cryptography"] == {
+        "key": {"payment-cryptography:ResourceAliases": {"member": "Aliases.AliasName"}}}
+    assert table["resourceKeys"]["kms"]["key"]["kms:ResourceAliases"] == {
+        "member": "Aliases.AliasName", "identityPoliciesOnly": True}
 
 
 def test_a_resource_tag_key_its_abac_source_gives_identity_policies_alone_is_read_by_them_alone(monkeypatch, tmp_path):
@@ -3748,11 +4152,6 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:AccepterVpc": {"member": "AccepterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:RequesterVpc": {"member": "RequesterVpcInfo", "arn": "vpc", "fill": PEERING_FILL},
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    # A namespace not opted in reads no structure.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PEERING_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"vpc-peering-connection": {
-        "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ("ec2",))
     # A structure no member of which is documented as an account's id fills no ARN, and the key is left out.
     undocumented = copy.deepcopy(PEERING_SHAPES)
     del undocumented["VpcInfo"]["members"]["OwnerId"]["documentation"]
@@ -3761,24 +4160,105 @@ def test_structure_keys_fill_another_types_arn_from_the_structure_the_key_begins
         "ec2:VpcPeeringConnectionID": {"member": "VpcPeeringConnectionId"}}}}
 
 
-def test_a_key_named_after_the_types_own_name_reads_the_member_that_follows(monkeypatch):
+VOLUME_ROWS = [
+    {"key": "ec2:VolumeSize", "describes": "size of the volume, in GiB"},
+    {"key": "ec2:VolumeThroughput", "describes": "throughput of the volume, in MiBps"},
+    {"key": "ec2:VolumeIops", "describes": "number of input/output operations per second (IOPS) provisioned for the "
+                                           "volume"},
+    {"key": "ec2:SnapshotSize", "describes": "size of the snapshot"},
+    {"key": "ec2:VolumeAge", "describes": "age of the volume"},
+    {"key": "ec2:VolumeCount", "describes": "number of reads of the volume"},
+    {"key": "ec2:PlacementGroupStrategy", "values": ["cluster", "spread", "partition"]},
+    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]}]
+
+
+def with_documentation(text: str, shape: str = "Integer") -> dict:
+    return {"shape": shape, "documentation": f"<p>{text}</p>"}
+
+
+def test_a_key_whose_row_says_what_it_holds_reads_the_member_documented_as_that(monkeypatch, tmp_path):
     model = {"shapes": {
         "Volume": {"type": "structure", "members": {
-            "Size": {"shape": "Integer"}, "VolumeType": {"shape": "String"}, "Attachments": {"shape": "List"}}},
+            "Size": with_documentation("The size of the volume, in GiBs."),
+            "Throughput": with_documentation("The throughput that the volume supports, in MiB/s."),
+            "Iops": with_documentation("The number of I/O operations per second (IOPS). For gp3, it is provisioned."),
+            "ReadCount": with_documentation("The number of reads."),
+            "AgeDays": with_documentation("The age of the volume."),
+            "AgeHours": with_documentation("The age of the volume, in hours."),
+            "Attachments": with_documentation("The size of the volume.", "List"),
+            "VolumeType": {"shape": "String"}}},
         "Integer": {"type": "integer"}, "String": {"type": "string"},
         "List": {"type": "list", "member": {"shape": "String"}}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
-    document = {"Name": "ec2", "ConditionKeys": [
-        {"Name": "ec2:VolumeSize", "Types": ["Numeric"]}, {"Name": "ec2:VolumeType", "Types": ["String"]},
-        {"Name": "ec2:VolumeAttachments", "Types": ["String"]}, {"Name": "ec2:Volume", "Types": ["String"]},
-        {"Name": "ec2:SnapshotSize", "Types": ["Numeric"]}],
-        "Resources": [{"Name": "volume", "ARNFormats": ["arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"],
-                       "ConditionKeys": ["ec2:VolumeSize", "ec2:VolumeType", "ec2:VolumeAttachments", "ec2:Volume",
-                                         "ec2:SnapshotSize"]}]}
-    # After the shape's own name, a key names the member that follows it; a list member, the bare name and a key
-    # beginning with another name are left out.
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    keys = ["ec2:VolumeSize", "ec2:VolumeThroughput", "ec2:VolumeIops", "ec2:SnapshotSize", "ec2:VolumeAge",
+            "ec2:VolumeCount", "ec2:VolumeType", "ec2:VolumeAttachments"]
+    arn = "arn:${Partition}:ec2:${Region}:${Account}:volume/${Id}"
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["Numeric"]} for key in keys],
+                "Resources": [{"Name": "volume", "ARNFormats": [arn], "ConditionKeys": keys}]}
+    # The member documented with the row's head, of the type (`Size`, past its unit), of nothing (`Throughput`), or of
+    # what the row's is of by the abbreviation both give it (`Iops`). A list documented as the same (`Attachments`) is
+    # no second match for `ec2:VolumeSize`. A row of another type (`ec2:SnapshotSize`), one two members are documented
+    # as (`ec2:VolumeAge`), one whose head's member is of something else (`ec2:VolumeCount`, "the number of reads"), and
+    # a key with no row (`ec2:VolumeAttachments`) are left out.
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"volume": {
-        "ec2:VolumeSize": {"member": "Size"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
+        "ec2:VolumeIops": {"member": "Iops"}, "ec2:VolumeSize": {"member": "Size"},
+        "ec2:VolumeThroughput": {"member": "Throughput"}, "ec2:VolumeType": {"member": "VolumeType"}}}}
+
+
+def test_a_key_whose_row_gives_its_values_reads_the_member_whose_enum_holds_them(monkeypatch, tmp_path):
+    model = {"shapes": {
+        "PlacementGroup": {"type": "structure", "members": {
+            "Strategy": {"shape": "PlacementStrategy"}, "SpreadLevel": {"shape": "SpreadLevel"}}},
+        "Vpc": {"type": "structure", "members": {
+            "InstanceTenancy": {"shape": "Tenancy"}, "DefaultTenancy": {"shape": "Tenancy"}}},
+        "PlacementStrategy": {"type": "string", "enum": ["cluster", "spread", "partition"]},
+        "SpreadLevel": {"type": "string", "enum": ["host", "rack"]},
+        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
+    rows = tmp_path / "ec2-condition-keys.json"
+    rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy"]
+    document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["String"]} for key in keys], "Resources": [
+        {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"],
+         "ConditionKeys": keys} for kind in ("placement-group", "vpc")]}
+    # The one member whose enum holds every value; two such members (a VPC's) name none.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"placement-group": {
+        "ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
+
+
+def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documented_as_its_name(monkeypatch, tmp_path):
+    model = {"shapes": {
+        "ResourceShare": {"type": "structure", "members": {
+            "name": with_documentation("The name of the resource share.", "String"),
+            "owningAccountId": with_documentation("The ID of the account that owns the resource share.", "String")}},
+        "String": {"type": "string"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"ram": model})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    rows = tmp_path / "ram-condition-keys.json"
+    rows.write_text(json.dumps({"keys": [{"key": "ram:ResourceShareName", "thing": "resource share",
+                                          "specified": "name"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
+    document = {"Name": "ram", "ConditionKeys": [], "Resources": [
+        {"Name": "resource-share", "ARNFormats": ["arn:${Partition}:ram:${Region}:${Account}:resource-share/${Id}"],
+         "ConditionKeys": ["ram:ResourceShareName"]}]}
+    assert r.resource_keys([document], Path("."), {"ram": ["ram"]}) == {"ram": {"resource-share": {
+        "ram:ResourceShareName": {"member": "name"}}}}
+
+
+def test_the_vendored_table_reads_the_keys_the_rows_say_what_they_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    assert keys["ec2"]["volume"]["ec2:VolumeSize"] == {"member": "Size"}
+    assert keys["ec2"]["volume"]["ec2:VolumeIops"] == {"member": "Iops"}
+    assert keys["ec2"]["volume"]["ec2:VolumeThroughput"] == {"member": "Throughput"}
+    assert keys["ec2"]["placement-group"]["ec2:PlacementGroupStrategy"] == {"member": "Strategy"}
+    assert keys["ec2"]["reserved-instances"]["ec2:ReservedInstancesOfferingType"] == {"member": "OfferingType"}
+    assert keys["ec2"]["vpc"]["ec2:Tenancy"] == {"member": "InstanceTenancy"}
+    assert keys["ec2"]["security-group"]["ec2:SecurityGroupID"] == {"member": "GroupId"}
+    assert keys["ram"]["resource-share"]["ram:ResourceShareName"] == {"member": "name"}
 
 
 IMAGE_SHAPES = {
@@ -3816,11 +4296,17 @@ def test_a_key_holding_an_alias_or_an_account_reads_the_member_documented_as_hol
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": twice}})
     assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
         "member": "OwnerId"}
-    # A namespace with no such source names no alias.
+    # The row gives the key as the owner of the resource with an AWS account ID among its values, so it is the one
+    # member documented as an account's ID; a row giving it as another resource's owner, or a namespace with no such
+    # source, reads no member for the key, no member being named as it.
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": {"shapes": IMAGE_SHAPES}})
+    another = ("Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS "
+               "account ID)")
+    rows.write_text(json.dumps({"keys": [{"key": "ec2:Owner", "aliases": ["amazon", "aws-marketplace"],
+                                          "row": another}]}))
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
     monkeypatch.setattr(r, "ALIAS_KEY_SOURCES", {})
-    assert r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]["ec2:Owner"] == {
-        "member": "OwnerId"}
+    assert "ec2:Owner" not in r.resource_keys([IMAGE_DOCUMENT], Path("."), {"ec2": ["ec2"]})["ec2"]["image"]
 
 
 PARENT_SHAPES = {
@@ -3843,9 +4329,6 @@ def test_an_arn_key_naming_another_type_with_no_structure_reads_that_types_id(mo
     assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
         "snapshot": {"ec2:ParentVolume": {"member": "VolumeId", "arn": "volume"}},
         "volume": {"ec2:ParentSnapshot": {"member": "SnapshotId", "arn": "snapshot"}}}}
-    # A namespace not opted in reads neither.
-    monkeypatch.setattr(r, "STRUCTURE_KEYS", ())
-    assert r.resource_keys([PARENT_DOCUMENT], Path("."), {"ec2": ["ec2"]}) == {}
 
 
 def peering_create_model(request_members):
@@ -3953,8 +4436,10 @@ def test_vpc_endpoint_prefix_remains_unknown_when_botocore_has_none():
     ec2["shapes"]["VpcEndpointId"] = {"type": "string"}
     ec2["shapes"]["VpcEndpointIdList"] = {"type": "list", "member": {"shape": "VpcEndpointId"}}
     assert r.id_prefixes({"ec2": ec2}, ("vpc-endpoint",)) == {}
-    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}) == {}
-    assert r.namespace_id_prefixes("other", {"ec2": ec2}) is None
+    assert r.namespace_id_prefixes("ec2", {"ec2": ec2}, ("vpc-endpoint",)) == {}
+    # A namespace whose client speaks no EC2 protocol is not read by id.
+    other = model({"DescribeVpcEndpoints": {"VpcEndpointIds": "Strings"}})
+    assert r.namespace_id_prefixes("other", {"other": other}, ("vpc-endpoint",)) is None
 
 
 def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_members():
@@ -3967,6 +4452,65 @@ def test_id_targets_reject_unknown_types_ambiguous_prefixes_and_malformed_member
         invalid = copy.deepcopy(document)
         invalid["operations"]["ec2:CreateTags"]["targets"][field] = value
         assert r.validate(invalid), (field, value)
+
+
+NODE_FORMATS = {"document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
+                "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
+                "managed-instance": "arn:${Partition}:ssm:${Region}:${Account}:managed-instance/${InstanceId}"}
+NODE_ACTIONS = {"ssm:CreateAssociation": list(NODE_FORMATS), "ssm:DeregisterManagedInstance": ["managed-instance"]}
+
+
+def node_model():
+    """SSM's `InstanceId`, an EC2 instance's or a managed node's, and the one only a managed node's fits."""
+    ssm = model({"SendCommand": {"DocumentName": "String", "InstanceIds": "Strings"},
+                 "CreateAssociation": {"Name": "String", "InstanceId": "AnyNode"},
+                 "DeregisterManagedInstance": {"InstanceId": "RegisteredNode"}}, "json")
+    ssm["shapes"]["AnyNode"] = {"type": "string", "pattern": r"(^i-(\w{8}|\w{17})$)|(^mi-\w{17}$)"}
+    ssm["shapes"]["RegisteredNode"] = {"type": "string", "pattern": r"(^mi-[0-9a-f]{17}$)"}
+    return ssm
+
+
+def test_types_with_one_arn_variable_are_told_apart_by_the_ids_their_actions_take():
+    ssm = node_model()
+    prefixes = {"instance": "i-", "managed-instance": "mi-"}
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, NODE_ACTIONS) == prefixes
+    # The order in which an action lists its types makes no difference.
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {
+        **NODE_ACTIONS, "ssm:CreateAssociation": list(reversed(NODE_FORMATS))}) == prefixes
+    # Which prefix is whose only an action on one of the two says, never the name of a type or a shape.
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {"ssm:CreateAssociation": list(NODE_FORMATS)})
+    # The only type with its variable needs no prefix: the member named as the variable is its own.
+    assert r.patterned_id_prefixes({"ssm": ssm}, NODE_FORMATS, {
+        "ssm:DeregisterManagedInstance": ["managed-instance"]}) == {}
+
+
+def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes():
+    ssm, formats = node_model(), NODE_FORMATS
+    upstream = {"action": "ssm:SendCommand", "types": list(formats)}
+    known = r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
+    entry = r.entry_for("ssm:SendCommand", upstream, formats, {"ssm": ssm}, known)
+    assert entry["resources"] == [{"type": "document", "fill": {"DocumentName": "DocumentName"}}]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    ssm["shapes"]["AnyNode"]["pattern"] = r"(^i-\w{17}$)|(^other-\w{17}$)"
+    with pytest.raises(ValueError, match="unambiguous"):
+        r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
+
+
+def test_send_command_checks_the_instances_it_names_beside_its_document():
+    entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
+    assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
+                                "prefixes": {"instance": "i-", "managed-instance": "mi-"}}
+    assert {"type": "document", "fill": {"DocumentName": "DocumentName"}, "apis": ["json/2014-11-06"]} \
+        in entry["resources"]
+
+
+def test_outside_the_covered_namespaces_only_two_operations_list_resources_by_id():
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    assert [operation for operation, entry in table.items()
+            if "targets" in entry and r.namespace_of(operation) != "ec2"] == [
+        "ssm:DescribeInstancePatchStates", "ssm:SendCommand"]
 
 
 @pytest.mark.parametrize("operation", [
@@ -3983,7 +4527,7 @@ def test_controltower_entries_are_derived_without_operation_corrections(operatio
     model = r.load_models(data, {"controltower"})
     expected = document["operations"][key]
     assert r.with_read_apis(r.entry_for(key, {"action": expected["action"], "types": expected["types"]},
-                                        document["arnFormats"]["controltower"], model), key, model) == expected
+                                        document["arnFormats"]["controltower"], model, {}), key, model) == expected
 
 
 @pytest.mark.parametrize("pattern, expected", [
@@ -4032,7 +4576,7 @@ def test_arn_pattern_does_not_turn_unrelated_members_into_identifiers(member):
                    "Value": {"type": "string", "pattern": "arn:.*"}},
     }
     formats = {"pool": "arn:${Partition}:svc:${Region}:${Account}:pool/${PoolId}"}
-    entry = r.entry_for("svc:ReadPool", {"action": "svc:ReadPool", "types": ["pool"]}, formats, {"svc": model})
+    entry = r.entry_for("svc:ReadPool", {"action": "svc:ReadPool", "types": ["pool"]}, formats, {"svc": model}, {})
     assert entry["resources"] == r.resources_for("svc:ReadPool", ["pool"], formats, {member: member})
 
 
@@ -4051,7 +4595,7 @@ def test_sso_access_scope_does_not_authorize_target_applications():
     entry = document["operations"][operation]
     models = r.load_models(data, set(document["namespaces"]["sso"]))
     derived = r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                          document["arnFormats"]["sso"], models)
+                          document["arnFormats"]["sso"], models, {})
     assert derived["resources"] == [{"types": ["Application"], "arn": "ApplicationArn"}]
 
 
@@ -4773,8 +5317,8 @@ def test_a_resource_id_variable_takes_a_member_named_so_and_a_bare_id_the_member
 def test_vpc_operations_read_vpc_ids_and_stored_tag_keys():
     ec2 = model({"ModifyVpcAttribute": {"VpcId": "String"}}, "ec2")
     formats = {"vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"}
-    assert r.entry_for("ec2:ModifyVpcAttribute", {"action": "ec2:ModifyVpcAttribute", "types": ["vpc"]},
-                       formats, {"ec2": ec2})["resources"] == [{"type": "vpc", "fill": {"VpcId": "VpcId"}}]
+    assert ec2_entry("ModifyVpcAttribute", ["vpc"], formats, ec2)["resources"] == [
+        {"type": "vpc", "fill": {"VpcId": "VpcId"}}]
     assert r.resource_tag_keys([{"Name": "ec2", "Resources": [{"Name": "vpc", "ConditionKeys": [
         "aws:ResourceTag/${TagKey}", "ec2:ResourceTag/${TagKey}", "ec2:Region"]}]}], {"ec2": formats}) == {
             "ec2": {"vpc": ["aws:ResourceTag/", "ec2:ResourceTag/"]}}
@@ -4793,8 +5337,7 @@ def test_network_creates_authorize_new_resource_and_existing_vpc(operation, kind
     formats = {kind: f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{{variable}}}",
                "vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"}
     types = [kind, "vpc"] if has_parent else [kind]
-    entry = r.entry_for(f"ec2:{operation}", {"action": f"ec2:{operation}", "types": types},
-                        formats, {"ec2": ec2})
+    entry = ec2_entry(operation, types, formats, ec2)
     expected = [{"type": kind, "fill": {}}]
     if has_parent:
         expected[0]["made"] = True
@@ -4851,6 +5394,37 @@ def test_ec2_query_names_follow_model_serialization_and_only_read_resource_membe
     ec2["metadata"]["protocol"] = "query"
     assert r.ec2_query_members("ec2:CreateNetworkInterface", {"ec2": ec2}, {"Groups"}) == {}
 
+
+
+def test_a_filled_member_botocore_documents_as_several_values_separated_by_commas_is_read_separated():
+    ec2 = model({"CreateFleet": {"Configs": "Configs", "SubnetId": "String", "ImageId": "String"}}, "ec2")
+    ec2["shapes"].update({
+        "Configs": {"type": "list", "member": {"shape": "Config"}},
+        "Config": {"type": "structure", "members": {"Overrides": {"shape": "Overrides"}}},
+        "Overrides": {"type": "list", "member": {"shape": "Override"}},
+        "Override": {"type": "structure", "members": {"SubnetId": {"shape": "String", "documentation": (
+            "<p>The IDs of the subnets in which to launch the instances. Separate multiple subnet IDs using commas "
+            "(for example, <code>subnet-1234abcdeexample1, subnet-0987cdef6example2</code>).</p>")}}}})
+    members = ec2["shapes"]["CreateFleetIn"]["members"]
+    members["SubnetId"]["documentation"] = ("<p>The IDs of the subnets. To specify multiple subnets, separate them "
+                                            "using commas; for example, \"subnet-1, subnet-2\".</p>")
+    members["ImageId"]["documentation"] = "<p>The ID of the AMI.</p>"
+    resources = [{"type": "subnet", "fill": {"SubnetId": "Configs[].Overrides[].SubnetId"}},
+                 {"type": "subnet", "fill": {"SubnetId": "SubnetId"}},
+                 {"type": "image", "fill": {"ImageId": "ImageId"}}]
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources) == {
+        "Configs[].Overrides[].SubnetId": ",", "SubnetId": ","}
+    # A member no resource fills from is not read, documented so or not.
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources[2:]) == {}
+
+
+def test_separated_members_are_paths_a_resource_of_the_operation_fills_from_with_a_comma():
+    document = good_document()
+    document["operations"]["svc:B"]["separated"] = {"Names[]": ","}
+    assert r.validate(document) == []
+    for separated in ({"Other": ","}, {"Names[]": ";"}, {}, ["Names[]"]):
+        document["operations"]["svc:B"]["separated"] = separated
+        assert any("separated" in problem for problem in r.validate(document)), separated
 
 
 def launch_model() -> dict:
@@ -4980,8 +5554,7 @@ def test_eip_operations_read_scalar_targets_from_models(operation, members, kind
     variables = {"elastic-ip": "AllocationId", "instance": "InstanceId", "network-interface": "NetworkInterfaceId"}
     formats = {kind: f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{{variables[kind]}}}" for kind in kinds}
     ec2 = model({operation: members}, "ec2")
-    action = "ec2:" + operation
-    entry = r.entry_for(action, {"action": action, "types": kinds}, formats, {"ec2": ec2})
+    entry = ec2_entry(operation, kinds, formats, ec2)
     assert entry["resources"] == [{"type": kind, "fill": {variables[kind]: variables[kind]}} for kind in kinds]
 
 
@@ -4997,6 +5570,41 @@ def test_an_explicit_arn_value_sentence_identifies_the_request_resource(document
     modeled["shapes"]["AddTagsToResourceIn"]["members"]["ResourceName"]["documentation"] = documentation
     result = r.with_documented("svc:AddTagsToResource", ["thing", "pool"], FORMATS, {"svc": modeled}, [])
     assert result == ([{"types": ["thing", "pool"], "arn": "ResourceName"}] if expected else [])
+
+
+@pytest.mark.parametrize("documentation,expected", [
+    ("<p>The client or application. This value is an application ARN that has OAuth grants configured.</p>",
+     ["application"]),
+    ("<p>This value is a pool ARN.</p>", ["pool"]),
+    ("<p>The client or application. This value is a client ARN that has OAuth grants configured.</p>", []),
+    ("<p>The client or application. This value can be an application ARN.</p>", []),
+    ("<p>The client or application. This value is an application ARN or a name.</p>", []),
+])
+def test_an_arn_value_sentence_naming_a_type_identifies_that_type_s_resource(documentation, expected):
+    """botocore's `CreateTokenWithIAM` documents its `clientId` as "This value is an application ARN that has OAuth
+    grants configured": the ARN of the type the sentence names, of those the action acts on, and of no other."""
+    formats = {"application": "arn:${Partition}:sso::${Account}:application/${InstanceId}/${ApplicationId}",
+               "pool": "arn:${Partition}:svc:${Region}:${Account}:pool/${PoolName}"}
+    modeled = model({"CreateTokenWithIAM": {"ClientId": "String"}}, protocol="query")
+    modeled["shapes"]["CreateTokenWithIAMIn"]["members"]["ClientId"]["documentation"] = documentation
+    result = r.with_documented("svc:CreateTokenWithIAM", ["application", "pool"], formats, {"svc": modeled}, [])
+    assert result == ([{"types": expected, "arn": "ClientId"}] if expected else [])
+
+
+def test_the_vendored_table_reads_create_token_with_iam_on_the_application_its_client_id_names():
+    entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["sso-oauth:CreateTokenWithIAM"]
+    assert [{key: resource[key] for key in ("types", "arn")} for resource in entry["resources"]] == [
+        {"types": ["Application"], "arn": "clientId"}]
+
+
+def test_the_vendored_table_reads_the_cluster_service_and_daemon_keys_from_the_arns_ecs_records_hold():
+    keys = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["resourceKeys"]
+    by_service = {"ecs:cluster": {"member": "clusterArn"}, "ecs:service": {"member": "serviceArn"}}
+    assert keys["ecs"] == {
+        "daemon-deployment": {"ecs:cluster": {"member": "clusterArn"}},
+        "daemon-revision": {"ecs:cluster": {"member": "clusterArn"}, "ecs:daemon": {"member": "daemonArn"}},
+        "service-deployment": by_service, "service-revision": by_service}
+    assert keys["ec2"]["capacity-reservation"]["ec2:PlacementGroup"] == {"member": "PlacementGroupArn"}
 
 
 def test_a_creates_subject_can_be_its_sole_arn_variable_for_an_abbreviated_type():
@@ -5153,6 +5761,44 @@ def test_a_container_tag_key_must_name_the_type_whose_path_its_types_continues()
                   {"s3:AccessPointTag/": {"type": "bucket", "arn": "arn:${Partition}:s3:::${BucketName}"}}):
         changed = json.loads(json.dumps(table))
         changed["containerTagKeys"]["s3"]["object"] = wrong
+        assert refused in r.validate(changed), wrong
+
+
+EB_FORMATS = {"application": "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:application/${ApplicationName}",
+              "environment": "arn:${Partition}:elasticbeanstalk:${Region}:${Account}:environment/${ApplicationName}/"
+                             "${EnvironmentName}",
+              "platform": "arn:${Partition}:elasticbeanstalk:${Region}::platform/${PlatformNameWithVersion}"}
+
+
+def test_a_key_a_vendored_source_says_holds_the_resource_containing_a_type_s_is_that_resource_s_arn():
+    # The Elastic Beanstalk developer guide: `InApplication` "Specifies the application that contains the resource
+    # that the action operates on", listed by the Service Reference on an environment.
+    document = {"Name": "elasticbeanstalk", "Resources": [
+        {"Name": "environment", "ConditionKeys": ["aws:ResourceTag/${TagKey}", "elasticbeanstalk:InApplication"]},
+        {"Name": "application", "ConditionKeys": ["aws:ResourceTag/${TagKey}"]}]}
+    assert r.container_keys([document], {"elasticbeanstalk": EB_FORMATS}) == {"elasticbeanstalk": {"environment": {
+        "elasticbeanstalk:InApplication": {"type": "application", "arn": EB_FORMATS["application"]}}}}
+    # A namespace with no such source has none, and a type listing the key that no type contains so is refused.
+    assert r.container_keys([dict(document, Name="other")], {"other": EB_FORMATS}) == {}
+    for kind in ("platform", "application"):
+        listed = dict(document, Resources=[{"Name": kind, "ConditionKeys": ["elasticbeanstalk:InApplication"]}])
+        with pytest.raises(ValueError, match="which no other type whose variables its format has is"):
+            r.container_keys([listed], {"elasticbeanstalk": EB_FORMATS})
+
+
+def test_a_container_key_must_hold_the_arn_of_the_type_its_source_names():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    refused = ("containerKeys is not the keys a vendored source says hold the resource containing a type's, each with "
+               "the type of that resource its format has the variables of")
+    assert table["containerKeys"]["elasticbeanstalk"]["environment"] == {"elasticbeanstalk:InApplication": {
+        "type": "application", "arn": table["arnFormats"]["elasticbeanstalk"]["application"]}}
+    assert refused not in r.validate(table)
+    formats = table["arnFormats"]["elasticbeanstalk"]
+    for wrong in ({"elasticbeanstalk:InApplication": {"type": "application", "arn": "arn:${Partition}:other"}},
+                  {"elasticbeanstalk:InApplication": {"type": "platform", "arn": formats["platform"]}},
+                  {"elasticbeanstalk:FromEnvironment": {"type": "application", "arn": formats["application"]}}):
+        changed = json.loads(json.dumps(table))
+        changed["containerKeys"]["elasticbeanstalk"]["environment"] = wrong
         assert refused in r.validate(changed), wrong
 
 
@@ -5658,6 +6304,36 @@ def test_documented_alternate_name_resolves_an_optional_id(operation):
                              cluster_model(operation, docs), [resource]) == [resource]
 
 
+def test_an_id_beside_the_name_filling_a_type_of_no_id_finds_it_when_the_name_is_left_out():
+    # Elastic Beanstalk's TerminateEnvironment: an environment's ARN holds its name, and `EnvironmentId`, "The ID of
+    # the environment to terminate", names it when `EnvironmentName` is left out.
+    formats = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${ApplicationName}/"
+                              "${EnvironmentName}"}
+    docs = {"EnvironmentName": "<p>The name of the environment to terminate.</p>",
+            "EnvironmentId": "<p>The ID of the environment to terminate.</p>"}
+    resource = {"type": "environment", "fill": {"EnvironmentName": "EnvironmentName"}}
+    found = {"type": "environment", "fill": {}, "find": ["EnvironmentId"], "when": {"EnvironmentName": [None]}}
+    models = cluster_model("TerminateEnvironment", docs)
+    assert r.with_id_beside_name([resource], formats, models, "TerminateEnvironment") == [resource, found]
+    # Not an id documented as anything else (Kinesis's `StreamId`, "Not Implemented. Reserved for future use"), nor a
+    # required name or id, nor a row read only when its member is given, nor a format holding an id itself.
+    unread = dict(docs, EnvironmentId="<p>Not Implemented. Reserved for future use.</p>")
+    assert r.with_id_beside_name([resource], formats, cluster_model("TerminateEnvironment", unread),
+                                 "TerminateEnvironment") == [resource]
+    for required in (("EnvironmentName",), ("EnvironmentId",)):
+        assert r.with_id_beside_name([resource], formats, cluster_model("TerminateEnvironment", docs, required),
+                                     "TerminateEnvironment") == [resource]
+    given = dict(resource, unless={"EnvironmentName": [None]})
+    assert r.with_id_beside_name([given], formats, models, "TerminateEnvironment") == [given]
+    ids = {"environment": "arn:${Partition}:svc:${Region}:${Account}:environment/${EnvironmentId}"}
+    assert r.with_id_beside_name([resource], ids, models, "TerminateEnvironment") == [resource]
+    # An id named as another member is (`DestinationEnvironmentId`) is not the one beside it.
+    swapped = {"SourceEnvironmentName": docs["EnvironmentName"], "DestinationEnvironmentId": docs["EnvironmentId"]}
+    source = {"type": "environment", "fill": {"EnvironmentName": "SourceEnvironmentName"}}
+    assert r.with_id_beside_name([source], formats, cluster_model("TerminateEnvironment", swapped),
+                                 "TerminateEnvironment") == [source]
+
+
 def template_model(operation: str, name_doc: str, *, listed: bool = False,
                    required: tuple[str, ...] = ()) -> dict[str, dict]:
     """A JSON model whose operation names a template in a `Template` structure by its `TemplateId` or its
@@ -5761,6 +6437,39 @@ def test_paired_added_and_removed_id_lists_both_name_acted_on_resources():
         {"type": "security-group", "fill": {"SecurityGroupId": "RemoveSecurityGroupIds[]"}}]
     shapes["RemoveSecurityGroupIds"] = "UnrelatedList"
     assert len(r.resources_for("ec2:ModifyVpcEndpoint", ["security-group"], formats, named, shapes=shapes)) == 1
+
+
+def test_a_required_arn_of_the_type_leaves_no_open_row_of_it_beside_it():
+    # WAF's GetSampledRequests gives a WebAclArn and a Scope: the scope alone would be every web ACL under it.
+    formats = {"acl": "arn:${Partition}:svc:${Region}:${Account}:${Scope}/acl/${Name}/${Id}",
+               "topic": "arn:${Partition}:svc:${Region}:${Account}:topic/${ClusterName}/${TopicName}"}
+
+    def read(kind: str, required: list[str], **fields: str) -> list[dict]:
+        service = model({"GetThing": fields})
+        service["shapes"]["GetThingIn"]["required"] = required
+        return r.read_resources("svc:GetThing", [kind], formats, {"svc": service})
+
+    by_arn = [{"types": ["acl"], "arn": "AclArn"}]
+    open_row = {"type": "acl", "fill": {"Scope": "Scope"}}
+    assert read("acl", ["AclArn", "Scope"], AclArn="String", Scope="String") == by_arn
+    assert read("acl", ["ResourceArn"], ResourceArn="String", Scope="String") == [
+        {"types": ["acl"], "arn": "ResourceArn"}]
+    # A request that may leave the ARN out is still checked by what else it gives.
+    assert open_row in read("acl", ["Scope"], AclArn="String", Scope="String")
+
+    # The row naming the resource itself, one with a condition, one of another type and one beside another thing's ARN
+    # stay.
+    for row in ({"type": "acl", "fill": {"Scope": "Scope", "Id": "Id"}}, {**open_row, "when": {"Kind": "ACL"}},
+                {"type": "topic", "fill": {"ClusterName": "ClusterName"}}):
+        assert r.without_open_beside_arn([*by_arn, row], formats, {"AclArn"}, set()) == [*by_arn, row]
+    beside = [{"types": ["topic"], "arn": "ClusterArn"}, {"type": "topic", "fill": {"ClusterName": "ClusterName"}}]
+    assert r.without_open_beside_arn(beside, formats, {"ClusterArn"}, set()) == beside
+
+    # An identifier botocore's pattern makes an ARN is one; one that may be a name is not.
+    identified = [{"types": ["acl"], "arn": "AclIdentifier"}]
+    given, required = [*identified, open_row], {"AclIdentifier"}
+    assert r.without_open_beside_arn(given, formats, required, {"AclIdentifier"}) == identified
+    assert r.without_open_beside_arn(given, formats, required, set()) == given
 
 
 def test_nested_record_id_finds_only_containing_and_adjacent_resource_types():
@@ -5879,6 +6588,22 @@ def test_a_listed_action_on_no_resource_is_one_the_operation_is_checked_as():
         {"kms:ReplicateKey": ["key"], "kms:CreateKey": []})
 
 
+def test_an_action_needed_on_both_keys_is_checked_on_the_named_one_in_the_requests_region_too():
+    models = {"kms": keys_model()}
+    key = {"type": "key", "fill": {"KeyId": "KeyId"}}
+    both = ("To use this operation, the caller needs kms:ReplicateKey permission on both the multi-Region primary key "
+            "that will become a replica key and the multi-Region replica key that will become the primary key.")
+    row = dict(keys_row("ReplicateKey", ["kms:ReplicateKey"], []), description=[both])
+    read = [key], "kms:ReplicateKey", "kms:ReplicateKey", row, ["key"], models
+    assert r.with_both_regions(*read) == [key, dict(key, region="ReplicaRegion")]
+    assert r.with_both_regions([key], "kms:ReplicateKey", "kms:ReplicateKey", dict(row, description=["Any."]),
+                               ["key"], models) == [key]
+    with pytest.raises(ValueError, match="names 0 of them"):
+        r.with_both_regions([], *read[1:])
+    with pytest.raises(ValueError, match="and 0 Regions"):
+        r.with_both_regions([key], "kms:DeleteAlias", "kms:ReplicateKey", row, ["key"], models)
+
+
 def test_vendored_permissions_the_metadata_does_not_bear_out_are_refused():
     models = {"kms": keys_model()}
     unknown = keys_row("ReEncrypt", [], ["kms:ReEncryptAll on the KMS key used to decrypt"])
@@ -5929,10 +6654,20 @@ def test_an_operation_checked_as_several_actions_checks_each_resource_as_one_of_
 
 def test_every_permission_source_is_written_by_its_own_fetcher():
     for sources, fetchers in ((r.PERMISSION_SOURCES, r.PERMISSION_FETCHERS),
-                              (r.ID_EXAMPLE_SOURCES, r.ID_EXAMPLE_FETCHERS)):
+                              (r.ID_EXAMPLE_SOURCES, r.ID_EXAMPLE_FETCHERS),
+                              (r.RESOURCE_POLICY_SOURCES, r.RESOURCE_POLICY_FETCHERS)):
         assert set(fetchers) == set(sources)
         for namespace, path in sources.items():
             assert fetchers[namespace].OUTPUT == path, namespace
+
+
+def test_each_fetcher_verified_by_url_takes_its_pages_whole():
+    # verify_sources passes a fetch_all giving its pages by URL to stale as one argument.
+    fetchers = {**r.PERMISSION_FETCHERS, **r.ID_EXAMPLE_FETCHERS, **r.ARN_FORMAT_FETCHERS, **r.TAG_INHERITANCE_FETCHERS,
+                **r.CATALOG_FETCHERS, **r.STEP_FETCHERS, **r.SAMPLE_FETCHERS, **r.TAG_KEY_FORMAT_FETCHERS}
+    for namespace, fetcher in fetchers.items():
+        if str(inspect.signature(fetcher.fetch_all).return_annotation).startswith("dict"):
+            assert len(inspect.signature(fetcher.stale).parameters) == 2, (namespace, fetcher.__name__)
 
 
 def test_each_permission_source_is_verified_against_the_pages_its_own_fetcher_reads(tmp_path):
@@ -6180,7 +6915,7 @@ def test_a_statement_resource_names_its_member_verb_and_every_variable_of_its_ty
             "names": {"TableName": "table", "IndexName": "index"}}
     assert r._resource_problems("dynamodb:BatchExecuteStatement", good, {"index", "table"}, TABLES_FORMATS) == []
     for bad in (dict(good, verb="select"), dict(good, names={"TableName": "table"}),
-                dict(good, statement="a.b.c.d"), dict(good, types=["stream"])):
+                dict(good, statement="a..d"), dict(good, types=["stream"])):
         assert r._resource_problems("dynamodb:BatchExecuteStatement", bad, {"index", "table"}, TABLES_FORMATS)
 
 
@@ -6522,20 +7257,21 @@ def test_a_reference_prefix_joins_botocores_without_making_a_typed_list(monkeypa
     source.write_text(json.dumps(reference_endpoint_source()))
     monkeypatch.setattr(r, "ID_EXAMPLE_SOURCES", {"ec2": source})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"instance": "i-"})
-    found = r.documented_id_prefixes("ec2", reference_endpoint_model())
+    found = r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
     assert found.prefixes == {"instance": "i-", "vpc-endpoint": "vpce-"}
     assert found.typed == frozenset({"instance"})
     monkeypatch.setattr(r, "namespace_id_prefixes", lambda *args: {"vpc-endpoint": "other-"})
     with pytest.raises(ValueError, match="disagree"):
-        r.documented_id_prefixes("ec2", reference_endpoint_model())
+        r.documented_id_prefixes("ec2", reference_endpoint_model(), ("instance", "vpc-endpoint"))
 
 
 def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_endpoint_deletion_typed():
     data, _ = r.resolve_botocore_data(None)
     models = r.load_models(data, {"ec2"})
     examples = r.load_examples(data, {"ec2"})
-    known = r.namespace_id_prefixes("ec2", models, examples)
-    merged = r.documented_id_prefixes("ec2", models, examples)
+    kinds = tuple(json.loads(r.OUTPUT.read_text(encoding="utf-8"))["arnFormats"]["ec2"])
+    known = r.namespace_id_prefixes("ec2", models, kinds, examples)
+    merged = r.documented_id_prefixes("ec2", models, kinds, examples)
     assert "vpc-endpoint" not in known
     assert merged.prefixes["vpc-endpoint"] == "vpce-"
     formats = {"vpc-endpoint": "arn:${Partition}:ec2:${Region}:${Account}:vpc-endpoint/${VpcEndpointId}"}
@@ -6576,7 +7312,7 @@ def session_models() -> dict[str, dict]:
 def test_start_session_names_both_the_document_and_ec2_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:StartSession"
     upstream = {"action": operation, "types": list(SSM_SESSION_FORMATS)}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
         {"type": "document", "fill": {"DocumentName": "DocumentName"}, "defaults": {"DocumentName": "document"}},
         {"types": ["instance"], "through": "Target"},
     ]
@@ -6585,7 +7321,7 @@ def test_start_session_names_both_the_document_and_ec2_target(session_models: di
 def test_connection_status_names_only_the_ec2_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
         {"types": ["instance"], "through": "Target"},
     ]
 
@@ -6593,7 +7329,7 @@ def test_connection_status_names_only_the_ec2_target(session_models: dict[str, d
 def test_session_evidence_does_not_apply_to_another_ssm_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:SendCommand"
     upstream = {"action": operation, "types": ["instance", "managed-instance"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == []
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == []
 
 
 def test_connection_status_requires_the_shared_scalar_shape(session_models: dict[str, dict]) -> None:
@@ -6601,14 +7337,14 @@ def test_connection_status_requires_the_shared_scalar_shape(session_models: dict
     session_models["ssm"]["shapes"]["GetConnectionStatusRequest"]["members"]["Target"]["shape"] = "DocumentName"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
     with pytest.raises(ValueError, match="shared scalar shape"):
-        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)
+        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})
 
 
 def test_connection_status_requires_the_ec2_type_in_the_reference(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["managed-instance", "task"]}
     with pytest.raises(ValueError, match="EC2 type allowed by the reference"):
-        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)
+        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})
 
 
 def test_start_session_requires_an_account_owned_default_in_the_policy(session_models: dict[str, dict]) -> None:
@@ -6707,6 +7443,14 @@ def test_an_iterator_another_operation_answers_names_the_types_of_its_action_thr
     read = [{"type": "stream", "arn": "StreamARN"}]
     assert r.with_answered_iterator(read, "svc:GetRecords", ["stream"], {"svc": streams}) == read
     assert r.with_answered_iterator([], "svc:GetRecords", [], {"svc": streams}) == []
+    # A type an ARN left out would name is the iterator's too, and is beside one it gives: Kinesis's GetRecords reads
+    # its iterator's stream whatever its `StreamARN` names.
+    named = {"types": ["stream"], "arn": "StreamARN"}
+    absent = {"type": "stream", "fill": {}, "when": {"StreamARN": [None]}, "default": True}
+    assert r.with_answered_iterator([named, absent], "svc:GetRecords", ["stream"], {"svc": streams}) == [
+        named, {"types": ["stream"], "through": "ShardIterator"}]
+    assert r.with_answered_iterator([named, absent], "svc:GetShardIterator", ["stream"], {"svc": streams}) == [
+        named, absent]
     # The operation's own answer under another name does not count, nor does an optional member.
     del streams["operations"]["GetShardIterator"]
     assert r.with_answered_iterator([], "svc:GetRecords", ["stream"], {"svc": streams}) == []
@@ -6879,7 +7623,7 @@ def test_a_copy_s_source_reads_the_authorized_actions_table_gives_are_not_listed
         {"Name": name, "Service": "s3"} for name in ("PutObject", "GetObject", "GetObjectVersion", "Other")]}]}]
     operations = {"s3:UploadPartCopy": {"action": "s3:PutObject"}}
     table = {"copySource": {"s3": {"UploadPartCopy": {"without": "s3:GetObject", "with": "s3:GetObjectVersion"}}}}
-    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}) == {
+    assert r.unread_actions(documents, operations, table, {}, {}, {}, {}, response={}) == {
         "s3:UploadPartCopy": {"s3:Other": "listed"}}
     vendored = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["unreadActions"]
     assert "s3:CopyObject" not in vendored and "s3:UploadPartCopy" not in vendored
@@ -6889,7 +7633,7 @@ def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_
     documents = [{"Name": "svc", "Operations": [
         {"Name": "Create", "AuthorizedActions": [{"Name": name, "Service": service} for service, name in (
             ("svc", "Create"), ("svc", "Flagged"), ("svc", "Grouped"), ("svc", "TagResource"), ("svc", "Unread"),
-            ("svc", "Token"), ("svc", "Untag"), ("svc", "Make"), ("iam", "PassRole"))]},
+            ("svc", "Token"), ("svc", "Untag"), ("svc", "Make"), ("svc", "ReadItem"), ("iam", "PassRole"))]},
         {"Name": "Routed", "AuthorizedActions": [{"Name": "POST", "Service": "svc"}, {"Name": "GET", "Service": "svc"},
                                                  {"Name": "Other", "Service": "svc"}]},
         {"Name": "Unknown", "AuthorizedActions": [{"Name": "Elsewhere", "Service": "svc"}]}],
@@ -6911,7 +7655,8 @@ def test_an_action_an_operation_is_listed_as_authorized_by_that_no_table_checks_
     # AWS's Smithy model requires is marked so.
     # The route's method is the one its vendored routes give it; another method is not its own.
     methods = {"svc": {"Routed": ["POST"]}}
-    assert r.unread_actions(documents, operations, table, tagging, connectors, smithy, methods) == {
+    response = {"svc:Create": {"ReadItem": {"action": "svc:ReadItem", "keys": ["svc:Category"]}}}
+    assert r.unread_actions(documents, operations, table, tagging, connectors, smithy, methods, response=response) == {
         "svc:Create": {"svc:Make": "listed", "svc:Unread": "required"},
         "svc:Routed": {"svc:GET": "listed", "svc:Other": "listed"}}
     formats = {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}}
@@ -7861,7 +8606,7 @@ def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
 def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
     formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
     upstream = {"action": "cloudfront:CreateDistribution", "types": []}
-    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {}, {})
     assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
                      "makes": [{"type": "distribution", "fill": {}}]}
     assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
@@ -7882,7 +8627,7 @@ def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_p
     operation = "cloudfront:CreateDistributionWithTags"
     entry = document["operations"][operation]
     derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["arnFormats"]["cloudfront"], models, {},
                                            document["forwardedActions"]), operation, models)
     assert derived == entry
     assert derived["action"] == "cloudfront:CreateDistribution"
@@ -7901,7 +8646,7 @@ def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_autho
     operation = "quicksight:CreateTopicV2"
     entry = document["operations"][operation]
     derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["arnFormats"]["quicksight"], models, {},
                                            document["forwardedActions"]), operation, models)
     assert derived == entry
     assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
@@ -8317,13 +9062,46 @@ def test_a_member_may_pass_one_structure_before_a_list_of_structures():
     for good in ("Config.Specs[].ImageId", "Config.Specs[].Groups[].GroupId", "Config.Specs[].Placement.GroupName"):
         assert r.FILL_PATH_RE.match(good), good
     assert r.FIND_PATH_RE.match("Config.Configs[].Spec.Name") and r.WHEN_PATH_RE.match("Config.Configs[].Spec.Id")
-    # A list of structures past two structures is still none.
-    assert not r.FILL_PATH_RE.match("A.B.Specs[].ImageId") and not r.FIND_PATH_RE.match("A.B.Specs[].ImageId")
+    # No service finds a resource by a list of structures past two structures.
+    assert not r.FIND_PATH_RE.match("A.B.Specs[].ImageId")
     # A list of strings in a structure, or in a structure inside one, names one resource for each: ImportInstance's
     # security groups, CreateFleet's reserved capacity. No service finds a resource by one.
     assert r.FILL_PATH_RE.match("Config.Names[]") and not r.FIND_PATH_RE.match("Config.Names[]")
-    assert r.FILL_PATH_RE.match("Options.Target.Ids[]") and not r.FILL_PATH_RE.match("Options.Target.Ids[].Id")
-    assert not r.FILL_PATH_RE.match("A.B.C.Ids[]")
+    assert r.FILL_PATH_RE.match("Options.Target.Ids[]")
+
+
+def test_a_member_filling_a_variable_or_holding_an_arn_is_one_at_any_depth():
+    # IoT SiteWise's CreateComputationModel, Continuum's CreateEnvironment and Cloud Directory's BatchRead.
+    for good in ("computationModelDataBinding{}.list[].assetProperty.assetId",
+                 "configuration.codeConfiguration.sourceConfiguration.repositorySources[].integrationId",
+                 "Operations[].GetLinkAttributes.TypedLinkSpecifier.TypedLinkFacet.SchemaArn", "A.B.Specs[].ImageId",
+                 "A.B.C.Ids[]"):
+        assert r.FILL_PATH_RE.match(good) and r.ARN_PATH_RE.match(good), good
+    for bad in ("", ".A", "A.", "A..B", "Ids[][]", "Ids[", "A[]B", "Map{}[]", "1A"):
+        assert not r.FILL_PATH_RE.match(bad), bad
+
+
+def test_a_type_its_own_arn_member_names_is_not_filled_from_another_types_arn():
+    # Cloud Directory's UpgradePublishedSchema.
+    kinds = ["developmentSchema", "publishedSchema"]
+    arns = [{"types": kinds, "arn": "DevelopmentSchemaArn"}, {"types": kinds, "arn": "PublishedSchemaArn"}]
+    filled = {"type": "publishedSchema", "fill": {"SchemaName": "DevelopmentSchemaArn", "Version": "MinorVersion"},
+              "arnOf": {"DevelopmentSchemaArn": "developmentSchema"}}
+    assert r.without_named_by_own_arn([*arns, filled]) == arns
+    # One the request makes, one no member gives the ARN of, one filled from no ARN, and one whose member takes a name
+    # too (ECS's StopTask) are kept.
+    task = [{"types": ["task"], "arn": "task"}, {"type": "task", "fill": {"ClusterName": "cluster", "TaskId": "task"},
+                                                 "arnOf": {"cluster": "cluster"}}]
+    for kept in (task, [*arns, {**filled, "made": True}], [arns[0], filled],
+                 [*arns, {"type": "publishedSchema", "fill": {"SchemaName": "Name"}}]):
+        assert r.without_named_by_own_arn(kept) == kept
+
+
+def test_an_action_name_may_hold_a_hyphen_between_its_words():
+    # VPC Lattice's AssociateViaAWSService-EventsAndStates.
+    assert r.ACTION_NAME_RE.match("vpc-lattice:AssociateViaAWSService-EventsAndStates")
+    for bad in ("svc:Get-", "svc:-Get", "svc:Get--It"):
+        assert not r.ACTION_NAME_RE.match(bad), bad
 
 
 def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_template_config():
@@ -8483,6 +9261,36 @@ def test_the_members_the_guide_names_a_version_or_alias_by_are_the_ones_botocore
                               QUALIFIED_FORMATS, members, models)
 
 
+def test_an_action_the_guide_authorizes_on_the_request_s_function_is_read_by_the_member_the_guide_names():
+    # ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", opens
+    # with no version or alias, so botocore's documentation names nothing; the guide authorizes the action "against the
+    # function ARN from the request" and its `qualifiedBy` names the member.
+    jobs = model({"ListJobs": {"FunctionName": "FunctionName", "Qualifier": "String"},
+                  "GetJob": {"FunctionName": "FunctionName", "JobId": "String"}})
+    jobs["shapes"]["FunctionName"] = _qualified_model()["shapes"]["FunctionName"]
+    jobs["shapes"]["ListJobsIn"]["members"]["Qualifier"]["documentation"] = (
+        "<p>Return only the jobs that you started for this function version.</p>")
+    table = {"qualifiedResources": [{"row": "ListJobs GetJob Function version N/A",
+                                     "operations": [{"operation": "ListJobs"}, {"operation": "GetJob"}],
+                                     "resources": ["Function version"]}]}
+    by = {**table, "qualifiedBy": {"named": "FunctionName", "qualifier": "Qualifier"}}
+    said = {**by, "requestFunctionArn": [{"actions": ["svc:ListJobs", "svc:GetJob"]}]}
+    members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
+    # Without the statement, the guide's member is no reading of an action's: botocore's documentation decides.
+    for source in (table, by):
+        assert r.qualified_resources("svc:ListJobs", "svc:ListJobs", [FUNCTION_ROW], source, QUALIFIED_FORMATS,
+                                     members, {"svc": jobs}) == [FUNCTION_ROW]
+    assert r.qualified_resources("svc:ListJobs", "svc:ListJobs", [FUNCTION_ROW], said, QUALIFIED_FORMATS, members,
+                                 {"svc": jobs}) == [
+        {**FUNCTION_ROW, "when": {"Qualifier": [None]}},
+        {"type": "function version", "fill": {"FunctionName": "FunctionName", "Version": "Qualifier"},
+         "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]},
+         "apis": ["rest-json/2015-03-31"]}]
+    # A request without the member the guide names keeps its reading.
+    assert r.qualified_resources("svc:GetJob", "svc:GetJob", [FUNCTION_ROW], said, QUALIFIED_FORMATS,
+                                 {"FunctionName": "FunctionName", "JobId": "JobId"}, {"svc": jobs}) == [FUNCTION_ROW]
+
+
 def test_a_version_or_alias_the_guide_names_by_one_member_or_another_is_checked_without_a_qualifier_past_it(
         tmp_path, monkeypatch):
     # The Lambda guide: "a version ARN or alias ARN in the GetFunction FunctionName parameter, or by setting a value in
@@ -8518,7 +9326,8 @@ def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_che
                                                                       "DeleteProvisioned")))
     assert qualified == ["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
                          "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
-                         "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
+                         "lambda:ListDurableExecutionJobs", "lambda:ListDurableExecutionsByFunction",
+                         "lambda:RemovePermission",
                          "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]
 
 
@@ -8994,6 +9803,16 @@ def test_a_vendored_source_is_verified_with_its_pages_in_order_or_by_url(tmp_pat
         "fetch_a.py"]
     assert seen == [("A", "B"), {"https://c": "C", "https://d": "D"}]
 
+
+def test_every_fetcher_has_what_verify_calls():
+    # --verify calls both online, so nothing else fails offline when a fetcher lacks one.
+    lacking = [f"{name}: {fetcher.__name__}.{function}"
+               for name, fetchers in vars(r).items() if name.endswith("_FETCHERS")
+               for fetcher in fetchers.values() for function in ("fetch_all", "stale")
+               if not callable(getattr(fetcher, function, None))]
+    assert lacking == []
+
+
 RECORD_STATEMENTS = [
     {"page": "p", "actions": ["fn:Invoke"], "resource": "arn:aws:fn:us-east-1:111122223333:function:Shape:1",
      "calledVia": ["view.amazonaws.com"]},
@@ -9083,9 +9902,124 @@ def test_a_record_forwarded_request_no_page_or_model_gives_whole_is_refused(monk
 def test_the_policy_actions_are_each_action_of_a_namespace_read_with_the_types_it_acts_on():
     documents = [{"Name": "svc", "Actions": [
         {"Name": "Put", "Resources": [{"Name": "thing"}, {"Name": "group"}, {"Name": "thing"}]},
-        {"Name": "List"}, {"Name": "Get", "Resources": []}]},
+        {"Name": "List"}, {"Name": "Get", "Resources": []},
+        {"Name": "Tag", "Resources": [{"Name": "thing"}, {"Name": "unformatted"}, {"Name": "unlisted"}]}],
+        "Resources": [{"Name": "thing", "ARNFormats": ["arn:thing"]}, {"Name": "group", "ARNFormats": ["arn:group"]},
+                      {"Name": "unformatted"}]},
         {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
-    assert r.policy_actions(documents, {"svc"}) == {"svc": {"Get": [], "List": [], "Put": ["group", "thing"]}}
+    # A type the reference gives no ARN format is one no policy can name a resource of.
+    assert r.policy_actions(documents, {"svc"}) == {
+        "svc": {"Get": [], "List": [], "Put": ["group", "thing"], "Tag": ["thing"]}}
+
+
+def policy_action_source(monkeypatch, tmp_path, namespace: str = "svc", *actions: str,
+                         granted: tuple[str, ...] = ()) -> None:
+    path = tmp_path / "svc-policy-actions.json"
+    path.write_text(json.dumps({"namespace": namespace, "actions": list(granted),
+                                "policyOnly": [{"action": action, "evidence": "Recorded evidence: ..."}
+                                               for action in actions]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RESOURCE_POLICY_SOURCES", {"svc": path})
+
+
+def test_an_action_a_namespaces_policies_alone_name_is_added_acting_on_no_type(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", "Hear")
+    documents = [{"Name": "svc", "Resources": [{"Name": "thing", "ARNFormats": ["arn:${Partition}:svc:::thing/${Id}"]}],
+                  "Actions": [{"Name": "Put", "Resources": [{"Name": "thing"}]}, {"Name": "List"}]},
+                 {"Name": "other", "Actions": [{"Name": "Skipped"}]}]
+    actions = r.policy_actions(documents, {"svc", "other"})
+    assert actions == {"other": {"Skipped": []}, "svc": {"Hear": [], "List": [], "Put": ["thing"]}}
+    assert list(actions["svc"]) == ["Hear", "List", "Put"]
+    # A namespace the file does not read takes none of its source's actions.
+    assert r.policy_actions(documents, {"other"}) == {"other": {"Skipped": []}}
+
+
+@pytest.mark.parametrize("namespace, action, refusal", [
+    ("svc", "List", "which the Service Reference lists"),
+    ("other", "Hear", "gives the actions of other, not of svc"),
+])
+def test_a_policy_action_source_no_longer_saying_what_the_reference_does_not_is_refused(monkeypatch, tmp_path,
+                                                                                        namespace, action, refusal):
+    policy_action_source(monkeypatch, tmp_path, namespace, action)
+    with pytest.raises(ValueError, match=refusal):
+        r.policy_actions([{"Name": "svc", "Actions": [{"Name": "List"}]}], {"svc"})
+
+
+def test_a_resource_of_an_action_a_resource_policy_grants_another_account_is_read_in_its_account(monkeypatch,
+                                                                                                tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
+    by_arn = {"types": ["thing"], "arn": "ThingArn", "apis": ["json/1"]}
+    by_members = {"type": "thing", "fill": {"Name": "Name"}, "apis": ["json/1"]}
+    by_default = {"type": "thing", "fill": {}, "when": {"ThingArn": [None]}, "default": True}
+    of_another_type = {"types": ["group"], "arn": "GroupArn"}
+    entry = {"action": "svc:Get", "types": ["thing"],
+             "resources": [by_arn, by_members, by_default, of_another_type]}
+    granted = r.granted_in_its_account({"svc:Get": entry})
+    assert granted == {"svc:Get": {"thing"}, "svc:Tag": {"thing"}}
+    assert r.with_in_its_account(entry, granted) == {**entry, "resources": [
+        {**by_arn, "inItsAccount": True}, {**by_members, "inItsAccount": True}, by_default, of_another_type]}
+    # An operation of an action no source grants, and one with no entry, are as they were.
+    other = {"action": "svc:Put", "types": ["thing"], "resources": [by_arn]}
+    assert r.with_in_its_account(other, granted) is other
+    assert r.with_in_its_account(None, granted) is None
+    # A resource marked so passes the file's own checks; one not true, or beside no member, does not.
+    formats = {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${Name}"}
+    assert r._resource_problems("svc:Get", {"types": ["thing"], "arn": "ThingArn", "inItsAccount": True},
+                                {"thing"}, formats) == []
+    for marked in ({"types": ["thing"], "arn": "ThingArn", "inItsAccount": False},
+                   {"type": "thing", "fill": {}, "inItsAccount": True}):
+        assert any("in its account" in problem
+                   for problem in r._resource_problems("svc:Get", marked, {"thing"}, formats))
+
+
+def test_a_source_listing_operations_grants_the_action_each_is_authorized_as(monkeypatch, tmp_path):
+    path = tmp_path / "svc-policy-operations.json"
+    path.write_text(json.dumps({"namespace": "svc", "operations": ["Call", "Read", "Gone"]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RESOURCE_POLICY_SOURCES", {"svc": path})
+    entries = {"svc:Call": {"action": "svc:CallThing", "types": ["thing"],
+                            "resources": [{"type": "thing", "fill": {"Name": "Name"}}]},
+               "svc:Read": {"action": "svc:Read", "types": ["thing alias"],
+                            "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]},
+               "svc:Write": {"action": "svc:Write", "types": ["group"],
+                             "resources": [{"types": ["group"], "arn": "GroupArn"}]}}
+    granted = r.granted_in_its_account(entries)
+    assert granted == {"svc:CallThing": {"thing", "thing alias"}, "svc:Read": {"thing", "thing alias"}}
+    # Another operation authorized as a granted action is read so too, its alias with the thing.
+    stream = {"action": "svc:CallThing", "types": ["thing"],
+              "resources": [{"type": "thing alias", "fill": {"Name": "Name", "Alias": "Qualifier"}}]}
+    assert r.with_in_its_account(stream, granted)["resources"] == [{**stream["resources"][0], "inItsAccount": True}]
+
+
+def test_an_arn_of_a_resource_a_policy_is_attached_to_or_of_others_is_read_apart_as_each(monkeypatch, tmp_path):
+    policy_action_source(monkeypatch, tmp_path, "svc", granted=("Get", "Tag"))
+    get = {"action": "svc:Get", "types": ["thing"], "resources": [{"type": "thing", "fill": {"Name": "Name"}}]}
+    tag = {"action": "svc:Tag", "types": ["group", "thing"],
+           "resources": [{"types": ["group", "thing"], "arn": "Resource", "apis": ["json/1"]}]}
+    granted = r.granted_in_its_account({"svc:Get": get, "svc:Tag": tag})
+    assert granted["svc:Tag"] == {"thing"}
+    read = r.with_in_its_account(tag, granted)
+    assert read["resources"] == [
+        {"types": ["thing"], "arn": "Resource", "apis": ["json/1"], "inItsAccount": True},
+        {"types": ["group"], "arn": "Resource", "apis": ["json/1"]}]
+    # The table's own rows, read apart, give the same types.
+    assert r.granted_in_its_account({"svc:Get": get, "svc:Tag": read}) == granted
+
+
+def test_the_sns_topic_rows_of_the_actions_a_topic_policy_grants_are_read_in_their_account():
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["sns"].read_text(encoding="utf-8"))
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    marked = {operation for operation, entry in operations.items() if operation.startswith("sns:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    assert marked == {operation for operation, entry in operations.items()
+                      if entry["action"] in {f"sns:{action}" for action in source["actions"]}}
+    # Publish's default topic, which no member names, is the caller's.
+    assert [resource.get("inItsAccount", False) for resource in operations["sns:Publish"]["resources"]] == [
+        True, True, False]
+
+
+def test_the_sns_policy_action_source_adds_receive():
+    source = json.loads(r.RESOURCE_POLICY_SOURCES["sns"].read_text(encoding="utf-8"))
+    assert [each["action"] for each in source["policyOnly"]] == ["Receive"]
+    assert json.loads(r.OUTPUT.read_text(encoding="utf-8"))["policyActions"]["sns"]["Receive"] == []
 
 
 def test_the_policy_condition_keys_hold_a_placeholder_as_the_parts_of_the_name_around_it():
@@ -9128,3 +10062,80 @@ def test_the_vendored_table_reads_what_a_bucket_policy_may_name():
     assert table["policyActions"]["s3"]["ListAllMyBuckets"] == []
     assert "s3:prefix" in table["policyConditionKeys"]["s3"]["keys"]
     assert ["s3:ExistingObjectTag/", ""] in table["policyConditionKeys"]["s3"]["variable"]
+
+
+def test_a_member_naming_the_other_secret_of_a_step_names_no_resource_of_the_operation():
+    def request(**documented: str) -> dict:
+        return {"type": "structure", "members": {member: {"shape": "S", "documentation": f"<p>{said}</p>"}
+                                                 for member, said in documented.items()}}
+
+    models = {"m": {"operations": {name: {"input": {"shape": name}} for name in (
+        "AssociateCrossAccountReplica", "DisassociateCrossAccountReplica", "CreateSecret", "GetSecretValue")},
+        "shapes": {"S": {"type": "string"}, "GetSecretValue": request(SecretId="The ARN or name of the secret."),
+                   "AssociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account to replicate.",
+                       CrossAccountReplicaARN="The ARN of the replica secret in the other account."),
+                   "DisassociateCrossAccountReplica": request(
+                       SecretId="The ARN or name of the primary secret in your account.",
+                       CrossAccountReplicaARN="The ARN of the cross-account replica secret to unlink."),
+                   "CreateSecret": request(Name="The name of the new secret.",
+                                           CrossAccountPrimaryARN="The ARN of a primary secret in another account.")}}}
+    assert r.other_step_members(models, "secretsmanager:AssociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:DisassociateCrossAccountReplica") == {"CrossAccountReplicaARN"}
+    assert r.other_step_members(models, "secretsmanager:CreateSecret") == {"CrossAccountPrimaryARN"}
+    # No step of the guide, and no guide.
+    assert r.other_step_members(models, "secretsmanager:GetSecretValue") == set()
+    assert r.other_step_members(models, "svc:CreateSecret") == set()
+
+
+def test_an_operation_of_a_namespace_the_file_does_not_have_is_added_unless_it_says_it_leaves_it_out():
+    vendored = {"operations": {}, "namespaces": {"svc": ["svc"]}, "notCovered": {"left": "why"}, "arnFormats": {}}
+    upstream = {operation: {"action": operation, "types": [], "clients": []}
+                for operation in ("left:Get", "new:Get", "svc:Get")}
+
+    assert r.verify_against(vendored, upstream, {}) == ([], ["new:Get", "svc:Get"])
+
+
+# Each Lambda operation the generated table reads in the account its function's ARN names (`inItsAccount`), with the
+# test showing its handler serves that account: an ARN of another account acts on that account's function, never on the
+# caller's of that name. The other operations of the Lambda guide's list are tested as one, each by its name in
+# LambdaCrossAccountOperations (`operations_tested_together`).
+FOREIGN_ARN_PINS = {
+    "lambda:GetFunction":
+        "LambdaCrossAccountInvokeIntegrationTest#anUnqualifiedReadOfAnotherAccountsFunctionReadsThatFunction",
+    "lambda:Invoke": "LambdaCrossAccountInvokeIntegrationTest#aGrantToTheCallersAccountLetsItInvoke",
+    "lambda:InvokeWithResponseStream":
+        "LambdaCrossAccountInvokeIntegrationTest#aResponseStreamOfAnotherAccountsFunctionRunsThatFunction",
+    "lambda:ListAliases":
+        "LambdaCrossAccountInvokeIntegrationTest#aListOfAnotherAccountsAliasesIsThatFunctionsAndNeedsItsGrant",
+}
+
+
+def operations_tested_together():
+    """The operations LambdaCrossAccountOperationsIntegrationTest grants another account, each on its own."""
+    tests = r.REPO_ROOT / "src/test/java/io/floci/aws/services/lambda"
+    assert "LambdaCrossAccountOperations#operations" in (
+        tests / "LambdaCrossAccountOperationsIntegrationTest.java").read_text(encoding="utf-8")
+    table = (tests / "LambdaCrossAccountOperations.java").read_text(encoding="utf-8")
+    return {f"lambda:{name}" for name in re.findall(r'new Operation\("(\w+)"', table)}
+
+
+def test_each_operation_read_in_its_functions_account_has_a_test_of_its_handler_serving_that_account():
+    document = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    marked = {operation for operation, entry in document["operations"].items() if operation.startswith("lambda:")
+              and any(resource.get("inItsAccount") for resource in entry.get("resources") or [])}
+    listed = json.loads(r.RESOURCE_POLICY_SOURCES["lambda"].read_text(encoding="utf-8"))["operations"]
+    assert not set(FOREIGN_ARN_PINS) & operations_tested_together()
+    assert marked == set(FOREIGN_ARN_PINS) | operations_tested_together()
+    assert {f"lambda:{operation}" for operation in listed} <= marked
+    tests = r.REPO_ROOT / "src/test/java"
+    for operation, pin in FOREIGN_ARN_PINS.items():
+        name, method = pin.split("#")
+        found = sorted(tests.rglob(f"{name}.java"))
+        assert len(found) == 1, (operation, found)
+        declared = re.compile(rf"@(?:Test|ParameterizedTest)\b[^\n]*\n(?:[ \t]*@[^\n]*\n)*[ \t]*void {method}\(")
+        assert declared.search(found[0].read_text(encoding="utf-8")), (operation, pin)
+
+
+def test_no_two_operations_share_a_foreign_arn_pin():
+    assert len(set(FOREIGN_ARN_PINS.values())) == len(FOREIGN_ARN_PINS)

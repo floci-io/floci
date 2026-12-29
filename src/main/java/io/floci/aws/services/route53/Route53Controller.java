@@ -2,11 +2,17 @@ package io.floci.aws.services.route53;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
 import io.floci.aws.services.route53.model.AliasTarget;
 import io.floci.aws.services.route53.model.ChangeInfo;
+import io.floci.aws.services.route53.model.CidrCollection;
+import io.floci.aws.services.route53.model.CidrRoutingConfig;
 import io.floci.aws.services.route53.model.DelegationSet;
 import io.floci.aws.services.route53.model.HealthCheck;
 import io.floci.aws.services.route53.model.HealthCheckConfig;
@@ -25,6 +31,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.JsonNode;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
@@ -39,6 +46,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 @Path("/2013-04-01")
 public class Route53Controller {
@@ -53,9 +61,13 @@ public class Route53Controller {
     private static final String RECORD_SET = CHANGE + "/ResourceRecordSet";
     private static final String RESOURCE_RECORD = RECORD_SET + "/ResourceRecords/ResourceRecord";
     private static final String ALIAS_TARGET = RECORD_SET + "/AliasTarget";
+    private static final String CIDR_ROUTING = RECORD_SET + "/CidrRoutingConfig";
     private static final Set<String> RECORD_SET_TEXT = Set.of("Name", "Type", "TTL", "SetIdentifier",
             "MultiValueAnswer", "Weight", "Region", "Failover", "HealthCheckId");
     private static final Set<String> ALIAS_TARGET_TEXT = Set.of("HostedZoneId", "DNSName", "EvaluateTargetHealth");
+    private static final Set<String> CIDR_ROUTING_TEXT = Set.of("CollectionId", "LocationName");
+    /** Where ListTagsForResources names its resources, below the request's root. */
+    private static final String RESOURCE_ID = "ResourceIds.ResourceId";
 
     @Inject
     Route53Service service;
@@ -257,9 +269,7 @@ public class Route53Controller {
                                            @QueryParam("hostedzoneid") String hostedZoneId,
                                            @QueryParam("maxitems") @DefaultValue("100") int maxItems) {
         try {
-            if (maxItems <= 0) {
-                throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
-            }
+            Route53Pagination.requirePositive(maxItems);
             Route53Pagination.Page<HostedZone> page = service.pageHostedZonesByName(dnsName, hostedZoneId, maxItems);
 
             XmlBuilder xml = new XmlBuilder()
@@ -427,9 +437,7 @@ public class Route53Controller {
             // Deliberately not enum-gated: an association persisted under a region since
             // retired from VPC_REGIONS (or from before this check existed) must remain listable.
 
-            if (maxItems <= 0) {
-                throw new AwsException("InvalidInput", "MaxItems must be a positive integer.", 400);
-            }
+            Route53Pagination.requirePositive(maxItems);
 
             List<HostedZone> zones = service.listHostedZonesByVpc(vpcId, vpcRegion);
             if (nextToken != null && !nextToken.isEmpty()) {
@@ -514,6 +522,7 @@ public class Route53Controller {
             if (startType != null && !startType.isEmpty() && (startName == null || startName.isEmpty())) {
                 throw new AwsException("InvalidInput", "", 400);
             }
+            Route53Pagination.requirePositive(maxItems);
             List<ResourceRecordSet> fetched =
                     service.listResourceRecordSets(id, startName, startType, startIdentifier, maxItems + 1);
             boolean truncated = fetched.size() > maxItems;
@@ -576,6 +585,7 @@ public class Route53Controller {
     @Path("/healthcheck")
     public Response createHealthCheck(String body) {
         try {
+            requireWellFormed(body);
             String callerRef = XmlParser.extractFirst(body, "CallerReference", null);
             if (callerRef == null) {
                 throw new AwsException("InvalidInput", "CallerReference is required.", 400);
@@ -656,6 +666,7 @@ public class Route53Controller {
     @Path("/healthcheck/{HealthCheckId}")
     public Response updateHealthCheck(@PathParam("HealthCheckId") String id, String body) {
         try {
+            requireWellFormed(body);
             HealthCheckConfig cfg = parseHealthCheckConfig(body);
             HealthCheck hc = service.updateHealthCheck(id, cfg);
             String xml = new XmlBuilder()
@@ -669,6 +680,162 @@ public class Route53Controller {
         }
     }
 
+    @GET
+    @Path("/healthcheckcount")
+    public Response getHealthCheckCount() {
+        String xml = new XmlBuilder()
+                .start("GetHealthCheckCountResponse", NS)
+                .elem("HealthCheckCount", service.getHealthCheckCount())
+                .end("GetHealthCheckCountResponse")
+                .build();
+        return Response.ok(xml, XML).build();
+    }
+
+    // ── CIDR collections ──────────────────────────────────────────────────────
+
+    @POST
+    @Path("/cidrcollection")
+    public Response createCidrCollection(String body) {
+        try {
+            JsonNode request = Route53RequestShapes.body("CreateCidrCollection", body);
+            String callerReference = JsonNodes.asText(request.path("CallerReference"));
+            Route53RequestShapes.requireMember("CreateCidrCollection", "CallerReference", callerReference);
+            CidrCollection collection =
+                    service.createCidrCollection(JsonNodes.asText(request.path("Name")), callerReference);
+            String xml = new XmlBuilder()
+                    .start("CreateCidrCollectionResponse", NS)
+                    .raw(xmlCidrCollection("Collection", collection))
+                    .end("CreateCidrCollectionResponse")
+                    .build();
+            return Response.created(URI.create("/2013-04-01/cidrcollection/" + collection.id()))
+                    .type(XML).entity(xml).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response changeCidrCollection(@PathParam("CidrCollectionId") String id, String body) {
+        try {
+            JsonNode request = Route53RequestShapes.body("ChangeCidrCollection", body);
+            requireCidrCollectionId(id);
+            JsonNode version = request.path("CollectionVersion");
+            ChangeInfo change = service.changeCidrCollection(id, version.isNumber() ? version.longValue() : null,
+                    cidrChanges(request.path("Changes")));
+            String xml = new XmlBuilder()
+                    .start("ChangeCidrCollectionResponse", NS)
+                    .elem("Id", change.getId())
+                    .end("ChangeCidrCollectionResponse")
+                    .build();
+            return Response.ok(xml, XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @DELETE
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response deleteCidrCollection(@PathParam("CidrCollectionId") String id) {
+        try {
+            requireCidrCollectionId(id);
+            service.deleteCidrCollection(id);
+            String xml = new XmlBuilder().start("DeleteCidrCollectionResponse", NS)
+                    .end("DeleteCidrCollectionResponse").build();
+            return Response.ok(xml, XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/cidrcollection")
+    public Response listCidrCollections(@QueryParam("maxresults") String maxResults,
+                                        @QueryParam("nexttoken") String nextToken) {
+        try {
+            return cidrList("ListCidrCollectionsResponse", "CidrCollections",
+                    service.listCidrCollections(maxResults, nextToken),
+                    collection -> xmlCidrCollection("member", collection));
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/cidrcollection/{CidrCollectionId}")
+    public Response listCidrLocations(@PathParam("CidrCollectionId") String id,
+                                      @QueryParam("maxresults") String maxResults,
+                                      @QueryParam("nexttoken") String nextToken) {
+        try {
+            requireCidrCollectionId(id);
+            return cidrList("ListCidrLocationsResponse", "CidrLocations",
+                    service.listCidrLocations(id, maxResults, nextToken),
+                    location -> new XmlBuilder().start("member").elem("LocationName", location).end("member").build());
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @GET
+    @Path("/cidrcollection/{CidrCollectionId}/cidrblocks")
+    public Response listCidrBlocks(@PathParam("CidrCollectionId") String id, @QueryParam("location") String location,
+                                   @QueryParam("maxresults") String maxResults,
+                                   @QueryParam("nexttoken") String nextToken) {
+        try {
+            requireCidrCollectionId(id);
+            if (location != null) {
+                Route53RequestShapes.requireMember("ListCidrBlocks", "LocationName", location);
+            }
+            return cidrList("ListCidrBlocksResponse", "CidrBlocks",
+                    service.listCidrBlocks(id, location, maxResults, nextToken),
+                    block -> new XmlBuilder().start("member").elem("CidrBlock", block.block())
+                            .elem("LocationName", block.locationName()).end("member").build());
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    private static void requireCidrCollectionId(String id) {
+        // Route 53 names it id in every operation, also where the member is CollectionId.
+        Route53RequestShapes.requireMember("ChangeCidrCollection", "Id", id);
+    }
+
+    private static List<CidrCollections.Change> cidrChanges(JsonNode changes) {
+        List<CidrCollections.Change> read = new ArrayList<>();
+        for (JsonNode change : changes) {
+            List<String> blocks = new ArrayList<>();
+            change.path("CidrList").forEach(block -> blocks.add(JsonNodes.asText(block)));
+            read.add(new CidrCollections.Change(JsonNodes.asText(change.path("LocationName")),
+                    JsonNodes.asText(change.path("Action")), blocks));
+        }
+        if (read.size() > CidrCollections.MAX_CHANGES) {
+            String text = read.stream().map(change -> "Change(locationName=" + change.locationName() + ", action="
+                    + change.action() + ", cIDRList=" + change.blocks() + ")").toList().toString();
+            throw new AwsException("InvalidInput", SmithyValidationErrors.message(List.of(
+                    SmithyValidationErrors.Violations.QUOTED.constraint("changes", text,
+                            "Member must have length less than or equal to " + CidrCollections.MAX_CHANGES))), 400);
+        }
+        return read;
+    }
+
+    private static <T> Response cidrList(String response, String list, PaginatedResult<T> page,
+                                         Function<T, String> xmlItem) {
+        XmlBuilder xml = new XmlBuilder().start(response, NS).start(list);
+        page.items().forEach(item -> xml.raw(xmlItem.apply(item)));
+        xml.end(list).elem("NextToken", page.nextToken()).end(response);
+        return Response.ok(xml.build(), XML).build();
+    }
+
+    private static String xmlCidrCollection(String element, CidrCollection collection) {
+        return new XmlBuilder().start(element)
+                .elem("Arn", collection.arn())
+                .elem("Id", collection.id())
+                .elem("Name", collection.name())
+                .elem("Version", collection.version())
+                .end(element)
+                .build();
+    }
+
     // ── Tags ──────────────────────────────────────────────────────────────────
 
     @GET
@@ -676,24 +843,46 @@ public class Route53Controller {
     public Response listTagsForResource(@PathParam("ResourceType") String type,
                                          @PathParam("ResourceId") String resourceId) {
         try {
-            Map<String, String> tags = service.listTagsForResource(type, resourceId);
-            XmlBuilder xml = new XmlBuilder()
+            String xml = new XmlBuilder()
                     .start("ListTagsForResourceResponse", NS)
-                    .start("ResourceTagSet")
-                    .elem("ResourceType", type)
-                    .elem("ResourceId", resourceId)
-                    .start("Tags");
-            for (Map.Entry<String, String> entry : tags.entrySet()) {
-                xml.start("Tag")
-                   .elem("Key", entry.getKey())
-                   .elem("Value", entry.getValue())
-                   .end("Tag");
-            }
-            xml.end("Tags").end("ResourceTagSet").end("ListTagsForResourceResponse");
+                    .raw(xmlResourceTagSet(type, resourceId, service.listTagsForResource(type, resourceId)))
+                    .end("ListTagsForResourceResponse")
+                    .build();
+            return Response.ok(xml, XML).build();
+        } catch (AwsException e) {
+            return xmlErrorResponse(e);
+        }
+    }
+
+    @POST
+    @Path("/tags/{ResourceType}")
+    public Response listTagsForResources(@PathParam("ResourceType") String type, String body) {
+        try {
+            Map<String, List<String>> values = XmlParser.valuesAt(body, List.of(RESOURCE_ID));
+            List<String> ids = values == null ? List.of() : values.getOrDefault(RESOURCE_ID, List.of());
+            Route53RequestShapes.requireSize("ListTagsForResources", "ResourceIds", ids);
+            XmlBuilder xml = new XmlBuilder().start("ListTagsForResourcesResponse", NS).start("ResourceTagSets");
+            service.listTagsForResources(type, ids).forEach((id, tags) -> xml.raw(xmlResourceTagSet(type, id, tags)));
+            xml.end("ResourceTagSets").end("ListTagsForResourcesResponse");
             return Response.ok(xml.build(), XML).build();
         } catch (AwsException e) {
             return xmlErrorResponse(e);
         }
+    }
+
+    private static String xmlResourceTagSet(String type, String resourceId, Map<String, String> tags) {
+        XmlBuilder xml = new XmlBuilder()
+                .start("ResourceTagSet")
+                .elem("ResourceType", type)
+                .elem("ResourceId", resourceId)
+                .start("Tags");
+        for (Map.Entry<String, String> entry : tags.entrySet()) {
+            xml.start("Tag")
+               .elem("Key", entry.getKey())
+               .elem("Value", entry.getValue())
+               .end("Tag");
+        }
+        return xml.end("Tags").end("ResourceTagSet").build();
     }
 
     @POST
@@ -702,6 +891,7 @@ public class Route53Controller {
                                            @PathParam("ResourceId") String resourceId,
                                            String body) {
         try {
+            requireWellFormed(body);
             List<Map<String, String>> addTags = XmlParser.extractGroups(body, "Tag").stream()
                     .filter(g -> g.containsKey("Key"))
                     .map(g -> Map.of("Key", g.get("Key"), "Value", g.getOrDefault("Value", "")))
@@ -919,6 +1109,12 @@ public class Route53Controller {
                .end("AliasTarget");
         }
         if (rrs.getHealthCheckId() != null) xml.elem("HealthCheckId", rrs.getHealthCheckId());
+        if (rrs.getCidrRoutingConfig() != null) {
+            xml.start("CidrRoutingConfig")
+               .elem("CollectionId", rrs.getCidrRoutingConfig().collectionId())
+               .elem("LocationName", rrs.getCidrRoutingConfig().locationName())
+               .end("CidrRoutingConfig");
+        }
         xml.end("ResourceRecordSet");
         return xml.build();
     }
@@ -962,6 +1158,13 @@ public class Route53Controller {
     }
 
     // ── Request parsers ───────────────────────────────────────────────────────
+
+    /** Refuses a cut-off body, of which the parsers would keep what they read before the error; an empty one passes. */
+    private static void requireWellFormed(String body) {
+        if (XmlBodies.isMalformed(body)) {
+            throw Route53RequestShapes.invalidInput("The XML you provided was not well-formed.");
+        }
+    }
 
     /**
      * The VPC a request names, read only where Route 53's schema puts it, its {@code VPCId} and {@code VPCRegion} in
@@ -1116,6 +1319,7 @@ public class Route53Controller {
             Set<String> changeRead = new HashSet<>();
             Set<String> recordSetRead = new HashSet<>();
             Set<String> aliasRead = new HashSet<>();
+            Map<String, String> cidrRouting = new HashMap<>();
 
             while (r.hasNext()) {
                 int event = r.next();
@@ -1164,6 +1368,9 @@ public class Route53Controller {
                                 readOnce(recordSetRead, name);
                                 currentAlias = new AliasTarget();
                                 aliasRead.clear();
+                            } else if ("CidrRoutingConfig".equals(name)) {
+                                readOnce(recordSetRead, name);
+                                cidrRouting.clear();
                             }
                         }
                         case RESOURCE_RECORD -> {
@@ -1171,6 +1378,15 @@ public class Route53Controller {
                                 currentRecords.add(new ResourceRecord(r.getElementText()));
                                 continue;
                             }
+                        }
+                        case CIDR_ROUTING -> {
+                            if (CIDR_ROUTING_TEXT.contains(name)) {
+                                if (cidrRouting.putIfAbsent(name, r.getElementText()) != null) {
+                                    throw unexpectedElement(name);
+                                }
+                                continue;
+                            }
+                            throw unexpectedElement(name);
                         }
                         case ALIAS_TARGET -> {
                             if (ALIAS_TARGET_TEXT.contains(name)) {
@@ -1195,6 +1411,13 @@ public class Route53Controller {
                             if ("AliasTarget".equals(name)) {
                                 currentRrs.setAliasTarget(currentAlias);
                                 currentAlias = null;
+                            } else if ("CidrRoutingConfig".equals(name)) {
+                                if (cidrRouting.size() != CIDR_ROUTING_TEXT.size()) {
+                                    throw new AwsException("InvalidInput",
+                                            "CidrRoutingConfig requires a CollectionId and a LocationName.", 400);
+                                }
+                                currentRrs.setCidrRoutingConfig(new CidrRoutingConfig(
+                                        cidrRouting.get("CollectionId"), cidrRouting.get("LocationName")));
                             }
                         }
                         case CHANGE -> {
@@ -1271,9 +1494,13 @@ public class Route53Controller {
     /** Records {@code element} as read in the element holding it, refusing a second copy, as Route 53's schema does. */
     private static void readOnce(Set<String> read, String element) {
         if (!read.add(element)) {
-            throw new AwsException("InvalidInput", "Invalid XML ; cvc-complex-type.2.4.a: Invalid content was found "
-                    + "starting with element '{\"" + NS + "\":" + element + "}'.", 400);
+            throw unexpectedElement(element);
         }
+    }
+
+    private static AwsException unexpectedElement(String element) {
+        return new AwsException("InvalidInput", "Invalid XML ; cvc-complex-type.2.4.a: Invalid content was found "
+                + "starting with element '{\"" + NS + "\":" + element + "}'.", 400);
     }
 
     private HealthCheckConfig parseHealthCheckConfig(String body) {

@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.core.dns.DnsRecord;
 import io.floci.core.docker.ContainerExec;
 import io.vertx.core.datagram.DatagramSocket;
 import software.amazon.awssdk.services.route53.Route53Client;

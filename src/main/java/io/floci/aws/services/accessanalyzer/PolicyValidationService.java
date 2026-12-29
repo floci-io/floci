@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.StoredPolicyForm;
@@ -37,6 +38,7 @@ import java.util.Set;
 public class PolicyValidationService {
     private static final Set<String> POLICY_TYPES = Set.of(
             "IDENTITY_POLICY", "RESOURCE_POLICY", "SERVICE_CONTROL_POLICY", "RESOURCE_CONTROL_POLICY");
+    private static final String STS_PREFIX = "sts:";
     private static final Set<String> LOCALES = Set.of("DE", "EN", "ES", "FR", "IT", "JA", "KO", "PT_BR", "ZH_CN", "ZH_TW");
     private static final Set<String> RESOURCE_TYPES = Set.of("AWS::S3::Bucket", "AWS::S3::AccessPoint",
             "AWS::S3::MultiRegionAccessPoint", "AWS::S3ObjectLambda::AccessPoint",
@@ -235,11 +237,12 @@ public class PolicyValidationService {
         return false;
     }
 
+    /** Whether {@code actions} names one the Service Reference has act on a role, which a role's trust policy decides. */
     private static boolean hasAssumeRoleAction(JsonNode actions) {
         if (actions.isString()) {
-            return Set.of("sts:AssumeRole", "sts:AssumeRoleWithSAML", "sts:AssumeRoleWithWebIdentity",
-                            "sts:TagSession", "sts:SetSourceIdentity")
-                    .stream().anyMatch(action -> action.equalsIgnoreCase(JsonNodes.asText(actions)));
+            String action = JsonNodes.asText(actions).toLowerCase(Locale.ROOT);
+            return action.startsWith(STS_PREFIX) && RequestResources.policyActions("sts")
+                    .getOrDefault(action.substring(STS_PREFIX.length()), List.of()).contains("role");
         }
         if (actions.isArray()) {
             for (JsonNode action : actions) {

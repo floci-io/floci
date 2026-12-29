@@ -72,6 +72,7 @@ import org.mockito.stubbing.Answer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -117,6 +118,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.atLeastOnce;
@@ -191,6 +193,8 @@ class Ec2ContainerManagerTest {
     private static final String TEST_USER_DATA_OUTPUT = "test-output";
     private static final String TEST_CONTAINER_ID = "container-1";
     private static final String TEST_LOG_STREAM_NAME = "yyyy/MM/dd/user-data";
+    private static final String OWN_NAME_SCRIPT =
+            Ec2ContainerManager.ownNameScript("/etc/hosts", "10.0.1.10", List.of("172.17.0.9"));
     private static final String TEST_SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITest test@floci";
 
     @AfterEach
@@ -1980,12 +1984,7 @@ class Ec2ContainerManagerTest {
     void launchPointsTheImdsProxyAtFlocisAddressOnTheVpcNetworkItJoined() throws Exception {
         LaunchHarness harness = launchHarness();
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
-        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
-        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
-        when(inspect.exec()).thenReturn(response);
-        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
-                eq(TEST_CONTAINER_ID), eq("10.0.1.10"))).thenReturn(Optional.of("floci-vpc-4566-us-west-2-vpc-1"));
+        onVpcNetwork(harness);
         when(harness.dockerHostResolver.attachedAddressOn("floci-vpc-4566-us-west-2-vpc-1"))
                 .thenReturn(Optional.of("10.0.1.2"));
 
@@ -2680,6 +2679,133 @@ class Ec2ContainerManagerTest {
         } finally {
             harness.manager.stop();
         }
+    }
+
+    @Test
+    void launchLeadsTheInstancesOwnNameToItsPrivateAddressBeforeUserData() throws Exception {
+        SecurityGroupFirewallManager firewall = namespaceHelper();
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), firewall);
+        onVpcNetwork(harness);
+        CountDownLatch userDataStarted = new CountDownLatch(1);
+        CountDownLatch finishUserData = new CountDownLatch(1);
+        harness.stubSuccessfulExecs(userDataStarted, finishUserData);
+        Instance instance = leasedInstance("i-own-name");
+        instance.setUserData("#!/bin/sh\nhostname -i\n");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        assertTrue(userDataStarted.await(5, TimeUnit.SECONDS));
+        try {
+            verify(firewall).runInNamespace(TEST_CONTAINER_ID, OWN_NAME_SCRIPT, 60);
+        } finally {
+            finishUserData.countDown();
+        }
+    }
+
+    @Test
+    void aFailedOwnNameStepLeavesTheLaunchedInstanceRunning() throws Exception {
+        SecurityGroupFirewallManager firewall = namespaceHelper();
+        when(firewall.runInNamespace(TEST_CONTAINER_ID, OWN_NAME_SCRIPT, 60))
+                .thenThrow(new IllegalStateException("no helper image"));
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), firewall);
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        Instance instance = leasedInstance("i-own-name-fails");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        // sshd is the launch's last step here, so the launch went on after the failure.
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        verify(firewall).runInNamespace(TEST_CONTAINER_ID, OWN_NAME_SCRIPT, 60);
+        assertEquals("running", instance.getState().getName());
+    }
+
+    /** Docker writes the hosts file again when the container starts, with the bridge's line in it. */
+    @Test
+    void startAndRebootLeadTheInstancesOwnNameToItsPrivateAddressAgain() throws Exception {
+        SecurityGroupFirewallManager firewall = namespaceHelper();
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), firewall);
+        onVpcNetwork(harness);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        when(harness.dockerClient.startContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(StartContainerCmd.class, RETURNS_SELF));
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID))
+                .thenReturn(mock(RestartContainerCmd.class, RETURNS_SELF));
+        Instance instance = leasedInstance("i-own-name-again");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+
+        harness.manager.start(instance);
+        verify(firewall, timeout(5000).times(1)).runInNamespace(TEST_CONTAINER_ID, OWN_NAME_SCRIPT, 60);
+
+        harness.manager.reboot(instance);
+        verify(firewall, timeout(5000).times(2)).runInNamespace(TEST_CONTAINER_ID, OWN_NAME_SCRIPT, 60);
+    }
+
+    @Test
+    void anInstanceThatIsNotOnItsVpcNetworkKeepsItsHostsFile() throws Exception {
+        SecurityGroupFirewallManager firewall = namespaceHelper();
+        LaunchHarness harness = launchHarness(null, Duration.ofMinutes(30), firewall);
+        onVpcNetwork(harness);
+        InspectContainerResponse bridgeOnly = inspectResponse("172.17.0.9");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(bridgeOnly);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        harness.manager.launch(leasedInstance("i-bridge-only"), "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> sshdStarts(harness.executedCommands()) == 1, Duration.ofSeconds(5));
+        verify(firewall, never()).runInNamespace(eq(TEST_CONTAINER_ID), contains("/etc/hosts"), anyInt());
+    }
+
+    private static void onVpcNetwork(LaunchHarness harness) {
+        String network = "floci-vpc-4566-us-west-2-vpc-1";
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9");
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(harness.vpcNetworkManager.attach(any(), eq("us-west-2"), eq("vpc-lease"), eq("subnet-lease"),
+                eq(TEST_CONTAINER_ID), eq("10.0.1.10"))).thenReturn(Optional.of(network));
+        when(harness.vpcNetworkManager.networkNameFor(any(), eq("us-west-2"), eq("vpc-lease")))
+                .thenReturn(Optional.of(network));
+    }
+
+    @Test
+    void ownNameScriptDropsOnlyTheNamesLinesOnOtherNetworks(@TempDir Path directory) throws Exception {
+        String kept = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost\n127.0.1.1\t41e981025755\n";
+        String added = "172.17.0.1\thost.docker.internal\n172.17.0.9\t42e981025755\n10.0.1.99\tpeer\n"
+                + "172.17.0.9\tproxy # not 41e981025755\n";
+        Path hosts = Files.writeString(directory.resolve("hosts"), kept
+                + "172.17.0.9\t41e981025755\nfd00::9\t41e981025755\n10.0.1.10\t41e981025755\n" + added);
+
+        for (int run = 0; run < 2; run++) {
+            assertEquals(0, runOwnNameScript(directory, hosts, List.of("172.17.0.9", "fd00::9")),
+                    HelperShellFixture.output(directory));
+            assertEquals(kept + "10.0.1.10\t41e981025755\n" + added, Files.readString(hosts));
+        }
+    }
+
+    @Test
+    void ownNameScriptChangesNothingWhenNoLineGivesThePrivateAddress(@TempDir Path directory) throws Exception {
+        String before = "127.0.0.1\tlocalhost\n172.17.0.9\t41e981025755\n";
+        Path hosts = Files.writeString(directory.resolve("hosts"), before);
+
+        assertEquals(1, runOwnNameScript(directory, hosts, List.of("172.17.0.9")));
+
+        assertEquals("the hosts file does not name 10.0.1.10", HelperShellFixture.output(directory).strip());
+        assertEquals(before, Files.readString(hosts));
+    }
+
+    /**
+     * Runs the script for 10.0.1.10 as in a container whose host name is 41e981025755: a container id that reads as a
+     * number, which the network helper image's awk does not find equal to itself unless they are compared as text.
+     */
+    private static int runOwnNameScript(Path directory, Path hosts, List<String> otherAddresses) throws Exception {
+        Path bin = Files.createDirectories(directory.resolve("bin"));
+        HelperShellFixture.writeTool(bin, "uname", "echo 41e981025755\n");
+        return HelperShellFixture.run(new String[]{"sh", "-c",
+                Ec2ContainerManager.ownNameScript(hosts.toString(), "10.0.1.10", otherAddresses)}, directory,
+                Map.of("PATH", bin + File.pathSeparator + System.getenv("PATH")));
     }
 
     // Catches: the IMDS address or redirect left to the guest, which has no CAP_NET_ADMIN to add them, or the relay
@@ -3522,6 +3648,11 @@ class Ec2ContainerManagerTest {
     }
 
     private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout) {
+        return launchHarness(executor, userDataTimeout, namespaceHelper());
+    }
+
+    private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
+                                               SecurityGroupFirewallManager firewall) {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, withSettings().defaultAnswer(RETURNS_SELF));
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
@@ -3577,7 +3708,7 @@ class Ec2ContainerManagerTest {
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
                         reachableEndpoint,
-                        namespaceHelper())
+                        firewall)
                 : new Ec2ContainerManager(
                         containerBuilder,
                         lifecycleManager,
@@ -3593,7 +3724,7 @@ class Ec2ContainerManagerTest {
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
                         reachableEndpoint,
-                        namespaceHelper(),
+                        firewall,
                         executor,
                         userDataTimeout);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,

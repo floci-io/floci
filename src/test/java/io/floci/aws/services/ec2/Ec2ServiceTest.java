@@ -61,6 +61,7 @@ import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachmentOptions;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
+import io.floci.aws.services.ec2.model.VolumeModification;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
@@ -1576,6 +1577,37 @@ class Ec2ServiceTest {
         assertEquals(expected, types);
     }
 
+    /**
+     * A gp2 volume holds its baseline as its IOPS, 3 per GiB between 100 and 16,000, as AWS describes one (the
+     * evaluation suite's untyped 1 and 40 GiB volumes read back with 100 and 120), at the size and type ModifyVolume
+     * gives it too.
+     */
+    @Test
+    void aGp2VolumeHoldsItsBaselineIopsAtItsSize() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+
+        Volume untyped = service.createVolume("us-east-1", "us-east-1a", null, 1, false, 0, null, null, List.of());
+        Volume large = service.createVolume("us-east-1", "us-east-1a", null, 40, false, 0, null, null, List.of());
+        Volume largest = service.createVolume("us-east-1", "us-east-1a", "gp2", 6000, false, 0, null, null,
+                List.of());
+        Volume retyped = service.createVolume("us-east-1", "us-east-1a", "gp3", 50, false, 0, null, null,
+                List.of());
+        assertEquals(100, untyped.getIops());
+        assertEquals(120, large.getIops());
+        assertEquals(16000, largest.getIops());
+
+        VolumeModification grown = service.modifyVolume("us-east-1", large.getVolumeId(), 100, null, null, null,
+                null, false);
+        service.modifyVolume("us-east-1", retyped.getVolumeId(), null, "gp2", null, null, null, false);
+
+        assertEquals(120, grown.getOriginalIops());
+        assertEquals(300, grown.getTargetIops());
+        assertEquals(300, service.describeVolumes("us-east-1", List.of(large.getVolumeId()), Map.of())
+                .getFirst().getIops());
+        assertEquals(150, service.describeVolumes("us-east-1", List.of(retyped.getVolumeId()), Map.of())
+                .getFirst().getIops());
+    }
+
     /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
     @Test
     void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
@@ -1590,7 +1622,7 @@ class Ec2ServiceTest {
         assertEquals(125, baseline.getThroughput());
         assertEquals(4000, provisioned.getIops());
         assertEquals(250, provisioned.getThroughput());
-        assertEquals(0, gp2.getIops());
+        assertEquals(100, gp2.getIops());
     }
 
     @Test
@@ -1648,6 +1680,30 @@ class Ec2ServiceTest {
         assertEquals("accepter", peeringTag(service, "eu-west-1", pcxId));
         assertEquals(List.of(pcxId), tagResourceIds(service.describeTags("us-east-1", Map.of("key", List.of("Side")))));
         assertEquals("requester", peeringTag(service, "us-east-1", pcxId));
+    }
+
+    @Test
+    void aPeeringConnectionGivesTheVpcOfTheSideItsDescribedMemberNames() {
+        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        String eastVpc = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
+        String westVpc = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
+        String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
+                List.of()).getVpcPeeringConnectionId();
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service,
+                new RegionResolver("us-east-1", "000000000000"));
+        String account = service.callerAccountId();
+
+        // Each side, by the structure key the table reads from that member, is its VPC in its own Region and account.
+        assertEquals(Optional.of("arn:aws:ec2:eu-west-1:" + account + ":vpc/" + westVpc),
+                stored.described("VpcPeeringConnectionId", pcxId, "AccepterVpcInfo", null, "us-east-1"));
+        assertEquals(Optional.of("arn:aws:ec2:us-east-1:" + account + ":vpc/" + eastVpc),
+                stored.described("VpcPeeringConnectionId", pcxId, "RequesterVpcInfo", null, "us-east-1"));
+        // A member no structure key reads, and a connection the caller does not hold, give none.
+        assertEquals(Optional.empty(),
+                stored.described("VpcPeeringConnectionId", pcxId, "Status", null, "us-east-1"));
+        assertEquals(Optional.empty(),
+                stored.described("VpcPeeringConnectionId", "pcx-0000000000000000f", "AccepterVpcInfo", null,
+                        "us-east-1"));
     }
 
     private static String peeringTag(Ec2Service service, String region, String pcxId) {
@@ -3194,6 +3250,68 @@ class Ec2ServiceTest {
         assertEquals("available", service.describeNetworkInterfaces("us-east-1", List.of(eniId), Map.of(), 0, null)
                 .networkInterfaces().getFirst().getStatus());
         assertNull(interfaces.getForAccount(account, "us-east-1::" + eniId).orElseThrow().getAttachment());
+    }
+
+    /**
+     * A key pair's ARN names it by its name, which IAM's reads find it and its tags under: the caller's key pair in the
+     * Region, not another Region's or another account's.
+     */
+    @Test
+    void readingAKeyPairForIamFindsItAndItsTagsByItsName() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111122223333");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        KeyPair keyPair = service.createKeyPair("us-east-1", "held-key");
+        service.createTags("us-east-1", List.of(keyPair.getKeyPairId()), List.of(new Tag("team", "data")));
+        Ec2StoredResourceArns stored = new Ec2StoredResourceArns(service,
+                new RegionResolver("us-east-1", "111122223333"));
+
+        Map<String, Object> held = service.heldResources("us-east-1", "key-pair", List.of("held-key", "absent-key"));
+
+        assertEquals(keyPair.getKeyPairId(), ((KeyPair) held.get("held-key")).getKeyPairId());
+        assertFalse(held.containsKey("absent-key"));
+        assertTrue(service.heldResources("us-west-2", "key-pair", List.of("held-key")).isEmpty());
+        assertEquals(Map.of("team", "data"), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/held-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:111122223333:key-pair/absent-key"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:ec2:us-east-1:444455556666:key-pair/held-key"));
+        context.setAccountId("444455556666");
+        assertTrue(service.heldResources("us-east-1", "key-pair", List.of("held-key")).isEmpty());
+    }
+
+    /**
+     * A transit gateway attachment is read where it is stored, from either side: a VPC attachment by the account that
+     * made it, and a peering attachment by the accounts of both its gateways, in the Region it is seen from.
+     */
+    @Test
+    void readingATransitGatewayAttachmentForIamFindsItFromEitherSide() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("444455556666");
+        jakarta.enterprise.inject.Instance<RequestContext> contexts = requestContexts(context);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory(contexts), contexts);
+        String accepter = service.createTransitGateway("us-east-1", "peer", null, List.of()).getTransitGatewayId();
+        context.setAccountId("111122223333");
+        String[] fixture = attachmentFixture(service);
+        String vpcAttachment = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0], fixture[1],
+                List.of(fixture[2]), null, List.of()).getTransitGatewayAttachmentId();
+        String peering = service.createTransitGatewayPeeringAttachment("us-east-1", fixture[0], accepter,
+                "444455556666", "us-east-1", null, List.of()).getTransitGatewayAttachmentId();
+        List<String> ids = List.of(vpcAttachment, peering, "tgw-attach-0123456789abcdef0");
+
+        Map<String, Object> requester = service.heldResources("us-east-1", "transit-gateway-attachment", ids);
+
+        assertEquals(Set.of(vpcAttachment, peering), requester.keySet());
+        assertEquals(vpcAttachment,
+                ((TransitGatewayVpcAttachment) requester.get(vpcAttachment)).getTransitGatewayAttachmentId());
+        assertTrue(service.heldResources("us-west-2", "transit-gateway-attachment", ids).isEmpty());
+        context.setAccountId("444455556666");
+        assertEquals(Set.of(peering), service.heldResources("us-east-1", "transit-gateway-attachment", ids).keySet());
+        context.setAccountId("777788889999");
+        assertTrue(service.heldResources("us-east-1", "transit-gateway-attachment", ids).isEmpty());
     }
 
     /**

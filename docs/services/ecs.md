@@ -12,6 +12,10 @@ what the caller asked for nor what AWS answers.
 
 ## Supported Operations
 
+Every operation reads a member sent as `null` as one left out, in nested structures too: `UpdateService` with a null
+`desiredCount` keeps the count, and `CreateCluster` with a null `clusterName` creates `default`. A null in a list stays.
+A null value in a map, such as a Docker label, is left out as well, which is Floci's own choice.
+
 ### Clusters
 
 | Operation | Description |
@@ -366,6 +370,11 @@ service-only option; `TASK_DEFINITION` copies the task definition's tags onto ea
 request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
 50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
 `tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
+With `enableECSManagedTags` on, `RunTask`, `StartTask` and a service tag each task they start with
+`aws:ecs:clusterName`, and a service with `aws:ecs:serviceName` too. These do not count toward the 50 tags, and
+changing the setting of a service leaves its running tasks as they are. A request that sets a tag whose key
+or value starts with `aws:`, or removes one with such a key, is refused with `InvalidParameterException`, as is an
+`AWS::ECS::Service` or `AWS::ECS::CapacityProvider` that declares one.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
 
 `RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task
@@ -1134,8 +1143,9 @@ with `maxResults` (1 to 100) and `nextToken`.
 With IAM enforcement on, each ECS request is checked on the resources it names, from the generated request
 resources: a cluster, service, task, container instance, task set or capacity provider by its name or its ARN; a
 service, task or container instance in the request's `cluster`, given by name or ARN, or in the `default` cluster
-when the request names none, as ECS does; an attribute on the container instance its `targetId` names; a service
-deployment or revision by its ARN, which Floci mints under its service as AWS does
+when the request names none, as ECS does; an attribute on the container instance its `targetId` names, one naming
+none on any container instance of the cluster; a service deployment or revision by its ARN, which Floci mints under
+its service as AWS does
 (`service-deployment/<cluster>/<service>/<id>`); and a task definition as the revision ECS resolves its reference to, a
 family alone being its latest revision, so `web`, `web:3` and the revision's ARN are the same resource. A service or
 task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
@@ -1143,7 +1153,23 @@ that cluster too, which `UpdateService` acts on. A task definition ECS does not 
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
-`iam:PassRole` and the tags it sets as `ecs:TagResource`.
+`iam:PassRole` and the tags it sets as `ecs:TagResource`. A service deployment or revision carries `ecs:cluster` and
+`ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. A
+daemon deployment's `ecs:cluster` and a daemon revision's `ecs:cluster` and `ecs:daemon` are in the generated table,
+but Floci serves no daemons. A daemon deployment's `ecs:daemon` is not, as ECS's `DaemonDeployment` holds the ARNs of
+its daemon revisions and not the daemon's, and neither is a gateway route's `ecs:gateway`, as ECS's `GatewayRoute`
+holds no gateway's ARN and no source says the key is the gateway holding the route; Floci serves neither.
+
+A request is also checked with the keys whose members AWS's documentation names:
+`ecs:enable-execute-command`, the `enableExecuteCommand` of a `RunTask`, `StartTask`, `CreateService` or
+`UpdateService` (`true` or `false`, the ECS Exec page's `--enable-execute-command` flag, and `false` on a launch or
+a `CreateService` leaving it out, so the page's policy allowing launches "when ECS Exec is turned off" allows them);
+`ecs:enable-ecs-managed-tags`, the `enableECSManagedTags` of a service or daemon request; and
+`ecs:fargate-ephemeral-storage-kms-key`, the `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId`
+of a `CreateCluster` or `UpdateCluster`. The other keys ECS lists on its requests, such as `ecs:task-cpu`,
+`ecs:task-definition`, `ecs:capacity-provider` and `ecs:propagate-tags`, are not read, as no source names their
+members; see the [IAM page](iam.md).
 
 ## Configuration
 

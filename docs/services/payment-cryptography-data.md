@@ -21,6 +21,7 @@ client that talks to the control plane does not reach it by accident.
 | `GeneratePinData` | Generate a PIN block and the verification value that goes with it, on `POST /pindata/generate` |
 | `VerifyPinData` | Verify a PIN block against the verification value the issuer holds, on `POST /pindata/verify` |
 | `TranslatePinData` | Re-encipher a PIN block from one key to another, on `POST /pindata/translate` |
+| `GenerateMacEmvPinChange` | Encipher a new offline PIN for an EMV card and MAC the issuer script that carries it, on `POST /macemvpinchange/generate` |
 | `GenerateCardValidationData` | Generate the card verification value of a card account, on `POST /cardvalidationdata/generate` |
 | `VerifyCardValidationData` | Verify a card verification value against the one the issuer holds, on `POST /cardvalidationdata/verify` |
 | `GenerateAuthRequestCryptogram` | Generate the cryptogram an authorization request carries, on `POST /cryptogram/generate` |
@@ -69,26 +70,39 @@ client that talks to the control plane does not reach it by accident.
   request that names a hash under a key that carries one is refused, whether it is the hash
   the key carries or another one, and a request that names the family under a key that
   carries no hash is refused too.
-- **The MAC algorithms this service does not make are refused.** The EMV MAC, the DUKPT CMAC
-  and the AS 2805 4.1 MAC are not made, so a request that names one of them is refused with
-  `ValidationException` rather than answered with a mac of another kind.
+- **The MAC algorithms this service does not make are refused.** The AS 2805 4.1 MAC and the ZKA
+  MACs are not made, so a request that names one of them is refused with `ValidationException`
+  rather than answered with a mac of another kind.
 - **The length of a MAC is a number of hexadecimal characters.** The reference counts it that
   way: "a length of 8 refers to 8 hex characters (4 bytes)". The lengths the reference names
   for each algorithm are the ones this service takes: eight or sixteen characters for the
   Triple DES macs, and eight, sixteen or thirty-two for the CMAC of an AES key, of which
   eight or sixteen for the CMAC of a Triple DES key. A length that
-  is not a whole number of bytes, or one the algorithm cannot give, is refused. The keyed
+  is not a whole number of bytes, or one the algorithm cannot give, is refused. The EMV MAC
+  alone counts its length in bytes, four or eight, as the reference says. The keyed
   hash ignores the length: "The mac-length parameter has no effect for HMAC. The output MAC
   is always the full hash output", so the mac of a keyed hash is the whole hash.
 - **A mac that a verification carries has a length the algorithm gives.** A request that
   names no length carries the mac of the algorithm, and one of another length is refused
   rather than compared with the part of it the service computes, so that a mac of two bytes
   does not pass a verification against the two bytes of a valid mac it covers.
-- **The MAC attributes are the algorithm or a DUKPT derivation.** The reference's model names
-  five shapes for them: the algorithm, the EMV MAC, and the DUKPT derivations of the ISO 9797-1
-  algorithm 1, of the algorithm 3 and of the CMAC. This service makes the algorithm and the two
-  DUKPT derivations of the ISO 9797-1 algorithms, so a request that names the EMV MAC or the
-  DUKPT CMAC is refused with `ValidationException`.
+- **The MAC attributes are the algorithm, a DUKPT derivation or the EMV MAC.** The DUKPT
+  derivations of the ISO 9797-1 algorithms 1 and 3 take a Triple DES base derivation key and the
+  `REQUEST` key variant.
+- **The DUKPT CMAC takes a Triple DES or an AES base derivation key.** The key has the
+  `TR31_B0_BASE_DERIVATION_KEY` usage and the `DeriveKey` mode. A `TDES_2KEY` one derives a
+  `TDES_2KEY` working key, by ANSI X9.24-1, for the `REQUEST` or the `RESPONSE` variant. An AES
+  one takes a key serial number of twelve bytes and derives by ANSI X9.24-3, for any of the three
+  variants, a working key of any `DukptDerivationType` no stronger than itself. The working key's
+  type decides whether the CMAC is the Triple DES or the AES one. AWS does not document the type
+  of a request that names none: this service takes the base derivation key's own.
+- **The EMV MAC is the one of an issuer script.** `EmvMac` derives the card's key from a
+  `TDES_2KEY` key of the `TR31_E2_EMV_MKEY_INTEGRITY` usage, then the session key, and answers
+  with the ISO 9797-1 algorithm 3 MAC. `EMV_COMMON_SESSION_KEY` and `MASTERCARD_SESSION_KEY` take
+  the `ApplicationCryptogram`; `EMV2000`, `VISA` and `AMEX` take the
+  `ApplicationTransactionCounter`, and the derivations are the ones `GenerateMacEmvPinChange`
+  uses. `UNION_PAY` is refused with `ValidationException`. The service pads `MessageData` by ISO
+  9797-1 method 2, as the guide says, so the request carries the script without its `80` and zeros.
 - **The modes of use of a key decide what it may be used for.** A key without the `Encrypt`
   mode is refused for an encryption, and a key with `NoRestrictions` is refused for nothing.
 - **The usage of a key decides what it may be used for.** The modes say whether a key may be
@@ -121,16 +135,13 @@ client that talks to the control plane does not reach it by accident.
   builds a format 4 block with the legacy PAN length, "PAN is the right most 12 digits
   excluding the check digits". The block's PAN field is then the nibble `0`, the twelve
   digits of the account field and zeros.
-- **The PIN block formats this service makes are the three the model names beside the format 1.**
-  The reference's model names four formats for the PIN data: the format 0, the format 1, the
-  format 3 and the format 4. This service makes the format 0, the format 3 and the format 4, so
-  a request that names the format 1, whether it generates a block, verifies one or translates
-  one, is refused with `ValidationException`.
-- **A verification reads the two Triple DES formats.** The reference's page for `VerifyPinData`
-  says "AWS Payment Cryptography supports `ISO_Format_0` and `ISO_Format_3`", while the
-  generation reads the format 4 as well, so a verification that names the format 4 or the
-  format 1 is refused with `ValidationException`. The format 1 is a format ISO 9564-1 defines
-  that this service does not make anywhere, so a request that asks for one is refused.
+- **A PIN is generated in the formats 0, 3 and 4**, the ones the reference's page for
+  `GeneratePinData` names, so a generation that names the format 1 is refused with
+  `ValidationException`. A verification reads the formats 0 and 3 only, as the page for
+  `VerifyPinData` says.
+- **The format 1 carries no account number.** `TranslatePinData` takes a format 1 block to any
+  format, and refuses to take a format 0, 3 or 4 block to the format 1, because the reference says
+  a format that requires the account number cannot be translated to one that does not.
 - **A PIN block that is not one the service can read is a different failure.** A block that
   does not decipher into a PIN field, because the key is another one, the account number is
   another one, or the block is corrupted, is refused with `ValidationException` and the
@@ -139,11 +150,11 @@ client that talks to the control plane does not reach it by accident.
   differ, for PCI compliance.
 - **A DUKPT key serial number is the one the Triple DES derivation takes.** The model lets a
   key serial number be eight, ten or twelve bytes, and the twelve byte one belongs to the AES
-  derivation, which this service does not make; a key serial number of more than ten bytes is
-  refused. The model's DUKPT attributes come in two shapes: the PIN operations take the key
-  serial number and the derivation type, and the translation takes the key serial number, an
-  optional derivation type and an optional key variant. The derivation this path makes is the
-  Triple DES one, so a request that asks for another of the five the model allows is refused,
+  derivation, which this service makes for the DUKPT CMAC alone. Elsewhere a key serial number
+  of more than ten bytes is refused. The model's DUKPT attributes come in two shapes: the PIN
+  operations take the key serial number and the derivation type, and the translation takes the
+  key serial number, an optional derivation type and an optional key variant. The derivation
+  this path makes is the Triple DES one, so a request that asks for another of the five the model allows is refused,
   and the PIN key it derives both encrypts and decrypts, so a key variant other than the
   bidirectional one is refused.
 - **The key material of a key may be translated:** `TranslateKeyMaterial` takes a key block
@@ -166,10 +177,34 @@ client that talks to the control plane does not reach it by accident.
   that names another one is refused rather than answered with a value of another kind.
 - **The PIN operations are not the IBM 3624 ones, and the AS2805 translation is not made.** A
   request that asks for one of them is refused with the error that says so, rather than
-  answered with something of another kind. The EMV PIN change MAC is refused as well: it needs
-  the session key the EMV secure messaging rules define, which this service does not make. It
-  is not one of the actions the service lists as supported. The wrapped-key form of a PIN
+  answered with something of another kind. The wrapped-key form of a PIN
   encryption key is refused too, because the unwrapping is part of the key exchange.
+- **An EMV PIN change makes the block a card reads and the MAC of the script that carries it.**
+  `GenerateMacEmvPinChange` recovers the new PIN from the block under the PEK, in the format 0, 1
+  or 3, enciphers it under a session key of the confidentiality master key, and computes the ISO
+  9797-1 algorithm 3 MAC of `MessageData` followed by that block under a session key of the
+  integrity master key. The MAC is eight bytes. `MessageData` is not checked.
+- **The method decides the session keys and the block.**
+
+    | Method | Session keys | Clear block | Sent as |
+    | --- | --- | --- | --- |
+    | `EmvCommon` | Common session key over the application cryptogram | ISO format 2 | As `Mode`, `PinBlockPaddingType` and `PinBlockLengthPosition` say |
+    | `Mastercard` | The same | ISO format 2 | The block alone |
+    | `Emv2000` | The EMV2000 tree over the transaction counter, branch factor 4 and height 8 | ISO format 2 | The block alone |
+    | `Visa` | Card master key XOR the transaction counter | Visa block, with the current PIN when given | Length, block and padding, ECB |
+    | `Amex` | The same as Visa | The same as Visa | The block alone |
+
+  AWS does not document the tree's parameters or the padding of the EMV2000 block: the parameters
+  are ones the EMV specification recommends. The Visa and American Express blocks are the ones
+  IBM's cryptographic services document for the two schemes. The API reference says "ISO2" for every
+  method, but an ISO format 2 block has no place for the application cryptogram key those two
+  require or for the current PIN they accept.
+- **The keys of a PIN change are the ones the guide's key table names.** The integrity key is a
+  `TR31_E2_EMV_MKEY_INTEGRITY`, the confidentiality key a `TR31_E1_EMV_MKEY_CONFIDENTIALITY`, and
+  the application cryptogram key of Visa and American Express a `TR31_E0_EMV_MKEY_APP_CRYPTOGRAMS`,
+  each a `TDES_2KEY`. The last two need the `DeriveKey` mode, and `NoRestrictions` does not serve
+  for them. The guide's table also lists AES keys for the PEKs, but the blocks are eight bytes
+  long, so a PEK here is a Triple DES key.
 - **The UnionPay session key derivation is not made.** The reference's model names six ways
   of deriving the session key of an authorization request, and this service makes three of
   them: the EMV common session key, the Mastercard one and the Visa one, which derives none.

@@ -1,11 +1,11 @@
 package io.floci.aws.services.memorydb;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elasticache.proxy.SigV4Validator;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerHandle;
 import io.floci.aws.services.memorydb.container.MemoryDbContainerManager;
@@ -57,6 +57,7 @@ import static org.mockito.Mockito.when;
 class MemoryDbServiceTest {
 
     private MemoryDbService service;
+    private MemoryDbGroupService groups;
     private MemoryDbContainerManager containerManager;
     private MemoryDbProxyManager proxyManager;
     private SigV4Validator sigV4Validator;
@@ -72,7 +73,7 @@ class MemoryDbServiceTest {
         when(sigV4Validator.admits(any(), any(), any(), any(), any(), any())).thenCallRealMethod();
         StorageFactory storageFactory = mock(StorageFactory.class);
         config = mock(EmulatorConfig.class);
-        regionResolver = mock(RegionResolver.class);
+        regionResolver = new RegionResolver("us-east-1", "000000000000");
 
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         mdbConfig = mock(EmulatorConfig.MemoryDbServiceConfig.class);
@@ -82,21 +83,15 @@ class MemoryDbServiceTest {
         when(mdbConfig.proxyMaxPort()).thenReturn(16419);
         when(mdbConfig.defaultImage()).thenReturn("valkey/valkey:8");
         when(config.hostname()).thenReturn(Optional.of("localhost"));
-        when(regionResolver.getAccountId()).thenReturn("000000000000");
-        when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(inv ->
-                AwsArnUtils.Arn.of(inv.getArgument(0), inv.getArgument(1),
-                        "000000000000", inv.getArgument(2)).toString());
-        when(regionResolver.buildArn(anyString(), anyString(), anyString(), anyString())).thenAnswer(inv ->
-                AwsArnUtils.Arn.of(inv.getArgument(0), inv.getArgument(1), inv.getArgument(2),
-                        inv.getArgument(3)).toString());
 
         when(storageFactory.create(anyString(), anyString(), any())).thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         when(containerManager.tryStart(anyString(), anyString(), any(), anyString(), anyString(), anyString()))
                 .thenReturn(new MemoryDbContainerHandle("cid", "cluster", "localhost", 6379));
         doNothing().when(proxyManager).startProxy(anyString(), anyBoolean(), anyInt(), anyString(), anyInt(), any());
 
+        groups = new MemoryDbGroupService(storageFactory, regionResolver, mock(Ec2Service.class));
         service = new MemoryDbService(containerManager, proxyManager, sigV4Validator,
-                storageFactory, config, regionResolver);
+                storageFactory, config, regionResolver, groups);
     }
 
     @Test
@@ -249,10 +244,8 @@ class MemoryDbServiceTest {
         String arn = "arn:aws:memorydb:us-east-1:000000000000:";
         assertNotFoundFault("ClusterNotFoundFault", () -> service.getCluster("missing", "us-east-1"));
         assertNotFoundFault("ClusterNotFoundFault", () -> service.listTags(arn + "cluster/missing"));
-        assertNotFoundFault("ClusterNotFoundFault",
-                () -> service.listTags("arn:aws:memorydb:eu-west-1:000000000000:cluster/missing"));
-        assertNotFoundFault("ClusterNotFoundFault",
-                () -> service.listTags("arn:aws:memorydb:us-east-1:111111111111:cluster/missing"));
+        assertNotFoundFault("ParameterGroupNotFoundFault", () -> service.listTags(arn + "parametergroup/missing"));
+        assertNotFoundFault("SubnetGroupNotFoundFault", () -> service.listTags(arn + "subnetgroup/missing"));
         assertNotFoundFault("UserNotFoundFault", () -> service.describeUsers("missing", "us-east-1"));
         assertNotFoundFault("UserNotFoundFault", () -> service.deleteUser("missing", "us-east-1"));
         assertNotFoundFault("UserNotFoundFault", () -> service.createAcl(acl("an-acl", "missing"), "us-east-1"));
@@ -262,6 +255,30 @@ class MemoryDbServiceTest {
         assertNotFoundFault("ACLNotFoundFault",
                 () -> service.createCluster(cluster("a-cluster", "missing"), "us-east-1"));
         assertNotFoundFault("ACLNotFoundFault", () -> service.listTags(arn + "acl/missing"));
+    }
+
+    @Test
+    void anArnOfAnotherAccountRegionOrPartitionIsRefused() {
+        for (String arn : List.of("arn:aws:memorydb:eu-west-1:000000000000:cluster/orders",
+                "arn:aws:memorydb:us-east-1:111111111111:cluster/orders",
+                "arn:aws-cn:memorydb:us-east-1:000000000000:cluster/orders")) {
+            AwsException refused = assertThrows(AwsException.class, () -> service.listTags(arn));
+            assertEquals("InvalidParameterValueException", refused.jsonType(), arn);
+            assertEquals(Map.of(), service.storedTags(arn));
+        }
+    }
+
+    @Test
+    void aGroupBeingTakenByAClusterIsNotDeleted() {
+        service.createParameterGroup("orders", "memorydb_valkey7", null, null, "us-east-1");
+        try (MemoryDbGroupService.Hold first = groups.hold("us-east-1", "valkey", "7.2", "ORDERS", null)) {
+            assertEquals("orders", first.parameterGroup());
+            groups.hold("us-east-1", "valkey", "7.2", "orders", null).close();
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.deleteParameterGroup("orders", "us-east-1"));
+            assertEquals("InvalidParameterGroupStateFault", refused.jsonType());
+        }
+        service.deleteParameterGroup("orders", "us-east-1");
     }
 
     @Test
@@ -611,7 +628,7 @@ class MemoryDbServiceTest {
         AwsException ex = assertThrows(AwsException.class, () -> service.getCluster(null));
         assertEquals(400, ex.getHttpStatus());
         assertThrows(AwsException.class, () -> service.deleteCluster(null));
-        assertThrows(AwsException.class, () -> service.updateCluster("  ", "desc"));
+        assertThrows(AwsException.class, () -> service.updateCluster("  ", "desc", null, "us-east-1"));
     }
 
     @Test
@@ -765,7 +782,7 @@ class MemoryDbServiceTest {
                         ? clusterStore
                         : AccountAwareStorageBackend.inMemory("000000000000"));
         MemoryDbService racedService = new MemoryDbService(containerManager, proxyManager, sigV4Validator,
-                storageFactory, config, regionResolver);
+                storageFactory, config, regionResolver, groups);
         CountDownLatch slowCreateLookedUp = new CountDownLatch(1);
         CountDownLatch otherCreateDone = new CountDownLatch(1);
         AtomicBoolean heldOnce = new AtomicBoolean();

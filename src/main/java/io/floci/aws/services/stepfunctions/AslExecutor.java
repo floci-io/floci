@@ -55,6 +55,7 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.scheduler.EcsTargetShape;
 import io.floci.aws.services.scheduler.SchedulerController;
 import io.floci.aws.services.scheduler.SchedulerService;
 import io.floci.aws.services.scheduler.model.Schedule;
@@ -1445,7 +1446,7 @@ public class AslExecutor {
             NestedTaskCredentials.validateShape(credentials);
         }
         lambdaTaskAuthorizer.authorize(sm, credentials == null ? null : JsonNodes.asText(credentials.path("RoleArn")),
-                required.get().deniedError(), required.get().permissions(), required.get().checksExecutionRole());
+                required.get());
     }
 
     /** The DynamoDB table of a name in the state machine's Region, as its task's call finds it; null for none. */
@@ -1748,7 +1749,8 @@ public class AslExecutor {
             String operation = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             try {
-                return invokeDynamoDb(operation, input, region);
+                return invokeDynamoDb(operation, input, region,
+                        callingRole(sm, credentialsRoleArn));
             } catch (AwsException e) {
                 throw new FailStateException("DynamoDB." + e.getErrorCode(), e.getMessage());
             }
@@ -1758,7 +1760,8 @@ public class AslExecutor {
         if (integration.isSdkService("dynamodb")) {
             String camelCaseAction = integration.api();
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkDynamoDb(camelCaseAction, input, region);
+            return invokeAwsSdkDynamoDb(camelCaseAction, input, region,
+                    callingRole(sm, credentialsRoleArn));
         }
 
         // AWS SDK service integrations: Redshift Data API (provisioned clusters and Serverless workgroups)
@@ -1867,7 +1870,7 @@ public class AslExecutor {
         if (integration.isSdkService("sfn")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
             return invokeAwsSdkSfn(integration, input, region,
-                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
+                    callingRole(sm, credentialsRoleArn));
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
@@ -1968,7 +1971,7 @@ public class AslExecutor {
             ObjectNode region = objectMapper.createObjectNode();
             region.put("RegionName", name.id());
             region.put("Endpoint", partition.regionalHostname("ec2", name.id()));
-            region.put("OptInStatus", "opt-in-not-required");
+            region.put("OptInStatus", ec2Service.regionOptInStatus(name));
             regions.add(region);
         }
         result.set("Regions", regions);
@@ -2089,6 +2092,14 @@ public class AslExecutor {
     }
 
     /**
+     * The role a task calls an API as: its {@code Credentials} role, {@code credentialsRoleArn}, else the role of the
+     * state machine's execution.
+     */
+    private static String callingRole(StateMachine sm, String credentialsRoleArn) {
+        return credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn;
+    }
+
+    /**
      * AWS SDK integration for {@code sfn:startExecution}. Both this and the optimized
      * {@code states:startExecution} return {@code ExecutionArn} and {@code StartDate}; the
      * optimized one carries {@code StartDate} in epoch milliseconds, this one as an ISO-8601
@@ -2205,6 +2216,9 @@ public class AslExecutor {
             normalizeAwsSdkSchedulerTimestamp(object, "StartDate");
             normalizeAwsSdkSchedulerTimestamp(object, "EndDate");
             normalizeAwsSdkSchedulerTargetInput(object);
+            if (object.get("Target") instanceof ObjectNode target) {
+                object.set("Target", EcsTargetShape.toApi(target, Set.of()));
+            }
         }
         return normalized;
     }
@@ -2979,7 +2993,7 @@ public class AslExecutor {
                 && !parts[4].isEmpty();
     }
 
-    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region) {
+    private JsonNode invokeDynamoDb(String operation, JsonNode input, String region, String callerRoleArn) {
         String tableName = JsonNodes.asText(input.path("TableName"));
         Scope scope = dynamoDb.scope(region);
         switch (operation) {
@@ -2997,7 +3011,7 @@ public class AslExecutor {
             case "getItem" -> {
                 // The GetItem request as DynamoDB reads it, so ProjectionExpression and AttributesToGet decide
                 // which attributes come back, as the dynamodb:Attributes the task was authorized for say.
-                return dynamoDbRequest("GetItem", input, region, "DynamoDB.");
+                return dynamoDbRequest("GetItem", input, region, callerRoleArn, "DynamoDB.");
             }
             case "deleteItem" -> {
                 JsonNode key = input.path("Key");
@@ -3013,7 +3027,7 @@ public class AslExecutor {
             case "scan" -> {
                 // As getItem: the Scan request as DynamoDB reads it, so ProjectionExpression, AttributesToGet and
                 // Select decide what each item returns.
-                return dynamoDbRequest("Scan", input, region, "DynamoDB.");
+                return dynamoDbRequest("Scan", input, region, callerRoleArn, "DynamoDB.");
             }
             case "updateItem" -> {
                 JsonNode key = input.path("Key");
@@ -3044,17 +3058,24 @@ public class AslExecutor {
         }
     }
 
-    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region) {
+    private JsonNode invokeAwsSdkDynamoDb(String camelCaseAction, JsonNode input, String region,
+                                          String callerRoleArn) {
         // Convert camelCase to PascalCase (e.g., putItem → PutItem)
         String pascalAction = Character.toUpperCase(camelCaseAction.charAt(0)) + camelCaseAction.substring(1);
-        return dynamoDbRequest(pascalAction, input, region, "DynamoDb.");
+        return dynamoDbRequest(pascalAction, input, region, callerRoleArn, "DynamoDb.");
     }
 
-    /** One DynamoDB request through its JSON handler, a failure named with {@code errorPrefix}. */
-    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String errorPrefix) {
+    /**
+     * One DynamoDB request through its JSON handler, made as the task's role {@code callerRoleArn} (none for a state
+     * machine without one), a failure named with {@code errorPrefix}.
+     */
+    private JsonNode dynamoDbRequest(String pascalAction, JsonNode input, String region, String callerRoleArn,
+                                     String errorPrefix) {
         Response response;
         try {
-            response = dynamoDbJsonHandler.handle(pascalAction, input, region);
+            response = callerRoleArn == null
+                    ? dynamoDbJsonHandler.handle(pascalAction, input, region)
+                    : dynamoDbJsonHandler.handleAsRole(pascalAction, input, region, callerRoleArn);
         } catch (AwsException e) {
             throw new FailStateException(errorPrefix + e.getErrorCode(), e.getMessage());
         } catch (Exception e) {

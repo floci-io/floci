@@ -259,11 +259,11 @@ Responses are `application/json` with AWS AppSync wire shapes (`data` / `errors[
 | Unknown `apiId` | 404 | `NotFoundException` |
 | API exists but no executable schema (incl. PROCESSING) | **502** | `GraphQLSchemaException` — `No schema definition exists.` + `x-amzn-errortype` |
 | Unexpected failure | 500 | `InternalFailure` |
-| Missing/invalid/expired credentials, unconfigured mode, Lambda deny | **401** | `UnauthorizedException` — GraphQL does not run; `x-amzn-errortype` is set. Missing headers use message `Missing authorization header`. An `AWS_IAM` caller whose policies deny `appsync:GraphQL` gets `Permission denied`. |
+| Missing/invalid/expired credentials, unconfigured mode, Lambda deny | **401** | `UnauthorizedException` — GraphQL does not run; `x-amzn-errortype` is set. Missing headers use message `Missing authorization header`. An `AWS_IAM` caller whose policies allow `appsync:GraphQL` on none of the root fields it asks for gets `Permission denied`. |
 | `AWS_IAM` with a `SigV4` header that misses a part or a date, a date not in the ISO-8601 basic format, a credential without 5 parts, or a signed header the request lacks | **403** | `IncompleteSignatureException` with AWS's message. A missing part names a Base64 SHA-256 hash of the `Authorization` header. |
 | `AWS_IAM` signed outside 5 minutes, without `host` in `SignedHeaders`, scoped to another service, terminator or date, or with a signature that does not match | **400** | `BadRequestException` with AWS's message. A mismatch names the canonical request and the string to sign that Floci computed. |
 | `AWS_IAM` with an unknown access key, or a session token that does not fit the key | **403** | `UnrecognizedClientException`: `The security token included in the request is invalid`, ending with a period only when no token or an empty one came |
-| Field directive mismatch, Cognito group miss, Lambda `deniedFields`, IAM field DENY | **200** | Field is `null` and `errors[]` contains `Unauthorized` — `Not Authorized to access {field} on type {type}` (no `x-amzn-errortype`) |
+| Field directive mismatch, Cognito group miss, Lambda `deniedFields`, a root field the `AWS_IAM` caller's policies do not allow | **200** | Field is `null` and `errors[]` contains `Unauthorized` — `Not Authorized to access {field} on type {type}` (no `x-amzn-errortype`) |
 
 **Evidence for data-plane statuses** (empty/`[]`/`{}` → 400; missing schema → 502): AppSync team sample in [graphql/graphql-over-http#81](https://github.com/graphql/graphql-over-http/issues/81) (@robzhu). The management API Reference lists `GraphQLSchemaException` as HTTP 400 for “schema not valid” on management operations — a different surface than the GraphQL execute data plane.
 
@@ -287,7 +287,7 @@ Configured modes are the API default `authenticationType` plus `additionalAuthen
 | Mode | Emulator notes |
 |---|---|
 | API_KEY | Lookup by `ApiKey.id`, which is the key value (`da2-…`). Identity is absent (not `{}`). Default key expiry is 7 days when `expires` is omitted; stored `expires` is rounded down to the nearest hour. Create/UpdateApiKey require `expires` between 1 and 365 days from now (`ApiKeyValidityOutOfBoundsException`, 400). `deletes` is `expires` plus 60 days. |
-| AWS_IAM | Verifies a real header-signed SigV4 request (`appsync` service, fixed `/v1/apis/{apiId}/graphql` canonical path, 5-minute clock skew): the `Credential=` access key must resolve to a secret via `IamService`, and the signature must match. The legacy `test`/`test` pair is still emulator ALLOW, but it must be signed with secret `test` like any other key, and it is not a bypass. A temporary (`ASIA...`) credential must also present the `X-Amz-Security-Token` header issued with it, and a long-term key must present none, as on AWS. The `test` key takes any token. An unknown key is 403 and an unsigned one 401, and neither becomes the account-root identity. The checks run in AppSync's order. The scope's region is not checked: the query runs in its API's Region, whatever Region it is signed for. Known keys additionally evaluate `appsync:GraphQL`. |
+| AWS_IAM | Verifies a real header-signed SigV4 request (`appsync` service, fixed `/v1/apis/{apiId}/graphql` canonical path, 5-minute clock skew): the `Credential=` access key must resolve to a secret via `IamService`, and the signature must match. The legacy `test`/`test` pair is still emulator ALLOW, but it must be signed with secret `test` like any other key, and it is not a bypass. A temporary (`ASIA...`) credential must also present the `X-Amz-Security-Token` header issued with it, and a long-term key must present none, as on AWS. The `test` key takes any token. An unknown key is 403 and an unsigned one 401, and neither becomes the account-root identity. The checks run in AppSync's order. The scope's region is not checked: the query runs in its API's Region, whatever Region it is signed for. Known keys additionally evaluate `appsync:GraphQL` on each root field of the query, as `apis/{apiId}/types/Query/fields/{field}`, so a policy may name only certain fields. Its conditions are read with the caller's keys and those of the connection, such as `aws:SourceIp`. As in the [developer guide](https://docs.aws.amazon.com/appsync/latest/devguide/security-authz.html#aws-iam-authorization), a policy on a root field covers what the field returns. The root types are those the schema names. The action is read from the guide's policies by `tools/aws/fetch_appsync_graphql_permissions.py`. |
 | Cognito / OIDC | JWT signature is verified, not just decoded. Cognito checks the token against the issuing user pool's own RS256 signing key (`alg`, `kid`, issuer, audience/`clientId`, expiry); OIDC checks it against the configured issuer's published JWKS (via OIDC discovery), the same way the HTTP API JWT authorizer does. Both fail closed: an unreachable issuer, unsupported algorithm (including `none`), missing or unmatched `kid`, or bad signature is 401, and a JWKS key declared for another purpose is never used (see [JWT signing keys](api-gateway.md#jwt-signing-keys)). OIDC as the sole mode still skips the token's own `iss` claim check, but the signature is always verified against the configured issuer's keys. OIDC identity is `{sub, issuer, claims}` (no `sourceIp`). |
 | Lambda | AppSync `isAuthorized` contract via `LambdaService.invoke` (not an API Gateway policy document). |
 
@@ -339,13 +339,17 @@ configured `serviceRoleArn` before invoking a backing resource. A valid same-acc
 not present in Floci's IAM store remains permissive, as with STS AssumeRole. A known role must
 belong to the data source's account and partition, trust
 the AppSync service principal (`appsync.amazonaws.com`, the same in every partition), and have identity-policy permission for the requested operation and
-resource. An indexed DynamoDB Query or Scan checks the index ARN. RDS execution checks both
+resource. A DynamoDB data source's role is decided on each DynamoDB request the resolver's operation sends, as the
+same request made directly is decided: the action, the table, and for a Query or Scan of an index the index as well,
+with the condition keys the request gives. A table under a customer managed key also needs the role to be allowed
+`kms:Decrypt` on that key, which DynamoDB uses as the caller. RDS execution checks both
 `rds-data:ExecuteStatement` on the cluster and `secretsmanager:GetSecretValue` on the secret.
 Missing roles, missing trust, and insufficient permissions fail the field instead of calling
 the underlying service. IAM condition support here is limited to what Floci's trust and policy
 evaluators implement. `aws:SourceArn` and `aws:SourceAccount` trust conditions are checked for
 the calling API; identity-policy checks include `aws:RequestedRegion` for the resolver invocation.
-Unsupported trust conditions and unmapped DynamoDB operations fail closed. This is not a complete
+Unsupported trust conditions fail closed, and a DynamoDB operation the data source does not implement fails the
+field before any request is sent. This is not a complete
 emulation of AWS STS AssumeRole credentials.
 
 The GraphQL engine runs in the `floci-sidecar-graphql` container, so the sidecar walks the query and

@@ -1,6 +1,7 @@
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::ApiGateway::ClientCertificate	no create-only property: every update sets the description and the tags in place
 AWS::ApiGateway::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)
@@ -46,6 +47,7 @@ AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
+AWS::CodeBuild::SourceCredential	imports over the credential whose ARN the stack holds, whatever the template changed
 AWS::CodePipeline::CustomActionType	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Pipeline	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Webhook	wholesale request builder: the whole property node goes to the service
@@ -74,7 +76,6 @@ AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
-AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
@@ -102,7 +103,6 @@ AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::KinesisFirehose::DeliveryStream	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
-AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
 AWS::Lambda::Function	update not yet on the engine's changes (#6606)
 AWS::Lambda::LayerVersion	update not yet on the engine's changes (#6606)
 AWS::Lambda::MicrovmImage	update not yet on the engine's changes (#6606)

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.RoleTrustPolicies;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.ssoadmin.model.CustomerManagedPolicyReference;
 import io.floci.aws.services.ssoadmin.model.PermissionSet;
@@ -55,14 +56,13 @@ public class SsoPermissionSetRoleProvisioner {
             IamRole role = previous != null && previous.roleArn() != null ? trackedRole(previous) : null;
             boolean created = role == null;
             if (created) {
-                String roleName = "AWSReservedSSO_" + permissionSet.name() + "_"
+                String roleName = RoleTrustPolicies.identityCenterRolePrefix() + permissionSet.name() + "_"
                         + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
                 String path = "/aws-reserved/" + ServicePrincipals.of("sso") + "/"
                         + ("us-east-1".equals(instance.primaryRegion()) ? "" : instance.primaryRegion() + "/"); // partition-literal: AWS omits this region in Identity Center role paths.
-                // The local portal issues sessions after checking assignments. SAML federation is separate.
-                String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                        + "\"Principal\":{\"Service\":\"" + ServicePrincipals.of("sso")
-                        + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+                // The local portal issues sessions after checking assignments. The SAML provider is only named.
+                String trust = RoleTrustPolicies.identityCenter(instance.instanceArn(), instance.primaryRegion(),
+                        accountId);
                 role = iam.createRole(roleName, path, trust, null, 0, null);
             }
             Map<String, String> inline = permissionSet.inlinePolicy() == null

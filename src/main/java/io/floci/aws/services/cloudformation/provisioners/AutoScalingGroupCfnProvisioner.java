@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -57,10 +58,13 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             CfnPropertyTypes.propertyShape(LAUNCH_CONFIGURATION, "MetadataOptions");
 
     private final AutoScalingService autoScalingService;
+    private final AutoScalingNotifications notifications;
 
     @Inject
-    public AutoScalingGroupCfnProvisioner(AutoScalingService autoScalingService) {
+    public AutoScalingGroupCfnProvisioner(AutoScalingService autoScalingService,
+                                          AutoScalingNotifications notifications) {
         this.autoScalingService = autoScalingService;
+        this.notifications = notifications;
     }
 
     @Override
@@ -163,6 +167,10 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     if (snapshot.enabledMetrics() != null) {
                         reconcileMetricsCollection(snapshot.region(), snapshot.name(), snapshot.enabledMetrics());
                     }
+                    if (snapshot.notificationTypesByTopic() != null) {
+                        notifications.replace(snapshot.region(), snapshot.name(),
+                                snapshot.notificationTypesByTopic());
+                    }
                     return true;
                 } catch (Exception e) {
                     LOG.errorv("Could not restore Auto Scaling group update snapshot for {0}: {1}",
@@ -206,7 +214,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             InstanceMaintenancePolicy instanceMaintenancePolicy,
             AvailabilityZoneDistribution availabilityZoneDistribution,
             CapacityReservationSpecification capacityReservationSpecification,
-            List<String> enabledMetrics
+            List<String> enabledMetrics,
+            Map<String, List<String>> notificationTypesByTopic
     ) {}
 
     private static IllegalStateException unsupported(String resourceType) {
@@ -372,6 +381,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         List<String> terminationPolicies = ctx.resolveStringList(props, "TerminationPolicies");
         AsgOptionalFields optionalFields = resolveOptionalFields(props, ctx);
         List<String> metricsCollection = resolveMetricsCollection(props, ctx);
+        Map<String, List<String>> topics = resolveNotificationConfigurations(props, ctx);
+        notifications.validate(optionalFields.serviceLinkedRoleArn(), topics);
 
         // provision() re-runs on every UpdateStack, so a same-named group already on file must be
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
@@ -406,7 +417,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
                     existing.getInstanceMaintenancePolicy(),
                     existing.getAvailabilityZoneDistribution(),
                     existing.getCapacityReservationSpecification(),
-                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of()
+                    existing.getEnabledMetrics() != null ? List.copyOf(existing.getEnabledMetrics()) : List.of(),
+                    existing.getNotificationTypesByTopic()
             );
             try {
                 r.getAttributes().put(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
@@ -424,6 +436,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             if (metricsCollection != null) {
                 reconcileMetricsCollection(region, name, metricsCollection);
             }
+            if (!topics.isEmpty() || ctx.previouslyDeclared("NotificationConfigurations")) {
+                notifications.replace(region, name, topics);
+            }
             asg = requireAutoScalingGroup(region, name);
         } else {
             asg = autoScalingService.createAutoScalingGroup(region, name,
@@ -440,6 +455,9 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             if (metricsCollection != null && !metricsCollection.isEmpty()) {
                 autoScalingService.enableMetricsCollection(region, name, metricsCollection,
                         AutoScalingService.METRICS_GRANULARITY);
+            }
+            if (!topics.isEmpty()) {
+                notifications.replace(region, name, topics);
             }
             r.getAttributes().remove(CfnRollback.ASG_UPDATE_SNAPSHOT_ATTR);
         }
@@ -584,6 +602,21 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             autoScalingService.enableMetricsCollection(region, name, desired,
                     AutoScalingService.METRICS_GRANULARITY);
         }
+    }
+
+    /** The notification types each topic of {@code NotificationConfigurations} is told of; empty without any. */
+    private Map<String, List<String>> resolveNotificationConfigurations(JsonNode props, ProvisionContext ctx) {
+        Map<String, List<String>> topics = new LinkedHashMap<>();
+        JsonNode node = props != null ? ctx.engine().resolveNode(props.get("NotificationConfigurations")) : null;
+        if (node == null || !node.isArray()) {
+            return topics;
+        }
+        for (JsonNode entry : node) {
+            List<String> types = ctx.resolveStringList(entry, "NotificationTypes");
+            String topicArn = ctx.resolveOptional(entry, "TopicARN");
+            topics.computeIfAbsent(topicArn == null ? "" : topicArn, ignored -> new ArrayList<>()).addAll(types);
+        }
+        return topics;
     }
 
     private JsonNode objectProperty(JsonNode props, String name, ProvisionContext ctx) {

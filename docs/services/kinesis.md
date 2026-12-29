@@ -45,6 +45,28 @@
 | `UpdateShardCount` | - |
 <!-- floci:actions:end -->
 
+## Encrypted Streams under IAM Enforcement
+
+With [IAM enforcement](iam.md) on, a caller of a stream encrypted under a customer managed key also needs that key, as
+the [developer guide](https://docs.aws.amazon.com/streams/latest/dev/permissions-user-key-KMS.html) says:
+
+| Operation | Needed on the stream's key |
+|---|---|
+| `PutRecord`, `PutRecords` | `kms:GenerateDataKey` |
+| `GetRecords`, `SubscribeToShard` | `kms:Decrypt` |
+
+The request is decided against the caller's policies and the key's, with `kms:ViaService` naming Kinesis's endpoint and
+the stream's ARN as `kms:EncryptionContext:aws:kinesis:arn`. A refused caller gets `KMSAccessDeniedException`, a call on
+a stream whose key is disabled `KMSDisabledException`, one whose key is pending deletion `KMSInvalidStateException`,
+and one whose key no longer exists `KMSNotFoundException`. The default key, `alias/aws/kinesis`, needs no permission. With enforcement off nothing is checked, a disabled key
+included.
+
+A `GetRecords` is checked on the stream its `ShardIterator` reads, and on the one its `StreamARN` names if it gives
+one.
+
+Not checked: the key of a stream another service reads or writes with a role, such as a Lambda event source mapping or a
+pipe.
+
 ## Stream Listing
 
 `ListStreams` returns sorted `StreamNames`, with at most 100 names per page by default.
@@ -89,6 +111,10 @@ traffic should continue to use the JSON 1.1 Kinesis API on `/`.
 ## Stream Addressing
 
 Most actions accept either `StreamName` or `StreamARN` to identify a stream. When both are provided, `StreamName` takes precedence. `CreateStream` only accepts `StreamName`.
+
+A stream that does not exist answers `ResourceNotFoundException` with the message
+`Stream <name> under account <account> not found.` on every action but `GetShardIterator`, which names the shard. A
+missing shard or consumer is worded per action, as on AWS.
 
 ```bash
 # By name

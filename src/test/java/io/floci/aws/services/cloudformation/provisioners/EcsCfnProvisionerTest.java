@@ -27,6 +27,7 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.services.ecs.model.Volume;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -60,6 +61,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -152,19 +155,20 @@ class EcsCfnProvisionerTest {
 
     @Test
     void clusterUsesTheDeclaredNameAndExposesArn() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
 
         provisioner.provision(r, mapper.createObjectNode().put("ClusterName", "web"), ctx());
 
         assertEquals("web", r.getPhysicalId());
         assertEquals(CLUSTER_ARN, r.getAttributes().get("Arn"));
-        assertEquals(Set.of("Arn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Arn", EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR), r.getAttributes().keySet());
     }
 
     @Test
     void anUnnamedClusterGeneratesANameOnCreateAndKeepsItOnUpdate() {
-        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> cluster(inv.getArgument(0)));
+        when(ecs.createCluster(anyString(), eq(Map.of()), anyList(), eq(REGION)))
+                .thenAnswer(inv -> cluster(inv.getArgument(0)));
         StackResource created = resource("AWS::ECS::Cluster", "Cluster");
         provisioner.provision(created, mapper.createObjectNode(), ctx());
         String generated = created.getPhysicalId();
@@ -179,7 +183,7 @@ class EcsCfnProvisionerTest {
         // minting a second cluster.
         assertEquals(generated, updated.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(updated));
-        verify(ecs, times(2)).createCluster(eq(generated), isNull(), anyList(), eq(REGION));
+        verify(ecs, times(2)).createCluster(eq(generated), eq(Map.of()), anyList(), eq(REGION));
     }
 
     @Test
@@ -691,7 +695,7 @@ class EcsCfnProvisionerTest {
         assertEquals(SERVICE_ARN, r.getPhysicalId());
         assertEquals("front", r.getAttributes().get("Name"));
         assertEquals(SERVICE_ARN, r.getAttributes().get("ServiceArn"));
-        assertEquals(Set.of("Name", "ServiceArn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Name", "ServiceArn", EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR), r.getAttributes().keySet());
         ArgumentCaptor<CreateServiceRequest> request = ArgumentCaptor.forClass(CreateServiceRequest.class);
         verify(ecs).createService(request.capture(), eq(REGION));
         assertEquals("web", request.getValue().getCluster());
@@ -811,7 +815,7 @@ class EcsCfnProvisionerTest {
         InOrder order = inOrder(ecs);
         order.verify(ecs).createService(creating("web", "front"), eq(REGION));
         order.verify(ecs).awaitServiceStable(created);
-        assertEquals(Set.of("Name", "ServiceArn"), r.getAttributes().keySet(),
+        assertEquals(Set.of("Name", "ServiceArn", EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR), r.getAttributes().keySet(),
                 "a stable service is no longer marked for the create rollback");
     }
 
@@ -943,6 +947,154 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void anInPlaceUpdateThatDoesNotStabilizePutsBackTheTaskSettingsItDeclared() {
+        EcsServiceModel prior = service("front");
+        prior.setTaskDefinition(TASK_DEF_ARN);
+        prior.setEnableECSManagedTags(true);
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        EcsServiceModel updated = service("front");
+        EcsServiceModel restored = service("front");
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", "front");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, mapper.createObjectNode()
+                .put("Cluster", "web").put("ServiceName", "front").put("TaskDefinition", TASK_DEF_ARN)
+                .put("EnableExecuteCommand", true).put("PropagateTags", "SERVICE")
+                .put("HealthCheckGracePeriodSeconds", 30), ctx(SERVICE_ARN)));
+
+        ArgumentCaptor<UpdateServiceRequest> requests = ArgumentCaptor.forClass(UpdateServiceRequest.class);
+        verify(ecs, times(2)).updateService(requests.capture(), eq(REGION));
+        UpdateServiceRequest update = requests.getAllValues().getFirst();
+        assertEquals(true, update.getEnableExecuteCommand());
+        assertNull(update.getEnableECSManagedTags());
+        assertEquals("SERVICE", update.getPropagateTags());
+        assertEquals(30, update.getHealthCheckGracePeriodSeconds());
+        UpdateServiceRequest restore = requests.getAllValues().getLast();
+        assertEquals(false, restore.getEnableExecuteCommand());
+        assertNull(restore.getEnableECSManagedTags());
+        assertEquals("NONE", restore.getPropagateTags());
+        assertEquals(0, restore.getHealthCheckGracePeriodSeconds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"NONE", "service", ""})
+    void anUnsupportedPropagateTagsIsRefusedBeforeTheServiceIsCreated(String value) {
+        ObjectNode props = mapper.createObjectNode()
+                .put("Cluster", "web").put("TaskDefinition", TASK_DEF_ARN).put("PropagateTags", value);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("InvalidRequest", refused.getErrorCode());
+        assertEquals("Model validation failed (#/PropagateTags: " + value + " is not a valid enum value)",
+                refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aServiceIsCreatedWithTheTemplatesTags() {
+        when(ecs.createService(any(CreateServiceRequest.class), eq(REGION))).thenReturn(service("front"));
+
+        provisioner.provision(resource("AWS::ECS::Service", "Service"), withTeamTag("core"), ctx());
+
+        ArgumentCaptor<CreateServiceRequest> create = ArgumentCaptor.forClass(CreateServiceRequest.class);
+        verify(ecs).createService(create.capture(), eq(REGION));
+        assertEquals(Map.of("team", "core"), create.getValue().getTags());
+    }
+
+    @Test
+    void aServiceTagTheEcsApiRefusesIsRefusedBeforeTheServiceIsCreated() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                resource("AWS::ECS::Service", "Service"), withTeamTag("v".repeat(257)), ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void aServiceTagWithAReservedKeyIsRefusedBeforeTheServiceIsCreated() {
+        ObjectNode props = withTeamTag("core");
+        props.withArray("Tags").addObject().put("Key", "aws:ecs:serviceName").put("Value", "other");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::Service", "Service"), props, ctx()));
+
+        assertEquals("InvalidParameterException", refused.getErrorCode());
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).createService(any(CreateServiceRequest.class), anyString());
+    }
+
+    @Test
+    void anUpdateDrivesTheStacksOwnServiceTagsBeforeItStartsTasks() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(prior);
+        StackResource r = taggedService();
+
+        provisioner.provision(r, withTeamTag("platform"), ctx(SERVICE_ARN));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).untagResource(SERVICE_ARN, List.of("env"));
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "platform"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        assertEquals("[\"team\"]", r.getAttributes().get(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR));
+    }
+
+    @Test
+    void aRefusedUpdatePutsTheServiceTagsBack() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("team", "core", "env", "dev", "owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        AwsException refused = new AwsException("InvalidParameterException", "refused", 400);
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenThrow(refused);
+
+        assertSame(refused, assertThrows(AwsException.class,
+                () -> provisioner.provision(taggedService(), withTeamTag("platform"), ctx(SERVICE_ARN))));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "platform"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).tagResource(SERVICE_ARN, Map.of("team", "core", "env", "dev"));
+    }
+
+    @Test
+    void anUpdateThatDoesNotStabilizePutsTheServiceTagsBackBeforeItRestartsTasks() {
+        EcsServiceModel prior = service("front");
+        prior.setTags(Map.of("owner", "ops"));
+        when(ecs.serviceByArn(SERVICE_ARN)).thenReturn(prior);
+        EcsServiceModel updated = service("front");
+        EcsServiceModel restored = service("front");
+        when(ecs.updateService(any(UpdateServiceRequest.class), eq(REGION))).thenReturn(updated, restored);
+        doThrow(new AwsException("NotStabilized", "did not stabilize", 500)).when(ecs).awaitServiceStable(updated);
+
+        assertThrows(AwsException.class,
+                () -> provisioner.provision(taggedService(), withTeamTag("platform"), ctx(SERVICE_ARN)));
+
+        InOrder order = inOrder(ecs);
+        order.verify(ecs).awaitServiceStable(updated);
+        order.verify(ecs).untagResource(SERVICE_ARN, List.of("team", "env"));
+        order.verify(ecs).updateService(any(UpdateServiceRequest.class), eq(REGION));
+        order.verify(ecs).awaitServiceStable(restored);
+    }
+
+    /** A service whose last deployment wrote the tags {@code team} and {@code env}. */
+    private StackResource taggedService() {
+        StackResource r = resource("AWS::ECS::Service", "Service");
+        r.getAttributes().put("Name", "front");
+        r.getAttributes().put(EcsCfnProvisioner.SERVICE_TAG_KEYS_ATTR, "[\"team\",\"env\"]");
+        return r;
+    }
+
+    private ObjectNode withTeamTag(String value) {
+        ObjectNode props = serviceProps();
+        props.putArray("Tags").addObject().put("Key", "team").put("Value", value);
+        return props;
+    }
+
+    @Test
     void anInPlaceUpdateWhoseRestoreDoesNotStabilizeReportsTheRollbackFailure() {
         EcsServiceModel prior = service("front");
         prior.setTaskDefinition(TASK_DEF_ARN);
@@ -966,6 +1118,18 @@ class EcsCfnProvisionerTest {
         assertEquals(notStable, e, "the stabilization failure is what fails the update");
         assertEquals("restore did not stabilize", e.getSuppressed()[0].getMessage());
         assertTrue(r.getAttributes().get(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR).contains(SERVICE_ARN));
+    }
+
+    @Test
+    void aTaskDefinitionTagWithAReservedKeyIsRefusedBeforeTheRevisionIsRegistered() {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "core");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("AWS::ECS::TaskDefinition", "TaskDef"), props, ctx()));
+
+        assertEquals("Tag keys cannot start with aws:, which is reserved for AWS use.", refused.getMessage());
+        verify(ecs, never()).registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString());
     }
 
     @Test
@@ -1045,7 +1209,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void anUnchangedClusterHasNothingToRollBack() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         r = ProvisionContexts.provisionUpdate(provisioner, r,
@@ -1060,21 +1224,21 @@ class EcsCfnProvisionerTest {
     @Test
     void clusterSettingsAreAppliedOnCreate() {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
 
         provisioner.provision(r, clusterWithInsights("enabled"), ctx());
 
         // In the create itself, so no later call can fail and leave a cluster the rollback misses.
-        verify(ecs).createCluster("web", null, enabled, REGION);
+        verify(ecs).createCluster("web", Map.of(), enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
-        assertEquals(Set.of("Arn"), r.getAttributes().keySet());
+        assertEquals(Set.of("Arn", EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR), r.getAttributes().keySet());
     }
 
     @Test
     void aRenamedClusterTakesItsSettingsAtCreation() {
         List<ClusterSetting> enabled = List.of(new ClusterSetting("containerInsights", "enabled"));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("old");
         ObjectNode previous = clusterWithInsights("disabled").put("ClusterName", "old");
@@ -1082,7 +1246,7 @@ class EcsCfnProvisionerTest {
         r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("old", previous));
 
         assertEquals("web", r.getPhysicalId());
-        verify(ecs).createCluster("web", null, enabled, REGION);
+        verify(ecs).createCluster("web", Map.of(), enabled, REGION);
         verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
         assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
         assertTrue(provisioner.hasReplacementUpdate(r));
@@ -1096,7 +1260,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void removingTheDeclaredClusterNameCreatesAReplacementThatCanBeRolledBack() {
-        when(ecs.createCluster(anyString(), isNull(), anyList(), eq(REGION)))
+        when(ecs.createCluster(anyString(), eq(Map.of()), anyList(), eq(REGION)))
                 .thenAnswer(inv -> created(inv));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
@@ -1108,7 +1272,7 @@ class EcsCfnProvisionerTest {
         String generated = r.getPhysicalId();
         assertNotEquals("web", generated, "removing ClusterName replaces the cluster");
         assertTrue(generated.startsWith("my-stack-Cluster-"), generated);
-        verify(ecs).createCluster(generated, null, List.of(), REGION);
+        verify(ecs).createCluster(generated, Map.of(), List.of(), REGION);
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals("web", provisioner.updateCleanupPhysicalId(r));
         verify(ecs, never()).deleteCluster(anyString(), anyString());
@@ -1122,28 +1286,26 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
-    void aClusterThatAlreadyExistedGetsItsSettingsBackAndIsNotDeleted() {
-        // The idempotent create hands back a cluster the stack did not create, without the settings.
-        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
-        EcsCluster existing = cluster("web");
-        existing.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(existing);
-        AwsException failure = new AwsException("ServerException", "write failed", 500);
-        when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION))
-                .thenThrow(failure);
-        StackResource r = resource("AWS::ECS::Cluster", "Cluster");
+    void aClusterThatAlreadyExistsRefusesACreateAndAReplacementAndIsLeftAlone() {
+        when(ecs.describeClusters(List.of("web"), REGION)).thenReturn(List.of(cluster("web")));
+        StackResource added = resource("AWS::ECS::Cluster", "Cluster");
+        StackResource renamed = resource("AWS::ECS::Cluster", "Cluster");
+        renamed.setPhysicalId("old");
+        ObjectNode props = clusterWithInsights("enabled");
+        ObjectNode previous = clusterWithInsights("enabled").put("ClusterName", "old");
 
-        AwsException thrown = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, clusterWithInsights("enabled"), ctx()));
+        for (Executable provision : List.<Executable>of(
+                () -> provisioner.provision(added, props, ctx()),
+                () -> provisioner.provision(renamed, props, ctx("old", previous)))) {
+            assertEquals("AlreadyExists", assertThrows(AwsException.class, provision).getErrorCode());
+        }
 
-        assertSame(failure, thrown);
-        // The failed call may have changed them, and nothing else puts back a cluster the stack found.
-        verify(ecs).updateClusterSettings("web", priorSettings, REGION);
         // Without an id, neither a create rollback nor an update that added this resource deletes it.
-        assertNull(r.getPhysicalId());
-        verify(ecs, never()).deleteCluster(anyString(), anyString());
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
-        assertFalse(r.getAttributes().containsKey(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR));
+        assertNull(added.getPhysicalId());
+        assertEquals("old", renamed.getPhysicalId());
+        verify(ecs, never()).createCluster(anyString(), any(), any(), anyString());
+        verify(ecs, never()).updateClusterSettings(anyString(), any(), anyString());
+        verify(ecs, never()).tagResource(anyString(), any());
     }
 
     private EcsCluster created(InvocationOnMock inv) {
@@ -1160,7 +1322,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = priorValue == null ? null : List.of(new ClusterSetting("containerInsights", priorValue));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         ObjectNode previous = priorValue == null ? mapper.createObjectNode().put("ClusterName", "web")
@@ -1184,7 +1346,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         AwsException failure = new AwsException("ServerException", "write failed", 500);
         when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION))
                 .thenThrow(failure);
@@ -1207,7 +1369,7 @@ class EcsCfnProvisionerTest {
     void aSettingsRestoreThatAlsoFailsIsRecordedAsARollbackFailure() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         AwsException failure = new AwsException("ServerException", "write failed", 500);
         AwsException restoreFailure = new AwsException("ServerException", "still failing", 500);
         when(ecs.updateClusterSettings(eq("web"), any(), eq(REGION))).thenThrow(failure, restoreFailure);
@@ -1229,7 +1391,7 @@ class EcsCfnProvisionerTest {
         List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
         EcsCluster prior = cluster("web");
         prior.setSettings(priorSettings);
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         when(ecs.updateClusterSettings(eq("web"), any(), eq(REGION)))
                 .thenThrow(new AwsException("ServerException", "write failed", 500))
                 .thenThrow(new AwsException("ServerException", "still failing", 500))
@@ -1252,10 +1414,83 @@ class EcsCfnProvisionerTest {
     }
 
     @Test
+    void aFailedTaskDefinitionTagUpdatePutsBackTheTagsItRemoved() {
+        doThrow(new AwsException("ServerException", "write failed", 500))
+                .when(ecs).tagResource(TASK_DEF_ARN, Map.of("env", "prod"));
+
+        StackResource attempted = replaceTeamTagWithEnvTag();
+
+        InOrder calls = inOrder(ecs);
+        calls.verify(ecs).untagResource(TASK_DEF_ARN, List.of("team"));
+        calls.verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(attempted.getAttributes().containsKey(EcsCfnProvisioner.TASK_DEFINITION_TAGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
+    void aTaskDefinitionTagRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
+        doThrow(new AwsException("ServerException", "write failed", 500)).when(ecs).tagResource(any(), any());
+        StackResource attempted = replaceTeamTagWithEnvTag();
+        StackResource previous = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        previous.setPhysicalId(TASK_DEF_ARN);
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        clearInvocations(ecs);
+        doNothing().when(ecs).tagResource(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(previous));
+
+        verify(ecs).tagResource(TASK_DEF_ARN, Map.of("team", "core"));
+        assertFalse(previous.getAttributes().containsKey(EcsCfnProvisioner.TASK_DEFINITION_TAGS_SNAPSHOT_ATTR));
+    }
+
+    /** A tag-only update, expected to fail, from {@code team=core} to {@code env=prod}. */
+    private StackResource replaceTeamTagWithEnvTag() {
+        TaskDefinition prior = new TaskDefinition();
+        prior.setTaskDefinitionArn(TASK_DEF_ARN);
+        prior.setStatus(EcsService.STATUS_ACTIVE);
+        prior.setTags(Map.of("team", "core"));
+        when(ecs.describeTaskDefinition(TASK_DEF_ARN, REGION)).thenReturn(prior);
+        StackResource attempted = resource("AWS::ECS::TaskDefinition", "TaskDef");
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, taskDefinitionTagged("env", "prod"),
+                ctx(TASK_DEF_ARN, taskDefinitionTagged("team", "core"))));
+        return attempted;
+    }
+
+    private ObjectNode taskDefinitionTagged(String key, String value) {
+        ObjectNode props = mapper.createObjectNode().put("Family", "web");
+        props.putArray("Tags").addObject().put("Key", key).put("Value", value);
+        return props;
+    }
+
+    @Test
+    void aFailedClusterTagUpdatePutsBackTheTagsAndTheSettings() {
+        List<ClusterSetting> priorSettings = List.of(new ClusterSetting("containerInsights", "disabled"));
+        EcsCluster prior = cluster("web");
+        prior.setSettings(priorSettings);
+        prior.setTags(Map.of("team", "core"));
+        when(ecs.createCluster(eq("web"), any(), anyList(), eq(REGION))).thenReturn(prior);
+        doThrow(new AwsException("ServerException", "write failed", 500))
+                .when(ecs).tagResource(prior.getClusterArn(), Map.of("env", "prod"));
+        StackResource attempted = resource("AWS::ECS::Cluster", "Cluster");
+        attempted.setPhysicalId("web");
+        attempted.getAttributes().put("Arn", prior.getClusterArn());
+        attempted.getAttributes().put(EcsCfnProvisioner.CLUSTER_TAG_KEYS_ATTR, "[\"team\"]");
+        ObjectNode props = clusterWithInsights("enhanced");
+        props.putArray("Tags").addObject().put("Key", "env").put("Value", "prod");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(attempted, props, ctx("web")));
+
+        InOrder calls = inOrder(ecs);
+        calls.verify(ecs).untagResource(prior.getClusterArn(), List.of("team"));
+        calls.verify(ecs).tagResource(prior.getClusterArn(), Map.of("team", "core"));
+        calls.verify(ecs).updateClusterSettings("web", priorSettings, REGION);
+        assertFalse(attempted.getAttributes().containsKey(EcsCfnProvisioner.CLUSTER_TAGS_SNAPSHOT_ATTR));
+    }
+
+    @Test
     void aRestoreThatSucceededLeavesNothingToCarryOver() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         when(ecs.updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enhanced")), REGION))
                 .thenThrow(new AwsException("ServerException", "write failed", 500));
         StackResource previous = resource("AWS::ECS::Cluster", "Cluster");
@@ -1272,7 +1507,7 @@ class EcsCfnProvisionerTest {
     void aCommittedSettingsUpdateDropsItsSnapshot() {
         EcsCluster prior = cluster("web");
         prior.setSettings(List.of(new ClusterSetting("containerInsights", "disabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(prior);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(prior);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.setPhysicalId("web");
         r = ProvisionContexts.provisionUpdate(provisioner, r, clusterWithInsights("enabled"), ctx("web"));
@@ -1286,7 +1521,7 @@ class EcsCfnProvisionerTest {
     void anUnchangedSettingIsNotReappliedAndDropsAnEarlierSnapshot() {
         EcsCluster current = cluster("web");
         current.setSettings(List.of(new ClusterSetting("containerInsights", "enabled")));
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(current);
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(current);
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR,
                 "{\"region\":\"us-east-1\",\"settings\":null}");
@@ -1299,7 +1534,7 @@ class EcsCfnProvisionerTest {
 
     @Test
     void conditionalClusterSettingsAreResolvedBeforeTheyAreRead() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         StackResource r = resource("AWS::ECS::Cluster", "Cluster");
         ObjectNode props = clusterWithInsights("enabled");
         JsonNode resolved = props.get("ClusterSettings");
@@ -1311,7 +1546,8 @@ class EcsCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx);
 
-        verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
+        verify(ecs).createCluster("web", Map.of(),
+                List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
     }
 
     @Test
@@ -1328,13 +1564,14 @@ class EcsCfnProvisionerTest {
 
     @Test
     void aClusterSettingResolvedToNoValueIsDropped() {
-        when(ecs.createCluster(eq("web"), isNull(), anyList(), eq(REGION))).thenReturn(cluster("web"));
+        when(ecs.createCluster(eq("web"), eq(Map.of()), anyList(), eq(REGION))).thenReturn(cluster("web"));
         ObjectNode props = clusterWithInsights("enabled");
         ((ArrayNode) props.get("ClusterSettings")).add("");
 
         provisioner.provision(resource("AWS::ECS::Cluster", "Cluster"), props, ctx());
 
-        verify(ecs).updateClusterSettings("web", List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
+        verify(ecs).createCluster("web", Map.of(),
+                List.of(new ClusterSetting("containerInsights", "enabled")), REGION);
     }
 
     private ObjectNode clusterWithInsights(String value) {

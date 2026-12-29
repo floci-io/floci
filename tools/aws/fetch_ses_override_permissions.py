@@ -44,11 +44,11 @@ from __future__ import annotations
 import html
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 import vendored_sources
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/ses/latest/dg/configuration-overrides.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -211,12 +211,6 @@ def build(fetch) -> dict:
         "requirements": requirements(page),
         "conditionKeys": condition_keys(page),
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, fetch=fetch_url) -> bool:

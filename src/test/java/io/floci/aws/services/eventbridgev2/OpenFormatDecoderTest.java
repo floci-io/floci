@@ -16,6 +16,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,6 +25,8 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -333,7 +336,7 @@ class OpenFormatDecoderTest {
     void theIamRefusalBeatsAnUnknownId() {
         enforce();
         doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
-                .authorizeForwardedEntryResource(AUTH, ACTION, "*");
+                .authorizeForwardedEntryResource(AUTH, ACTION, "*", Map.of());
 
         assertEquals(ACCESS_DENIED, readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
     }
@@ -352,7 +355,7 @@ class OpenFormatDecoderTest {
         when(iam.enforces()).thenReturn(false);
 
         assertNull(readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
-        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any(), any());
     }
 
     @Test
@@ -361,8 +364,8 @@ class OpenFormatDecoderTest {
         enforce();
 
         assertNull(readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
-        verify(iam).authorizeForwardedEntryResource(AUTH, ACTION, REGISTRY_ARN);
-        verify(iam).authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN);
+        verify(iam).authorizeForwardedEntryResource(AUTH, ACTION, REGISTRY_ARN, Map.of());
+        verify(iam).authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN, Map.of());
     }
 
     @Test
@@ -370,10 +373,10 @@ class OpenFormatDecoderTest {
         register("AVRO", "\"string\"");
         enforce();
         doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
-                .authorizeForwardedEntryResource(AUTH, ACTION, REGISTRY_ARN);
+                .authorizeForwardedEntryResource(AUTH, ACTION, REGISTRY_ARN, Map.of());
 
         assertEquals(ACCESS_DENIED, readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
-        verify(iam, never()).authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN);
+        verify(iam, never()).authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN, Map.of());
     }
 
     @Test
@@ -381,7 +384,7 @@ class OpenFormatDecoderTest {
         register("AVRO", "\"string\"");
         enforce();
         doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
-                .authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN);
+                .authorizeForwardedEntryResource(AUTH, ACTION, SCHEMA_ARN, Map.of());
 
         assertEquals(ACCESS_DENIED, readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
     }
@@ -391,7 +394,7 @@ class OpenFormatDecoderTest {
         register("AVRO", "\"string\"");
         enforce();
         doThrow(new AwsException("InvalidClientTokenId", "bad", 403)).when(iam)
-                .authorizeForwardedEntryResource(eq(AUTH), eq(ACTION), any());
+                .authorizeForwardedEntryResource(eq(AUTH), eq(ACTION), any(), any());
 
         assertThrows(AwsException.class, () -> readAs(GLUE_REGISTRY, AVRO, validAvro()));
     }
@@ -400,14 +403,14 @@ class OpenFormatDecoderTest {
     void anUnknownIdIsCheckedOnEveryResource() {
         enforce();
         doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
-                .authorizeForwardedEntryResource(AUTH, ACTION, "*");
+                .authorizeForwardedEntryResource(AUTH, ACTION, "*", Map.of());
         assertEquals(ACCESS_DENIED, readAs(GLUE_REGISTRY, AVRO, validAvro()).refusal());
 
         IamEnforcementFilter allowing = mock(IamEnforcementFilter.class);
         when(allowing.enforces()).thenReturn(true);
         OpenFormatDecoder allowed = new OpenFormatDecoder(glue, allowing, confluent, events, regions);
         assertEquals(NOT_FOUND, allowed.read(GLUE_REGISTRY, AVRO, validAvro(), REGION, AUTH).refusal());
-        verify(allowing).authorizeForwardedEntryResource(AUTH, ACTION, "*");
+        verify(allowing).authorizeForwardedEntryResource(AUTH, ACTION, "*", Map.of());
     }
 
     @Test
@@ -416,7 +419,7 @@ class OpenFormatDecoderTest {
         enforce();
 
         assertNull(read(GLUE_REGISTRY, AVRO, validAvro()).refusal());
-        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any(), any());
     }
 
     @Test
@@ -603,6 +606,8 @@ class OpenFormatDecoderTest {
     }
 
     private static final String CONNECTION_ARN = "arn:aws:events:us-east-1:000000000000:connection/c/abc";
+    private static final String CONNECTION_SECRET_ARN =
+            "arn:aws:secretsmanager:us-east-1:000000000000:secret:events!connection/c/abc";
     private static final String REGISTRY_URI = "https://registry.example.com";
     private static final String CONFLUENT_ACTION = "events:RetrieveConnectionCredentials";
     private static final String AVRO_ORDER = "{\"type\":\"record\",\"name\":\"Order\",\"namespace\":\"ex\","
@@ -625,6 +630,7 @@ class OpenFormatDecoderTest {
 
     private Connection connectionExists() {
         Connection connection = new Connection();
+        connection.setSecretArn(CONNECTION_SECRET_ARN);
         when(events.connection(CONNECTION_ARN, REGION)).thenReturn(Optional.of(connection));
         return connection;
     }
@@ -667,7 +673,7 @@ class OpenFormatDecoderTest {
 
         assertEquals("Malformed Confluent wire format: payload shorter than header", shortPayload.refusal());
         assertEquals(RawEvents.NOT_COUNTED, shortPayload.size());
-        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any(), any());
         verifyNoInteractions(confluent, events);
     }
 
@@ -685,16 +691,39 @@ class OpenFormatDecoderTest {
     @Test
     void theCallerNeedsRetrieveConnectionCredentialsOnTheConnection() {
         enforce();
+        connectionExists();
         doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
-                .authorizeForwardedEntryResource(AUTH, CONFLUENT_ACTION, CONNECTION_ARN);
+                .authorizeForwardedEntryResource(AUTH, CONFLUENT_ACTION, CONNECTION_ARN, Map.of());
         byte[] data = confluentWire(7, (byte) 2, (byte) 'a');
 
         RawEvents.Entry denied = decoder.read(confluentRegistry(CONNECTION_ARN), AVRO, data, REGION, AUTH);
 
         assertEquals("Access denied to schema registry for schema: 7", denied.refusal());
         assertEquals(data.length, denied.size());
-        verify(events, never()).connection(any(), any());
         verifyNoInteractions(confluent);
+    }
+
+    /**
+     * EventBridge user guide: "Grant the publishing identity permission to read that connection's credentials", with
+     * {@code secretsmanager:GetSecretValue} and {@code secretsmanager:DescribeSecret} on its secret where {@code
+     * aws:ViaAWSService} is true.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"})
+    void theCallerNeedsToReadTheConnectionsSecretThroughEventBridge(String action) {
+        Map<String, List<String>> viaService = Map.of("aws:ViaAWSService", List.of("true"));
+        enforce();
+        connectionExists();
+        registryServes(1, "AVRO", "\"string\"");
+        byte[] data = confluentWire(1, (byte) 2, (byte) 'a');
+
+        assertNull(decoder.read(confluentRegistry(CONNECTION_ARN), AVRO, data, REGION, AUTH).refusal());
+        verify(iam).authorizeForwardedEntryResource(AUTH, action, CONNECTION_SECRET_ARN, viaService);
+
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
+                .authorizeForwardedEntryResource(AUTH, action, CONNECTION_SECRET_ARN, viaService);
+        assertEquals("Access denied to schema registry for schema: 1",
+                decoder.read(confluentRegistry(CONNECTION_ARN), AVRO, data, REGION, AUTH).refusal());
     }
 
     @Test
@@ -706,7 +735,7 @@ class OpenFormatDecoderTest {
         RawEvents.Entry read = readConfluent(AVRO, confluentWire(1, (byte) 2, (byte) 'a'));
 
         assertNull(read.refusal());
-        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any(), any());
     }
 
     @Test

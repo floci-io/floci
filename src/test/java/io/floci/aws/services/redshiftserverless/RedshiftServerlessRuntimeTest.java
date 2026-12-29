@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -43,6 +44,8 @@ class RedshiftServerlessRuntimeTest {
     private static final String REGION = "us-east-1";
     private static final String BACKEND_ID = "serverless_us-east-1_my-wg";
     private static final String RELAY_KEY = ACCOUNT + ":" + BACKEND_ID;
+    private static final String WORKGROUP_ARN = "arn:aws:redshift-serverless:" + REGION + ":" + ACCOUNT
+            + ":workgroup/11111111-2222-3333-4444-555555555555";
     private static final Endpoint ENDPOINT = new Endpoint("localhost", 7100);
 
     private final RedshiftContainerManager containers = mock(RedshiftContainerManager.class);
@@ -57,10 +60,11 @@ class RedshiftServerlessRuntimeTest {
     private PasswordValidator startAndCaptureValidator(RedshiftServerlessRuntime.AdminCredentials admin) {
         when(containers.start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless")).thenReturn(handle());
         runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, false,
-                () -> Optional.ofNullable(admin));
+                () -> Optional.ofNullable(admin), WORKGROUP_ARN);
         ArgumentCaptor<PasswordValidator> validator = ArgumentCaptor.forClass(PasswordValidator.class);
         verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), eq("172.17.0.5"), eq(5432), eq("localhost"),
-                eq("root"), eq("Secret123"), eq("analytics"), validator.capture(), eq(List.of()));
+                eq("root"), eq("Secret123"), eq("analytics"), validator.capture(), eq(List.of()),
+                isNull(), eq(WORKGROUP_ARN));
         return validator.getValue();
     }
 
@@ -69,13 +73,14 @@ class RedshiftServerlessRuntimeTest {
         when(containers.start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless")).thenReturn(handle());
 
         RedshiftServerlessRuntime.Backend backend = runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123",
-                "analytics", ENDPOINT, false, Optional::empty);
+                "analytics", ENDPOINT, false, Optional::empty, WORKGROUP_ARN);
 
         assertEquals(new RedshiftServerlessRuntime.Backend("172.17.0.5", 5432), backend);
         InOrder order = inOrder(containers, proxies);
         order.verify(containers).start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless");
         order.verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), eq("172.17.0.5"), eq(5432), eq("localhost"),
-                eq("root"), eq("Secret123"), eq("analytics"), any(PasswordValidator.class), eq(List.of()));
+                eq("root"), eq("Secret123"), eq("analytics"), any(PasswordValidator.class), eq(List.of()),
+                isNull(), eq(WORKGROUP_ARN));
         verify(containers, never()).adoptOrStart(any(), any(), any(), any(), any(), any());
     }
 
@@ -142,10 +147,10 @@ class RedshiftServerlessRuntimeTest {
     void failedAdoptedProxyUsesRecoveryRollback() {
         when(containers.adoptOrStart(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless")).thenReturn(handle());
         doThrow(new RuntimeException("port in use")).when(proxies).startProxy(any(), anyInt(), any(), anyInt(),
-                any(), any(), any(), any(), any(PasswordValidator.class), any());
+                any(), any(), any(), any(), any(PasswordValidator.class), any(), any(), any());
 
         assertThrows(RuntimeException.class, () -> runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123",
-                "analytics", ENDPOINT, true, Optional::empty));
+                "analytics", ENDPOINT, true, Optional::empty, WORKGROUP_ARN));
 
         verify(proxies).stopProxy(RELAY_KEY);
         verify(containers).rollbackStartup(ACCOUNT, BACKEND_ID);
@@ -156,22 +161,23 @@ class RedshiftServerlessRuntimeTest {
     void adoptReattachesToASurvivingContainer() {
         when(containers.adoptOrStart(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless")).thenReturn(handle());
 
-        runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, true, Optional::empty);
+        runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123", "analytics", ENDPOINT, true, Optional::empty,
+                WORKGROUP_ARN);
 
         verify(containers, never()).start(any(), any(), any(), any(), any(), any());
         verify(proxies).startProxy(eq(RELAY_KEY), eq(7100), any(), anyInt(), any(), any(), any(), any(),
-                any(PasswordValidator.class), any());
+                any(PasswordValidator.class), any(), any(), any());
     }
 
     @Test
     void aProxyThatFailsToStartRollsBackTheContainerAndCredentials() {
         when(containers.start(ACCOUNT, BACKEND_ID, "root", "Secret123", "analytics", "serverless")).thenReturn(handle());
         doThrow(new RuntimeException("port in use")).when(proxies).startProxy(any(), anyInt(), any(), anyInt(),
-                any(), any(), any(), any(), any(PasswordValidator.class), any());
+                any(), any(), any(), any(), any(PasswordValidator.class), any(), any(), any());
         broker.issue(ACCOUNT, BACKEND_ID, "IAM:alice", List.of(), 900);
 
         assertThrows(RuntimeException.class, () -> runtime.start(ACCOUNT, REGION, "my-wg", "root", "Secret123",
-                "analytics", ENDPOINT, false, Optional::empty));
+                "analytics", ENDPOINT, false, Optional::empty, WORKGROUP_ARN));
 
         verify(proxies).stopProxy(RELAY_KEY);
         verify(containers).rollbackStartup(ACCOUNT, BACKEND_ID);

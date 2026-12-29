@@ -1,13 +1,13 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.core.common.concurrent.SocketDeadline;
 import io.floci.aws.services.ec2.Ec2InstancePorts;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elbv2.model.TargetDescription;
 import io.floci.aws.services.elbv2.model.TargetGroup;
 import io.floci.core.lifecycle.Resettable;
-import io.netty.handler.ssl.util.InsecureTrustManagerFactory;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import jakarta.annotation.PreDestroy;
@@ -16,7 +16,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.HttpsURLConnection;
-import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
 import java.io.IOException;
 import java.net.HttpURLConnection;
@@ -25,7 +24,6 @@ import java.net.Proxy;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
-import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +43,8 @@ public class ElbV2HealthChecker implements Resettable {
     private final EmulatorConfig config;
     private final Ec2Service ec2Service;
     private final Ec2InstancePorts instancePorts;
-    private final SSLSocketFactory backendTls = backendTls();
+    // ALB encrypts target connections without validating target certificates.
+    private final SSLSocketFactory backendTls = HttpProbes.anyCertificate().getSocketFactory();
 
     // tgArn → (targetKey → TargetState)
     private final Map<String, Map<String, TargetState>> states = new ConcurrentHashMap<>();
@@ -321,17 +320,6 @@ public class ElbV2HealthChecker implements Resettable {
             return conn.getResponseCode();
         } finally {
             conn.disconnect();
-        }
-    }
-
-    private static SSLSocketFactory backendTls() {
-        try {
-            // ALB encrypts target connections without validating target certificates.
-            SSLContext context = SSLContext.getInstance("TLS");
-            context.init(null, InsecureTrustManagerFactory.INSTANCE.getTrustManagers(), null);
-            return context.getSocketFactory();
-        } catch (GeneralSecurityException e) {
-            throw new IllegalStateException("Cannot initialize ELBv2 backend TLS", e);
         }
     }
 

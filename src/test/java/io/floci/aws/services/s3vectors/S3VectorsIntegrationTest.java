@@ -577,6 +577,42 @@ class S3VectorsIntegrationTest {
             .body("message", equalTo("The specified vector bucket could not be found"));
     }
 
+    @Test
+    @Order(25)
+    void indexModesAreServed() {
+        String bucket = "mode-" + UUID.randomUUID();
+        given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+            .post("/CreateVectorBucket").then().statusCode(200);
+        try {
+            given().contentType(JSON_CONTENT_TYPE).body("""
+                    {"vectorBucketName":"%s","indexName":"mode-index","dimension":1,"dataType":"float32",
+                    "distanceMetric":"cosine"}
+                    """.formatted(bucket))
+                .post("/CreateIndex").then().statusCode(200);
+
+            given().contentType(JSON_CONTENT_TYPE)
+                .body("{\"vectorBucketName\":\"" + bucket + "\",\"defaultIndexMode\":\"ENHANCED\"}")
+                .post("/PutVectorBucketDefaultIndexMode").then().statusCode(200);
+            given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+                .post("/GetVectorBucket").then().statusCode(200)
+                .body("vectorBucket.defaultIndexMode", equalTo("ENHANCED"));
+            String index = "{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"mode-index\"";
+            given().contentType(JSON_CONTENT_TYPE).body(index + ",\"indexMode\":\"ENHANCED\"}")
+                .post("/UpdateIndexMode").then().statusCode(200);
+            given().contentType(JSON_CONTENT_TYPE).body(index + "}")
+                .post("/GetIndex").then().statusCode(200).body("index.indexMode", equalTo("ENHANCED"));
+            for (String mode : List.of("", ",\"indexMode\":\"FAST\"")) {
+                given().contentType(JSON_CONTENT_TYPE).body(index + mode + "}")
+                    .post("/UpdateIndexMode").then().statusCode(400).body("__type", equalTo("ValidationException"));
+            }
+        } finally {
+            given().contentType(JSON_CONTENT_TYPE)
+                .body("{\"vectorBucketName\":\"" + bucket + "\",\"indexName\":\"mode-index\"}").post("/DeleteIndex");
+            given().contentType(JSON_CONTENT_TYPE).body("{\"vectorBucketName\":\"" + bucket + "\"}")
+                .post("/DeleteVectorBucket");
+        }
+    }
+
     // Self-contained: each test below creates its own bucket/index so it doesn't depend on the
     // ordered setup/teardown sequence above.
 

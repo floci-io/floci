@@ -252,7 +252,7 @@ class ApiGatewayV2RouteAuthorizerDropTest {
                 mapper.readTree("{" + ROUTE_BASE.formatted(apiId) + ",\"Target\":\"integrations/int-1\"}"));
 
         assertTrue(result.getStatus().endsWith("_FAILED"), result.getStatus());
-        assertEquals("Route not found", result.getStatusReason());
+        assertEquals("Invalid route identifier specified", result.getStatusReason());
         assertEquals(created.getPhysicalId(), result.getPhysicalId());
         assertEquals("integrations/int-1", route(created).getTarget());
     }

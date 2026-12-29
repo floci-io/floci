@@ -1,6 +1,8 @@
 package io.floci.aws.testing;
 
 import io.restassured.specification.RequestSpecification;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.Map;
 
@@ -8,6 +10,15 @@ import static io.restassured.RestAssured.given;
 
 public final class QueryRequests {
     private QueryRequests() {}
+
+    /** The parameters a query handler is given, from their names and values in turn. */
+    public static MultivaluedMap<String, String> params(String... namesAndValues) {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        for (int i = 0; i < namesAndValues.length; i += 2) {
+            params.add(namesAndValues[i], namesAndValues[i + 1]);
+        }
+        return params;
+    }
 
     static RequestSpecification formRequest() {
         return given().contentType("application/x-www-form-urlencoded");

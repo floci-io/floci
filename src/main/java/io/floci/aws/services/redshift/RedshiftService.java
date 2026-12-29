@@ -18,6 +18,7 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.redshift.RedshiftEventCatalog.EventInfo;
@@ -77,6 +78,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiConsumer;
@@ -103,10 +105,8 @@ public class RedshiftService implements ManagedSecretRotator {
     private final AccountAwareStorageBackend<Snapshot> snapshotCopies;
     private final AccountAwareStorageBackend<ClusterParameterGroup> parameterGroups;
     private final AccountAwareStorageBackend<ClusterSubnetGroup> subnetGroups;
-    private static final int MIN_INTEGRATION_RECORDS = 20;
     private static final String S3_EVENT_SOURCE_TYPE = "s3-event-notifications";
     private static final int MAX_S3_INTEGRATIONS_PER_TARGET = 50;
-    private static final int MAX_INTEGRATION_RECORDS = 100;
     private static final int MAX_INTEGRATION_DESCRIPTION = 1000;
     private static final int MAX_INTEGRATION_NAME = 63;
     // Modelled constraint on CreateIntegration.IntegrationName: a letter first, then alphanumeric
@@ -140,6 +140,25 @@ public class RedshiftService implements ManagedSecretRotator {
     private final ConcurrentHashMap<ResourceKey, ResourceLock> resourceLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ResourceKey> managedRotationReservations = new ConcurrentHashMap<>();
     private final List<BiConsumer<String, String>> clusterRemovalListeners = new CopyOnWriteArrayList<>();
+    private final Map<String, TagStore> tagStores = new ConcurrentSkipListMap<>();
+
+    /**
+     * The tags of one resource type that another service stores, which CreateTags, DeleteTags and
+     * DescribeTags reach through the type in the resource's ARN.
+     */
+    public interface TagStore {
+
+        /** The tags of {@code id} in the request's account and Region; ResourceNotFoundFault when there is none. */
+        Map<String, String> tags(String id);
+
+        void replaceTags(String id, Map<String, String> tags);
+
+        /** The tags of every such resource of the request's account and Region, by id. */
+        Map<String, Map<String, String>> tagsById();
+
+        /** The tags stored under {@code id} in {@code accountId} and {@code region}, read in place; null when none. */
+        Map<String, String> storedTags(String accountId, String region, String id);
+    }
 
     private record ResourceKey(String accountId, String kind, String identifier) { }
 
@@ -419,7 +438,8 @@ public class RedshiftService implements ManagedSecretRotator {
                         handle.getHost(), handle.getPort(), endpoint.getAddress(),
                         cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
                         passwordValidatorFor(entry.accountId(), cluster.getClusterIdentifier()),
-                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                        cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                        clusterArn(entry.accountId(), cluster));
                 cluster.setContainerHost(handle.getHost());
                 cluster.setContainerPort(handle.getPort());
                 cluster.setEndpoint(endpoint);
@@ -534,7 +554,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, identifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, identifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -691,12 +712,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (integrationName == null || integrationName.isBlank()) {
             throw new AwsException("InvalidParameterValue", "IntegrationName is required.", 400);
         }
-        if (integrationName.length() > MAX_INTEGRATION_NAME
-                || !INTEGRATION_NAME.matcher(integrationName).matches()) {
-            throw new AwsException("InvalidParameterValue",
-                    "IntegrationName must match " + INTEGRATION_NAME_PATTERN
-                            + " and be at most " + MAX_INTEGRATION_NAME + " characters.", 400);
-        }
+        requireValidIntegrationName(integrationName);
         if (sourceArn == null || sourceArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "SourceArn is required.", 400);
         }
@@ -746,10 +762,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     "TargetArn must identify a Redshift Serverless namespace or a provisioned Redshift cluster.",
                     400);
         }
-        if (description != null && description.length() > MAX_INTEGRATION_DESCRIPTION) {
-            throw new AwsException("InvalidParameterValue",
-                    "Description must be at most " + MAX_INTEGRATION_DESCRIPTION + " characters.", 400);
-        }
+        requireValidIntegrationDescription(description);
         // AdditionalEncryptionContext only means anything alongside a customer managed key.
         if (additionalEncryptionContext != null && !additionalEncryptionContext.isEmpty()
                 && (kmsKeyId == null || kmsKeyId.isBlank())) {
@@ -757,13 +770,7 @@ public class RedshiftService implements ManagedSecretRotator {
                     "AdditionalEncryptionContext is only valid when KMSKeyId is supplied.", 400);
         }
 
-        boolean nameTaken = integrations.scan(k -> true).stream()
-                .filter(existing -> region.equals(regionResolver.regionOf(existing.getIntegrationArn())))
-                .anyMatch(existing -> integrationName.equals(existing.getIntegrationName()));
-        if (nameTaken) {
-            throw new AwsException("IntegrationAlreadyExistsFault",
-                    "The integration " + integrationName + " already exists.", 400);
-        }
+        requireFreeIntegrationName(integrationName, region);
 
         if (s3Source) {
             requireRoomForS3Integration(sourceArn, targetArn);
@@ -804,6 +811,33 @@ public class RedshiftService implements ManagedSecretRotator {
             queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent.SYNCHRONIZING, integration);
         }
         return integration;
+    }
+
+    private static void requireValidIntegrationName(String integrationName) {
+        if (integrationName.length() > MAX_INTEGRATION_NAME
+                || !INTEGRATION_NAME.matcher(integrationName).matches()) {
+            throw new AwsException("InvalidParameterValue",
+                    "IntegrationName must match " + INTEGRATION_NAME_PATTERN
+                            + " and be at most " + MAX_INTEGRATION_NAME + " characters.", 400);
+        }
+    }
+
+    private static void requireValidIntegrationDescription(String description) {
+        if (description != null && description.length() > MAX_INTEGRATION_DESCRIPTION) {
+            throw new AwsException("InvalidParameterValue",
+                    "Description must be at most " + MAX_INTEGRATION_DESCRIPTION + " characters.", 400);
+        }
+    }
+
+    /** A name belongs to one integration of an account in a Region. */
+    private void requireFreeIntegrationName(String integrationName, String region) {
+        boolean nameTaken = integrations.scan(k -> true).stream()
+                .filter(existing -> region.equals(regionResolver.regionOf(existing.getIntegrationArn())))
+                .anyMatch(existing -> integrationName.equals(existing.getIntegrationName()));
+        if (nameTaken) {
+            throw new AwsException("IntegrationAlreadyExistsFault",
+                    "The integration " + integrationName + " already exists.", 400);
+        }
     }
 
     /**
@@ -887,7 +921,7 @@ public class RedshiftService implements ManagedSecretRotator {
             all = all.stream().filter(integration -> matchesFilter(integration, filter)).toList();
         }
 
-        int pageSize = resolveMaxRecords(maxRecords);
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
         int from = 0;
         if (marker != null && !marker.isBlank()) {
             int previous = -1;
@@ -1091,16 +1125,46 @@ public class RedshiftService implements ManagedSecretRotator {
         return AwsArnUtils.isArn(sourceArn) ? AwsArnUtils.parse(sourceArn).service() : null;
     }
 
-    private static int resolveMaxRecords(Integer maxRecords) {
-        if (maxRecords == null) {
-            return MAX_INTEGRATION_RECORDS;
+    /**
+     * Renames an integration or changes its description. A member the request leaves out keeps its value, and a
+     * name the integration already has is not a conflict with itself.
+     *
+     * <p>Floci approximation: the change is applied within the call, so the integration is modified in whatever
+     * state it is in and never reports {@code modifying}.
+     */
+    public synchronized Integration modifyIntegration(String integrationArn, String integrationName,
+                                                      String description) {
+        if (integrationArn == null || integrationArn.isBlank()) {
+            throw new AwsException("InvalidParameterValue", "IntegrationArn is required.", 400);
         }
-        if (maxRecords < MIN_INTEGRATION_RECORDS || maxRecords > MAX_INTEGRATION_RECORDS) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + MIN_INTEGRATION_RECORDS + " and "
-                            + MAX_INTEGRATION_RECORDS + ".", 400);
+        if (integrationName != null) {
+            requireValidIntegrationName(integrationName);
         }
-        return maxRecords;
+        requireValidIntegrationDescription(description);
+        Map.Entry<String, Integration> stored = requireStoredIntegration(integrationArn);
+        Integration integration = stored.getValue();
+        if (integrationName != null && !integrationName.equals(integration.getIntegrationName())) {
+            requireFreeIntegrationName(integrationName, regionResolver.regionOf(integrationArn));
+            integration.setIntegrationName(integrationName);
+        }
+        if (description != null) {
+            integration.setDescription(description);
+        }
+        integrations.put(stored.getKey(), integration);
+        LOG.infov("Modified Redshift integration: {0}", integrationArn);
+        return integration;
+    }
+
+    /** The integration of the request's Region with this ARN, under the key it is stored with. */
+    private Map.Entry<String, Integration> requireStoredIntegration(String integrationArn) {
+        for (String key : integrations.keys()) {
+            Optional<Integration> stored = integrations.get(key);
+            if (stored.isPresent() && integrationArn.equals(stored.get().getIntegrationArn())
+                    && isInRequestRegion(stored.get())) {
+                return Map.entry(key, stored.get());
+            }
+        }
+        throw new AwsException("IntegrationNotFoundFault", "The requested integration doesn't exist.", 404);
     }
 
     public Integration deleteIntegration(String integrationArn) {
@@ -1123,22 +1187,16 @@ public class RedshiftService implements ManagedSecretRotator {
         if (integrationArn == null || integrationArn.isBlank()) {
             throw new AwsException("InvalidParameterValue", "IntegrationArn is required.", 400);
         }
-        for (String key : integrations.keys()) {
-            Optional<Integration> stored = integrations.get(key);
-            if (stored.isPresent() && integrationArn.equals(stored.get().getIntegrationArn())
-                    && isInRequestRegion(stored.get())) {
-                integrations.delete(key);
-                LOG.infov("Deleted Redshift zero-ETL integration: {0}", integrationArn);
-                if (stored.get().getSourceType() == null) {
-                    // Deletion is immediate here, so both the start and the end of it are reported.
-                    queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent.DELETION_INITIATED,
-                            stored.get());
-                    queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent.DELETED, stored.get());
-                }
-                return stored.get();
-            }
+        Map.Entry<String, Integration> stored = requireStoredIntegration(integrationArn);
+        Integration integration = stored.getValue();
+        integrations.delete(stored.getKey());
+        LOG.infov("Deleted Redshift zero-ETL integration: {0}", integrationArn);
+        if (integration.getSourceType() == null) {
+            // Deletion is immediate here, so both the start and the end of it are reported.
+            queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent.DELETION_INITIATED, integration);
+            queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent.DELETED, integration);
         }
-        throw new AwsException("IntegrationNotFoundFault", "The requested integration doesn't exist.", 404);
+        return integration;
     }
 
     private void queueIntegrationEvent(RedshiftIntegrationEventPublisher.IntegrationEvent event,
@@ -1180,6 +1238,11 @@ public class RedshiftService implements ManagedSecretRotator {
         clusterRemovalListeners.add(listener);
     }
 
+    /** Registers the store of the resources whose ARN carries {@code resourceType}, such as {@code usagelimit}. */
+    public void registerTagStore(String resourceType, TagStore store) {
+        tagStores.put(resourceType, store);
+    }
+
     public boolean clusterExists(String accountId, String identifier) {
         return clusters.getForAccount(accountId, identifier).isPresent();
     }
@@ -1187,6 +1250,10 @@ public class RedshiftService implements ManagedSecretRotator {
     /** The region the cluster was created in, or empty when the account has no such cluster. */
     public Optional<String> clusterRegion(String accountId, String identifier) {
         return clusters.getForAccount(accountId, identifier).map(this::clusterRegion);
+    }
+
+    public Optional<String> clusterDefaultIamRoleArn(String accountId, String identifier) {
+        return clusters.getForAccount(accountId, identifier).map(Cluster::getDefaultIamRoleArn);
     }
 
     /** A failing listener must not abort the removal: the cluster is already gone by now. */
@@ -1723,9 +1790,12 @@ public class RedshiftService implements ManagedSecretRotator {
                     "cluster:" + cluster.getClusterIdentifier()).toString();
             Map<String, List<String>> requestKeys = IamConditionContextResolver.regionCalledContext(region);
 
-            Decision getAcl = serviceCallAuthorizer.authorize("redshift", "s3:GetBucketAcl", bucketArn, clusterArn, accountId, requestKeys);
-            Decision putObj = serviceCallAuthorizer.authorize("redshift", "s3:PutObject", objectArn, clusterArn, accountId, requestKeys);
-            if (getAcl != Decision.ALLOW || putObj != Decision.ALLOW) {
+            List<String> actions = IamAuthorizedActions.grantedTo("redshift", "s3");
+            boolean granted = !actions.isEmpty() && actions.stream()
+                    .allMatch(action -> serviceCallAuthorizer.authorize("redshift", action,
+                            S3ResourceArns.isOnObject(action) ? objectArn : bucketArn, clusterArn, accountId,
+                            requestKeys) == Decision.ALLOW);
+            if (!granted) {
                 throw new AwsException("InsufficientS3BucketPolicyFault",
                         "The cluster does not have read bucket or put object permissions on the S3 bucket specified when enabling logging.", 400);
             }
@@ -1899,7 +1969,8 @@ public class RedshiftService implements ManagedSecretRotator {
         proxyManager.startProxy(relayKey(accountId, cluster.getClusterIdentifier()), port,
                 handle.getHost(), handle.getPort(), endpoint.getAddress(), cluster.getMasterUsername(), password,
                 CLUSTER_DB_NAME, passwordValidatorFor(accountId, cluster.getClusterIdentifier()),
-                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                clusterArn(accountId, cluster));
         cluster.setContainerHost(handle.getHost());
         cluster.setContainerPort(handle.getPort());
         cluster.setEndpoint(endpoint);
@@ -1954,7 +2025,8 @@ public class RedshiftService implements ManagedSecretRotator {
             cluster.setProxyPort(proxyPort);
             proxyManager.startProxy(key, proxyPort, handle.getHost(), handle.getPort(),
                     endpoint.getAddress(), cluster.getMasterUsername(), password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -2874,7 +2946,8 @@ public class RedshiftService implements ManagedSecretRotator {
             proxyManager.startProxy(relayKey(accountId, clusterIdentifier), proxyPort,
                     handle.getHost(), handle.getPort(), endpoint.getAddress(),
                     username, password, CLUSTER_DB_NAME,
-                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn());
+                    passwordValidatorFor(accountId, clusterIdentifier), cluster.getIamRoleArns(), cluster.getDefaultIamRoleArn(),
+                    clusterArn(accountId, cluster));
             cluster.setContainerHost(handle.getHost());
             cluster.setContainerPort(handle.getPort());
             cluster.setEndpoint(endpoint);
@@ -3382,11 +3455,6 @@ public class RedshiftService implements ManagedSecretRotator {
         return grant;
     }
 
-    /** Default and maximum page size AWS documents for DescribeSnapshotCopyGrants. */
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_DEFAULT = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MAX = 100;
-    private static final int SNAPSHOT_COPY_GRANT_PAGE_MIN = 20;
-
     /**
      * Pages grants by name, which is their primary key, so the order is stable across calls
      * and a marker stays resumable when grants are created or deleted between pages.
@@ -3396,12 +3464,7 @@ public class RedshiftService implements ManagedSecretRotator {
      * the combination: a name matches at most one grant, which fits in any page.
      */
     public PaginatedResult<SnapshotCopyGrant> describeSnapshotCopyGrants(String name, Integer maxRecords, String marker) {
-        if (maxRecords != null
-                && (maxRecords < SNAPSHOT_COPY_GRANT_PAGE_MIN || maxRecords > SNAPSHOT_COPY_GRANT_PAGE_MAX)) {
-            throw new AwsException("InvalidParameterValue",
-                    "MaxRecords must be between " + SNAPSHOT_COPY_GRANT_PAGE_MIN
-                            + " and " + SNAPSHOT_COPY_GRANT_PAGE_MAX + ".", 400);
-        }
+        int pageSize = RedshiftPaging.maxRecords(maxRecords);
 
         List<SnapshotCopyGrant> matching;
         if (name != null && !name.isBlank()) {
@@ -3414,7 +3477,7 @@ public class RedshiftService implements ManagedSecretRotator {
         }
 
         return Pagination.paginate(matching, SnapshotCopyGrant::getSnapshotCopyGrantName,
-                maxRecords, marker, SNAPSHOT_COPY_GRANT_PAGE_DEFAULT, SNAPSHOT_COPY_GRANT_PAGE_MAX,
+                pageSize, marker, RedshiftPaging.MAX_MAX_RECORDS, RedshiftPaging.MAX_MAX_RECORDS,
                 "InvalidParameterValue", "Marker");
     }
 
@@ -4143,8 +4206,9 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /**
      * The tags held on the cluster, snapshot, parameter group, subnet group, snapshot copy grant, snapshot schedule,
-     * event subscription or integration stored under {@code arn}, in the account and Region it names, read in place
-     * and matched on the whole ARN; empty for an ARN naming nothing stored.
+     * event subscription or integration stored under {@code arn}, or on a resource of a registered {@link TagStore},
+     * in the account and Region it names, read in place and matched on the whole ARN; empty for an ARN naming nothing
+     * stored.
      */
     public Map<String, String> storedTags(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "redshift")) {
@@ -4176,7 +4240,10 @@ public class RedshiftService implements ManagedSecretRotator {
             case "integration" -> AccountAwareStorageBackend.readInAccount(integrations, account, id)
                     .filter(integration -> arn.equals(integration.getIntegrationArn()))
                     .map(Integration::getTags).orElse(null);
-            default -> null;
+            default -> {
+                TagStore store = tagStores.get(resource.substring(0, sep));
+                yield store == null ? null : store.storedTags(account, region, id);
+            }
         };
         Map<String, String> held = new LinkedHashMap<>();
         if (tags != null) {
@@ -4281,11 +4348,26 @@ public class RedshiftService implements ManagedSecretRotator {
                         "snapshotschedule", s.getTags(), tagKeysFilter);
             }
         }
+        if (resourceType == null || "integration".equalsIgnoreCase(resourceType)) {
+            for (Integration integration : integrations.scan(k -> true)) {
+                if (isInRequestRegion(integration)) {
+                    addTaggedResources(result, integration.getIntegrationArn(), "integration",
+                            integration.getTags(), tagKeysFilter);
+                }
+            }
+        }
         if (events != null && (resourceType == null || "eventsubscription".equalsIgnoreCase(resourceType))) {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
                                 "eventsubscription:" + subscription.getCustSubscriptionId()),
                         "eventsubscription", subscription.getTags(), tagKeysFilter);
+            }
+        }
+        for (Map.Entry<String, TagStore> store : tagStores.entrySet()) {
+            if (resourceType == null || store.getKey().equalsIgnoreCase(resourceType)) {
+                store.getValue().tagsById().forEach((id, tags) -> addTaggedResources(result,
+                        regionResolver.buildArn("redshift", regionResolver.getRegion(), store.getKey() + ":" + id),
+                        store.getKey(), tags, tagKeysFilter));
             }
         }
         return result;
@@ -4311,6 +4393,13 @@ public class RedshiftService implements ManagedSecretRotator {
     /** The ARN of a cluster of the request's account and Region, as Redshift's tag calls take it. */
     public String clusterArn(String clusterIdentifier) {
         return regionResolver.buildArn("redshift", regionResolver.getRegion(), "cluster:" + clusterIdentifier);
+    }
+
+    /** The ARN of a cluster of {@code accountId}, in the Region it was created in. */
+    private String clusterArn(String accountId, Cluster cluster) {
+        String region = clusterRegion(cluster);
+        return new AwsArnUtils.Arn(regionResolver.partitionForRegion(region), "redshift", region, accountId,
+                "cluster:" + cluster.getClusterIdentifier()).toString();
     }
 
     private String snapshotArn(String clusterIdentifier, String snapshotIdentifier) {
@@ -4341,8 +4430,8 @@ public class RedshiftService implements ManagedSecretRotator {
      *
      * Redshift ARNs have the shape {@code arn:aws:redshift:<region>:<account>:<type>:<id>},
      * where {@code <type>} is one of {@code cluster}, {@code snapshot} (id shape
-     * {@code <clusterId>/<snapshotId>}), {@code parametergroup}, {@code subnetgroup} or
-     * {@code snapshotcopygrant} or {@code snapshotschedule}. Unlike RDS's tag
+     * {@code <clusterId>/<snapshotId>}), {@code parametergroup}, {@code subnetgroup},
+     * {@code snapshotcopygrant}, {@code snapshotschedule} or {@code integration}. Unlike RDS's tag
      * resolution, there is no bare-name fallback: Redshift tagging is new, so there is no
      * existing caller to stay backward compatible with.
      */
@@ -4472,8 +4561,25 @@ public class RedshiftService implements ManagedSecretRotator {
                     snapshotSchedules.flush();
                 });
             }
-            default -> throw new AwsException("InvalidParameterValue",
-                    "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+            case "integration" -> {
+                // ResourceNotFoundFault for the same reason as snapshotcopygrant above.
+                Integration integration = integrations.get(id)
+                        .filter(stored -> resourceName.equals(stored.getIntegrationArn()))
+                        .orElseThrow(() -> new AwsException("ResourceNotFoundFault",
+                                "Integration " + id + " not found", 404));
+                yield new TagHandle(integration.getTags(), updated -> {
+                    integration.setTags(updated);
+                    integrations.put(id, integration);
+                });
+            }
+            default -> {
+                TagStore store = tagStores.get(type);
+                if (store == null) {
+                    throw new AwsException("InvalidParameterValue",
+                            "Tagging for resource type '" + type + "' is not supported: " + resourceName, 400);
+                }
+                yield new TagHandle(store.tags(id), updated -> store.replaceTags(id, updated));
+            }
         };
     }
 

@@ -4,6 +4,7 @@ import io.floci.aws.services.s3.model.S3Checksum;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.config.DecoderConfig;
 import io.restassured.config.RestAssuredConfig;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -15,6 +16,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 
+import static io.floci.aws.services.s3.S3XmlTimestamps.assertS3Timestamps;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -114,7 +116,7 @@ class S3MultipartIntegrationTest {
     @Test
     @Order(5)
     void listParts() {
-        given()
+        String xml = given()
         .when()
             .get("/" + BUCKET + "/" + KEY + "?uploadId=" + uploadId)
         .then()
@@ -125,19 +127,23 @@ class S3MultipartIntegrationTest {
             .body(containsString("<UploadId>" + uploadId + "</UploadId>"))
             .body(containsString("<PartNumber>1</PartNumber>"))
             .body(containsString("<PartNumber>2</PartNumber>"))
-            .body(containsString("<IsTruncated>false</IsTruncated>"));
+            .body(containsString("<IsTruncated>false</IsTruncated>"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListPartsResult.Part.LastModified");
     }
 
     @Test
     @Order(6)
     void listMultipartUploads() {
-        given()
+        String xml = given()
         .when()
             .get("/" + BUCKET + "?uploads")
         .then()
             .statusCode(200)
             .body(containsString("<UploadId>" + uploadId + "</UploadId>"))
-            .body(containsString("<Key>" + KEY + "</Key>"));
+            .body(containsString("<Key>" + KEY + "</Key>"))
+            .extract().asString();
+        assertS3Timestamps(xml, "ListMultipartUploadsResult.Upload.Initiated");
     }
 
     @Test
@@ -367,7 +373,7 @@ class S3MultipartIntegrationTest {
                 .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
 
         // UploadPartCopy full source
-        String copyPart1ETag = given()
+        String copyPart1 = given()
             .header("x-amz-copy-source", "/" + BUCKET + "/source-for-copy.bin")
         .when()
             .put("/" + BUCKET + "/copy-dest.bin?uploadId=" + copyUploadId + "&partNumber=1")
@@ -376,7 +382,9 @@ class S3MultipartIntegrationTest {
             .body(containsString("<CopyPartResult"))
             .body(containsString("<ETag>"))
             .body("CopyPartResult.ChecksumSHA256", equalTo(sha256Base64(source)))
-            .extract().xmlPath().getString("CopyPartResult.ETag");
+            .extract().asString();
+        assertS3Timestamps(copyPart1, "CopyPartResult.LastModified");
+        String copyPart1ETag = XmlPath.from(copyPart1).getString("CopyPartResult.ETag");
 
         // Copy a 5 MiB range so this non-final part meets the multipart minimum.
         String copyPart2ETag = given()
@@ -1644,6 +1652,62 @@ class S3MultipartIntegrationTest {
 
     @Test
     @Order(41)
+    void completeMultipartUploadRejectsABodyCutOffAfterAPart() {
+        String key = "cut-off-complete.bin";
+        String newUploadId = given()
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploads")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String eTag = given()
+            .body("part one")
+        .when()
+            .put("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId + "&partNumber=1")
+        .then()
+            .statusCode(200)
+            .extract().header("ETag");
+
+        given()
+            .contentType("application/xml")
+            .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + eTag
+                    + "</ETag></Part><Part><PartNumber>2")
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId)
+        .then()
+            .statusCode(400)
+            .body(containsString("MalformedXML"));
+
+        given().when().get("/" + BUCKET + "/" + key).then().statusCode(404);
+        // The upload is still open, so the client can send the whole list.
+        given().when().delete("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId).then().statusCode(204);
+    }
+
+    @Test
+    @Order(42)
+    void completeMultipartUploadRejectsABodyOfOnlyWhitespace() {
+        String key = "blank-complete.bin";
+        String newUploadId = given()
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploads")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+
+        given()
+            .contentType("application/xml")
+            .body(" \n")
+        .when()
+            .post("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId)
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>MalformedXML</Code>"));
+
+        given().when().delete("/" + BUCKET + "/" + key + "?uploadId=" + newUploadId).then().statusCode(204);
+    }
+
+    @Test
+    @Order(43)
     void cleanUp() {
         given().when().delete("/" + BUCKET + "/copy-of-multipart.bin").then().statusCode(204);
         given().when().delete("/" + BUCKET + "/" + KEY).then().statusCode(204);

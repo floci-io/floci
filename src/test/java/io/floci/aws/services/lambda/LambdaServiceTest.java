@@ -79,15 +79,18 @@ class LambdaServiceTest {
 
     @BeforeEach
     void setUp() {
+        service = serviceOver(new WarmPool());
+    }
+
+    private static LambdaService serviceOver(WarmPool warmPool) {
         LambdaFunctionStore store = new LambdaFunctionStore(new InMemoryStorage<String, LambdaFunction>());
-        WarmPool warmPool = new WarmPool();
         CodeStore codeStore = new CodeStore(Path.of("target/test-data/lambda-code"));
         ZipExtractor zipExtractor = new ZipExtractor();
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        service = new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
+        return new LambdaService(store, warmPool, codeStore, zipExtractor, null, regionResolver, storageFactory);
     }
 
     private Map<String, Object> baseRequest(String name) {
@@ -608,6 +611,23 @@ class LambdaServiceTest {
         service.putFunctionConcurrency(REGION,
                 "arn:aws:lambda:us-east-1:000000000000:function:concurrency-arn-fn", 5);
         assertEquals(5, service.getFunctionConcurrency(REGION, "concurrency-arn-fn"));
+    }
+
+    /** A stack's alias on an ARN naming another account's function sets, reads and drops the caller's own. */
+    @Test
+    void provisionedConcurrencyOfAnArnNamingAnotherAccountIsAskedOfTheCallersAccount() {
+        WarmPool pool = mock(WarmPool.class);
+        LambdaService stack = serviceOver(pool);
+        String elsewhere = "arn:aws:lambda:us-east-1:000000000002:function:shared-fn";
+
+        stack.putProvisionedConcurrency(REGION, elsewhere, "live", 2);
+        stack.getProvisionedConcurrency(REGION, elsewhere, "live");
+        stack.deleteProvisionedConcurrency(REGION, elsewhere + ":live", null);
+
+        verify(pool).putProvisioned(REGION, "shared-fn", "live", 2, "000000000000");
+        verify(pool).getProvisioned(REGION, "shared-fn", "live", "000000000000");
+        verify(pool).deleteProvisioned(REGION, "shared-fn", "live", "000000000000");
+        verifyNoMoreInteractions(pool);
     }
 
     @Test
@@ -3529,18 +3549,20 @@ class LambdaServiceTest {
     }
 
     @Test
-    void addPermission_refusesASourceConditionThatIsNoString() {
-        // Catches: a SourceAccount or SourceArn of another JSON type is dropped, saving a broader statement
+    void addPermission_refusesAConditionMemberOfAnotherType() {
+        // Catches: a member that becomes a condition is dropped for its JSON type, saving a broader statement
         service.createFunction(REGION, baseRequest("perm-typed-fn"));
 
         for (Map.Entry<String, Object> member : List.<Map.Entry<String, Object>>of(
-                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")))) {
+                Map.entry("SourceAccount", 111111111111L), Map.entry("SourceArn", Map.of("arn", "x")),
+                Map.entry("InvokedViaFunctionUrl", "true"))) {
             AwsException error = assertThrows(AwsException.class,
                     () -> service.addPermission(REGION, "perm-typed-fn", null, Map.of(
                             "StatementId", "typed", "Action", "lambda:InvokeFunction",
                             "Principal", "s3.amazonaws.com", member.getKey(), member.getValue())));
             assertEquals("InvalidParameterValueException", error.getErrorCode());
-            assertEquals(member.getKey() + " must be a string", error.getMessage());
+            String type = "InvokedViaFunctionUrl".equals(member.getKey()) ? "boolean" : "string";
+            assertEquals(member.getKey() + " must be a " + type, error.getMessage());
         }
         assertTrue(service.getFunction(REGION, "perm-typed-fn").getPolicies().isEmpty());
     }
@@ -3611,6 +3633,19 @@ class LambdaServiceTest {
                 "InvokedViaFunctionUrl", true));
 
         assertEquals(Map.of("Bool", Map.of("lambda:InvokedViaFunctionUrl", "true")), statement.get("Condition"));
+    }
+
+    @Test
+    void addPermission_invokedViaFunctionUrlFalse_writesNoCondition() {
+        service.createFunction(REGION, baseRequest("perm-url-any-fn"));
+
+        Map<String, Object> statement = service.addPermission(REGION, "perm-url-any-fn", null, Map.of(
+                "StatementId", "any",
+                "Action", "lambda:InvokeFunction",
+                "Principal", "123456789012",
+                "InvokedViaFunctionUrl", false));
+
+        assertNull(statement.get("Condition"));
     }
 
     @Test

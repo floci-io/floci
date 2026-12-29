@@ -4,8 +4,8 @@ import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -20,7 +20,6 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -40,6 +39,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String SSE_STACK = "cfn-sqs-queue-sse";
     private static final String FIFO_STACK = "cfn-sqs-queue-fifo";
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
+    private static final String FIFO_NAME_STACK = "cfn-sqs-queue-fifo-name";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
@@ -106,13 +106,11 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertFalse(updated.containsKey("RedriveAllowPolicy"), "a dropped RedriveAllowPolicy is removed");
 
         String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
-        getQueueUrl(queueName).then().statusCode(200)
-                .body("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl", equalTo(queueUrl));
+        assertEquals(queueUrl, SqsQueueAssertions.queueUrl(queueName));
 
         CfnStackWaits.deleteStack(STACK, CFN_AUTH);
 
-        getQueueUrl(queueName).then().statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
+        SqsQueueAssertions.assertQueueAbsent(queueName);
     }
 
     @Test
@@ -290,6 +288,26 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(FIFO_FALSE_STACK, CFN_AUTH),
                 containsString("Unknown Attribute FifoQueue."));
         cloudFormation(FIFO_FALSE_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aFifoQueueNameWithoutFifoQueueFailsTheStackAsAwsDoes() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue", "Properties": {"QueueName": "cfn-sqs-no-flag-%s.fifo"}}
+                  }
+                }
+                """;
+        cloudFormation(FIFO_NAME_STACK, "CreateStack", template.formatted(Long.toString(System.nanoTime(), 36)));
+        try {
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(FIFO_NAME_STACK, CFN_AUTH);
+            assertEquals("ROLLBACK_COMPLETE", state.status(), state.reason());
+            assertEquals("Can only include alphanumeric characters, hyphens, or underscores. 1 to 80 in length",
+                    CfnStackWaits.failedResourceReason(FIFO_NAME_STACK, CFN_AUTH));
+        } finally {
+            cloudFormation(FIFO_NAME_STACK, "DeleteStack", null);
+        }
     }
 
     @Test
@@ -493,14 +511,6 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
-    }
-
-    private static Response getQueueUrl(String queueName) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-        .when().post("/");
     }
 
     private static Map<String, String> queueAttributes(String queueUrl) {

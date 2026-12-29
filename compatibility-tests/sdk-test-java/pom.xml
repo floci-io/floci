@@ -261,6 +261,10 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>pi</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>dsql</artifactId>
         </dependency>
         <dependency>
@@ -686,6 +690,26 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>signer</artifactId>
+        </dependency>
+        <!-- AWS Amplify client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplify</artifactId>
+        </dependency>
+        <!-- AWS Amplify Backend client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifybackend</artifactId>
+        </dependency>
+        <!-- AWS Amplify Gen 3 client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifygen3</artifactId>
+        </dependency>
+        <!-- AWS Amplify UI Builder client -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>amplifyuibuilder</artifactId>
         </dependency>
         <!-- IAM Roles Anywhere client -->
         <dependency>

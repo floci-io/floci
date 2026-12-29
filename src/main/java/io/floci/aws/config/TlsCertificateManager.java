@@ -26,6 +26,8 @@ import java.security.KeyPair;
 import java.security.cert.CertificateParsingException;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -95,27 +97,43 @@ public class TlsCertificateManager implements Resettable {
      * call this from a worker thread (a JAX-RS handler), never from a Vert.x event loop.
      */
     public void ensureHost(String host) {
-        String name = normalize(host);
-        if (name == null || !managesServerCertificate()) {
+        // Not List.of, which a null host would fail.
+        ensureHosts(Collections.singletonList(host));
+    }
+
+    /** As {@link #ensureHost} for each of {@code hosts}, with one reissue for all of them. */
+    public void ensureHosts(Collection<String> hosts) {
+        if (!managesServerCertificate()) {
             return;
         }
         synchronized (lock) {
-            if (!loadOnce() || covers(knownHostnames, name)) {
+            if (!loadOnce()) {
                 return;
             }
-            if (!isAllowed(name)) {
-                LOG.warnv("TLS: refusing to add {0} to the server certificate: not under a local suffix "
-                        + "(localhost, localhost.floci.io, localhost.localstack.cloud, floci.hostname, "
-                        + "the floci.base-url host, floci.dns.extra-suffixes)", name);
+            Set<String> added = new LinkedHashSet<>();
+            for (String host : hosts) {
+                String name = normalize(host);
+                if (name == null || covers(knownHostnames, name)) {
+                    continue;
+                }
+                if (isAllowed(name)) {
+                    added.add(name);
+                } else {
+                    LOG.warnv("TLS: refusing to add {0} to the server certificate: not under a local suffix "
+                            + "(localhost, localhost.floci.io, localhost.localstack.cloud, floci.hostname, "
+                            + "the floci.base-url host, floci.dns.extra-suffixes)", name);
+                }
+            }
+            if (added.isEmpty()) {
                 return;
             }
             Set<String> learned = new LinkedHashSet<>(learnedHostnames);
-            learned.add(name);
+            learned.addAll(added);
             try {
                 reissue(learned);
-                LOG.infov("TLS: server certificate now covers {0}", name);
+                LOG.infov("TLS: server certificate now covers {0}", added);
             } catch (Exception e) {
-                LOG.warnv(e, "TLS: could not extend the server certificate with {0}: {1}", name, e.getMessage());
+                LOG.warnv(e, "TLS: could not extend the server certificate with {0}: {1}", added, e.getMessage());
             }
         }
     }

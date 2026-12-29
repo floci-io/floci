@@ -1,5 +1,6 @@
 package io.floci.aws.services.codebuild.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -30,6 +31,11 @@ public class Build {
     private Integer queuedTimeoutInMinutes;
     private String encryptionKey;
     private Map<String, Object> vpcConfig;
+    private String sourceVersion;
+    private String resolvedSourceVersion;
+    /** The variables the webhook event that started the build gives it. */
+    @JsonIgnore
+    private Map<String, String> webhookVariables = Map.of();
 
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -87,4 +93,13 @@ public class Build {
 
     public Map<String, Object> getVpcConfig() { return vpcConfig; }
     public void setVpcConfig(Map<String, Object> vpcConfig) { this.vpcConfig = vpcConfig; }
+
+    public String getSourceVersion() { return sourceVersion; }
+    public void setSourceVersion(String sourceVersion) { this.sourceVersion = sourceVersion; }
+
+    public String getResolvedSourceVersion() { return resolvedSourceVersion; }
+    public void setResolvedSourceVersion(String resolvedSourceVersion) { this.resolvedSourceVersion = resolvedSourceVersion; }
+
+    public Map<String, String> getWebhookVariables() { return webhookVariables; }
+    public void setWebhookVariables(Map<String, String> webhookVariables) { this.webhookVariables = webhookVariables; }
 }

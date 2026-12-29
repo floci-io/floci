@@ -33,6 +33,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.concurrent.KeyedWriteLocks;
 import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.DockerRetry;
 import io.floci.core.docker.RetryingTarCopier;
@@ -48,11 +49,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
@@ -63,7 +66,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Manages Docker container lifecycle operations including create, start, stop, and remove.
@@ -119,6 +124,9 @@ public class ContainerLifecycleManager {
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
     private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
+
+    /** The volumes that a container being created may fill, see {@link #inTurn}. */
+    private final KeyedWriteLocks<String> fillingVolumes = new KeyedWriteLocks<>();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
     private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
@@ -618,7 +626,7 @@ public class ContainerLifecycleManager {
         }
         String containerId;
         try {
-            containerId = createWithRecovery(createCmd, spec.name(), labels);
+            containerId = inTurn(hostConfig, () -> createWithRecovery(createCmd, spec.name(), labels));
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -632,6 +640,49 @@ public class ContainerLifecycleManager {
         }
         LOG.infov("Created container {0} (name={1}, not yet started)", containerId, spec.name());
         return containerId;
+    }
+
+    /**
+     * Runs {@code create} while no other create has a named volume of this one's. As part of a create, Docker copies
+     * what the image has at a mount's path into the volume if that is empty. Two creates at once would fill it
+     * together, and one fails with "failed to mkdir ...: file exists". Creates that share no volume, or mount it with
+     * {@code NoCopy}, don't wait for each other.
+     */
+    private String inTurn(HostConfig hostConfig, Supplier<String> create) {
+        // In one order for all, so that two creates that share several volumes never wait for each other's.
+        List<String> volumes = volumesToFill(hostConfig).distinct().sorted().toList();
+        int taken = 0;
+        try {
+            for (String volume : volumes) {
+                // Tried first, as acquire refuses an interrupted thread even where it need not wait.
+                if (!fillingVolumes.tryAcquire(volume)) {
+                    fillingVolumes.acquire(volume);
+                }
+                taken++;
+            }
+            return create.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while another container was created on volume "
+                    + volumes.get(taken), e);
+        } finally {
+            volumes.subList(0, taken).forEach(fillingVolumes::release);
+        }
+    }
+
+    /** The named volumes that Docker copies the image's files into where they are empty. */
+    private static Stream<String> volumesToFill(HostConfig hostConfig) {
+        Stream<String> mounted = Objects.requireNonNullElse(hostConfig.getMounts(), List.<Mount>of()).stream()
+                .filter(mount -> mount.getType() == MountType.VOLUME && mount.getSource() != null)
+                .filter(mount -> mount.getVolumeOptions() == null
+                        || !Boolean.TRUE.equals(mount.getVolumeOptions().getNoCopy()))
+                .map(Mount::getSource);
+        // A bind can name a volume in place of a host path, as in a --volume of the configured Docker flags.
+        Stream<String> bound = Arrays.stream(hostConfig.getBinds())
+                .filter(bind -> !Boolean.TRUE.equals(bind.getNoCopy()))
+                .map(Bind::getPath)
+                .filter(source -> !source.contains("/") && !source.contains("\\"));
+        return Stream.concat(mounted, bound);
     }
 
     /** The service of a container to create when {@code floci.docker.service-max-containers} gives it a budget. */
@@ -1468,22 +1519,38 @@ public class ContainerLifecycleManager {
 
     /**
      * Creates the bridge network {@code networkName} with {@code labels}, as {@link #ensureVolume(String, Map)} does a
-     * volume, when Docker has no network of that name; one that exists is used as it is. Containers on it reach each
-     * other, and containers on no other network reach them through it.
+     * volume, when Docker has no network of that name, and uses one that exists as it is. Docker refuses to make a
+     * network twice, so when another caller makes it between this one's look and its create, the conflict is checked
+     * again and the network the other caller made is used. Containers on it reach each other, and containers on no
+     * other network reach them through it.
      */
     public void ensureNetwork(String networkName, Map<String, String> labels) {
+        if (networkExists(networkName)) {
+            return;
+        }
+        try {
+            dockerClient.createNetworkCmd()
+                    .withName(networkName)
+                    .withDriver("bridge")
+                    .withLabels(mergedLabels(labels))
+                    .exec();
+        } catch (ConflictException e) {
+            if (!networkExists(networkName)) {
+                throw e;
+            }
+            LOG.debugv("Network {0} was made by another caller as this one made it", networkName);
+            return;
+        }
+        LOG.debugv("Created network {0}", networkName);
+    }
+
+    private boolean networkExists(String networkName) {
         try {
             dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec();
-            return;
+            return true;
         } catch (NotFoundException e) {
-            // Made below.
+            return false;
         }
-        dockerClient.createNetworkCmd()
-                .withName(networkName)
-                .withDriver("bridge")
-                .withLabels(mergedLabels(labels))
-                .exec();
-        LOG.debugv("Created network {0}", networkName);
     }
 
     /** Connects the created container {@code containerId} to {@code networkName} too, before it starts. */

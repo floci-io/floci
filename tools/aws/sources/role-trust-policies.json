@@ -1,0 +1,103 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/cli/latest/reference/iam/create-service-linked-role.html",
+      "https://docs.aws.amazon.com/organizations/latest/APIReference/API_CreateAccount.html",
+      "https://docs.aws.amazon.com/controltower/latest/userguide/enroll-manually.html",
+      "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-id-policies.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+      "https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+      "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithSAML.html"
+    ],
+    "fetcher": "tools/aws/fetch_role_trust_policies.py",
+    "retrieved": "2026-12-27",
+    "note": "The trust policy of each role AWS creates itself, as AWS's documentation prints it, copied as it stands: a service-linked role's, with the service the example is of; that of a role trusting an organization's management account, with the sentence saying AWS Organizations' own role trusts it; and that of a role for a SAML provider in each partition whose guide prints one, with IAM Identity Center's provider and the sentences naming its roles."
+  },
+  "serviceLinked": {
+    "page": "https://docs.aws.amazon.com/cli/latest/reference/iam/create-service-linked-role.html",
+    "service": "lex.amazonaws.com",
+    "policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Action": [
+            "sts:AssumeRole"
+          ],
+          "Effect": "Allow",
+          "Principal": {
+            "Service": [
+              "lex.amazonaws.com"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "managementAccount": {
+    "page": "https://docs.aws.amazon.com/controltower/latest/userguide/enroll-manually.html",
+    "saysPage": "https://docs.aws.amazon.com/organizations/latest/APIReference/API_CreateAccount.html",
+    "says": "This role trusts the management account, allowing users in the management account to assume the role, as permitted by the management account administrator.",
+    "policy": {
+      "Version": "2012-10-17",
+      "Statement": [
+        {
+          "Effect": "Allow",
+          "Principal": {
+            "AWS": "arn:aws:iam::111122223333:root"
+          },
+          "Action": "sts:AssumeRole",
+          "Condition": {}
+        }
+      ]
+    }
+  },
+  "samlProviders": {
+    "page": "https://docs.aws.amazon.com/singlesignon/latest/userguide/iam-auth-access-using-id-policies.html",
+    "provider": "arn:aws:iam::*:saml-provider/AWSSSO_*_DO_NOT_DELETE",
+    "policies": [
+      {
+        "partition": "aws",
+        "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+        "policy": {
+          "Version": "2012-10-17",
+          "Statement": {
+            "Effect": "Allow",
+            "Action": "sts:AssumeRoleWithSAML",
+            "Principal": {
+              "Federated": "arn:aws:iam::111122223333:saml-provider/PROVIDER-NAME"
+            },
+            "Condition": {
+              "StringEquals": {
+                "SAML:aud": "https://region-code.signin.aws.amazon.com/saml"
+              }
+            }
+          }
+        }
+      },
+      {
+        "partition": "aws-cn",
+        "page": "https://docs.amazonaws.cn/en_us/IAM/latest/UserGuide/id_roles_create_for-idp_saml.html",
+        "policy": {
+          "Version": "2012-10-17",
+          "Statement": {
+            "Effect": "Allow",
+            "Action": "sts:AssumeRoleWithSAML",
+            "Principal": {
+              "Federated": "arn:aws-cn:iam::111122223333:saml-provider/PROVIDER-NAME"
+            },
+            "Condition": {
+              "StringEquals": {
+                "SAML:aud": "https://region-code.signin.amazonaws.cn/saml"
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  "identityCenterRoles": {
+    "page": "https://docs.aws.amazon.com/STS/latest/APIReference/API_AssumeRoleWithSAML.html",
+    "says": "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles. These roles' names start with AWSReservedSSO_ .",
+    "namePrefix": "AWSReservedSSO_"
+  }
+}

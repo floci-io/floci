@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_partitions.py",
-    "botocore": "botocore 1.45.5 (local/aws/botocore)",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)",
     "partitionsJsonVersion": "1.1",
     "endpointsJsonVersion": 3,
     "regionFlags": "aws-cdk region-info/lib/aws-entities.ts rules"
@@ -460,6 +460,7 @@
         "cloud9",
         "cloudcontrolapi",
         "clouddirectory",
+        "cloudextensions",
         "cloudformation",
         "cloudfront",
         "cloudhsm",
@@ -579,7 +580,6 @@
         "license-manager-user-subscriptions",
         "lightsail",
         "logs",
-        "lookoutequipment",
         "m2",
         "machinelearning",
         "macie2",
@@ -630,7 +630,6 @@
         "polly",
         "portal.sso",
         "profile",
-        "proton",
         "qbusiness",
         "query.timestream",
         "quicksight",
@@ -1561,6 +1560,7 @@
         "swf",
         "synthetics",
         "tagging",
+        "vpc-lattice",
         "wafv2",
         "workspaces",
         "xray"
@@ -1809,6 +1809,7 @@
         "elasticfilesystem",
         "elasticloadbalancing",
         "elasticmapreduce",
+        "emr-serverless",
         "es",
         "events",
         "firehose",

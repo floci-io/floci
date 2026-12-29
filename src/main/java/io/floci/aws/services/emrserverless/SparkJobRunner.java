@@ -2,6 +2,7 @@ package io.floci.aws.services.emrserverless;
 
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.core.docker.RetryingTarCopier;
 
 import java.time.Duration;
 import java.util.List;
@@ -160,7 +161,9 @@ public interface SparkJobRunner {
      * container that something there listens on for Floci, which Floci reaches through the Docker host's loopback
      * interface only, as {@link Progress#listening} tells (0 for none); and whether an EMR Serverless Spark run's or
      * session's driver keeps its Spark event logs, in a Docker volume of its own, for its Spark History Server once it
-     * has ended ({@link EmrServerlessHistories}).
+     * has ended ({@link EmrServerlessHistories}); and whether a run on a cluster runs on the cluster's primary node, in
+     * the network namespace of the node's container ({@link Storage#primaryNode}), as a server of EMR's runs on its
+     * primary node, answering at the node's name and its own port, which the node publishes for Floci.
      */
     record Job(String service, String runId, String accountId, String region, String releaseLabel, Engine engine,
                String imageTemplate, String customImage, String dockerNetwork, String executionRole,
@@ -169,7 +172,7 @@ public interface SparkJobRunner {
                List<String> archives, Storage storage, Map<String, String> coreSite,
                Map<String, String> sparkLog4j2, Map<String, String> mapredSite, Map<String, String> hadoopLog4j,
                Map<String, String> hadoopEnvironment, Executors executors, String platform, int listenPort,
-               boolean keepsEventLogs, boolean interruptible) {
+               boolean keepsEventLogs, boolean interruptible, boolean primaryNode) {
 
         /** A job whose driver listens on no port for Floci. */
         public Job(String service, String runId, String accountId, String region, String releaseLabel, Engine engine,
@@ -183,7 +186,7 @@ public interface SparkJobRunner {
             this(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage, dockerNetwork,
                     executionRole, sparkDefaults, application, command, timeout, logFolder, cloudWatchLogs,
                     environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, 0, false, false);
+                    hadoopEnvironment, executors, platform, 0, false, false, false);
         }
 
         /** A job on the Docker host's own platform. */
@@ -205,7 +208,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, primaryNode);
         }
 
         /** This job, run in {@code image}. */
@@ -213,7 +216,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, image, customImage, dockerNetwork,
                     executionRole, sparkDefaults, application, command, timeout, logFolder, cloudWatchLogs, environment,
                     archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j, hadoopEnvironment, executors,
-                    platform, listenPort, keepsEventLogs, interruptible);
+                    platform, listenPort, keepsEventLogs, interruptible, primaryNode);
         }
 
         /** This job, its executors where {@code executors} has them. */
@@ -221,7 +224,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, primaryNode);
         }
 
         /** This job, its driver listening on {@code port} for Floci (0 for none). */
@@ -229,7 +232,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, port, keepsEventLogs, interruptible);
+                    hadoopEnvironment, executors, platform, port, keepsEventLogs, interruptible, primaryNode);
         }
 
         /** This job, its containers on {@code network} (null for the global default). */
@@ -237,7 +240,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     network, executionRole, sparkDefaults, application, command, timeout, logFolder, cloudWatchLogs,
                     environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j, hadoopEnvironment,
-                    executors, platform, listenPort, keepsEventLogs, interruptible);
+                    executors, platform, listenPort, keepsEventLogs, interruptible, primaryNode);
         }
 
         /** This job, its Spark event logs kept for its Spark History Server once it ends. */
@@ -245,7 +248,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, true, interruptible);
+                    hadoopEnvironment, executors, platform, listenPort, true, interruptible, primaryNode);
         }
 
         /**
@@ -257,7 +260,15 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, true);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, true, primaryNode);
+        }
+
+        /** This job, run on its cluster's primary node ({@link #primaryNode}). */
+        public Job onPrimaryNode() {
+            return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
+                    dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
+                    cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, true);
         }
 
         /** This job, its containers run for {@code platform} (null for the Docker host's own). */
@@ -265,7 +276,7 @@ public interface SparkJobRunner {
             return new Job(service, runId, accountId, region, releaseLabel, engine, imageTemplate, customImage,
                     dockerNetwork, executionRole, sparkDefaults, application, command, timeout, logFolder,
                     cloudWatchLogs, environment, archives, storage, coreSite, sparkLog4j2, mapredSite, hadoopLog4j,
-                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible);
+                    hadoopEnvironment, executors, platform, listenPort, keepsEventLogs, interruptible, primaryNode);
         }
     }
 
@@ -293,12 +304,20 @@ public interface SparkJobRunner {
      * event logs, or null where it runs none; and the host of the YARN timeline server on that node, which Tez logs its
      * DAGs to, or null where it runs none; and a session of the role of its EC2 instance profile, which what its steps
      * leave running on its YARN past their end reaches S3 with, as a Flink session's JobManager and TaskManagers, or
-     * null where it has none.
+     * null where it has none; and its primary node, in a network namespace of its own, which a run on that node
+     * joins ({@link Job#primaryNode}), or null where the node shares the steps' namespace or runs no server; and the
+     * properties its HDFS's clients take in their {@code hdfs-site.xml} as its primary node's daemons do, those its
+     * security configuration gave it, and its YARN's clients in their {@code yarn-site.xml} the same; and the auxiliary
+     * service its NodeManagers serve Tez's own shuffle as, which Hive's Tez shuffles through, or null where they serve
+     * MapReduce's alone; and the certificate files its nodes hold where its in-transit encryption gives them some, as
+     * a tar archive extracted at the root of the container of a run on the cluster before it starts, as on EMR a step
+     * runs on the primary node, which holds them, or null.
      */
     record Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
                    String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
                    String metadataAddress, String sparkHistoryServer, String timelineServer,
-                   SessionCreds instanceSession) {
+                   SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite,
+                   Map<String, String> yarnSite, String tezShuffle, RetryingTarCopier.TarWriter certificates) {
 
         /**
          * The component label of an EMR cluster's HDFS container, which carries its service's labels as a driver
@@ -325,6 +344,57 @@ public interface SparkJobRunner {
                     replication, metadataAddress, sparkHistoryServer, timelineServer, null);
         }
 
+        /** A cluster's storage, its primary node's container not given. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, null);
+        }
+
+        /** A cluster's storage, with no certificate files. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite,
+                       Map<String, String> yarnSite, String tezShuffle) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, primaryNode,
+                    hdfsSite, yarnSite, tezShuffle, null);
+        }
+
+        /** A cluster's storage, its NodeManagers serving MapReduce's shuffle alone. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite,
+                       Map<String, String> yarnSite) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, primaryNode,
+                    hdfsSite, yarnSite, null);
+        }
+
+        /** A cluster's storage, its YARN's clients given no properties of their own. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession, PrimaryNode primaryNode, Map<String, String> hdfsSite) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, primaryNode,
+                    hdfsSite, Map.of());
+        }
+
+        /** A cluster's storage, its HDFS's clients given no properties of their own. */
+        public Storage(String home, String mnt, String hdfsHost, String hdfsAddress, String hdfsNetwork,
+                       String hiveMetastore, String resourceManager, String flociEndpoint, int replication,
+                       String metadataAddress, String sparkHistoryServer, String timelineServer,
+                       SessionCreds instanceSession, PrimaryNode primaryNode) {
+            this(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager, flociEndpoint,
+                    replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession, primaryNode,
+                    Map.of());
+        }
+
         /**
          * The volume holding the cluster's {@link #METRICS_COLLECTOR} folder, beside its {@code /mnt}, which its steps
          * share with its primary node.
@@ -337,14 +407,14 @@ public interface SparkJobRunner {
         public Storage withHdfs(String host, String address, String network) {
             return new Storage(home, mnt, host, address, network, hiveMetastore, resourceManager, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /** This storage, its Hive metastore service at {@code uri}. */
         public Storage withHiveMetastore(String uri) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, uri, resourceManager, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /**
@@ -354,14 +424,14 @@ public interface SparkJobRunner {
         public Storage withYarn(String host, String flociEndpoint) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, host, flociEndpoint,
                     replication, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /** This storage, its HDFS keeping {@code copies} copies of a block on its core nodes. */
         public Storage withReplication(int copies) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
                     flociEndpoint, copies, metadataAddress, sparkHistoryServer,
-                    timelineServer, instanceSession);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /**
@@ -369,13 +439,15 @@ public interface SparkJobRunner {
          */
         public Storage withSparkHistoryServer(String host) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
-                    flociEndpoint, replication, metadataAddress, host, timelineServer, instanceSession);
+                    flociEndpoint, replication, metadataAddress, host, timelineServer, instanceSession, primaryNode,
+                    hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /** This storage, YARN's timeline server on {@code host}, which Tez's application masters log their DAGs to. */
         public Storage withTimelineServer(String host) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
-                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, host, instanceSession);
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, host, instanceSession,
+                    primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /**
@@ -387,14 +459,64 @@ public interface SparkJobRunner {
         public Storage withMetadata(String network, String address) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, network, hiveMetastore, resourceManager,
                     flociEndpoint, replication, address, sparkHistoryServer,
-                    timelineServer, instanceSession);
+                    timelineServer, instanceSession, primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
 
         /** This storage, what its steps leave running on its YARN reaching S3 with {@code session}, or none. */
         public Storage withInstanceSession(SessionCreds session) {
             return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
-                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, session);
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, session,
+                    primaryNode, hdfsSite, yarnSite, tezShuffle, certificates);
         }
+
+        /** This storage, with {@code node}, its primary node, in a network namespace of its own. */
+        public Storage withPrimaryNode(PrimaryNode node) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    node, hdfsSite, yarnSite, tezShuffle, certificates);
+        }
+
+        /** This storage, its HDFS's clients taking {@code properties} in their {@code hdfs-site.xml}. */
+        public Storage withHdfsSite(Map<String, String> properties) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    primaryNode, Map.copyOf(properties), yarnSite, tezShuffle, certificates);
+        }
+
+        /** This storage, its YARN's clients taking {@code properties} in their {@code yarn-site.xml}. */
+        public Storage withYarnSite(Map<String, String> properties) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    primaryNode, hdfsSite, Map.copyOf(properties), tezShuffle, certificates);
+        }
+
+        /**
+         * This storage, its NodeManagers serving Tez's shuffle as the auxiliary service {@code service} too, which
+         * Hive's Tez shuffles through, or as none, null.
+         */
+        public Storage withTezShuffle(String service) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    primaryNode, hdfsSite, yarnSite, service, certificates);
+        }
+
+        /**
+         * This storage, a run on the cluster holding the certificate files {@code files} writes as a tar archive, or
+         * none, null.
+         */
+        public Storage withCertificates(RetryingTarCopier.TarWriter files) {
+            return new Storage(home, mnt, hdfsHost, hdfsAddress, hdfsNetwork, hiveMetastore, resourceManager,
+                    flociEndpoint, replication, metadataAddress, sparkHistoryServer, timelineServer, instanceSession,
+                    primaryNode, hdfsSite, yarnSite, tezShuffle, files);
+        }
+    }
+
+    /**
+     * An EMR cluster's primary node, whose network namespace a run on it joins ({@link Job#primaryNode}): its
+     * container, and where what runs there reaches Floci, as the steps do where the node is on their network too,
+     * with their resolver, else at Floci's address on the cluster's network.
+     */
+    record PrimaryNode(String container, String flociEndpoint) {
     }
 
     /**

@@ -149,8 +149,9 @@ public class AwsServiceRouter {
      * @param requestBody the JSON request body
      * @param region      the AWS region
      * @param caller      who the integration calls the service as, which Step Functions checks on the customer
-     *                    managed key of the data it reads or writes, and Parameter Store on the key a SecureString
-     *                    value it decrypts is encrypted under and the secret a reference names
+     *                    managed key of the data it reads or writes, Parameter Store on the key a SecureString
+     *                    value it decrypts is encrypted under and the secret a reference names, and DynamoDB on what
+     *                    an import or export reads and writes in Amazon S3
      * @return the service response
      */
     public Response invoke(String service, String action, JsonNode requestBody, String region,
@@ -162,7 +163,9 @@ public class AwsServiceRouter {
                 case "states" -> caller.roleArn() == null
                         ? stepFunctionsHandler.handle(action, requestBody, region, caller.authorization())
                         : stepFunctionsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
-                case "dynamodb" -> dynamoDbHandler.handle(action, requestBody, region);
+                case "dynamodb" -> caller.roleArn() == null
+                        ? dynamoDbHandler.handle(action, requestBody, region)
+                        : dynamoDbHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "sqs" -> sqsHandler.handle(action, requestBody, region);
                 case "sns" -> snsHandler.handle(action, requestBody, region);
                 case "events" -> eventBridgeHandler.handle(action, requestBody, region);

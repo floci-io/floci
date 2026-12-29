@@ -54,11 +54,12 @@ final class AthenaCreateTableAsExecutor {
      * @param resultLocation   the object the query's result is reported at, beside which a table without a location
      *                         of its own is placed
      * @param locationEnforced whether the work group decides where results go, which refuses a location
+     * @param duckDbSql        whether the query is DuckDB SQL, as in a DuckDB work group, which runs as written
      * @param requireWrite     fails when the caller may not write the object of a bucket and key it is given;
      *                         null when the caller needs no permission
      */
     record Target(String queryId, String contextDatabase, String resultLocation, boolean locationEnforced,
-                  BiConsumer<String, String> requireWrite) {
+                  boolean duckDbSql, BiConsumer<String, String> requireWrite) {
     }
 
     /**
@@ -85,8 +86,9 @@ final class AthenaCreateTableAsExecutor {
             throw alreadyExists(database, create.table());
         }
 
-        AthenaColumnNames.Named named = AthenaColumnNames.marked(create.query());
-        String query = TrinoSqlCompatibility.translate(named.sql());
+        AthenaColumnNames.Named named = target.duckDbSql()
+                ? new AthenaColumnNames.Named(create.query(), null) : AthenaColumnNames.marked(create.query());
+        String query = target.duckDbSql() ? named.sql() : TrinoSqlCompatibility.translate(named.sql());
         List<Column> columns = columns(query, named.placeholder(), setupDdl, accountId);
         int dataColumns = dataColumns(columns, create.properties().partitionedBy());
         requireWritable(create.properties().format(), columns.subList(0, dataColumns));

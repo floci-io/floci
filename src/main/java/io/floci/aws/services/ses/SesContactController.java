@@ -32,7 +32,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.ses.SesV2Json.coerceBoolean;
 import static io.floci.aws.services.ses.SesV2Json.coerceBooleanOrFalse;
@@ -83,7 +85,8 @@ public class SesContactController {
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             List<Tag> tags = parseTagsArray(request.path("Tags"));
             String description = JsonNodes.asText(request.path("Description"), null);
-            contactService.createContactList(name, description, topics, tags, region);
+            contactService.createContactList(name, description, topics, tags,
+                    parseAttributesSchema(request.path("AttributesSchema")), region);
             LOG.infov("SES V2 CreateContactList: {0}", name);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -131,7 +134,8 @@ public class SesContactController {
             SesV2RequestShapes.check("UpdateContactList", request);
             List<Topic> topics = parseTopicsArray(request.path("Topics"));
             String description = JsonNodes.asText(request.path("Description"), null);
-            contactService.updateContactList(contactListName, description, topics, region);
+            contactService.updateContactList(contactListName, description, topics,
+                    parseAttributesSchema(request.path("AttributesSchema")), region);
             LOG.infov("SES V2 UpdateContactList: {0}", contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -166,6 +170,17 @@ public class SesContactController {
         return out;
     }
 
+    private static Map<String, String> parseAttributesSchema(JsonNode schemaNode) {
+        if (schemaNode.isMissingNode() || schemaNode.isNull()) {
+            return null;
+        }
+        Map<String, String> schema = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> attribute : schemaNode.properties()) {
+            schema.put(attribute.getKey(), JsonNodes.asText(attribute.getValue(), null));
+        }
+        return schema;
+    }
+
     private ObjectNode contactListJson(ContactList cl) {
         ObjectNode result = objectMapper.createObjectNode();
         result.put("ContactListName", cl.getContactListName());
@@ -192,8 +207,13 @@ public class SesContactController {
             tn.put("Key", tag.key());
             tn.put("Value", tag.value());
         }
-        // Floci stores no attributes schema; SES writes an empty map for a list without one.
-        result.putObject("AttributesSchemaDetails");
+        ObjectNode schemaDetails = result.putObject("AttributesSchemaDetails");
+        for (Map.Entry<String, String> attribute : cl.getAttributesSchema().entrySet()) {
+            ObjectNode detail = schemaDetails.putObject(attribute.getKey());
+            detail.put("Type", attribute.getValue());
+            // SES reports PENDING while it indexes the contacts; Floci has no index to build.
+            detail.put("Status", "ACTIVE");
+        }
         return result;
     }
 
@@ -213,7 +233,7 @@ public class SesContactController {
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
             String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.createContact(contactListName, emailAddress, prefs, unsubscribeAll,
-                    attributesData, region);
+                    attributesData, JsonNodes.asText(request.path("DefaultSubscriptionStatus"), null), region);
             LOG.infov("SES V2 CreateContact: {0} in {1}", emailAddress, contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -231,12 +251,23 @@ public class SesContactController {
             SesV2RequestShapes.check("ListContacts", request);
             Integer pageSize = intMemberOrAbsent(request, "PageSize");
             String nextToken = JsonNodes.asText(request.path("NextToken"), null);
+            SesContactService.ContactFilter filter = parseContactFilter(request);
+            JsonNode namesNode = request.path("AttributesToGet");
+            List<String> attributesToGet =
+                    namesNode.valueStream().map(name -> JsonNodes.asText(name, null)).toList();
             SesContactService.ContactPage listed = contactService.listContacts(contactListName, region,
-                    SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, parseContactFilter(request));
+                    SesListPaging.V2_LIST_CONTACTS, pageSize, nextToken, filter, attributesToGet);
             ObjectNode result = objectMapper.createObjectNode();
             ArrayNode arr = result.putArray("Contacts");
             for (Contact c : listed.contacts().items()) {
-                arr.add(contactJson(c, listed.list(), false));
+                ObjectNode contact = contactJson(c, listed.list(), false);
+                contact.put("AttributesData", SesContactAttributes.select(c.getAttributesData(), attributesToGet,
+                        listed.list().getAttributesSchema()));
+                // SES leaves out INHERIT here, and only here.
+                if (filter != null && filter.attributeFilter() != null && !c.optsOutByDefault()) {
+                    contact.putNull("DefaultSubscriptionStatus");
+                }
+                arr.add(contact);
             }
             result.put("NextToken", listed.contacts().nextToken());
             return Response.ok(result).build();
@@ -257,7 +288,7 @@ public class SesContactController {
                     coerceBooleanOrFalse(topicNode.path("UseDefaultIfPreferenceUnavailable")));
         }
         return new SesContactService.ContactFilter(JsonNodes.asText(filterNode.path("FilteredStatus"), null),
-                topicFilter);
+                topicFilter, SesContactAttributeFilter.parse(filterNode.path("AttributeFilter")));
     }
 
     @GET
@@ -286,7 +317,8 @@ public class SesContactController {
             Boolean unsubscribeAll = parseUnsubscribeAll(request);
             String attributesData = JsonNodes.asText(request.path("AttributesData"), null);
             contactService.updateContact(contactListName, emailAddress, prefs, prefsPresent,
-                    unsubscribeAll, attributesData, region);
+                    unsubscribeAll, attributesData,
+                    JsonNodes.asText(request.path("DefaultSubscriptionStatus"), null), region);
             LOG.infov("SES V2 UpdateContact: {0} in {1}", emailAddress, contactListName);
             return Response.ok(objectMapper.createObjectNode()).build();
         } catch (AwsException e) {
@@ -346,6 +378,7 @@ public class SesContactController {
             po.put("SubscriptionStatus", p.getSubscriptionStatus());
         }
         result.put("UnsubscribeAll", c.isUnsubscribeAll());
+        result.put("DefaultSubscriptionStatus", c.effectiveDefaultSubscriptionStatus());
         if (full && c.getAttributesData() != null) {
             result.put("AttributesData", c.getAttributesData());
         }

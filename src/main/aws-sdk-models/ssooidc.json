@@ -1,0 +1,18 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "oidc", "signingName": "sso-oauth"},
+ "operations": {
+  "createToken": {"method": "POST", "uri": "/token", "input": "CreateTokenRequest"},
+  "createTokenWithIAM": {"method": "POST", "uri": "/token?aws_iam=t", "input": "CreateTokenWithIAMRequest"},
+  "registerClient": {"method": "POST", "uri": "/client/register", "input": "RegisterClientRequest"},
+  "startDeviceAuthorization": {"method": "POST", "uri": "/device_authorization", "input": "StartDeviceAuthorizationRequest"}
+ },
+ "shapes": {
+  "CreateTokenRequest": {"type": "structure", "members": {"clientId": {"shape": "string", "sdkName": "ClientId"}, "clientSecret": {"shape": "string", "sdkName": "ClientSecret"}, "grantType": {"shape": "string", "sdkName": "GrantType"}, "deviceCode": {"shape": "string", "sdkName": "DeviceCode"}, "code": {"shape": "string", "sdkName": "Code"}, "refreshToken": {"shape": "string", "sdkName": "RefreshToken"}, "scope": {"shape": "Scopes", "sdkName": "Scope"}, "redirectUri": {"shape": "string", "sdkName": "RedirectUri"}, "codeVerifier": {"shape": "string", "sdkName": "CodeVerifier"}}},
+  "CreateTokenWithIAMRequest": {"type": "structure", "members": {"clientId": {"shape": "string", "sdkName": "ClientId"}, "grantType": {"shape": "string", "sdkName": "GrantType"}, "code": {"shape": "string", "sdkName": "Code"}, "refreshToken": {"shape": "string", "sdkName": "RefreshToken"}, "assertion": {"shape": "string", "sdkName": "Assertion"}, "scope": {"shape": "Scopes", "sdkName": "Scope"}, "redirectUri": {"shape": "string", "sdkName": "RedirectUri"}, "subjectToken": {"shape": "string", "sdkName": "SubjectToken"}, "subjectTokenType": {"shape": "string", "sdkName": "SubjectTokenType"}, "requestedTokenType": {"shape": "string", "sdkName": "RequestedTokenType"}, "codeVerifier": {"shape": "string", "sdkName": "CodeVerifier"}}},
+  "GrantTypes": {"type": "list", "member": "string"},
+  "RedirectUris": {"type": "list", "member": "string"},
+  "RegisterClientRequest": {"type": "structure", "members": {"clientName": {"shape": "string", "sdkName": "ClientName"}, "clientType": {"shape": "string", "sdkName": "ClientType"}, "scopes": {"shape": "Scopes", "sdkName": "Scopes"}, "redirectUris": {"shape": "RedirectUris", "sdkName": "RedirectUris"}, "grantTypes": {"shape": "GrantTypes", "sdkName": "GrantTypes"}, "issuerUrl": {"shape": "string", "sdkName": "IssuerUrl"}, "entitledApplicationArn": {"shape": "string", "sdkName": "EntitledApplicationArn"}}},
+  "Scopes": {"type": "list", "member": "string"},
+  "StartDeviceAuthorizationRequest": {"type": "structure", "members": {"clientId": {"shape": "string", "sdkName": "ClientId"}, "clientSecret": {"shape": "string", "sdkName": "ClientSecret"}, "startUrl": {"shape": "string", "sdkName": "StartUrl"}}}
+ }
+}

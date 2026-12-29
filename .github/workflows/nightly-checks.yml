@@ -7,7 +7,7 @@ name: Nightly checks
 # start. It runs once a day on main, on demand, and on a pull request that adds or changes a nightly check, so the
 # check is seen to pass before it merges. A *DockerNightlyIntegrationTest is a container end-to-end check moved out of
 # the shards to keep them short: a pull request runs the ones its change can reach (its service's package, a service
-# the check imports, an image pin, a test helper the check names; .github/ci/select-nightly-checks.sh lists the rules),
+# the check imports, its image setting, a test helper the check names; .github/ci/select-nightly-checks.sh lists the rules),
 # and the daily run catches what those rules miss. GitHub-hosted runners only, which a public repository runs at no
 # charge.
 on:
@@ -20,6 +20,7 @@ on:
     paths:
       - '.github/workflows/nightly-checks.yml'
       - '.github/ci/select-nightly-checks.sh'
+      - '.github/ci/nightly_change_scope.py'
       - '.github/ci/test_select_nightly_checks.py'
       - 'src/test/java/**'
       - 'src/test/resources/application.yml'
@@ -51,37 +52,41 @@ jobs:
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
     steps:
+      # A pull request's merge commit and its two parents: the selection compares it with the first, the base branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
 
       - name: Test the selection
         run: python3 -m unittest discover -s .github/ci -p test_select_nightly_checks.py
 
       # Every test is a top-level class in src/test/java, so the file name is the class name, as ci.yml relies on.
-      # On a pull request, only the checks its change can reach run, or all of them when it changes this workflow or
-      # the selection; the script's header lists the rules.
+      # On a pull request, only the checks its change can reach run; the script's header lists the rules.
       - name: List the nightly checks
         id: list
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: .github/ci/select-nightly-checks.sh
 
   checks:
-    name: Nightly checks (${{ matrix.group }})
+    name: Nightly checks (${{ matrix.name }})
     needs: select
     if: needs.select.outputs.matrix != '[]'
     runs-on: ubuntu-latest
     # Each group runs its checks one after another, within their own @Timeout bounds, plus about twenty minutes for
     # compilation, the image and the prefetch; together they would exceed the 360 minutes a hosted runner gives one
-    # job. standard holds every check but the EMR Docker runner's, 339 minutes. docker-runner holds
-    # EmrDockerRunnerNightlyIntegrationTest's eleven two-minute tests and two-minute setup,
+    # job. standard holds every check but the EMR Docker runner's and its applications', 339 minutes. docker-runner
+    # holds EmrDockerRunnerNightlyIntegrationTest's eleven two-minute tests and two-minute setup,
     # EmrClusterShrinkNightlyIntegrationTest's sixteen-minute method and two-minute setup, and
     # EmrContainersSparkNightlyIntegrationTest's three six-minute methods, eleven-minute method, two-minute setup before
     # each and 21-minute image pull, EmrContainersGatewayNightlyIntegrationTest's twenty-four-minute, seven-minute and
-    # eighteen-minute methods and 21-minute image pull, EmrTrinoNightlyIntegrationTest's six seven-minute methods
-    # and ten-minute image pull, EmrZeppelinNightlyIntegrationTest's thirty-minute method, and
-    # EmrOozieNightlyIntegrationTest's sixty-minute method, 312 minutes. docker-e2e
-    # holds the *DockerNightlyIntegrationTest classes, about 62 minutes for all 142 of them (730 tests) on 2026-12-22.
+    # eighteen-minute methods and 21-minute image pull, and EmrTrinoNightlyIntegrationTest's six seven-minute methods
+    # and ten-minute image pull, 222 minutes. emr-apps holds the checks of the servers a cluster runs for its
+    # applications, EmrZeppelinNightlyIntegrationTest's thirty-minute method, EmrOozieNightlyIntegrationTest's
+    # 66-minute method, EmrHueNightlyIntegrationTest's 55-minute method and EmrJupyterHubNightlyIntegrationTest's
+    # 50-minute method, 201 minutes. docker-e2e
+    # holds the *DockerNightlyIntegrationTest classes, about 65 minutes for all 149 of them on 2026-12-28, which the
+    # selection splits over three jobs when more than 60 of them run.
     # The timeouts are set by hand in select-nightly-checks.sh: a change that adds a check, or raises a bound, raises
     # its group's timeout there too, so a slow check fails with its own message.
     strategy:
@@ -175,7 +180,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-checks-${{ matrix.group }}
+          name: nightly-checks-${{ matrix.name }}
           path: |
             nightly.txt
             prefetch-images.log

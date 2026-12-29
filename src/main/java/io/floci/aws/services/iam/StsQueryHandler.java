@@ -16,6 +16,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestMfaClaim;
 import io.floci.aws.core.common.ResteasyRequests;
@@ -30,6 +31,7 @@ import io.floci.aws.services.iam.model.IamPolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.OpenIDConnectProvider;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Context;
@@ -96,6 +98,7 @@ public class StsQueryHandler {
     private final CentralRootAccess centralRootAccess;
     private final WebIdentityTokenIssuer tokenIssuer;
     private final RequestContext requestContext;
+    private final CurrentVertxRequest currentRequest;
     private final Clock clock;
 
     /** CSPRNG for session secret keys and session tokens; ordinary IDs keep using {@link ThreadLocalRandom}. */
@@ -119,10 +122,12 @@ public class StsQueryHandler {
                            DelegationRequestService delegationRequestService,
                            CentralRootAccess centralRootAccess,
                            WebIdentityTokenIssuer tokenIssuer,
-                           RequestContext requestContext) {
+                           RequestContext requestContext,
+                           CurrentVertxRequest currentRequest) {
         this(iamService, accountResolver, regionResolver, config, trustPolicyEvaluator, webIdentityTrustEvaluator,
                 tokenVerifier, oidcIssuerKeys, registeredIssuerKeys, samlProviderService, samlTrustEvaluator,
-                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, Clock.systemUTC());
+                delegationRequestService, centralRootAccess, tokenIssuer, requestContext, currentRequest,
+                Clock.systemUTC());
     }
 
     StsQueryHandler(IamService iamService, AccountResolver accountResolver, RegionResolver regionResolver,
@@ -137,6 +142,7 @@ public class StsQueryHandler {
                     CentralRootAccess centralRootAccess,
                     WebIdentityTokenIssuer tokenIssuer,
                     RequestContext requestContext,
+                    CurrentVertxRequest currentRequest,
                     Clock clock) {
         this.iamService = iamService;
         this.accountResolver = accountResolver;
@@ -153,6 +159,7 @@ public class StsQueryHandler {
         this.centralRootAccess = centralRootAccess;
         this.tokenIssuer = tokenIssuer;
         this.requestContext = requestContext;
+        this.currentRequest = currentRequest;
         this.clock = clock;
     }
 
@@ -278,6 +285,7 @@ public class StsQueryHandler {
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The tags inherited from the calling session are this session's own from here on, under
         // the ones the request passes, and the keys they came in under stay transitive so the next
         // session in the chain inherits them too: in the guide's chain the second session's
@@ -519,12 +527,7 @@ public class StsQueryHandler {
             }
         }
         if (StsRequestShapes.hasMember(action, "PolicyArns")) {
-            for (AwsQueryLists.IndexedMember arn : AwsQueryLists.members(params, "PolicyArns", null)) {
-                String value = params.getFirst(arn.prefix() + ".arn");
-                if (value != null) {
-                    state.append(value);
-                }
-            }
+            managedSessionPolicyArns(params).forEach(state::append);
         }
         if (StsRequestShapes.hasMember(action, "Tags")) {
             requestTags(params).forEach((key, value) -> state.append(key).append(value));
@@ -672,12 +675,13 @@ public class StsQueryHandler {
      * in the header or presigned in the query, which for an IAM user or a session is the account
      * that owns the key rather than the default one. A role session is matched as the role that
      * issued it, whose ARN keeps the path the session ARN drops. The trust policy's conditions see
-     * the request's keys: the global keys, {@code sts:RoleSessionName}, {@code sts:ExternalId}
-     * when the caller sends one, and the keys that say who is calling, which the resolved caller
-     * writes itself so that a trust policy reads the same principal as any other policy. A
-     * credential that resolves to no identity is the account root stand-in, carrying the account
-     * id as its {@code aws:userid} and {@code Account} as its {@code aws:PrincipalType}, as that
-     * principal does wherever else Floci builds it.
+     * the request's keys: the global keys, those of the connection it was sent on,
+     * {@code sts:RoleSessionName}, {@code sts:ExternalId} when the caller sends one, and the keys
+     * that say who is calling, which the resolved caller writes itself so that a trust policy
+     * reads the same principal as any other policy. A credential that resolves to no identity is
+     * the account root stand-in, carrying the account id as its {@code aws:userid} and
+     * {@code Account} as its {@code aws:PrincipalType}, as that principal does wherever else
+     * Floci builds it.
      */
     private Response enforceTrustPolicy(String iamAction, String roleArn, IamRole role, String roleAccountId,
                                         MultivaluedMap<String, String> params, MfaOutcome mfa,
@@ -708,7 +712,8 @@ public class StsQueryHandler {
         }
 
         Map<String, List<String>> trustContext = IamConditionContextResolver.withGlobalContext(
-                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId);
+                null, roleArn, regionResolver.getRegion(), callerAccount, roleAccountId, iamAction);
+        putConnectionKeys(trustContext, iamAction);
         // A trust policy reads the tags of its own role as aws:ResourceTag: "you can allow the principal
         // to pass session tags only if the role they assume includes the specified tags".
         trustContext = IamConditionContextResolver.withResourceTags(trustContext,
@@ -747,7 +752,7 @@ public class StsQueryHandler {
         }
         for (Map<String, List<String>> context : trustContexts) {
             if (!trustPolicyEvaluator.allows(role.getAssumeRolePolicyDocument(), caller, callerAccount, context)) {
-                return trustRefusal(callerArn, "sts:AssumeRole", roleArn);
+                return trustRefusal(callerArn, IamAuthorizedActions.actionFor("sts", "AssumeRole"), roleArn);
             }
         }
         // A session the request tags needs the trust policy's permission to carry them: "for roles
@@ -850,6 +855,26 @@ public class StsQueryHandler {
     /** The ARN STS names the caller by, as {@code GetCallerIdentity} reports it. */
     private String callerArn() {
         return CallerIdentityArn.of(iamService, regionResolver, callerAccessKeyId(), regionResolver.getAccountId());
+    }
+
+    /**
+     * The keys of the request being served that the trust policy of {@code roleArn} reads where no AWS credentials sign
+     * it, for {@code action}, an assume a SAML assertion or a web identity token authenticates.
+     */
+    private Map<String, List<String>> federatedRequestKeys(String action, String roleArn, String roleAccountId) {
+        Map<String, List<String>> keys = IamConditionContextResolver.federatedRequestContext(roleArn,
+                regionResolver.getRegion(), roleAccountId, action);
+        putConnectionKeys(keys, action);
+        return keys;
+    }
+
+    /**
+     * Adds the keys the connection of the request being served gives it, {@code aws:SecureTransport},
+     * {@code aws:SourceIp} and the ones the client sends in a header, read as the enforcement filter reads them for the
+     * caller's own policies. AWS has no gateway endpoint for STS, so none is made through one.
+     */
+    private void putConnectionKeys(Map<String, List<String>> keys, String action) {
+        IamConditionContextResolver.putConnectionKeys(keys, RequestConnection.ofCurrent(currentRequest), action);
     }
 
     private String canonicalRoleArn(IamRole role, String accountId, String roleName) {
@@ -1037,6 +1062,7 @@ public class StsQueryHandler {
         iamService.registerSession(
                 accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, sessionPolicy, callerAccountId,
                 sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The token's own claims, this operation declaring no Tags member: a session tag reaches it
         // "in the JSON Web Token (JWT) when you submit the AssumeRoleWithWebIdentity request", and
         // the keys to set as transitive arrive in the same namespace.
@@ -1254,24 +1280,25 @@ public class StsQueryHandler {
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> roleTags = new LinkedHashMap<>(withRequestTags(withSourceIdentity(
-                roleTagKeys(role.get()), sourceIdentityKey, sourceIdentity), claims.principalTags()));
-        roleTags.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
+        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, roleAccountId);
+        requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role.get()), sourceIdentityKey,
+                sourceIdentity), claims.principalTags()));
+        requestKeys.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
-                sessionName, roleTags)) {
+                sessionName, requestKeys)) {
             return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
                     sourceIdentityKey.action(), roleArn));
         }
         if (!webIdentityTrustEvaluator.allows(role.get().getAssumeRolePolicyDocument(),
-                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, roleTags)) {
+                oidcProviderArn, issuerKeyPrefix, conditionClaims, sessionName, requestKeys)) {
             return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
-                    "sts:AssumeRoleWithWebIdentity", roleArn));
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity"), roleArn));
         }
         if (!claims.principalTags().isEmpty() && taggingKey != null
                 && !webIdentityTrustEvaluator.allowsCompanion(taggingKey.action(),
                         role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
-                        sessionName, roleTags)) {
+                        sessionName, requestKeys)) {
             return WebIdentityOutcome.deny(webIdentityTrustRefusal(oidcProviderArn, claims.subject(),
                     taggingKey.action(), roleArn));
         }
@@ -1490,6 +1517,13 @@ public class StsQueryHandler {
             logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn, unmatchedRole(role));
             throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
         }
+        // "AssumeRoleWithSAML will not work on AWS IAM Identity Center managed roles", whatever their trust policy
+        // says: only Identity Center gives their sessions, to the users assigned the permission set.
+        if (roleName.startsWith(RoleTrustPolicies.identityCenterRolePrefix())) {
+            logStsRefusal(principalArn, verified.subject(), iamAction, "role", roleArn,
+                    "which IAM Identity Center manages");
+            throw new AwsException("AccessDenied", federatedRefusal(iamAction, roleArn), 403);
+        }
         Map<String, List<String>> assertionClaims = Map.of(
                 "aud", List.of(verified.recipient()),
                 "iss", List.of(verified.issuer()),
@@ -1512,20 +1546,22 @@ public class StsQueryHandler {
         // have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithSAML")
                 .orElse(null);
-        Map<String, List<String>> roleTags = withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey,
-                sourceIdentity), verified.principalTags());
+        Map<String, List<String>> requestKeys = federatedRequestKeys(iamAction, roleArn, accountId);
+        requestKeys.putAll(withRequestTags(withSourceIdentity(roleTagKeys(role), sourceIdentityKey, sourceIdentity),
+                verified.principalTags()));
         if (sourceIdentity != null && !samlTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.getAssumeRolePolicyDocument(), principalArn, assertionClaims, verified.roleSessionName(),
-                roleTags)) {
+                requestKeys)) {
             throw samlTrustRefusal(principalArn, verified.subject(), sourceIdentityKey.action(), roleArn);
         }
         if (!samlTrustEvaluator.allows(role.getAssumeRolePolicyDocument(), principalArn, assertionClaims,
-                verified.roleSessionName(), roleTags)) {
-            throw samlTrustRefusal(principalArn, verified.subject(), "sts:AssumeRoleWithSAML", roleArn);
+                verified.roleSessionName(), requestKeys)) {
+            throw samlTrustRefusal(principalArn, verified.subject(),
+                    IamAuthorizedActions.actionFor("sts", "AssumeRoleWithSAML"), roleArn);
         }
         if (!verified.principalTags().isEmpty() && taggingKey != null
                 && !samlTrustEvaluator.allowsCompanion(taggingKey.action(), role.getAssumeRolePolicyDocument(),
-                        principalArn, assertionClaims, verified.roleSessionName(), roleTags)) {
+                        principalArn, assertionClaims, verified.roleSessionName(), requestKeys)) {
             throw samlTrustRefusal(principalArn, verified.subject(), taggingKey.action(), roleArn);
         }
 
@@ -1560,8 +1596,9 @@ public class StsQueryHandler {
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
         String assumedRoleId = assumedRoleId(role, sessionName);
 
-        iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration, null,
-                callerAccountId, sessionName, assumedRoleId);
+        iamService.registerSession(accessKeyId, secretKey, sessionToken, sessionRoleArn, expiration,
+                getParam(params, "Policy"), callerAccountId, sessionName, assumedRoleId);
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // The assertion's own attributes, this operation declaring no Tags member either, the
         // keys to set as transitive arriving as an attribute of their own beside the tags.
         iamService.recordSessionTags(accessKeyId, verified.principalTags(),
@@ -1600,7 +1637,7 @@ public class StsQueryHandler {
 
     private Response handleGetFederationToken(String iamAction, MultivaluedMap<String, String> params) {
         if (IamService.isTemporaryAccessKey(callerAccessKeyId())) {
-            return sessionCredentialRefusal(iamAction, IamService.FEDERATION_TOKEN_SESSION_MESSAGE);
+            return sessionCredentialRefusal(iamAction, IamService.sessionCredentialRefusal("GetFederationToken"));
         }
         Response integerMembers = validateIntegerMembers(params, "DurationSeconds", "MinimumSessionTokenSize");
         if (integerMembers != null) {
@@ -1626,6 +1663,7 @@ public class StsQueryHandler {
         // minted it, so the caller is recorded with it.
         iamService.registerIssuedSession(accessKeyId, secretKey, sessionToken, federatedUserArn, expiration,
                 sessionPolicy, accountId, callerAccessKeyId());
+        iamService.recordManagedSessionPolicies(accessKeyId, managedSessionPolicyArns(params));
         // None of them is transitive: this operation declares no TransitiveTagKeys member, and the
         // guide says why, that "you can't set session tags as transitive when you use
         // GetFederationToken, because you can't use the temporary credentials" it returns to
@@ -2048,6 +2086,19 @@ public class StsQueryHandler {
                 .toList();
     }
 
+    /** The ARNs of the managed session policies the request names, whether or not a policy has them. */
+    private static List<String> managedSessionPolicyArns(MultivaluedMap<String, String> params) {
+        return memberValues(params, "PolicyArns", ".arn");
+    }
+
+    /** What each member of {@code list} gives under {@code field}, "" for the member itself, in their order. */
+    private static List<String> memberValues(MultivaluedMap<String, String> params, String list, String field) {
+        return AwsQueryLists.members(params, list, null).stream()
+                .map(member -> params.getFirst(member.prefix() + field))
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
     /**
      * The tags the request's own {@code Tags} member carries, the last value winning for a key
      * sent twice, which is how a Query map's duplicate key resolves elsewhere in this package.
@@ -2076,10 +2127,7 @@ public class StsQueryHandler {
      * later session to inherit, and nothing published says AWS refuses it.
      */
     private static List<String> transitiveTagKeys(MultivaluedMap<String, String> params) {
-        return AwsQueryLists.members(params, "TransitiveTagKeys", null).stream()
-                .map(member -> params.getFirst(member.prefix()))
-                .filter(Objects::nonNull)
-                .toList();
+        return memberValues(params, "TransitiveTagKeys", "");
     }
 
     /**

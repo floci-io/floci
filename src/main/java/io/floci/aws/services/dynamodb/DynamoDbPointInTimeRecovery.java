@@ -184,7 +184,7 @@ final class DynamoDbPointInTimeRecovery {
             }
             Instant now = later(clock.instant().truncatedTo(ChronoUnit.MILLIS), changes.notBefore);
             PointInTimeChange change = new PointInTimeChange(changes.nextSequence++, now, itemKey,
-                    oldItem != null ? oldItem.deepCopy() : null);
+                    oldItem != null ? DynamoDbHeldItem.copyOf(oldItem) : null);
             changes.list.addLast(change);
             changes.bytes += changeSize(change);
             Instant cutoff = now.minus(recoveryPeriod(table));

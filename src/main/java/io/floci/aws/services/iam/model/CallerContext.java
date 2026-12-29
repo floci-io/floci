@@ -10,6 +10,7 @@ import java.util.List;
  * <ul>
  *   <li>{@code identityPolicies}: inline + attached policies of the user, role, and groups</li>
  *   <li>{@code sessionPolicyDocument}: optional inline session policy from AssumeRole (Phase 3)</li>
+ *   <li>{@code managedSessionPolicyDocuments}: the documents of the managed session policies, empty for none</li>
  *   <li>{@code boundaryPolicyDocument}: optional permissions boundary document (Phase 3)</li>
  *   <li>{@code scpLevels}: optional effective service control policies for the caller's
  *       account, one list of policy documents per organization level (root, each OU on the
@@ -28,11 +29,20 @@ public record CallerContext(
         String boundaryPolicyDocument,
         List<List<String>> scpLevels,
         String principalArn,
-        List<PolicySource> identityPolicySources
+        List<PolicySource> identityPolicySources,
+        List<String> managedSessionPolicyDocuments
 ) {
     /** The account root's implicit identity policy: it is no registered IAM identity, so it holds no stored policy. */
     private static final String ROOT_ALLOW_ALL =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
+
+    /** Source-compatible constructor for callers predating managed session policies. */
+    public CallerContext(List<String> identityPolicies, String sessionPolicyDocument,
+                         String boundaryPolicyDocument, List<List<String>> scpLevels,
+                         String principalArn, List<PolicySource> identityPolicySources) {
+        this(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels, principalArn,
+                identityPolicySources, List.of());
+    }
 
     /** Source-compatible constructor for callers predating named policy sources. */
     public CallerContext(List<String> identityPolicies, String sessionPolicyDocument,
@@ -84,10 +94,28 @@ public record CallerContext(
         return identityPolicySources.get(index);
     }
 
+    /**
+     * The session's inline policy and its managed ones, empty for a session made with none. A statement of any of them
+     * can allow, and one of them has to.
+     */
+    public List<String> sessionPolicyDocuments() {
+        List<String> documents = new ArrayList<>(managedSessionPolicyDocuments);
+        if (sessionPolicyDocument != null) {
+            documents.add(sessionPolicyDocument);
+        }
+        return documents;
+    }
+
+    /** Copy of this context with the documents of the session's managed policies. */
+    public CallerContext withManagedSessionPolicies(List<String> documents) {
+        return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
+                principalArn, identityPolicySources, documents);
+    }
+
     /** Copy of this context with the effective SCP levels attached. */
     public CallerContext withScpLevels(List<List<String>> levels) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, levels,
-                principalArn, identityPolicySources);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments);
     }
 
     /** Copy of this context with one more identity policy, evaluated like the caller's own. */
@@ -121,19 +149,19 @@ public record CallerContext(
             named.addAll(padded(sources, policyDocuments.size()));
         }
         return new CallerContext(policies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
-                principalArn, named);
+                principalArn, named, managedSessionPolicyDocuments);
     }
 
     /** Copy of this context with the permissions boundary document a caller handed in instead. */
     public CallerContext withBoundaryPolicy(String policyDocument) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, policyDocument, scpLevels,
-                principalArn, identityPolicySources);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments);
     }
 
     /** Copy of this context with the caller principal ARN attached. */
     public CallerContext withPrincipalArn(String principalArn) {
         return new CallerContext(identityPolicies, sessionPolicyDocument, boundaryPolicyDocument, scpLevels,
-                principalArn, identityPolicySources);
+                principalArn, identityPolicySources, managedSessionPolicyDocuments);
     }
 
     /** {@code sources} as a list of exactly {@code size}, naming nothing where it says nothing. */

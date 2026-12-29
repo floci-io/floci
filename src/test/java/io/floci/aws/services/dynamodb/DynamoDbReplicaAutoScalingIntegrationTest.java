@@ -156,7 +156,8 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                 + "\"ReplicaProvisionedReadCapacityAutoScalingUpdate\": {\"MinimumUnits\": 1, \"MaximumUnits\": 2}}]}")
             .statusCode(400)
             .body("__type", endsWith("ValidationException"))
-            .body("message", equalTo("Replica eu-west-3 does not exist"));
+            .body("message", equalTo("Replica specified in the Replica Update or Replica Delete action of the "
+                    + "request was not found."));
         ddb("UpdateTableReplicaAutoScaling", "{\"TableName\": \"" + table + "\", " + validWrite + ", "
                 + "\"GlobalSecondaryIndexUpdates\": [{\"IndexName\": \"noSuchIndex\", "
                 + "\"ProvisionedWriteCapacityAutoScalingUpdate\": {\"MinimumUnits\": 1, \"MaximumUnits\": 2}}]}")

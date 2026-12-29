@@ -1,6 +1,6 @@
 # Shared Core Settings
 
-This emulator uses floci-core 0.5.0. Shared settings live under `floci.*` and use the same environment-variable prefix as the emulator's other settings.
+This emulator uses floci-core 0.6.0. Shared settings live under `floci.*` and use the same environment-variable prefix as the emulator's other settings.
 
 ## Canonical settings
 

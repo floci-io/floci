@@ -245,9 +245,7 @@ public class PaymentCryptographyAuthCryptogramOperations {
      */
     private static byte[] masterKeyOf(SessionKey sk, byte[] imk) {
         try {
-            return sk.optionB
-                    ? EmvCrypto.deriveIccMasterKeyOptionB(imk, sk.pan, sk.psn)
-                    : EmvCrypto.deriveIccMasterKey(imk, sk.pan, sk.psn);
+            return EmvCrypto.deriveIccMasterKey(imk, sk.pan, sk.psn, sk.optionB);
         } catch (IllegalArgumentException e) {
             throw validation(e.getMessage());
         }

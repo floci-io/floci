@@ -7,14 +7,17 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.AccessPointDescription;
+import io.floci.aws.services.efs.model.AccountPreferences;
 import io.floci.aws.services.efs.model.BackupPolicy;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
+import io.floci.aws.services.efs.model.CreateMountSessionRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
 import io.floci.aws.services.efs.model.CreateReplicationConfigurationRequest;
 import io.floci.aws.services.efs.model.CreateTagsRequest;
@@ -36,10 +39,15 @@ import io.floci.aws.services.efs.model.LifeCycleState;
 import io.floci.aws.services.efs.model.LifecyclePolicy;
 import io.floci.aws.services.efs.model.ListTagsForResourceResponse;
 import io.floci.aws.services.efs.model.ModifyMountTargetSecurityGroupsRequest;
+import io.floci.aws.services.efs.model.MountSession;
+import io.floci.aws.services.efs.model.MountSessionEndpoint;
 import io.floci.aws.services.efs.model.MountTarget;
+import io.floci.aws.services.efs.model.PerformanceMode;
+import io.floci.aws.services.efs.model.PutAccountPreferencesRequest;
 import io.floci.aws.services.efs.model.ReplicationConfigurationDescription;
 import io.floci.aws.services.efs.model.ReplicationDestination;
 import io.floci.aws.services.efs.model.ReplicationOverwriteProtection;
+import io.floci.aws.services.efs.model.ResourceIdPreference;
 import io.floci.aws.services.efs.model.Tag;
 import io.floci.aws.services.efs.model.TagResourceRequest;
 import io.floci.aws.services.efs.model.UpdateFileSystemProtectionRequest;
@@ -71,6 +79,10 @@ public class EfsService implements Resettable {
     private static final String LEGACY_VPC_ID = "vpc-12345678";
     private static final String DEFAULT_IPV4_ADDRESS = "10.0.0.10";
     private static final String DEFAULT_IPV6_ADDRESS = "2001:db8::10";
+    /** An address reserved for documentation: Floci runs no NFS server for a mount session to reach. */
+    private static final String SESSION_IPV4_ADDRESS = "192.0.2.10";
+    private static final int SESSION_PORT = 443;
+    private static final String LONG_ID = "LONG_ID";
 
     private final StorageBackend<String, FileSystem> fileSystemStore;
     private final StorageBackend<String, MountTarget> mountTargetStore;
@@ -966,6 +978,73 @@ public class EfsService implements Resettable {
         getFileSystem(region, fileSystemId);
         List<LifecyclePolicy> policies = lifecycleConfigurationStore.get(regionKey(region, fileSystemId)).orElse(null);
         return policies == null ? new ArrayList<>() : policies;
+    }
+
+    // --- Mount Sessions ---
+
+    /**
+     * An endpoint to mount the file system through from outside its VPC: in the preferred zone when the Region has it
+     * and the file system isn't kept in another one, or else in the file system's zone or the Region's first.
+     */
+    public MountSession createMountSession(String region, String fileSystemIdOrArn, CreateMountSessionRequest request) {
+        String fileSystemId = localFileSystemId(region, fileSystemIdOrArn);
+        String preferred = request == null ? null : request.preferredAvailabilityZoneId();
+        String origin = request == null ? null : request.networkOrigin();
+        if (origin != null && !"AWS_NETWORK".equals(origin)) {
+            throw EfsException.badRequest("EXTERNAL_NETWORK".equals(origin)
+                    ? "Mount sessions from an external network are not supported."
+                    : notInEnum("networkOrigin", origin, "AWS_NETWORK", "EXTERNAL_NETWORK"));
+        }
+        if (preferred != null && AvailabilityZoneIds.indexOf(region, preferred) < 1) {
+            throw EfsException.badRequest("PreferredAvailabilityZoneId must be an Availability Zone of " + region + ".");
+        }
+        FileSystem fs = getFileSystem(region, fileSystemId);
+        if (!LifeCycleState.available.name().equals(fs.getLifeCycleState())) {
+            throw EfsException.incorrectLifeCycleState(fileSystemId, fs.getLifeCycleState());
+        }
+        if (PerformanceMode.maxIO.name().equals(fs.getPerformanceMode())) {
+            throw EfsException.badRequest("File system " + fileSystemId
+                    + " uses the Max I/O performance mode, which mount sessions do not support.");
+        }
+        MountSessionEndpoint endpoint = new MountSessionEndpoint(sessionZoneId(region, fs, preferred),
+                SESSION_IPV4_ADDRESS, DEFAULT_IPV6_ADDRESS, SESSION_PORT, UUID.randomUUID().toString(),
+                Instant.now().getEpochSecond());
+        return new MountSession(fileSystemId, preferred, List.of(endpoint));
+    }
+
+    private static String sessionZoneId(String region, FileSystem fs, String preferred) {
+        if (fs.getAvailabilityZoneName() != null) {
+            return AvailabilityZoneIds.forZoneName(region, fs.getAvailabilityZoneName());
+        }
+        List<String> zoneIds = Ec2Service.modelledAvailabilityZones(region).stream()
+                .map(zone -> AvailabilityZoneIds.forZoneName(region, zone))
+                .toList();
+        return zoneIds.contains(preferred) ? preferred : zoneIds.getFirst();
+    }
+
+    // --- Account Preferences ---
+
+    public AccountPreferences describeAccountPreferences(Integer maxResults, String nextToken) {
+        ResourceIdPreference preference = new ResourceIdPreference(LONG_ID, List.of("FILE_SYSTEM", "MOUNT_TARGET"));
+        String scope = "efs:account-preferences:" + regionResolver.getAccountId();
+        page(List.of(preference), ResourceIdPreference::resourceIdType, maxResults, nextToken, scope);
+        return new AccountPreferences(preference);
+    }
+
+    /** Takes only long IDs, which every account already has: EFS has refused short ones since October 2021. */
+    public AccountPreferences putAccountPreferences(PutAccountPreferencesRequest request) {
+        String type = request == null ? null : request.resourceIdType();
+        if (!LONG_ID.equals(type)) {
+            throw EfsException.badRequest("SHORT_ID".equals(type)
+                    ? "The short 8 character resource ID format is no longer available."
+                    : notInEnum("resourceIdType", type, LONG_ID, "SHORT_ID"));
+        }
+        return describeAccountPreferences(null, null);
+    }
+
+    private static String notInEnum(String path, String value, String... allowed) {
+        return SmithyValidationErrors.message(List.of(value == null ? SmithyValidationErrors.notNull(path)
+                : SmithyValidationErrors.notInEnum(value, path, List.of(allowed))));
     }
 
     private <T> PaginatedResult<T> page(List<T> items, Function<T, String> cursorOf,

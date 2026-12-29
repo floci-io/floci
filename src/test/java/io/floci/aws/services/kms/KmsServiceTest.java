@@ -305,6 +305,64 @@ class KmsServiceTest {
     }
 
     @Test
+    void updatingThePrimaryRegionSwapsTheKeysAndMovesTheOtherReplicas() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        String keyId = primary.getKeyId();
+        kmsService.replicateKey(keyId, "west", null, Map.of(), "us-west-2", REGION);
+        kmsService.replicateKey(keyId, "ireland", null, Map.of(), "eu-west-1", REGION);
+        kmsService.rotateKeyOnDemand(keyId, REGION);
+        byte[] ciphertext = kmsService.encrypt(keyId, new byte[] {1, 2, 3}, REGION);
+
+        kmsService.updatePrimaryRegion(keyId, "us-west-2", REGION);
+
+        assertMultiRegion("REPLICA", keyId, REGION);
+        assertMultiRegion("PRIMARY", keyId, "us-west-2");
+        assertMultiRegion("REPLICA", keyId, "eu-west-1");
+        KmsKey west = kmsService.describeKey(keyId, "us-west-2");
+        assertEquals("west", west.getDescription());
+        assertEquals(1, west.getOnDemandRotationCount());
+
+        // The new primary is the one that rotates, and its replicas, the former primary included, follow it.
+        kmsService.rotateKeyOnDemand(keyId, "us-west-2");
+        assertEquals(kmsService.describeKey(keyId, "us-west-2").getCurrentBackingKeyId(),
+                kmsService.describeKey(keyId, REGION).getCurrentBackingKeyId());
+        assertArrayEquals(new byte[] {1, 2, 3}, kmsService.decrypt(ciphertext, "us-west-2"));
+        assertEquals("UnsupportedOperationException", assertThrows(AwsException.class,
+                () -> kmsService.updatePrimaryRegion(keyId, "eu-west-1", REGION)).getErrorCode());
+    }
+
+    private void assertMultiRegion(String type, String keyId, String region) {
+        KmsKey key = kmsService.describeKey(keyId, region);
+        assertEquals(type, key.getMultiRegionKeyType());
+        assertEquals("us-west-2", key.getMultiRegionPrimaryRegion());
+    }
+
+    @Test
+    void thePrimaryRegionMovesOnlyBetweenEnabledKeysOfOneSet() {
+        KmsKey regional = kmsService.createKey("regional", REGION);
+        assertUpdateRefused("UnsupportedOperationException", regional.getKeyId(), "us-west-2");
+
+        String keyId = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION).getKeyId();
+        assertUpdateRefused("NotFoundException", keyId, "us-west-2");
+        assertUpdateRefused("UnsupportedOperationException", keyId, REGION);
+
+        kmsService.replicateKey(keyId, null, null, Map.of(), "us-west-2", REGION);
+        kmsService.disableKey(keyId, "us-west-2");
+        assertUpdateRefused("DisabledException", keyId, "us-west-2");
+        kmsService.enableKey(keyId, "us-west-2");
+        kmsService.disableKey(keyId, REGION);
+        assertUpdateRefused("DisabledException", keyId, "us-west-2");
+        assertEquals("PRIMARY", kmsService.describeKey(keyId, REGION).getMultiRegionKeyType());
+    }
+
+    private void assertUpdateRefused(String code, String keyId, String newPrimaryRegion) {
+        assertEquals(code, assertThrows(AwsException.class,
+                () -> kmsService.updatePrimaryRegion(keyId, newPrimaryRegion, REGION)).getErrorCode());
+    }
+
+    @Test
     void missingPrimaryUsesFallbackArnInThePrimaryRegion() {
         KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
                 null, Map.of(), null, true, REGION);
@@ -980,6 +1038,33 @@ class KmsServiceTest {
         KmsKey updated = kmsService.describeKey(key.getKeyId(), REGION);
         assertEquals("PendingDeletion", updated.getKeyState());
         assertTrue(updated.getDeletionDate() > 0);
+    }
+
+    @Test
+    void deletingAPrimaryKeyWaitsForItsReplicas() {
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        String keyId = primary.getKeyId();
+        kmsService.replicateKey(keyId, null, null, Map.of(), "us-west-2", REGION);
+        kmsService.scheduleKeyDeletion(keyId, 7, "us-west-2");
+        assertEquals("PendingDeletion", kmsService.describeKey(keyId, "us-west-2").getKeyState());
+
+        kmsService.scheduleKeyDeletion(keyId, 10, REGION);
+
+        KmsKey waiting = kmsService.describeKey(keyId, REGION);
+        assertEquals("PendingReplicaDeletion", waiting.getKeyState());
+        assertEquals(0, waiting.getDeletionDate());
+        assertEquals(10, waiting.getPendingDeletionWindowInDays());
+        AwsException refused = assertThrows(AwsException.class, () ->
+                kmsService.encrypt(keyId, "data".getBytes(StandardCharsets.UTF_8), REGION));
+        assertEquals("KMSInvalidStateException", refused.getErrorCode());
+        assertEquals(primary.getArn() + " is pending replica deletion.", refused.getMessage());
+
+        kmsService.cancelKeyDeletion(keyId, REGION);
+
+        KmsKey restored = kmsService.describeKey(keyId, REGION);
+        assertEquals("Enabled", restored.getKeyState());
+        assertNull(restored.getPendingDeletionWindowInDays());
     }
 
     @Test
@@ -2418,14 +2503,14 @@ class KmsServiceTest {
     @Test
     void enableAndGetKeyRotationStatus() {
         KmsKey key = kmsService.createKey(null, REGION);
-        kmsService.enableKeyRotation(key.getKeyId(), REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), null, REGION);
         assertTrue(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
 
     @Test
     void disableKeyRotationAfterEnable() {
         KmsKey key = kmsService.createKey(null, REGION);
-        kmsService.enableKeyRotation(key.getKeyId(), REGION);
+        kmsService.enableKeyRotation(key.getKeyId(), null, REGION);
         kmsService.disableKeyRotation(key.getKeyId(), REGION);
         assertFalse(kmsService.getKeyRotationStatus(key.getKeyId(), REGION).enabled());
     }
@@ -2442,7 +2527,7 @@ class KmsServiceTest {
         key.setKeySpec(KmsKeySpec.RSA_2048);
         key.setKeyUsage(KmsKeyUsage.SIGN_VERIFY);
         assertThrows(AwsException.class, () ->
-                kmsService.enableKeyRotation(key.getKeyId(), REGION));
+                kmsService.enableKeyRotation(key.getKeyId(), null, REGION));
     }
 
     @Test
@@ -3798,7 +3883,7 @@ class KmsServiceTest {
 
             String keyId = key.getKeyId();
             AwsException ex = assertThrows(AwsException.class, () ->
-                    kmsService.enableKeyRotation(keyId, REGION));
+                    kmsService.enableKeyRotation(keyId, null, REGION));
             assertEquals("UnsupportedOperationException", ex.getErrorCode());
         }
 
@@ -4178,6 +4263,15 @@ class KmsServiceTest {
             }
         }
 
+        /** A key's record holds who manages it, as DescribeKey's {@code KeyMetadata.KeyManager} does. */
+        @Test
+        void aKeysRecordHoldsWhoManagesIt() {
+            assertEquals("AWS", kmsService.keyRecord(kmsService.describeKey("alias/aws/s3", REGION).getArn())
+                    .get("KeyManager"));
+            assertEquals("CUSTOMER", kmsService.keyRecord(kmsService.createKey("customer", REGION).getArn())
+                    .get("KeyManager"));
+        }
+
         @Test
         void describeKeyResolvesAReservedAliasWithoutAPriorListAliases() {
             KmsKey key = kmsService.describeKey("alias/aws/s3", REGION);
@@ -4263,7 +4357,7 @@ class KmsServiceTest {
             denied.put("CancelKeyDeletion", () -> kmsService.cancelKeyDeletion(alias, REGION));
             denied.put("PutKeyPolicy", () -> kmsService.putKeyPolicy(alias, "{}", REGION));
             denied.put("UpdateKeyDescription", () -> kmsService.updateKeyDescription(alias, "mine now", REGION));
-            denied.put("EnableKeyRotation", () -> kmsService.enableKeyRotation(alias, REGION));
+            denied.put("EnableKeyRotation", () -> kmsService.enableKeyRotation(alias, null, REGION));
             denied.put("DisableKeyRotation", () -> kmsService.disableKeyRotation(alias, REGION));
             denied.put("EnableKey", () -> kmsService.enableKey(alias, REGION));
             denied.put("DisableKey", () -> kmsService.disableKey(alias, REGION));

@@ -1,5 +1,6 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -51,6 +52,18 @@ public class KmsStoredResourceArns implements StoredResourceArns {
     @Override
     public boolean usable(String arn) {
         return kms.isEnabledKey(arn);
+    }
+
+    /** What KMS refuses a cryptographic operation on the key with: a disabled key's {@code DisabledException}. */
+    @Override
+    public Optional<AwsException> unusableError(String arn) {
+        return kms.unusableError(arn);
+    }
+
+    /** What KMS answers a request naming a key it does not hold with: its {@code NotFoundException}. */
+    @Override
+    public Optional<AwsException> missingError(String type, String name, String account, String region) {
+        return "key".equals(type) ? Optional.of(KmsService.missingKeyError(name, account, region)) : Optional.empty();
     }
 
     /**

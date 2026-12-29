@@ -1,0 +1,90 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cloudcontrol_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CancelResourceRequest": "CancelResourceRequestInput",
+    "GetResourceRequestStatus": "GetResourceRequestStatusInput",
+    "ListResourceRequests": "ListResourceRequestsInput"
+  },
+  "shapes": {
+    "CancelResourceRequestInput": {
+      "type": "structure",
+      "required": [
+        "RequestToken"
+      ],
+      "members": {
+        "RequestToken": "RequestToken"
+      }
+    },
+    "GetResourceRequestStatusInput": {
+      "type": "structure",
+      "required": [
+        "RequestToken"
+      ],
+      "members": {
+        "RequestToken": "RequestToken"
+      }
+    },
+    "ListResourceRequestsInput": {
+      "type": "structure",
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken",
+        "ResourceRequestStatusFilter": "ResourceRequestStatusFilter"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "[-A-Za-z0-9+/=]+"
+    },
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "UPDATE",
+        "DELETE",
+        "CREATE"
+      ]
+    },
+    "OperationStatus": {
+      "type": "string",
+      "enum": [
+        "CANCEL_IN_PROGRESS",
+        "SUCCESS",
+        "IN_PROGRESS",
+        "PENDING",
+        "FAILED",
+        "CANCEL_COMPLETE"
+      ]
+    },
+    "OperationStatuses": {
+      "type": "list",
+      "member": "OperationStatus"
+    },
+    "Operations": {
+      "type": "list",
+      "member": "Operation"
+    },
+    "RequestToken": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[-A-Za-z0-9+/=]+"
+    },
+    "ResourceRequestStatusFilter": {
+      "type": "structure",
+      "members": {
+        "Operations": "Operations",
+        "OperationStatuses": "OperationStatuses"
+      }
+    }
+  }
+}

@@ -79,6 +79,23 @@ class DynamoDbGlobalTableIntegrationTest {
     }
 
     @Test
+    void updateGlobalTableKeepsTheGlobalTableWithoutOtherReplicas() {
+        String name = "gt-last-" + Long.toString(System.nanoTime(), 36);
+        createTable(name, true, "NEW_AND_OLD_IMAGES");
+        call("CreateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicationGroup\":[{\"RegionName\":\"eu-west-1\"}]}").then().statusCode(200);
+
+        call("UpdateGlobalTable", "{\"GlobalTableName\":\"" + name + "\","
+                + "\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"eu-west-1\"}}]}")
+            .then().statusCode(200)
+            .body("GlobalTableDescription.ReplicationGroup.RegionName", contains("us-east-1"));
+
+        call("DescribeGlobalTable", "{\"GlobalTableName\":\"" + name + "\"}")
+            .then().statusCode(200)
+            .body("GlobalTableDescription.ReplicationGroup.RegionName", contains("us-east-1"));
+    }
+
+    @Test
     void creationDateTimeHasMilliseconds() throws Exception {
         String name = "gt-created-" + Long.toString(System.nanoTime(), 36);
         long before = System.currentTimeMillis();

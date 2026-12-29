@@ -38,8 +38,15 @@ public final class ResourcePolicyRequirements {
         }
     }
 
-    /** A permission, lowercased, which the policy of a resource of {@code type} does not give. */
-    record NotEffective(String action, Type type) {
+    /** A resource type whose own policy must allow each action starting with {@code actionPrefix}, lowercased. */
+    record Requirement(String actionPrefix, Type type) {
+    }
+
+    /**
+     * A permission, lowercased, which the policy of a resource of {@code type} does not give; {@code givenByGrant}
+     * when a grant on the resource gives it to the principals it names.
+     */
+    record NotEffective(String action, Type type, boolean givenByGrant) {
     }
 
     /**
@@ -48,8 +55,8 @@ public final class ResourcePolicyRequirements {
      * maps to, lowercased, {@code rootUnrestricted} the namespaces whose resource-based policies do not restrict the
      * root of the account owning the resource.
      */
-    record Table(List<Type> required, List<Type> granted, List<NotEffective> notEffective, Set<String> unsupported,
-                 Map<String, Set<String>> givenOnly, Set<String> rootUnrestricted) {
+    record Table(List<Requirement> required, List<Type> granted, List<NotEffective> notEffective,
+                 Set<String> unsupported, Map<String, Set<String>> givenOnly, Set<String> rootUnrestricted) {
     }
 
     private static final class Holder {
@@ -60,9 +67,18 @@ public final class ResourcePolicyRequirements {
     private ResourcePolicyRequirements() {
     }
 
-    /** Whether {@code resourceArn} names a resource whose own policy must allow a request made on it. */
-    public static boolean requires(String resourceArn) {
-        return Holder.TABLE.required().stream().anyMatch(type -> type.names(resourceArn));
+    /**
+     * Whether {@code resourceArn} names a resource whose own policy must allow {@code action} on it, as a KMS key's
+     * must every action it gives ("all actions (kms:*) on the KMS key"). Another service's action checked on the key,
+     * as {@code kinesis:StartStreamEncryption} is, is left to the caller's identity policies.
+     */
+    public static boolean requires(String action, String resourceArn) {
+        if (action == null) {
+            return false;
+        }
+        String lowered = action.toLowerCase(Locale.ROOT);
+        return Holder.TABLE.required().stream().anyMatch(requirement ->
+                lowered.startsWith(requirement.actionPrefix()) && requirement.type().names(resourceArn));
     }
 
     /**
@@ -83,6 +99,15 @@ public final class ResourcePolicyRequirements {
         String namespace = colon < 0 ? null : action.substring(0, colon).toLowerCase(Locale.ROOT);
         return namespace != null
                 && Holder.TABLE.granted().stream().anyMatch(type -> type.namespace().equals(namespace));
+    }
+
+    /**
+     * Whether {@code action} is a permission a grant itself gives the principals it names, as {@code kms:RetireGrant}
+     * is ("Principals specified in the grant can retire a grant without the kms:RetireGrant permission").
+     */
+    public static boolean givenByGrant(String action) {
+        return action != null && Holder.TABLE.notEffective().stream().anyMatch(
+                permission -> permission.givenByGrant() && permission.action().equalsIgnoreCase(action));
     }
 
     /**
@@ -152,7 +177,16 @@ public final class ResourcePolicyRequirements {
     static Table parse(InputStream in, Map<String, Map<String, RequestResourceMembers.ArnFormat>> formats)
             throws IOException {
         JsonNode root = MAPPER.readTree(in);
-        List<Type> required = types(root.path("requirements"), formats, "requires the policy of");
+        List<Requirement> required = new ArrayList<>();
+        for (JsonNode requirement : root.path("requirements")) {
+            Type type = type(requirement, formats, "requires the policy of");
+            String prefix = type.namespace() + ":";
+            if (!(prefix + "*").equals(JsonNodes.asText(requirement.path("actions"), ""))) {
+                throw new IllegalStateException(RESOURCE_NAME + " requires the policy of a type of "
+                        + type.namespace() + " for other actions than all of its own");
+            }
+            required.add(new Requirement(prefix, type));
+        }
         if (required.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " requires no resource type's policy");
         }
@@ -164,7 +198,8 @@ public final class ResourcePolicyRequirements {
                         + "it as an action");
             }
             notEffective.add(new NotEffective(action.toLowerCase(Locale.ROOT),
-                    type(permission, formats, "says a policy does not give " + action + " on")));
+                    type(permission, formats, "says a policy does not give " + action + " on"),
+                    permission.path("givenByGrant").asBoolean(false)));
         }
         Set<String> unsupported = new HashSet<>();
         for (JsonNode service : root.path("unsupported")) {
@@ -193,7 +228,7 @@ public final class ResourcePolicyRequirements {
             rootUnrestricted.add(namespace(service, formats, "says the owner's root is not restricted by the policies "
                     + "of"));
         }
-        return new Table(required, types(root.path("grants"), formats, "lets the grants allow on"),
+        return new Table(List.copyOf(required), types(root.path("grants"), formats, "lets the grants allow on"),
                 List.copyOf(notEffective), Set.copyOf(unsupported), Map.copyOf(givenOnly),
                 Set.copyOf(rootUnrestricted));
     }

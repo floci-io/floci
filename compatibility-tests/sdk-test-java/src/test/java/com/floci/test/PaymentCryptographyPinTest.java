@@ -9,8 +9,16 @@ import software.amazon.awssdk.services.paymentcryptography.model.KeyClass;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyModesOfUse;
 import software.amazon.awssdk.services.paymentcryptography.model.KeyUsage;
 import software.amazon.awssdk.services.paymentcryptographydata.PaymentCryptographyDataClient;
+import software.amazon.awssdk.services.paymentcryptographydata.model.DerivationMethodAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.EmvCommonAttributes;
+import software.amazon.awssdk.services.paymentcryptographydata.model.EmvEncryptionMode;
+import software.amazon.awssdk.services.paymentcryptographydata.model.GenerateMacEmvPinChangeResponse;
 import software.amazon.awssdk.services.paymentcryptographydata.model.GeneratePinDataResponse;
+import software.amazon.awssdk.services.paymentcryptographydata.model.MajorKeyDerivationMode;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockFormatForEmvPinChange;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockFormatForPinData;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockLengthPosition;
+import software.amazon.awssdk.services.paymentcryptographydata.model.PinBlockPaddingType;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinData;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinGenerationAttributes;
 import software.amazon.awssdk.services.paymentcryptographydata.model.PinVerificationAttributes;
@@ -286,6 +294,51 @@ class PaymentCryptographyPinTest {
                                 .verificationValue(value)
                                 .build())
                         .build()));
+    }
+
+    @Test
+    @DisplayName("an EMV PIN change answers the enciphered PIN block and the script MAC")
+    void anEmvPinChangeAnswersTheBlockAndTheMac() {
+        String integrityKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
+                KeyUsage.TR31_E2_EMV_MKEY_INTEGRITY, m -> m.deriveKey(true));
+        String confidentialityKeyArn = createKeyArn(KeyAlgorithm.TDES_2_KEY,
+                KeyUsage.TR31_E1_EMV_MKEY_CONFIDENTIALITY, m -> m.deriveKey(true));
+        String newBlock = client.generatePinData(r -> r
+                .encryptionKeyIdentifier(pinEncryptionKeyArn)
+                .generationKeyIdentifier(visaVerificationKeyArn)
+                .pinBlockFormat(PinBlockFormatForPinData.ISO_FORMAT_0)
+                .primaryAccountNumber(PAN)
+                .generationAttributes(PinGenerationAttributes.builder()
+                        .visaPin(VisaPin.builder()
+                                .pinVerificationKeyIndex(VERIFICATION_KEY_INDEX)
+                                .build())
+                        .build()))
+                .encryptedPinBlock();
+
+        GenerateMacEmvPinChangeResponse changed = client.generateMacEmvPinChange(r -> r
+                .newPinPekIdentifier(pinEncryptionKeyArn)
+                .newEncryptedPinBlock(newBlock)
+                .pinBlockFormat(PinBlockFormatForEmvPinChange.ISO_FORMAT_0)
+                .secureMessagingIntegrityKeyIdentifier(integrityKeyArn)
+                .secureMessagingConfidentialityKeyIdentifier(confidentialityKeyArn)
+                .messageData("00A4040008A000000004101080D80500000001010A04000000000000")
+                .derivationMethodAttributes(DerivationMethodAttributes.builder()
+                        .emvCommon(EmvCommonAttributes.builder()
+                                .majorKeyDerivationMode(MajorKeyDerivationMode.EMV_OPTION_A)
+                                .primaryAccountNumber(PAN)
+                                .panSequenceNumber("00")
+                                .applicationCryptogram("1234567890123457")
+                                .mode(EmvEncryptionMode.CBC)
+                                .pinBlockPaddingType(PinBlockPaddingType.NO_PADDING)
+                                .pinBlockLengthPosition(PinBlockLengthPosition.NONE)
+                                .build())
+                        .build()));
+
+        assertThat(changed.encryptedPinBlock()).hasSize(16).isNotEqualTo(newBlock);
+        assertThat(changed.mac()).hasSize(16);
+        assertThat(changed.newPinPekArn()).isEqualTo(pinEncryptionKeyArn);
+        assertThat(changed.secureMessagingIntegrityKeyArn()).isEqualTo(integrityKeyArn);
+        assertThat(changed.secureMessagingConfidentialityKeyArn()).isEqualTo(confidentialityKeyArn);
     }
 
     @Test

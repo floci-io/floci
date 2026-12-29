@@ -1,0 +1,5 @@
+# Refusals AWS's evaluation suite recorded S3 or S3 Control answering that Floci answers otherwise, each with the reason: id<TAB>reason.
+# S3PolicyAwsRecordingsTest fails when a listed refusal starts answering as recorded, so remove it then.
+s3-bucket-policy-missing-resource-element#task#2	S3 names a statement without a Sid "NO_ID-0" in the detail of a missing element; the recordings give that stand-in for the first statement only, so no detail is read from it and Floci sends none.
+s3-bucket-policy-refusals-and-explicit-deny-on-a-prefix#task#13	S3 names a statement without a Sid "NO_ID-0" in the detail of a missing element; the recordings give that stand-in for the first statement only, so no detail is read from it and Floci sends none.
+s3-cfoac-oac-grant-policy-document-mistakes#task#5	S3 refuses a service principal written without its domain ("cloudfront"); no source gives the form a service principal has to have, the IAM User Guide saying only that one "is usually" service-name.amazonaws.com, so Floci accepts it.

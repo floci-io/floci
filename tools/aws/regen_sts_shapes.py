@@ -15,6 +15,10 @@ IAM's operations and the STS operations it can call, from the API reference sent
     You cannot call any AWS STS API except AssumeRole, GetCallerIdentity, GetScopedCredentials, GetWebIdentityToken,
     or GetDelegatedAccessToken.
 
+and whether the operation itself takes long-term credentials alone:
+
+    The GetSessionToken operation must be called by using the long-term AWS security credentials of an IAM user.
+
 `sessionNamespaces` gives the namespaces those sentences' IAM and AWS STS operations are authorized under: the signing
 name of botocore's IAM model, and of its STS model.
 
@@ -70,8 +74,8 @@ OPERATIONS = (
 
 
 def session_limits(model: dict, document: dict, limits: dict) -> None:
-    """Adds `sessionLimits` to `document`: by the operation creating a session, whether MFA information lets the
-    session call IAM's operations, and the STS operations it can call, in name order. Refused when the operation, or one
+    """Adds `sessionLimits` to `document`: by the operation creating a session, whether it takes long-term
+    credentials alone, whether MFA information lets the session call IAM's operations, and the STS operations it can call, in name order. Refused when the operation, or one
     it can call, is no operation of the model's."""
     found: dict[str, dict] = {}
     for operation, limit in sorted(limits.items()):
@@ -79,7 +83,8 @@ def session_limits(model: dict, document: dict, limits: dict) -> None:
         if unknown:
             raise ValueError(f"botocore's STS model has no operation {', '.join(unknown)}, which the API reference "
                              f"names for {operation}'s sessions")
-        found[operation] = {"iamWithMfa": limit["iamWithMfa"], "stsOperations": sorted(limit["stsOperations"])}
+        found[operation] = {"longTermCaller": limit["longTermCaller"], "iamWithMfa": limit["iamWithMfa"],
+                            "stsOperations": sorted(limit["stsOperations"])}
     if not found:
         raise ValueError("the vendored API reference gives no session limits")
     document["sessionLimits"] = found
