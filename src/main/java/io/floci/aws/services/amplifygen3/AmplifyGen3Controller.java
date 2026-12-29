@@ -5,6 +5,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.amplify.DomainDns;
+import io.floci.aws.services.amplifygen3.model.Gen3AccessControl;
+import io.floci.aws.services.amplifygen3.model.Gen3AccessControl.Condition;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
@@ -14,6 +16,8 @@ import io.floci.aws.services.amplifygen3.model.Gen3Domain;
 import io.floci.aws.services.amplifygen3.model.Gen3Domain.Failure;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
+import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider;
+import io.floci.aws.services.amplifygen3.model.Gen3IdentityProvider.Oidc;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.DELETE;
@@ -44,24 +48,27 @@ import java.util.function.Function;
 public class AmplifyGen3Controller {
 
     private static final String ENVIRONMENT = "/apps/{appName}/environments/{environmentName}";
+    private static final String IDENTITY_PROVIDER = "/apps/{appName}/identity-provider-config";
 
     private final AmplifyGen3Service service;
     private final Gen3SourceUploads uploads;
     private final Gen3Deployments deployments;
     private final Gen3Aliases aliases;
     private final Gen3Domains domains;
+    private final Gen3Access access;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
-                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
+                                 Gen3Access access, RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
         this.aliases = aliases;
         this.domains = domains;
+        this.access = access;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -166,6 +173,78 @@ public class AmplifyGen3Controller {
                                                @QueryParam("keys") List<String> keys) {
         service.deleteVariables(appName, name, keys, region(headers));
         return ok(object());
+    }
+
+    @PUT
+    @Path(IDENTITY_PROVIDER)
+    public Response putIdentityProviderConfig(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                              String body) {
+        access.putProvider(appName, members(body), region(headers));
+        return ok(object().put("Status", Gen3IdentityProvider.ACTIVE));
+    }
+
+    @GET
+    @Path(IDENTITY_PROVIDER)
+    public Response getIdentityProviderConfig(@Context HttpHeaders headers, @PathParam("appName") String appName) {
+        return ok(providerNode(access.getProvider(appName, region(headers))));
+    }
+
+    @DELETE
+    @Path(IDENTITY_PROVIDER)
+    public Response deleteIdentityProviderConfig(@Context HttpHeaders headers,
+                                                 @PathParam("appName") String appName) {
+        access.deleteProvider(appName, region(headers));
+        return ok(object());
+    }
+
+    @PATCH
+    @Path(IDENTITY_PROVIDER + "/secret")
+    public Response rotateIdentityProviderSecret(@Context HttpHeaders headers,
+                                                 @PathParam("appName") String appName, String body) {
+        access.rotateSecret(appName, members(body), region(headers));
+        return ok(object());
+    }
+
+    /** It is on by now, but AWS answers before it is. */
+    @POST
+    @Path(ENVIRONMENT + "/access-control")
+    public Response enableAccessControl(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                        @PathParam("environmentName") String name, String body) {
+        access.enable(appName, name, members(body), region(headers));
+        return ok(object().put("Status", Gen3AccessControl.ENABLING));
+    }
+
+    @PATCH
+    @Path(ENVIRONMENT + "/access-control")
+    public Response updateAccessControl(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                        @PathParam("environmentName") String name, String body) {
+        boolean ruled = access.update(appName, name, members(body), region(headers));
+        return ok(object().put("Status", ruled ? Gen3AccessControl.UPDATING : Gen3AccessControl.ENABLED));
+    }
+
+    @DELETE
+    @Path(ENVIRONMENT + "/access-control")
+    public Response disableAccessControl(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                         @PathParam("environmentName") String name) {
+        access.disable(appName, name, region(headers));
+        return ok(object());
+    }
+
+    @GET
+    @Path(ENVIRONMENT + "/access-control")
+    public Response getAccessControl(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                     @PathParam("environmentName") String name) {
+        Gen3AccessControl control = access.get(appName, name, region(headers));
+        return ok(controlNode(control).put("AppName", appName).put("UpdatedAt", control.updatedAt()));
+    }
+
+    @GET
+    @Path("/apps/{appName}/access-controls")
+    public Response listAccessControls(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                       @QueryParam("maxResults") String maxResults,
+                                       @QueryParam("nextToken") String nextToken) {
+        return page("AccessControls", access.list(appName, size(maxResults), nextToken, region(headers)),
+                this::controlNode);
     }
 
     @GET
@@ -580,6 +659,46 @@ public class AmplifyGen3Controller {
             node.putObject("Backend").set("DatabaseLogConfig", databaseLogs);
         }
         return node;
+    }
+
+    private ObjectNode providerNode(Gen3IdentityProvider provider) {
+        ObjectNode node = object().put("AppName", provider.appName()).put("IdentityProviderName", provider.name());
+        ObjectNode config = node.putObject("IdentityProviderConfig");
+        if (provider.oidc() == null) {
+            ObjectNode team = config.putObject("IamIdentityCenter").put("InstanceArn",
+                    provider.team().instanceArn());
+            if (provider.team().groupId() != null) {
+                team.put("GroupId", provider.team().groupId());
+            }
+        } else {
+            Oidc oidc = provider.oidc();
+            ObjectNode settings = config.putObject("Oidc").put("IssuerUrl", oidc.issuerUrl())
+                    .put("ClientId", oidc.clientId()).put("TokenType", oidc.tokenType())
+                    .put("AuthorizationEndpoint", oidc.authorizationEndpoint())
+                    .put("TokenEndpoint", oidc.tokenEndpoint()).put("GrantType", oidc.grantType())
+                    .put("RefreshTokenStrategy", oidc.refreshTokenStrategy());
+            settings.set("TokenValidations", objectMapper.valueToTree(oidc.tokenValidations()));
+            settings.set("AuthorizeRequestParams", objectMapper.valueToTree(oidc.authorizeRequestParams()));
+            settings.set("TokenRequestParams", objectMapper.valueToTree(oidc.tokenRequestParams()));
+        }
+        return node.put("Status", Gen3IdentityProvider.ACTIVE).put("CreatedAt", provider.createdAt())
+                .put("UpdatedAt", provider.updatedAt());
+    }
+
+    private ObjectNode controlNode(Gen3AccessControl control) {
+        ObjectNode node = object().put("EnvironmentName", control.environmentName())
+                .put("ProviderType", access.providerOf(control).type()).put("Scope", control.scope());
+        ObjectNode rule = node.putObject("Rule");
+        if (control.conditions() == null) {
+            rule.putObject("AnyAuthenticatedUser");
+        } else {
+            ArrayNode claims = rule.putArray("UserClaims");
+            for (Condition condition : control.conditions()) {
+                claims.addObject().put("Key", condition.key()).put("Operator", condition.operator())
+                        .put("Value", condition.value());
+            }
+        }
+        return node.put("Status", Gen3AccessControl.ENABLED).put("EnabledAt", control.enabledAt());
     }
 
     private ObjectNode variableNode(Map.Entry<String, Variable> entry) {
