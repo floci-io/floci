@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.ConsistencyChange;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.OnDemandThroughput;
@@ -133,7 +134,8 @@ class NativeDynamoDbTableServiceTest {
     private static UpdateTableRequest updateRequest(List<GsiThroughputUpdate> gsiUpdates,
                                                     List<String> replicaUpdates, TableSettings settings) {
         return new UpdateTableRequest(TABLE, null, List.of(), List.of(), List.of(), gsiUpdates,
-                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null, false);
+                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null, false,
+                ConsistencyChange.NONE);
     }
 
     private void assertValidationFailure(Executable call, String message) {

@@ -67,6 +67,8 @@ public class TableDefinition {
     private Map<String, Long> replicaReadCapacity = new LinkedHashMap<>();
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
+    private boolean stronglyConsistent;
+    private String witnessRegion;
     private String globalTableHomeRegion;
     private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
@@ -355,6 +357,12 @@ public class TableDefinition {
     public void setGlobalTableHomeRegion(String globalTableHomeRegion) {
         this.globalTableHomeRegion = globalTableHomeRegion;
     }
+
+    public boolean isStronglyConsistent() { return stronglyConsistent; }
+    public void setStronglyConsistent(boolean stronglyConsistent) { this.stronglyConsistent = stronglyConsistent; }
+
+    public String getWitnessRegion() { return witnessRegion; }
+    public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
 
     public boolean isDisassociationProtectionEnabled() { return disassociationProtectionEnabled; }
     public void setDisassociationProtectionEnabled(boolean disassociationProtectionEnabled) {

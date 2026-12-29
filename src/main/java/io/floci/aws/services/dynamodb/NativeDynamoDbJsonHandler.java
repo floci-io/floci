@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.ConsistencyChange;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.GsiThroughputUpdate;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.IndexOverride;
@@ -2412,7 +2413,10 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request);
+        boolean hasWitness = request.hasNonNull("GlobalTableWitnessUpdates")
+                && dynamoDbService.findTable(tableName, region)
+                        .filter(table -> table.getWitnessRegion() != null).isPresent();
+        DynamoDbUpdateTableChecks.requireSeparateGlobalTableChange(request, hasWitness);
         TableSettings settings = parseTableSettings(request);
         requireStreamViewTypeToMatchStatus(settings);
 
@@ -2437,7 +2441,10 @@ public class NativeDynamoDbJsonHandler {
 
         UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
                 gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                parseWarmThroughput(request.path("WarmThroughput")), true);
+                parseWarmThroughput(request.path("WarmThroughput")), true,
+                new ConsistencyChange(DynamoDbUpdateTableChecks.isStrong(request),
+                        DynamoDbUpdateTableChecks.witnessRegion(request, "Create"),
+                        DynamoDbUpdateTableChecks.witnessRegion(request, "Delete")));
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
@@ -3043,6 +3050,7 @@ public class NativeDynamoDbJsonHandler {
             addOlderEnumError(request, "BillingMode", "billingMode", DynamoDbService.BILLING_MODES, violations);
         }
         violations.addAll(sseSpecificationViolations(request.path("SSESpecification")));
+        addWitnessCountError(request.path("GlobalTableWitnessUpdates"), violations);
         forEachMember(request.path("GlobalTableWitnessUpdates"), "globalTableWitnessUpdates", (update, member) -> {
             addMissingRegionError(update, "Create", member + ".create", violations);
             addMissingRegionError(update, "Delete", member + ".delete", violations);
@@ -3107,6 +3115,24 @@ public class NativeDynamoDbJsonHandler {
             violations.add(SmithyValidationErrors.valueTooSmall(
                     path + ".provisionedThroughputOverride.readCapacityUnits", String.valueOf(value), 1));
         }
+    }
+
+    private static void addWitnessCountError(JsonNode updates, List<String> violations) {
+        if (updates.size() <= 1) {
+            return;
+        }
+        List<String> entries = new ArrayList<>();
+        for (JsonNode update : updates) {
+            entries.add("GlobalTableWitnessGroupUpdate(create=" + witnessAction(update, "Create")
+                    + ", delete=" + witnessAction(update, "Delete") + ")");
+        }
+        violations.add(SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange("globalTableWitnessUpdates",
+                entries.toString(), entries.size(), 0, 1));
+    }
+
+    private static String witnessAction(JsonNode update, String action) {
+        return update.hasNonNull(action) ? action + "GlobalTableWitnessGroupMemberAction(regionName="
+                + textOrNull(update.get(action), "RegionName") + ")" : null;
     }
 
     private static void addMissingRegionError(JsonNode update, String action, String path, List<String> violations) {
@@ -4657,6 +4683,14 @@ public class NativeDynamoDbJsonHandler {
             node.set("Replicas", replicas);
             node.put("GlobalTableVersion", "2019.11.21");
             node.put("DisassociationProtectionEnabled", table.isDisassociationProtectionEnabled());
+            if (table.isStronglyConsistent()) {
+                node.put("MultiRegionConsistency", "STRONG");
+            }
+            if (table.getWitnessRegion() != null) {
+                node.putArray("GlobalTableWitnesses").addObject()
+                        .put("RegionName", table.getWitnessRegion())
+                        .put("WitnessStatus", "ACTIVE");
+            }
         }
 
         ArrayNode keySchemaArray = objectMapper.createArrayNode();
