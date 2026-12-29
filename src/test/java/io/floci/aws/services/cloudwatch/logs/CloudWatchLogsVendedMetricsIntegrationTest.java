@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
@@ -13,16 +14,17 @@ import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InputLogEvent;
 import software.amazon.awssdk.services.cloudwatchlogs.model.InvalidParameterException;
 
-import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class CloudWatchLogsVendedMetricsIntegrationTest {
+
+    @Inject
+    CloudWatchLogsMetricsPublisher publisher;
 
     @Test
     void putLogEventsPublishesAcceptedEventsToTheGroupAndAccount() {
@@ -40,12 +42,11 @@ class CloudWatchLogsVendedMetricsIntegrationTest {
                 assertThrows(InvalidParameterException.class, () -> logs.putLogEvents(request -> request
                         .logGroupName(group).logStreamName("stream").logEvents(second, first)));
                 logs.putLogEvents(request -> request.logGroupName(group).logStreamName("stream").logEvents(first, second));
+                publisher.publish(Instant.now().plusSeconds(90));
 
                 Dimension dimension = Dimension.builder().name("LogGroupName").value(group).build();
-                await().atMost(Duration.ofSeconds(90)).pollInterval(Duration.ofSeconds(2)).untilAsserted(() -> {
-                    assertEquals(2.0, count(metrics, sent, List.of(dimension)));
-                    assertEquals(2.0, count(metrics, sent, List.of()));
-                });
+                assertEquals(2.0, count(metrics, sent, List.of(dimension)));
+                assertEquals(2.0, count(metrics, sent, List.of()));
             } finally {
                 logs.deleteLogGroup(request -> request.logGroupName(group));
             }
