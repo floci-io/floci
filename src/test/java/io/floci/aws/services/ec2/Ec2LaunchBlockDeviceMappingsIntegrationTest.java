@@ -624,14 +624,32 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     /** One mapping's members, without the {@code BlockDeviceMapping.N.} prefix; a null value leaves its member out. */
     private static List<String> mapping(String device, String size, String volumeType, String iops,
                                         String throughput) {
-        List<String> mapping = new ArrayList<>(List.of("DeviceName", device, "Ebs.VolumeSize", size));
-        for (String[] member : new String[][] {{"Ebs.VolumeType", volumeType}, {"Ebs.Iops", iops},
-            {"Ebs.Throughput", throughput}}) {
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", device));
+        for (String[] member : new String[][] {{"Ebs.VolumeSize", size}, {"Ebs.VolumeType", volumeType},
+            {"Ebs.Iops", iops}, {"Ebs.Throughput", throughput}}) {
             if (member[1] != null) {
                 mapping.addAll(List.of(member[0], member[1]));
             }
         }
         return mapping;
+    }
+
+    /** {@code mapping}'s members as one entry under {@code prefix}, such as {@code BlockDeviceMapping.1.}. */
+    private static List<String> entry(String prefix, List<String> mapping) {
+        List<String> params = new ArrayList<>();
+        for (int i = 0; i < mapping.size(); i += 2) {
+            params.addAll(List.of(prefix + mapping.get(i), mapping.get(i + 1)));
+        }
+        return params;
+    }
+
+    /** A launch template in {@code account} whose one block device mapping is {@code mapping}, stored unchecked. */
+    private static String templateMapping(String account, List<String> mapping) {
+        List<String> params = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
+        params.addAll(entry("LaunchTemplateData.BlockDeviceMapping.1.", mapping));
+        return ec2(account, "CreateLaunchTemplate", params.toArray(String[]::new))
+                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
     }
 
     /**
@@ -640,16 +658,9 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
      */
     private void assertLaunchAnswers(List<String> mapping, String code, String message) {
         String account = account();
-        List<String> fromRequest = new ArrayList<>();
-        List<String> inTemplate = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
-                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
-        for (int i = 0; i < mapping.size(); i += 2) {
-            fromRequest.addAll(List.of("BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
-            inTemplate.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
-        }
+        List<String> fromRequest = entry("BlockDeviceMapping.1.", mapping);
         // The template stores the mapping unchecked, as AWS's does (measured).
-        String template = ec2(account, "CreateLaunchTemplate", inTemplate.toArray(String[]::new))
-                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String template = templateMapping(account, mapping);
         List<RequestSpecification> launches = List.of(
                 launchRequest(account, "ami-0abcdef1234567890", fromRequest.toArray(String[]::new)),
                 launchRequest(account, null, "LaunchTemplate.LaunchTemplateId", template));
@@ -676,7 +687,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
      * Rows measured with dry-run launches on AWS from a template version mapping {@code /dev/sdf} and a request entry
      * for the same device: the launch checks the device as merged, member by member, so the template's {@code Iops}
      * and {@code Throughput} stay under an entry changing only the type, and an entry's own count under the template's
-     * type. A refused row launches nothing; an accepted one launches.
+     * type. A refused row launches nothing; an accepted one launches the merged device's volume.
      */
     @ParameterizedTest(name = "template {0} Iops {1} Throughput {2}, request {3} Iops {4} Throughput {5}")
     @CsvSource(nullValues = "-", value = {
@@ -697,51 +708,30 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                                                                  String requestIops, String requestThroughput,
                                                                  String code, String message) {
         String account = account();
-        List<String> inTemplate = new ArrayList<>(List.of("LaunchTemplateName", "merged-" + account,
-                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
-        List<String> mapping = mapping("/dev/sdf", "10", templateType, templateIops, templateThroughput);
-        for (int i = 0; i < mapping.size(); i += 2) {
-            inTemplate.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
-        }
-        String template = ec2(account, "CreateLaunchTemplate", inTemplate.toArray(String[]::new))
-                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String template = templateMapping(account,
+                mapping("/dev/sdf", "10", templateType, templateIops, templateThroughput));
         List<String> launch = new ArrayList<>(List.of("LaunchTemplate.LaunchTemplateId", template));
-        for (String[] member : new String[][] {{"DeviceName", "/dev/sdf"}, {"Ebs.VolumeType", requestType},
-            {"Ebs.Iops", requestIops}, {"Ebs.Throughput", requestThroughput}}) {
-            if (member[1] != null) {
-                launch.addAll(List.of("BlockDeviceMapping.1." + member[0], member[1]));
-            }
-        }
+        launch.addAll(entry("BlockDeviceMapping.1.",
+                mapping("/dev/sdf", null, requestType, requestIops, requestThroughput)));
 
         if (code == null) {
-            launch(account, null, launch.toArray(String[]::new));
+            // The volume is the merged device: the entry's members over the template's.
+            String instance = launch(account, null, launch.toArray(String[]::new));
+            XmlPath volume = ec2(account, "DescribeVolumes", "VolumeId.1", deviceVolume(account, instance, "/dev/sdf"));
+            assertEquals(requestType != null ? requestType : templateType,
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
+            assertEquals(requestIops != null ? requestIops : templateIops != null ? templateIops : "3000",
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+            // An io1 volume has no throughput: XmlPath reads the missing element as "".
+            assertEquals(requestThroughput != null ? requestThroughput
+                            : "gp3".equals(templateType) && requestType == null ? "125" : "",
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
             return;
         }
         refused(account, null, launch.toArray(String[]::new))
                 .body("Response.Errors.Error.Code", equalTo(code))
                 .body("Response.Errors.Error.Message", equalTo(message));
         assertNothingLaunched(account);
-    }
-
-    @Test
-    void aRequestEntryChangingOnlyTheIopsOfATemplateDeviceLaunches() {
-        String account = account();
-        String template = ec2(account, "CreateLaunchTemplate",
-                "LaunchTemplateName", "iops-" + account,
-                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
-                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "io1",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", "100")
-                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
-
-        // The entry names no type of its own: it takes the template's io1, which takes the Iops it sets.
-        String instance = launch(account, null, "LaunchTemplate.LaunchTemplateId", template,
-                "BlockDeviceMapping.1.DeviceName", "/dev/sdh",
-                "BlockDeviceMapping.1.Ebs.Iops", "200");
-        volume(account, deviceVolume(account, instance, "/dev/sdh"))
-                .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo("io1"))
-                .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("200"));
     }
 
     @Test
