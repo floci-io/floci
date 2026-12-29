@@ -4101,6 +4101,23 @@ when the caller may not pass the role.
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.
 
+A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can only use
+the PassRole permission to pass an IAM role to a service that shares the same AWS account". Some services refuse such a
+role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
+AWS's evaluation suite records "Cross-account pass role is not allowed." from EKS, SNS's delivery feedback roles,
+Cognito Identity, DLM, Transfer Family and others, some refusing a value that is no ARN too. The table of them,
+`src/main/resources/aws/cross-account-pass-role.json`, is fetched from those recordings by
+`tools/aws/fetch_cross_account_pass_role.py`, each operation keyed as the passed roles table keys it, with the
+recorded error code, HTTP status and message and the kinds of value refused. Under IAM enforcement such a role is
+answered by its service, not by the `iam:PassRole` check. Where AWS gives the refusal after checks of the service's
+own, the service raises it at that point, whichever way the call reaches it, a request, a stack or a state machine's
+task: Scheduler after the request's model constraints, Bedrock's invocation logging configuration before its
+constraint violations, Lambda Web Functions after the shape checks and the function name. A service role checked again when the service uses it, as Firehose's delivery roles are, is looked up in the
+account its ARN names. A Lambda network connector of another account is refused the same way: Lambda Web Functions
+answer "Cross-account pass lambda-network-connector is not allowed." after the cross-account role and the connector
+ARN's checks, as measured on AWS ([#6647](https://github.com/floci-io/floci/pull/6647)), and the same table holds
+that answer under `networkConnectors`, for the operations the passed network connectors table below reads.
+
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
 connector whenever a `create-web-function` or `create-web-function-revision` call sets
@@ -4119,7 +4136,8 @@ perform: lambda:PassNetworkConnector on resource: <connector> <reason>"}`. The r
 policy type that refuses, in the order service control policies, identity policies, permissions
 boundary, session policy, by its explicit deny or by the allow it lacks, and an explicit deny in a
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
-Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
+Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. A connector of another
+account that Lambda refuses is not checked: Lambda's refusal, above, comes first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
 connector, so they are not read, for the reason the generator derives from the model.
 

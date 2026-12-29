@@ -58,6 +58,14 @@ class PassedNetworkConnectorsTest {
     }
 
     @Test
+    void theConnectorsARequestNamesLeaveOutTheManagedOnes() {
+        assertEquals(List.of(CONNECTOR + ":2"), PassedNetworkConnectors.named("lambda:RunMicrovm",
+                json("{\"egressNetworkConnectors\":[],\"ingressNetworkConnectors\":[\"" + CONNECTOR + ":2\"]}")));
+        assertEquals(List.of(),
+                PassedNetworkConnectors.named("lambda:RunMicrovm", json("{\"imageIdentifier\":\"i\"}")));
+    }
+
+    @Test
     void anOperationTheTableDoesNotReadPassesNothing() {
         assertEquals(List.of(), PassedNetworkConnectors.of("appsync:CreateDataSource", json("{}"), "us-west-2"));
         assertEquals(List.of(), PassedNetworkConnectors.of("lambda:CreateFunction", json("{}"), "us-west-2"));
