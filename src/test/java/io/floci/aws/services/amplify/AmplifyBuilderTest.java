@@ -245,6 +245,32 @@ class AmplifyBuilderTest {
     }
 
     @Test
+    void aPullRequestIsClonedAtItsCommit() throws Exception {
+        String git = "git -C site -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false ";
+        bash(0, "git init --quiet --initial-branch=main site\n"
+                + git + "commit --quiet --allow-empty --message=First\n"
+                + "git -C site checkout --quiet --detach\n"
+                + git + "commit --quiet --allow-empty --message=Accepted\n"
+                + "git -C site rev-parse HEAD > accepted\n"
+                + git + "commit --quiet --allow-empty --message=Later\n"
+                + "git -C site update-ref refs/pull/7/head HEAD\n"
+                + "git -C site checkout --quiet main\n", Map.of());
+        String accepted = Files.readString(folder.resolve("accepted")).strip();
+        String repository = folder.resolve("site").toString();
+
+        Path clone = folder.resolve("clone");
+        bash(0, RepositoryClone.script(clone.toString()),
+                RepositoryClone.variables(repository, "dev", "refs/pull/7/head", accepted));
+        assertTrue(Files.readString(clone.resolve("commit")).startsWith(accepted + "\n"));
+        assertTrue(Files.readString(clone.resolve("commit")).endsWith("\nAccepted\n"));
+
+        FileTrees.delete(clone.resolve("source"));
+        String log = bash(1, RepositoryClone.script(clone.toString()),
+                RepositoryClone.variables(repository, "dev", "refs/pull/7/head", "a".repeat(40)));
+        assertTrue(log.contains("has no commit"), log);
+    }
+
+    @Test
     void onlyARepositoryAtAnHttpUrlGetsTheToken() {
         assertEquals(Map.of("FLOCI_HOST", "gitlab.com", "FLOCI_USER", "oauth2", "FLOCI_TOKEN", "t"),
                 RepositoryClone.login("https://user@gitlab.com/a/b", "t"));

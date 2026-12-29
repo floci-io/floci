@@ -16,6 +16,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -43,7 +45,29 @@ public class SageMakerRuntimeInvoker {
     private final HttpClient httpClient;
 
     /** What is sent to the container; every member but the body may be null, which leaves its header out. */
-    public record Invocation(String contentType, String accept, String targetModel, byte[] body) { }
+    public record Invocation(String contentType, String accept, String targetModel, byte[] body) {
+
+        /** The headers the request carries, by name in their order, those of a null member left out. */
+        public Map<String, String> headers() {
+            Map<String, String> headers = new LinkedHashMap<>();
+            putIfGiven(headers, "Content-Type", contentType);
+            putIfGiven(headers, "Accept", accept);
+            putIfGiven(headers, TARGET_MODEL_HEADER, targetModel);
+            return headers;
+        }
+
+        /** The value of the header {@code name} the request carries, in any case, or null when it carries none. */
+        public String header(String name) {
+            return headers().entrySet().stream().filter(header -> header.getKey().equalsIgnoreCase(name))
+                    .map(Map.Entry::getValue).findFirst().orElse(null);
+        }
+
+        private static void putIfGiven(Map<String, String> headers, String name, String value) {
+            if (value != null) {
+                headers.put(name, value);
+            }
+        }
+    }
 
     /** The container's answer below 500, whose content type is null when it gave none. */
     public record Reply(int statusCode, String contentType, byte[] body) { }
@@ -201,9 +225,7 @@ public class SageMakerRuntimeInvoker {
                         + endpoint.invokePort + "/invocations"))
                 .timeout(timeout)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body));
-        header(request, "Content-Type", invocation.contentType());
-        header(request, "Accept", invocation.accept());
-        header(request, TARGET_MODEL_HEADER, invocation.targetModel());
+        invocation.headers().forEach(request::header);
         header(request, CUSTOM_ATTRIBUTES_HEADER, customAttributes);
         return request.build();
     }

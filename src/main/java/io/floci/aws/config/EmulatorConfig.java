@@ -1017,6 +1017,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         /** The image builds and servers run in. AWS has both on Node.js 24, and publishes no copy of its own image. */
         @WithDefault("node:24")
         String buildImage();
+
+        /** The PostgreSQL image of the databases of an app's backend. AWS has version 17. */
+        @WithDefault("postgres:17-alpine")
+        String databaseImage();
     }
 
     interface AmplifyUiBuilderServiceConfig {
@@ -3312,6 +3316,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
          */
         @WithDefault("0")
         long queryCompletionDelayMs();
+
+        /** Publish IncomingLogEvents in the AWS/Logs namespace. */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
     }
 
     interface CloudWatchMetricsServiceConfig {

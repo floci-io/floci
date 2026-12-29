@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
@@ -158,8 +159,30 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 .body("DescribeKeyPairsResponse.keySet.item.tagSet.item.value", equalTo("v"));
     }
 
+    @Test
+    void aRestXmlActionIsCalledThroughItsPathAndXmlBody() {
+        String bucket = uniqueName("usdk-bucket").toLowerCase(Locale.ROOT);
+        given().when().put("/" + bucket).then().statusCode(200);
+        given().body("x").when().put("/" + bucket + "/a b").then().statusCode(200);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:s3:putBucketTagging", """
+                {"Bucket":"%s","Tagging":{"TagSet":[{"Key":"a","Value":"1 + 2"},{"Key":"b","Value":""}]}}"""
+                .formatted(bucket), null);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:s3:deleteObject",
+                "{\"Bucket\":\"" + bucket + "\",\"Key\":\"a b\"}", null);
+
+        given().when().get("/" + bucket + "?tagging").then().statusCode(200)
+                .body("Tagging.TagSet.Tag.collect { it.Key.text() }", equalTo(List.of("a", "b")))
+                .body("Tagging.TagSet.Tag[0].Value", equalTo("1 + 2"));
+        given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "route53:changeTagsForResource | {\"ResourceType\":\"hostedzone\",\"ResourceId\":\"Z0123456789ABCDEFGHIJ\","
+                    + "\"AddTags\":[{\"Key\":\"a\",\"Value\":\"b\"}]} | NoSuchHostedZone",
+            "s3:deleteBucket | {\"Bucket\":\"usdk-missing\"} | NoSuchBucket",
+            "s3control:deleteAccessPoint | {\"AccountId\":\"000000000000\",\"Name\":\"usdk-missing\"} | NoSuchAccessPoint",
             "iam:deleteUser | {\"UserName\":\"usdk-missing\"} | NoSuchEntity",
             "sns:setTopicAttributes | {\"TopicArn\":\"arn:aws:sns:us-east-1:000000000000:usdk-missing\","
                     + "\"AttributeName\":\"DisplayName\",\"AttributeValue\":\"x\"} | NotFound",

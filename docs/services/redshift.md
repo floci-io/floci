@@ -317,8 +317,9 @@ and [COPY authorization parameters](https://docs.aws.amazon.com/redshift/latest/
 
 ### Trust policies of the roles Redshift assumes
 
-`COPY`, `UNLOAD`, Spectrum, streaming views, federated schemas and Lambda UDFs assume a role as the database user running
-the statement. The role's trust policy is read with what the Management Guide says Redshift sends:
+`COPY`, `UNLOAD`, Spectrum, streaming views, federated schemas, Lambda UDFs and Redshift ML models assume a role as the
+database user running the statement. The role's trust policy is read with what the Management Guide says Redshift
+sends:
 
 - `sts:ExternalId` is the ARN of the database user, `arn:aws:redshift:<region>:<account>:dbuser:<cluster>/<user>`, or
   `...:dbuser:serverless-<account>-<workgroup-id>/<user>` for a serverless workgroup.
@@ -326,8 +327,9 @@ the statement. The role's trust policy is read with what the Management Guide sa
 - The principal is `redshift.amazonaws.com`, or `redshift.<region>.amazonaws.com` for clusters of that Region alone. A
   serverless workgroup is also trusted as `redshift-serverless.amazonaws.com`.
 
-In a role chain this is the first role; each of the others trusts the role before it. Floci takes the
-user the connection signed in as, which `SET SESSION AUTHORIZATION` does not change.
+In a role chain this is the first role; each of the others trusts the role before it. A Lambda UDF or a model is called
+for the user the statement runs as, which `SET SESSION AUTHORIZATION` sets; the other statements take the user the
+connection signed in as, which it does not change.
 
 ### COPY JOB
 
@@ -476,11 +478,11 @@ All hash helpers are implemented in SQL and PL/pgSQL inside `floci_internal`, so
 
 | Function | Result |
 |---|---|
-| `LEN(value)` | The `INTEGER` number of characters in `value` (counts trailing spaces for `VARCHAR`, excludes trailing padding for `CHAR`), or the byte length for `VARBYTE`. |
+| `LEN(value)` | The `INTEGER` number of characters in `value` (counts trailing spaces for `VARCHAR`, excludes trailing padding for `CHAR`), or the byte length for `VARBYTE`. `TEXTLEN` is a synonym. |
 | `CHARINDEX(substring, string)` | The 1-based `INTEGER` position of `substring` in `string`, or `0` when absent. |
 | `STRTOL(num_string, base)` | Parses `num_string` in `base` (`2` through `36`) into a signed `BIGINT`. Supports optional leading sign and `0x`/`0X` prefix for base `16`. Returns `0` for an empty string or one starting with `\0`. |
 | `SHA2(value, bits)` | Lowercase hexadecimal digest for `VARCHAR` or `VARBYTE`. Accepts `bits` of `0` (treated as `256`), `224`, `256`, `384`, or `512`; other values return an empty string (`''`). |
-| `FUNC_SHA1(value)` | 40-character lowercase hexadecimal SHA-1 digest for `VARCHAR` or `VARBYTE`. |
+| `FUNC_SHA1(value)` | 40-character lowercase hexadecimal SHA-1 digest for `VARCHAR` or `VARBYTE`. `SHA1` and `SHA` are synonyms. |
 | `FNV_HASH(value [, seed])` | 64-bit FNV-1a `BIGINT` hash with optional `BIGINT` seed for chaining. Supports `CHAR`, `VARCHAR`, `VARBYTE`, `SMALLINT`, `INTEGER`, `BIGINT`, and `BOOLEAN`. Trailing spaces are not ignored, including the blank padding of `CHAR`. |
 | `CRC32(value)` | 8-character lowercase hexadecimal CRC-32C (Castagnoli) checksum for `VARCHAR` or `VARBYTE`. |
 | `IS_VALID_JSON(json_string)` | `true` when `json_string` is a valid JSON object, `false` otherwise (including arrays, scalars, and empty strings), `NULL` for `NULL`. |
@@ -1504,12 +1506,15 @@ registration; a `DROP FUNCTION` of any function Floci does not track is left to 
   Lambda UDFs. `IAM_ROLE DEFAULT` is refused with `0A000`.
 - `MAX_BATCH_SIZE` takes `KB` or `MB` (`KB` when omitted) between 1 KB and 5 MB, and `MAX_BATCH_ROWS` is at least 1.
   The defaults are the documented 20000 ms, 2147483647 rows and 5 MB.
-- When IAM enforcement is enabled, the function's `IAM_ROLE` must trust `redshift.amazonaws.com` and be allowed to call
-  `lambda:InvokeFunction` on the target Lambda function; refusals fail with SQLSTATE `42501`.
+- When IAM enforcement is enabled, the function's `IAM_ROLE` is checked as `COPY` checks one: it must be associated
+  with the cluster and trust Redshift. It must then be allowed the permission the Database Developer Guide says the
+  `CREATE EXTERNAL FUNCTION` command's role needs, `lambda:InvokeFunction`, on the function's ARN, with the function's
+  condition keys ([Configuring the authorization parameter for Lambda UDFs](https://docs.aws.amazon.com/redshift/latest/dg/udf-creating-a-lambda-sql-udf.html#udf-lambda-authorization),
+  vendored by `tools/aws/fetch_redshift_role_trust.py`). Refusals fail with SQLSTATE `42501`.
 - `IAM_ROLE` also takes a chain of roles, `'<RoleA>,<RoleB>'` with no spaces. A bare function name resolves in the last
-  role's account in the cluster's Region. Under IAM enforcement the first role must trust `redshift.amazonaws.com` and
-  the last role must be allowed to call `lambda:InvokeFunction`; intermediate hops and cluster role association are not
-  checked.
+  role's account in the cluster's Region. Under IAM enforcement the chain is checked as `COPY` checks one: the first
+  role is associated with the cluster and trusts Redshift, each role may assume the next, and the last one needs
+  `lambda:InvokeFunction` on the function.
 - An unqualified name is created in the session's current schema (`search_path`), failing with `3F000` if no schema is
   selected, and unqualified `DROP FUNCTION` resolves through `search_path`. The role and the Lambda function are not
   checked at creation.
@@ -1558,8 +1563,11 @@ DROP MODEL [IF EXISTS] [schema.]churn_model;
   as `application/json` when `MAX_BATCH_ROWS` is 1 and as `application/jsonlines` otherwise.
 - The endpoint must be `InService` in the cluster's account and Region. Endpoint errors fail the statement with
   SQLSTATE `XX000`.
-- The model's `IAM_ROLE` is not checked yet: predictions run whatever the role's account, trust policy or
-  permissions, even when IAM enforcement is enabled.
+- When IAM enforcement is enabled, the model's `IAM_ROLE` is checked as `COPY` checks one: it must be associated with
+  the cluster and trust Redshift. It must then be allowed the permission AWS gives the role of a `CREATE MODEL` making
+  remote inference, `sagemaker:InvokeEndpoint`, on the endpoint's ARN, with the endpoint's condition keys. Neither
+  Redshift guide says it; AWS's Big Data Blog does, in [walking through such a model](https://aws.amazon.com/blogs/big-data/enrich-standardize-and-translate-streaming-data-in-amazon-redshift-with-generative-ai/)
+  (vendored by `tools/aws/fetch_redshift_role_trust.py`). Refusals fail with SQLSTATE `42501`.
 - AutoML or local inference clauses (`FROM`, `AUTO`, `MODEL_TYPE`, `PROBLEM_TYPE`,
   `OBJECTIVE`, `S3_BUCKET`, `PREPROCESSORS`, `HYPERPARAMETERS`, `KMS_KEY_ID`, `TARGET`) are refused with SQLSTATE `0A000`.
 
@@ -1830,7 +1838,7 @@ These views expose the documented Redshift column names, types, and ordering map
 - Resize, pause/resume, and IAM authentication.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
-  the cluster, which Floci does not check for [Lambda UDFs](#scalar-lambda-udfs). AWS does not allow role chaining with
+  the cluster. AWS does not allow role chaining with
   a Lake Formation enabled catalog. Reaching a bucket another account owns also needs
   `FLOCI_SERVICES_S3_GLOBAL_BUCKET_NAMESPACE=true`, since Floci keeps buckets isolated per account by default.
 - The auth proxy validates the master user's password and any live `GetClusterCredentials` credential. Other non-master users pass straight through to PostgreSQL, which remains the authority for their credentials.

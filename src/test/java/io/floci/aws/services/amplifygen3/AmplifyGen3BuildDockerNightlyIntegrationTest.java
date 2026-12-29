@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import com.github.dockerjava.api.DockerClient;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.SimpleFileServer;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
@@ -27,6 +28,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -39,6 +44,7 @@ import java.util.zip.ZipOutputStream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -83,6 +89,22 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             fs.writeFileSync('dist/deployment-manifest.json', JSON.stringify({version: 1, staticAssets: 'static',
               compute: {web: {runtime: 'NodeJs-24.x', directory: 'compute/web', entrypoint: 'server.js'}},
               routes: [{source: '.*', target: {kind: 'static'}, fallback: {kind: 'compute', computeName: 'web'}}]}));
+            """;
+
+    private static final String NOTES = "migrations/20260101000000_notes.sql";
+    /** The first migration of the User Guide, whose rows belong to users, and an extension. */
+    private static final String NOTES_SQL = """
+            create extension if not exists "pg_trgm" with schema extensions cascade;
+            create table public.notes (
+              id bigint generated always as identity primary key,
+              owner_id text default auth.uid() references auth."user"(id) on delete cascade,
+              body text not null
+            );
+            create index notes_body_idx on public.notes using gin (body gin_trgm_ops);
+            alter table public.notes enable row level security;
+            create policy "notes_select_own" on public.notes for select
+              to authenticated using ((select auth.uid()) = owner_id);
+            grant select, insert, update, delete on public.notes to authenticated;
             """;
 
     @Inject
@@ -183,6 +205,60 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .redirectOutput(log.toFile()).start();
         assertTrue(process.waitFor(1, TimeUnit.MINUTES));
         assertEquals(0, process.exitValue(), Files.readString(log));
+    }
+
+    @Test
+    void aBackendHasADatabaseForEachBranch() throws Exception {
+        gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
+        String first = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL));
+        ended(first, "SUCCEEDED").body("Branch.BranchName", equalTo("source-upload"))
+                .body("Steps.Migration.Status", equalTo("SUCCEEDED"))
+                .body("Steps.Migration.AppliedMigrationNames", contains("20260101000000_notes"))
+                .body("Steps.Build.Status", equalTo("SUCCEEDED"));
+        logOf("/build", first, "[migrate] Applied 20260101000000_notes");
+
+        JsonPath deployed = ended(first, "SUCCEEDED").extract().jsonPath();
+        String key = deployed.getString("Branch.Backend.PublishableKeyId");
+        String value = gen3().queryParam("branchArn", deployed.getString("Branch.BranchArn")).when()
+                .get("/branches/api-keys/" + key).then().statusCode(200).body("Status", equalTo("ACTIVE"))
+                .extract().path("ApiKey");
+        assertEquals(value, deployed.getString(
+                "EnvironmentVariables.find { it.Key == 'AMPLIFY_BACKEND_PUBLISHABLE_KEY' }.Value"));
+
+        String branch = "/apps/" + app + "/environments/preview/branches/source-upload";
+        JsonPath connection = gen3().when().get(branch).then().statusCode(200)
+                .body("Backend.Status", equalTo("READY")).extract().jsonPath()
+                .setRootPath("Backend.DatabaseConnection");
+        String url = JdbcConnections.postgresUrl(connection.getString("Host"), connection.getInt("Port"),
+                connection.getString("DatabaseName"), null);
+        try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
+             Statement statement = database.createStatement()) {
+            statement.execute("INSERT INTO notes (body) VALUES ('kept')");
+        }
+
+        ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
+                "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
+                .body("StatusReasonCode", equalTo("MIGRATION_FAILED"))
+                .body("StatusReason", equalTo("migration '20260102000000_wrong' failed: relation \"public.gone\" "
+                        + "does not exist (SQLSTATE 42P01)"))
+                .body("Steps.Migration.SkippedMigrationNames", contains("20260101000000_notes"))
+                .body("Steps.Build.Status", equalTo("NOT_STARTED"));
+        try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
+             Statement statement = database.createStatement();
+             ResultSet notes = statement.executeQuery("SELECT body FROM notes")) {
+            assertTrue(notes.next());
+            assertEquals("kept", notes.getString(1));
+        }
+
+        gen3().when().delete("/apps/" + app + "/backend").then().statusCode(200);
+        gen3().when().get(branch).then().statusCode(404);
+        await("the database to go").atMost(Duration.ofMinutes(1)).ignoreExceptions().until(() -> {
+            try (Connection database = JdbcConnections.open(url, "amplify_admin", "")) {
+                return false;
+            } catch (SQLException e) {
+                return true;
+            }
+        });
     }
 
     @Test

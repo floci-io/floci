@@ -66,6 +66,13 @@ final class Gen3GitLab implements Gen3GitProvider {
     }
 
     @Override
+    public String commitMessage(Gen3GitConnection connection, String repository, String commit)
+            throws GitProviderException {
+        return get(path(repository) + "/repository/commits/" + commit, connection.token()).body().path("message")
+                .stringValue("");
+    }
+
+    @Override
     public File file(Gen3GitConnection connection, String repository, String path, String branch, int maxBytes)
             throws GitProviderException {
         String file = path(repository) + "/repository/files/" + Gen3GitClient.encoded(path);

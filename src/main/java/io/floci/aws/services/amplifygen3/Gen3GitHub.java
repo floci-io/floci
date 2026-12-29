@@ -74,6 +74,13 @@ final class Gen3GitHub implements Gen3GitProvider {
     }
 
     @Override
+    public String commitMessage(Gen3GitConnection connection, String repository, String commit)
+            throws GitProviderException {
+        return get(path(repository) + "/commits/" + commit, connection.token()).body().path("commit").path("message")
+                .stringValue("");
+    }
+
+    @Override
     public File file(Gen3GitConnection connection, String repository, String path, String branch, int maxBytes)
             throws GitProviderException {
         JsonNode found = contents(connection, repository, path, branch);

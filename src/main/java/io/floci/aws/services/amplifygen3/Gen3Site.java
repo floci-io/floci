@@ -146,7 +146,7 @@ public class Gen3Site {
         Optional<Gen3Alias> current;
         JsonNode skew;
         synchronized (gen3.lock()) {
-            current = aliases.current(stored.region(), stored.appName(), stored.environmentName());
+            current = aliases.current(stored);
             if (current.isEmpty()) {
                 return Optional.empty();
             }

@@ -2308,7 +2308,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq("*"),
-                sameContext(globalContext(conditions, "*", "222233334444"))))
+                sameContext(globalContext(conditions, "*", "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2319,7 +2319,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq("*"),
-                sameContext(globalContext(conditions, "*", "222233334444")));
+                sameContext(globalContext(conditions, "*", "222233334444", "ec2:TerminateInstances")));
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2413,7 +2413,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq("*"),
-                sameContext(globalContext(first, "*", "222233334444"))))
+                sameContext(globalContext(first, "*", "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
         when(evaluator.evaluateResolvedResourcePolicy(
                 any(),
@@ -2421,7 +2421,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq("*"),
-                sameContext(globalContext(second, "*", "222233334444"))))
+                sameContext(globalContext(second, "*", "222233334444", "ec2:TerminateInstances"))))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
@@ -2432,7 +2432,7 @@ class IamEnforcementFilterTest {
                 eq(ResourceAccountRelationship.SAME_ACCOUNT),
                 eq("ec2:TerminateInstances"),
                 eq("*"),
-                sameContext(globalContext(second, "*", "222233334444")));
+                sameContext(globalContext(second, "*", "222233334444", "ec2:TerminateInstances")));
         verify(containerRequest).abortWith(any(Response.class));
     }
 
@@ -2471,6 +2471,13 @@ class IamEnforcementFilterTest {
                                                             String resourceArn, String accountId) {
         return IamConditionContextResolver.withGlobalContext(
                 serviceContext, resourceArn, "us-east-1", accountId, null);
+    }
+
+    // The context of a request for an action taking a key the global context fills, as ec2:Region of every EC2 action.
+    private static Map<String, List<String>> globalContext(Map<String, List<String>> serviceContext,
+                                                            String resourceArn, String accountId, String action) {
+        return IamConditionContextResolver.withGlobalContext(
+                serviceContext, resourceArn, "us-east-1", accountId, null, action);
     }
 
     // aws:CurrentTime and aws:EpochTime are the time of the request, so an expected context built

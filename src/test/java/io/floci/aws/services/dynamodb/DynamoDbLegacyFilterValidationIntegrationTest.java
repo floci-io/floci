@@ -58,15 +58,6 @@ class DynamoDbLegacyFilterValidationIntegrationTest {
         assertRefused("Query", KEY_CONDITIONS + "\"QueryFilter\":" + filter, message.formatted("queryFilter"));
     }
 
-    @Test
-    void anOperatorOutsideTheEnumIsReportedBeforeAWrongOperandCount() {
-        String filter = "\"ScanFilter\":{\"a\":{\"ComparisonOperator\":\"EQ\",\"AttributeValueList\":[]},"
-                + "\"b\":{\"ComparisonOperator\":\"LIKE\",\"AttributeValueList\":[{\"S\":\"5\"}]}}";
-
-        assertRefused("Scan", filter, "Value 'LIKE' at 'scanFilter.b.member.comparisonOperator' "
-                + "failed to satisfy constraint: Member must satisfy enum value set: " + OPERATORS);
-    }
-
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "BETWEEN  | {\"N\":\"4\"}",

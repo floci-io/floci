@@ -138,6 +138,23 @@ class Ec2TransitGatewayVpcAttachmentIntegrationTest {
 
         assertThat(generic, containsString("tgw-rtb-"));
         assertThat(generic, not(containsString("subnetIds")));
+
+        // Owner filters over the wire: the caller's account matches, another account does not.
+        assertThat(attachmentsOwnedBy("000000000000"), containsString(attachmentId));
+        assertThat(attachmentsOwnedBy("111111111111"), not(containsString(attachmentId)));
+    }
+
+    private String attachmentsOwnedBy(String accountId) {
+        return given()
+            .formParam("Action", "DescribeTransitGatewayAttachments")
+            .formParam("Filter.1.Name", "transit-gateway-id")
+            .formParam("Filter.1.Value.1", transitGatewayId)
+            .formParam("Filter.2.Name", "resource-owner-id")
+            .formParam("Filter.2.Value.1", accountId)
+            .header("Authorization", AUTH_HEADER)
+        .when().post("/")
+        .then().statusCode(200)
+            .extract().asString();
     }
 
     @Test

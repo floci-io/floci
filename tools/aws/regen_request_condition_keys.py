@@ -137,6 +137,11 @@ it. Two readings say which, and where:
     absence its policy's Null condition on the key holds on; and a PutBucketInventoryConfiguration request with its
     `OptionalFields` as `s3express:InventoryAccessibleOptionalFields`, the key the page says directory buckets use in
     place of `s3:InventoryAccessibleOptionalFields`, read from the member the page names for that key.
+- From the vendored sentences of a service's guide equating a key of the service with a global key
+  (`EQUATED_KEY_FETCHERS`): an action listing the key takes it, holding the value the global key holds on the
+  request (`equatedKeys`). `ec2:Region`, which the reference lists on every EC2 action, is `aws:RequestedRegion`, the
+  Region the request is made in: "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition
+  keys".
 - From the vendored tables of the operations a namespace's `Request/` keys are available during
   (`AVAILABLE_KEY_FETCHERS`), where the reference lists those keys on the resource types the namespace's actions act on
   and not on the actions: `apigateway`, whose actions are HTTP methods. A key is read by its name after `Request/`, as
@@ -243,6 +248,7 @@ import fetch_bedrock_conditions
 import fetch_bedrock_guardrail_conditions
 import fetch_bedrock_inline_agent_conditions
 import fetch_ec2_attribute_key
+import fetch_ec2_equated_condition_keys
 import fetch_ecs_conditions
 import fetch_elasticbeanstalk_conditions
 import fetch_eic_tunnel_parameters
@@ -789,10 +795,14 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     names them, the namespace's other actions taking the key reading it by name, as any other key: Lambda's developer
     guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig and UpdateFunctionUrlConfig, and
     AddPermission and RemovePermission, which the Service Authorization Reference gives it on too, name it
-    `FunctionUrlAuthType` where they carry it."""
+    `FunctionUrlAuthType` where they carry it. A key a page equates with a global key (`equated_keys`) the page gives
+    on every operation taking it."""
     service = SERVICES.get(namespace, NO_SERVICE)
     if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}) \
             or key in service.get("since", {}):
+        return True
+    if key in equated_keys():
+        # A key a page equates with a global key holds that key's value on every operation, read from no member.
         return True
     if key in service.get("names", {}) or key in service.get("qualifiers", {}):
         return operation in service["operations"][key]
@@ -887,19 +897,18 @@ def url(namespace: str) -> str:
 
 def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None = None) -> dict[str, list[str]]:
     """Every action of the namespace that takes a key it reads, with the ones it takes: those a vendored page gives
-    (`SERVICES`), and
-    those its request names by their own names in the namespace's SDK clients' `models` (`named_member`), a key the
-    reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`). A key a page gives the caller's
-    account is taken where the action lists it, one a page gives the key of each pair another key holds where the
-    action lists it and takes that key, one a page gives the names of members of, or as the qualifier of a resource's
-    ARN, where the action lists it and the page names its operation, one a page gives whether an operation's
-    resources are the same one where the action lists
-    it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
-    resource's record where the action lists it and the page names its operation, as is one a page gives a value on
-    each of some operations (`operationValues`), one a page gives a value on each request of one SDK client's API
-    (`apiValues`) where the action lists it and the reference authorizes some operation of that client as the action
-    (`client_actions`), and one a page gives on a call a service makes for a principal on some operations
-    (`forwarded`)."""
+    (`SERVICES`), and those its request names by their own names in the namespace's SDK clients' `models`
+    (`named_member`), a key the reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`). A key
+    a page gives the caller's account is taken where the action lists it, as is one a page equates with a global key
+    (`equated_keys`), one a page gives the key of each pair another key holds where the action lists it and takes
+    that key, one a page gives the names of members of, or as the qualifier of a resource's ARN, where the action
+    lists it and the page names its operation, one a page gives whether an operation's resources are the same one
+    where the action lists it and is a part of an operation the page names (`parts`), and one a page gives the time
+    since a date of the resource's record where the action lists it and the page names its operation, as is one a
+    page gives a value on each of some operations (`operationValues`), one a page gives a value on each request of
+    one SDK client's API (`apiValues`) where the action lists it and the reference authorizes some operation of that
+    client as the action (`client_actions`), and one a page gives on a call a service makes for a principal on some
+    operations (`forwarded`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -921,6 +930,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
         keys |= {key for key in service["caller"] if key in own}
+        keys |= {key for key in equated_keys() if key in own}
         keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         keys |= {key for key in service["qualifiers"] if key in own and action["Name"] in service["operations"][key]}
@@ -2287,8 +2297,27 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
 # ("Filters access by API name. Available during the CreateRestApi and UpdateRestApi operations",
 # `fetch_apigateway_conditions.py`).
 AVAILABLE_KEY_FETCHERS = (fetch_apigateway_conditions,)
+# The fetchers of the vendored sentences of a service's guide equating a key of the service with a global key, the
+# value the global key holds on a request being the service key's where an action takes it (`equated_keys`). Granted
+# for EC2: the reference lists `ec2:Region` on every EC2 action ("Filters access by the name of the AWS Region"), and
+# the EC2 user guide says which Region ("All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region
+# condition keys"; "Alternatively, you can use the condition key ec2:Region", after a policy using
+# `aws:RequestedRegion`), `fetch_ec2_equated_condition_keys.py`.
+EQUATED_KEY_FETCHERS = (fetch_ec2_equated_condition_keys,)
 # A key on what a request carries, with its name after `Request/`.
 REQUEST_KEY_RE = re.compile(r"^[a-z0-9-]+:Request/(?P<name>[A-Za-z0-9]+)$")
+
+
+@functools.cache
+def equated_keys() -> dict[str, str]:
+    """Each key a vendored page of `EQUATED_KEY_FETCHERS` equates with a global key, with that key: one global key a
+    key, which no page equates with another."""
+    found: dict[str, str] = {}
+    for fetcher in EQUATED_KEY_FETCHERS:
+        for row in json.loads(fetcher.OUTPUT.read_text(encoding="utf-8"))["keys"]:
+            if found.setdefault(row["key"], row["equals"]) != row["equals"]:
+                raise ValueError(f"{row['key']} is equated with {found[row['key']]} and with {row['equals']}")
+    return dict(sorted(found.items()))
 
 
 @functools.cache
@@ -2818,9 +2847,10 @@ def forwarded_values(actions: dict[str, list[str]]) -> dict[str, dict[str, str]]
 def _members(actions: dict[str, list[str]], botocore_data: Path | None,
              key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `memberApis`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`, `qualifiers`,
-    `sameResourceKeys`, `storedMembers`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored pages give,
-    and botocore's provenance. `memberApis` gives the APIs a member is read for where another API serves the operation
+    `equatedKeys`, `memberDefaults`, `memberValues`, `apiValues`, `forwardedValues`, `memberNames`, `namePrefixes`,
+    `qualifiers`, `sameResourceKeys`, `storedMembers`, `elapsedKeys` and `uploadKeys` sections botocore and the vendored
+    pages give, and botocore's provenance. `equatedKeys` gives the global key each key an action takes holds the value
+    of (`equated_keys`). `memberApis` gives the APIs a member is read for where another API serves the operation
     too (`available_keys`) or has a member another has not (`apis_carrying`), each its protocol and API version.
     `protocols` gives the protocol each action's request is read in: the one of the client whose model gives its
     members. `memberDefaults` gives the value an action's key takes where its request has none for it, `memberValues`
@@ -3033,6 +3063,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None,
             "memberApis": {action: dict(sorted(read.items())) for action, read in sorted(member_apis.items())},
             "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol},
             "callerAccountKeys": caller,
+            "equatedKeys": {key: equals for key, equals in equated_keys().items()
+                            if any(key in keys for keys in actions.values())},
             "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
             "memberValues": {action: dict(sorted(read.items())) for action, read in sorted(taken.items())},
             "apiValues": {action: dict(sorted(read.items())) for action, read in sorted(api_values.items())},
@@ -3352,7 +3384,7 @@ def key_values(actions: dict[str, list[str]]) -> dict[str, list[str]]:
 
 def verify_condition_sources() -> list[str]:
     """Where a vendored page (`CONDITION_SOURCES`, `PARAMETER_SOURCES`, `ATTRIBUTE_KEY_SOURCE`,
-    `AVAILABLE_KEY_FETCHERS`) no longer says what its file does: online."""
+    `AVAILABLE_KEY_FETCHERS`, `EQUATED_KEY_FETCHERS`) no longer says what its file does: online."""
     problems = []
     for granted in [*(grant for grants in CONDITION_SOURCES.values() for grant in grants),
                     *PARAMETER_SOURCES.values(), {"source": ATTRIBUTE_KEY_SOURCE, "fetcher": fetch_ec2_attribute_key},
@@ -3368,6 +3400,17 @@ def verify_condition_sources() -> list[str]:
         if fetcher.stale(json.loads(granted["source"].read_text(encoding="utf-8")), *pages):
             problems.append(f"{granted['source'].relative_to(REPO_ROOT)} no longer says what {', '.join(urls)} does: "
                             f"run {granted['source'].relative_to(REPO_ROOT).parent.parent}/"
+                            f"{fetcher.__name__}.py and then make request-condition-keys-sync")
+    for fetcher in EQUATED_KEY_FETCHERS:
+        # A fetcher reading every page a guide's table of contents lists reads them as it does.
+        try:
+            changed = fetcher.stale(json.loads(fetcher.OUTPUT.read_text(encoding="utf-8")), *fetcher.fetch_all())
+        except OSError as e:
+            problems.append(f"could not read {fetcher.TOC_PAGE} and the pages it lists ({e})")
+            continue
+        if changed:
+            problems.append(f"{fetcher.OUTPUT.relative_to(REPO_ROOT)} no longer says what the pages "
+                            f"{fetcher.TOC_PAGE} lists do: run {fetcher.OUTPUT.relative_to(REPO_ROOT).parent.parent}/"
                             f"{fetcher.__name__}.py and then make request-condition-keys-sync")
     return problems
 

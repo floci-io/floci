@@ -200,7 +200,7 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
-# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol, REST JSON or Query service
+# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON, REST JSON, REST XML or Query service
 # is written from, is generated from the botocore model of each such service in the catalog by
 # tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule maps by,
@@ -1672,6 +1672,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/fetch_sts_source_identity.py tools/aws/test_fetch_sts_source_identity.py \
 	tools/aws/sources/ec2-attribute-condition-key.json tools/aws/fetch_ec2_attribute_key.py \
 	tools/aws/test_fetch_ec2_attribute_key.py \
+	tools/aws/sources/ec2-equated-condition-keys.json tools/aws/fetch_ec2_equated_condition_keys.py \
+	tools/aws/test_fetch_ec2_equated_condition_keys.py \
 	tools/aws/sources/lambda-condition-keys.json tools/aws/fetch_lambda_conditions.py \
 	tools/aws/test_fetch_lambda_conditions.py tools/aws/sources/apigateway-condition-keys.json \
 	tools/aws/fetch_apigateway_conditions.py tools/aws/test_fetch_apigateway_conditions.py \
@@ -1977,7 +1979,10 @@ CODEBUILD_SHARING_ACTIONS_PATHS := src/main/resources/aws/codebuild-sharing-acti
 S3_POLICY_REFUSALS_PATHS := src/main/resources/aws/s3-policy-refusals.json tools/aws/fetch_s3_policy_refusals.py \
 	tools/aws/test_fetch_s3_policy_refusals.py tools/aws/requirements.txt
 REDSHIFT_ROLE_TRUST_PATHS := src/main/resources/aws/redshift-role-trust.json tools/aws/fetch_redshift_role_trust.py \
-	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py
+	tools/aws/test_fetch_redshift_role_trust.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/fetch_bedrock_reranking_permissions.py tools/aws/fetch_bedrock_guardrail_conditions.py \
+	tools/aws/fetch_secretsmanager_required_permissions.py tools/aws/fetch_sns_source_keys.py \
+	tools/aws/fetch_service_principal_grants.py
 IAM_DELEGATION_OWNER_PATHS := src/main/resources/aws/iam-delegation-owner-permissions.json \
 	tools/aws/fetch_iam_delegation_owner_permissions.py tools/aws/test_fetch_iam_delegation_owner_permissions.py \
 	tools/aws/vendored_sources.py

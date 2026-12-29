@@ -276,7 +276,8 @@ connections" (Management Guide, "Understanding in-transit encryption"), so the c
 executors authenticate and encrypt what they send each other with Spark's AES-based protocol. That is as the
 configuration stood when `RunJobFlow` created the cluster, and so are its certificates. Those of the `PEM` provider, a
 `TLSCertificateConfiguration` whose `CertificateProviderType` is `PEM`, are read from the zip file its `S3Object` names
-in Floci's S3, an `s3://` path or an S3 ARN, as each node of a cluster that runs YARN (see **YARN**) starts. The zip
+in Floci's S3, an `s3://` path or an S3 ARN, as each node of a cluster that runs YARN (see **YARN**) starts, and the
+primary node of one with Trino alone from `emr-7.14.0`, which runs none, as EMR distributes them to every node. The zip
 file "must contain files named exactly privateKey.pem and certificateChain.pem", at its top, and may hold a
 `trustedCertificates.pem` ("Create a security configuration"). A node holds them as JKS key stores in
 `/usr/share/aws/emr/security/conf`, the folder of EMR's own, each with a random password of its own: `keystore.jks`, the
@@ -342,8 +343,7 @@ Spark, whose steps, sessions and notebook executions get `spark.hadoop.hive.meta
 Guide's notes for that release alone have a cluster set them itself ("If you don't use Kerberos authentication, you must
 configure Spark to use SSL"), which its `spark-defaults` can do. The catalogs of the cluster's Trino on the metastore
 reach it over TLS, each Trino container trusting the zip file's `certificateChain.pem`. PrestoDB has no TLS client for a
-metastore, so on a cluster whose Presto Floci runs the metastore serves plain Thrift, as it does on a cluster with
-Trino alone from `emr-7.14.0`, whose nodes get no certificates, as it runs no YARN. The cluster's Trino or PrestoDB
+metastore, so on a cluster whose Presto Floci runs the metastore serves plain Thrift. The cluster's Trino or PrestoDB
 serves HTTPS alone, on `http-server.https.port` 8446, as the Management Guide's table lists Presto's coordinator and
 workers from `emr-5.6.0` and Trino's from `emr-6.1.0`, earlier than any release Floci runs either on, and the Release
 Guide has EMR set `http-server.http.enabled` to `false` on all nodes ("Using SSL/TLS and configuring LDAPS with
@@ -360,12 +360,22 @@ the cluster's certificate served the nodes would not reach each other (measured 
 on that port over HTTPS, taking the certificate as it is, and a step's `trino-cli` or `presto-cli` at
 `https://<primary node>:8446`, trusting the trust store the node's `ssl-server.xml` names, read with the Release Guide's
 commands for HiveServer2, unless the step names a trust store of its own, as the Management Guide's LDAP examples run
-`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**),
-and PrestoDB still takes none (see **Presto**). Trino alone from `emr-7.14.0` serves plain HTTP. Certificates that EMR
-makes itself
-(`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES
-and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among them, is
-not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
+`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**), and
+PrestoDB still takes none (see **Presto**). From `emr-7.4.0` the cluster's Livy serves HTTPS alone on its port (see
+**Livy**), as the Management Guide's table lists `livy.server.port` 8998 from that release and "Beginning with release
+7.4.0, HTTPS is enabled with Apache Livy by default" (Release Guide, "Enabling HTTPS with Apache Livy"): its `livy.conf`
+names the key store, and its passwords, that the primary node's `ssl-server.xml` names, read as the trust store above,
+as that topic's script does, before the cluster's `livy-conf`, whose own key store wins. Floci's route to it, Hue's
+Spark notebook and JupyterHub's Sparkmagic kernels reach it over HTTPS, taking its certificate as it is, as AWS
+documents no setting of Hue's or Sparkmagic's for it: Hue's `[spark]` gets `ssl_cert_ca_verify` `false` and Sparkmagic's
+`config.json` `ignore_ssl_errors` `true`, under the cluster's own `hue-ini` and `jupyter-sparkmagic-conf`. From
+`emr-7.4.0` the cluster's Hue serves HTTPS on its port too (see **Hue**), as the Management Guide's table lists Hue's
+`http_port` 8888 from that release and "By default, Hue supports TLS when in-transit encryption is enabled": the
+cluster's `hue-ini` gets `desktop` `ssl_certificate` and `ssl_private_key`, the primary node's PEM files, under its own
+`hue-ini`, and Floci's route to it reaches it over HTTPS, taking its certificate as it is. Certificates
+that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
+them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
+them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1222,13 +1232,12 @@ holding the driver and its executors, or a command or a script. The cluster itse
   run none (`node-scheduler.include-coordinator`), and a query it is asked before it has learnt of a worker waits for
   one, as Trino's `query-manager.required-workers`, 1, has it, about 20 seconds after Trino starts (measured on Trino
   446). It listens on 8889, or on 8446 over HTTPS alone with a security configuration's `PEM` certificates on a
-  cluster with YARN (see [Cluster lifecycle](#cluster-lifecycle)): "By default, Amazon EMR configures the Presto web
-  interface on the Presto coordinator to use port 8889 (for PrestoDB and Trino)", or on the `http-server.http.port` of
-  the cluster's `trino-config` (a value that
-  is not a port from 1 to 65535 still goes to Trino, which refuses it and does not start; only Floci's routes and the
-  workers' discovery URI use 8889 then), which changes "Trino's config.properties file": its properties go there after
-  Floci's, on the coordinator and on each worker, as "configuration properties must be set on the coordinator and all
-  worker nodes". A worker finds the
+  cluster with YARN or with Trino alone (see [Cluster lifecycle](#cluster-lifecycle)): "By default, Amazon EMR
+  configures the Presto web interface on the Presto coordinator to use port 8889 (for PrestoDB and Trino)", or on the
+  `http-server.http.port` of the cluster's `trino-config` (a value that is not a port from 1 to 65535 still goes to
+  Trino, which refuses it and does not start; only Floci's routes and the workers' discovery URI use 8889 then), which
+  changes "Trino's config.properties file": its properties go there after Floci's, on the coordinator and on each
+  worker, as "configuration properties must be set on the coordinator and all worker nodes". A worker finds the
   coordinator on the primary node at that port, is reached at its node's host name (`node.internal-address`), as the
   node's addresses include a link-local one, and has the cluster's `trino-node`, `trino-log`, `trino-env`, catalogs,
   exchange manager and password authenticator, as the coordinator does, its catalogs' metastore on the primary node. It
@@ -1466,13 +1475,15 @@ holding the driver and its executors, or a command or a script. The cluster itse
   off the steps' network (see **Storage**), the server reaches Floci at Floci's address on the cluster's network, as the
   node's executors do. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on
   Corretto 17 "with the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is
-  Floci's, YARN as its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its
-  `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's
-  `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
+  Floci's, YARN as its Spark's master and, where it serves HTTPS, the key store, then the cluster's `livy-conf`, then
+  the address and port it listens on; its `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its
+  `log4j.properties` the cluster's `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
   `http://master-public-dns-name:8998/`, or the `livy.server.port` the cluster's `livy-conf` names; a value that is not
-  a port from 1 to 65535 gives way to 8998. Livy's own YARN client, which looks its sessions' applications up, gets the
-  cluster's `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and
-  its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  a port from 1 to 65535 gives way to 8998. From `emr-7.4.0`, with a security configuration's in-transit encryption
+  whose certificates are `PEM`, it serves HTTPS alone there, as on EMR, and Floci reaches it over HTTPS, taking its
+  certificate as it is. Livy's own YARN client, which looks its sessions' applications up, gets the cluster's
+  `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions
+  would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
   the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf` setting
@@ -1584,7 +1595,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   signed in (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
   listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it at
   `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost` and
-  `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and starts the
+  `*.emr-hue.localhost.floci.io`, as for HBase. From `emr-7.4.0`, with a security configuration's in-transit
+  encryption whose certificates are `PEM`, Hue serves HTTPS on that port with the primary node's PEM files, which its
+  container holds, as on EMR, and Floci reaches it over HTTPS, taking its certificate as it is. Hue then takes a
+  sign-in only from a page served over HTTPS, and refuses one from a page a browser loaded over plain HTTP with its
+  CSRF error (measured on Hue 4.11.0), so a browser signs in through Floci with its TLS on, unless the cluster's
+  `hue-ini` gives `desktop` an empty `ssl_certificate`, which keeps Hue on plain HTTP.
+  Until its container runs, the host answers with a `503`, and starts the
   primary node where none runs. A request through the host waits on Hue as long as Hue itself does, whose server gives
   up a request it has sent nothing for in 900 seconds, where Floci's other hosts give up in a minute, as Hue answers the
   request that opens a Spark notebook session only once Livy has the session idle. As on EMR, whoever signs in to it
@@ -1930,9 +1947,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   a client meanwhile gets a `503`. Its `trino-connector-*`, `trino-config`, `trino-node`, `trino-log`, `trino-env`,
   `trino-exchange-manager` and `trino-password-authenticator` classifications apply. EMR serves Trino over HTTPS on
   port 8446 with a security configuration's in-transit encryption, which its LDAP guide has password authentication
-  need; Floci does so with `PEM` certificates on a cluster with YARN (see **Trino**), so on Trino alone from
-  `emr-7.14.0`, or without certificates, Trino takes a password only through Floci with its TLS on, and a step's
-  `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
+  need; Floci does so with `PEM` certificates (see **Trino**), so without them Trino takes a password only through
+  Floci with its TLS on, and a step's `trino-cli`, over plain HTTP, gets Trino's `403` once Trino takes passwords. With
   `docker-network` set to `host`, `container:<id>` or `none` it does not run, as the metastore service does not.
 - **Presto is the Presto project's PrestoDB, only with `presto.enabled`, and takes no password.** As for Trino, EMR
   ships its own `-amzn` builds and Floci runs the project's image of the same version, started in the background as the
@@ -1956,9 +1972,7 @@ holding the driver and its executors, or a command or a script. The cluster itse
   release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its container shares the
   primary node's network, so a step reaches it at the primary node's name and port 8998, but not at `localhost`, as a
   Floci step runs in a container of its own rather than on the node. `livy-log4j2` is not applied, as Apache's Livy logs
-  through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it over HTTPS from `emr-7.4.0` with a
-  security configuration's in-transit encryption, which Floci does not apply, so a client reaches it over HTTPS only
-  through Floci with its TLS on.
+  through Log4j 1, where `livy-log4j` is.
 - **Zeppelin is Apache's 0.11.1 build, in a container of its own, and only with `zeppelin.enabled`.** Floci downloads
   Apache's Zeppelin 0.11.1 for every release (see **Zeppelin**), where EMR ships each release's own, and runs none on
   a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its container shares the
@@ -1990,8 +2004,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster's HiveServer2 serves TLS, in the folder its `hue-ini`'s `beeswax` `hive_conf_dir` names, else
   `/etc/hive/conf`, and none elsewhere, where EMR's reads the primary node's whole, so a cluster's `hive-site` that
   changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for
-  amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only
-  through Floci with its TLS on.
+  amd64 alone, so an arm64 Docker host runs it emulated. Without in-transit encryption from `emr-7.4.0` it serves
+  plain HTTP, as EMR's does, and a browser reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one

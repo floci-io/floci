@@ -70,10 +70,11 @@ aws --endpoint-url http://localhost:4566 ram accept-resource-share-invitation \
   invited account.
 - Invitations exist for bookkeeping (`aws_ram_resource_share_accepter` needs somewhere to
   Accept/Reject), not as a visibility gate. One is created only for a bare AWS account-id
-  principal added while `EnableSharingWithAwsOrganization` has not been called: an
+  principal that organization sharing does not cover: an
   organization/OU principal never gets one, matching real AWS's own auto-accept behavior for
-  org-based sharing, and neither does an account principal once organization sharing is
-  enabled. `AcceptResourceShareInvitation`/`RejectResourceShareInvitation` are receiver-only
+  org-based sharing, and neither does an account principal in the share owner's organization
+  once that organization's management account has enabled organization sharing. An account
+  outside the organization still gets an invitation. `AcceptResourceShareInvitation`/`RejectResourceShareInvitation` are receiver-only
   (`OperationNotPermittedException` otherwise) and terminal once accepted or rejected
   (`ResourceShareInvitationAlready{Accepted,Rejected}Exception` on a repeat call); floci does
   not model time-based `EXPIRED` transitions, or what happens to an invitation after its share

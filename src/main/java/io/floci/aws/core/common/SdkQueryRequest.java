@@ -40,7 +40,7 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
     private record Form(JsonNode shapes, boolean ec2, List<String> parameters) {
 
         void add(String name, String value) {
-            parameters.add(SdkRestJsonRequest.parameter(name, value));
+            parameters.add(SdkRestRequest.parameter(name, value));
         }
 
         void value(String name, String shapeName, JsonNode value) {
@@ -49,8 +49,8 @@ record SdkQueryRequest(Map<String, List<String>> headers, byte[] body, String si
                 case "structure" -> structure(name + ".", shape, value);
                 case "list" -> list(name, shape, value);
                 case "map" -> map(name, shape, value);
-                case "blob" -> add(name, SdkRestJsonRequest.plain(SdkJsonRequest.base64(value)));
-                default -> add(name, SdkRestJsonRequest.text(shapes, shapeName, value, "iso8601"));
+                case "blob" -> add(name, SdkRestRequest.plain(SdkJsonRequest.base64(value)));
+                default -> add(name, SdkRestRequest.text(shapes, shapeName, value, "iso8601"));
             }
         }
 

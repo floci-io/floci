@@ -1,0 +1,325 @@
+package io.floci.aws.services.cloudformation;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule} and {@code CloudWatchEvent}
+ * events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM translator expands them:
+ * each expectation is what the translator's own tests record it writing for the same template
+ * ({@code tests/translator/output} of aws/serverless-application-model: {@code function_with_dlq}, {@code sns},
+ * {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq}, {@code function_with_tracing} and its
+ * {@code aws-cn} output, {@code sqs}, and the {@code error_function_with_*_dlq_*} errors).
+ */
+class SamEventPermissionTransformTest {
+
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final SamTransformProcessor processor = new SamTransformProcessor(mapper);
+
+    private JsonNode expand(String functionProperties, String otherResources) {
+        return processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Resources":{
+                  "Fn":{"Type":"AWS::Serverless::Function","Properties":{
+                    "CodeUri":"s3://sam-demo-bucket/hello.zip","Handler":"index.handler","Runtime":"python3.13"%s}}%s
+                }}
+                """.formatted(functionProperties, otherResources))).path("Resources");
+    }
+
+    private static final String POLICY = "arn:${AWS::Partition}:iam::aws:policy/";
+
+    private List<String> managedPolicies(JsonNode resources, String role) {
+        return resources.at("/" + role + "/Properties/ManagedPolicyArns").valueStream()
+                .map(policy -> policy.isString() ? policy.asString() : policy.path("Fn::Sub").asString()).toList();
+    }
+
+    private AwsException refused(String functionProperties) {
+        return assertThrows(AwsException.class, () -> expand(functionProperties, ""));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SNS, sns:Publish", "SQS, sqs:SendMessage"})
+    void aDeadLetterQueueIsTheFunctionsAndItsRoleMaySendToIt(String type, String action) {
+        JsonNode resources = expand(",\"DeadLetterQueue\":{\"Type\":\"" + type + "\",\"TargetArn\":\"arn\"}", "");
+
+        assertEquals(mapper.readTree("{\"TargetArn\":\"arn\"}"), resources.at("/Fn/Properties/DeadLetterConfig"));
+        assertEquals(mapper.readTree("""
+                [{"PolicyName":"DeadLetterQueuePolicy","PolicyDocument":{"Version":"2012-10-17","Statement":[
+                  {"Action":"%s","Resource":"arn","Effect":"Allow"}]}}]
+                """.formatted(action)), resources.at("/FnRole/Properties/Policies"));
+    }
+
+    @Test
+    void aDeadLetterQueueOfAFunctionWithARoleOfItsOwnGetsNoPolicy() {
+        JsonNode resources = expand(",\"Role\":\"arn:aws:iam::000000000000:role/own\","
+                + "\"DeadLetterQueue\":{\"Type\":\"SQS\",\"TargetArn\":\"arn\"}", "");
+
+        assertEquals("arn", resources.at("/Fn/Properties/DeadLetterConfig/TargetArn").asString());
+        assertFalse(resources.has("FnRole"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Type\":[\"SQS\"],\"TargetArn\":\"arn\"} | Property 'DeadLetterQueue.Type' should be a string.",
+        "{\"Type\":\"SQS\"} | 'DeadLetterQueue' requires Type and TargetArn properties to be specified.",
+        "{\"Type\":\"Queue\",\"TargetArn\":\"arn\"} | 'DeadLetterQueue' requires Type of ['SQS', 'SNS']",
+        "\"arn\" | Type of property 'DeadLetterQueue' is invalid.",
+    })
+    void aDeadLetterQueueIsRefusedAsSamRefusesIt(String deadLetterQueue, String message) {
+        assertEquals("Resource with id [Fn] is invalid. " + message,
+                refused(",\"DeadLetterQueue\":" + deadLetterQueue).getMessage());
+    }
+
+    @Test
+    void anSnsEventSubscribesTheFunctionAndLetsSnsInvokeIt() {
+        JsonNode resources = expand(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":{\"Ref\":\"Notifications\"}}}}", ",\"Notifications\":{\"Type\":\"AWS::SNS::Topic\"}");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::SNS::Subscription","Properties":{"Protocol":"lambda",
+                  "Endpoint":{"Fn::GetAtt":["Fn","Arn"]},"TopicArn":{"Ref":"Notifications"}}}
+                """), resources.path("FnNote"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"sns.amazonaws.com","SourceArn":{"Ref":"Notifications"},"FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnNotePermission"));
+    }
+
+    @Test
+    void anSnsEventWithItsOwnQueueSubscribesAQueueTheTopicMaySendTo() {
+        JsonNode resources = expand(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":{\"Ref\":\"Notifications\"},\"SqsSubscription\":true,"
+                + "\"FilterPolicy\":{\"store\":[\"example_corp\"]},\"FilterPolicyScope\":\"MessageAttributes\"}}}",
+                ",\"Notifications\":{\"Type\":\"AWS::SNS::Topic\"}");
+
+        JsonNode queueArn = mapper.readTree("{\"Fn::GetAtt\":[\"FnNoteQueue\",\"Arn\"]}");
+        assertEquals("AWS::SQS::Queue", resources.at("/FnNoteQueue/Type").asString());
+        assertFalse(resources.at("/FnNoteQueue/Properties").has("FifoQueue"));
+        assertEquals(mapper.readTree("""
+                {"PolicyDocument":{"Version":"2012-10-17","Statement":[{"Action":"sqs:SendMessage","Effect":"Allow",
+                  "Principal":"*","Resource":{"Fn::GetAtt":["FnNoteQueue","Arn"]},
+                  "Condition":{"ArnEquals":{"aws:SourceArn":{"Ref":"Notifications"}}}}]},
+                 "Queues":[{"Ref":"FnNoteQueue"}]}
+                """), resources.at("/FnNoteQueuePolicy/Properties"));
+        assertEquals(mapper.readTree("""
+                {"Protocol":"sqs","Endpoint":{"Fn::GetAtt":["FnNoteQueue","Arn"]},"TopicArn":{"Ref":"Notifications"},
+                 "FilterPolicy":{"store":["example_corp"]},"FilterPolicyScope":"MessageAttributes"}
+                """), resources.at("/FnNote/Properties"));
+        assertEquals(mapper.readTree("""
+                {"FunctionName":{"Ref":"Fn"},"EventSourceArn":{"Fn::GetAtt":["FnNoteQueue","Arn"]},
+                 "BatchSize":10,"Enabled":true}
+                """), resources.at("/FnNoteEventSourceMapping/Properties"));
+        assertEquals(queueArn, resources.at("/FnNoteEventSourceMapping/Properties/EventSourceArn"));
+        assertFalse(resources.has("FnNotePermission"));
+    }
+
+    @Test
+    void anSnsEventOfAFifoTopicMakesAFifoQueue() {
+        JsonNode resources = expand(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":{\"Fn::GetAtt\":[\"Notifications\",\"TopicArn\"]},\"SqsSubscription\":true}}}",
+                ",\"Notifications\":{\"Type\":\"AWS::SNS::Topic\",\"Properties\":{\"FifoTopic\":true}}");
+
+        assertTrue(resources.at("/FnNoteQueue/Properties/FifoQueue").asBoolean());
+    }
+
+    @Test
+    void anSnsEventWithAQueueOfTheTemplateGivesThatQueueThePolicy() {
+        JsonNode resources = expand(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":{\"Ref\":\"Notifications\"},\"SqsSubscription\":{\"QueueUrl\":{\"Ref\":\"Queue\"},"
+                + "\"QueueArn\":{\"Fn::GetAtt\":[\"Queue\",\"Arn\"]},\"QueuePolicyLogicalId\":\"NotificationA\","
+                + "\"BatchSize\":8,\"Enabled\":false}}}}",
+                ",\"Notifications\":{\"Type\":\"AWS::SNS::Topic\"},\"Queue\":{\"Type\":\"AWS::SQS::Queue\"}");
+
+        assertEquals(mapper.readTree("""
+                {"PolicyDocument":{"Version":"2012-10-17","Statement":[{"Action":"sqs:SendMessage","Effect":"Allow",
+                  "Principal":"*","Resource":{"Fn::GetAtt":["Queue","Arn"]},
+                  "Condition":{"ArnEquals":{"aws:SourceArn":{"Ref":"Notifications"}}}}]},
+                 "Queues":[{"Ref":"Queue"}]}
+                """), resources.at("/NotificationA/Properties"));
+        assertEquals(8, resources.at("/FnNoteEventSourceMapping/Properties/BatchSize").asInt());
+        assertTrue(resources.at("/FnNoteEventSourceMapping/Properties/Enabled").asBoolean());
+        assertFalse(resources.has("FnNoteQueue"));
+    }
+
+    @Test
+    void anSnsEventWithAQueueOfNoArnIsRefused() {
+        assertEquals("Resource with id [Fn] is invalid. Event with id [Note] is invalid. No QueueARN or QueueURL "
+                + "provided.", refused(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":\"arn:aws:sns:us-east-1:000000000000:t\",\"SqsSubscription\":{\"QueueUrl\":\"u\"}}}}")
+                .getMessage());
+    }
+
+    @Test
+    void anEventOfAFunctionWithAnAliasReachesTheAlias() {
+        JsonNode resources = expand(",\"AutoPublishAlias\":\"live\",\"Events\":{\"Note\":{\"Type\":\"SNS\","
+                + "\"Properties\":{\"Topic\":\"arn:aws:sns:us-east-1:000000000000:t\"}}}", "");
+
+        assertEquals(mapper.readTree("{\"Ref\":\"FnAliasLive\"}"), resources.at("/FnNote/Properties/Endpoint"));
+        assertEquals(mapper.readTree("{\"Ref\":\"FnAliasLive\"}"),
+                resources.at("/FnNotePermission/Properties/FunctionName"));
+        assertEquals("arn:aws:sns:us-east-1:000000000000:t",
+                resources.at("/FnNotePermission/Properties/SourceArn").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"EventBridgeRule", "CloudWatchEvent"})
+    void aRuleEventTargetsTheFunctionAndLetsEventBridgeInvokeIt(String type) {
+        JsonNode resources = expand(",\"Events\":{\"OnTerminate\":{\"Type\":\"" + type + "\",\"Properties\":{"
+                + "\"EventBusName\":\"ExternalEventBridge\",\"RuleName\":\"MyRule\",\"State\":\"ENABLED\","
+                + "\"Pattern\":{\"detail\":{\"state\":[\"terminated\"]}},\"DeadLetterConfig\":{\"Arn\":\"ARN\"}}}}",
+                "");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Events::Rule","Properties":{"EventBusName":"ExternalEventBridge",
+                  "EventPattern":{"detail":{"state":["terminated"]}},"Name":"MyRule","State":"ENABLED",
+                  "Targets":[{"Arn":{"Fn::GetAtt":["Fn","Arn"]},"Id":"FnOnTerminateLambdaTarget",
+                    "DeadLetterConfig":{"Arn":"ARN"}}]}}
+                """), resources.path("FnOnTerminate"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"events.amazonaws.com","SourceArn":{"Fn::GetAtt":["FnOnTerminate","Arn"]},
+                  "FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnOnTerminatePermission"));
+    }
+
+    @Test
+    void aRuleEventsDeadLetterQueueOfSamIsAQueueTheRuleMaySendTo() {
+        JsonNode resources = expand(",\"Events\":{\"Nightly\":{\"Type\":\"EventBridgeRule\",\"Properties\":{"
+                + "\"Pattern\":{\"source\":[\"aws.ec2\"]},\"DeadLetterConfig\":{\"Type\":\"SQS\"}}}}", "");
+
+        assertEquals(mapper.readTree("{\"Arn\":{\"Fn::GetAtt\":[\"FnNightlyQueue\",\"Arn\"]}}"),
+                resources.at("/FnNightly/Properties/Targets/0/DeadLetterConfig"));
+        assertEquals("AWS::SQS::Queue", resources.at("/FnNightlyQueue/Type").asString());
+        assertEquals(mapper.readTree("""
+                {"PolicyDocument":{"Version":"2012-10-17","Statement":[{"Action":"sqs:SendMessage","Effect":"Allow",
+                  "Principal":{"Service":"events.amazonaws.com"},"Resource":{"Fn::GetAtt":["FnNightlyQueue","Arn"]},
+                  "Condition":{"ArnEquals":{"aws:SourceArn":{"Fn::GetAtt":["FnNightly","Arn"]}}}}]},
+                 "Queues":[{"Ref":"FnNightlyQueue"}]}
+                """), resources.at("/FnNightlyQueuePolicy/Properties"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"Arn\":\"ARN\",\"Type\":\"SQS\"} | You can either define 'Arn' or 'Type' property of DeadLetterConfig.",
+        "{\"Type\":\"SNS\"} | The only valid value for 'Type' property of DeadLetterConfig is 'SQS'.",
+        "{\"QueueLogicalId\":\"Q\"} | No 'Arn' or 'Type' property provided for DeadLetterConfig.",
+        "{\"Type\":\"SQS\",\"QueueLogicalId\":1} | QueueLogicalId must be a string",
+    })
+    void aRuleEventsDeadLetterQueueIsRefusedAsSamRefusesIt(String deadLetterConfig, String message) {
+        assertEquals("Resource with id [Fn] is invalid. Event with id [FnOnTerminate] is invalid. " + message,
+                refused(",\"Events\":{\"OnTerminate\":{\"Type\":\"EventBridgeRule\",\"Properties\":{"
+                        + "\"Pattern\":{\"source\":[\"aws.ec2\"]},\"DeadLetterConfig\":" + deadLetterConfig + "}}}")
+                        .getMessage());
+    }
+
+    @Test
+    void aRuleEventGivenBothStateAndEnabledIsRefused() {
+        assertEquals("Resource with id [Fn] is invalid. Event with id [OnTerminate] is invalid. State and Enabled "
+                + "Properties cannot both be specified.", refused(",\"Events\":{\"OnTerminate\":{"
+                + "\"Type\":\"EventBridgeRule\",\"Properties\":{\"State\":\"ENABLED\",\"Enabled\":false}}}")
+                .getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "\"Active\" | aws | AWSXrayWriteOnlyAccess",
+        "\"PassThrough\" | aws-cn | AWSXRayDaemonWriteAccess",
+        "1 | aws | AWSXrayWriteOnlyAccess",
+        "{\"Ref\":\"Mode\"} | aws | AWSXrayWriteOnlyAccess",
+    })
+    void aTracedFunctionsRoleGetsTheXRayPolicyOfItsPartition(String tracing, String partition, String policy) {
+        JsonNode resources = processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Mode":{"Type":"String","Default":"Active"}},
+                 "Resources":{"Fn":{"Type":"AWS::Serverless::Function","Properties":{"CodeUri":"s3://b/k.zip",
+                   "Handler":"index.handler","Runtime":"python3.13","Tracing":%s,"Policies":["AWSLambdaRole"]}}}}
+                """.formatted(tracing)), Map.of(), partition).path("Resources");
+
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole", POLICY + policy, "AWSLambdaRole"),
+                managedPolicies(resources, "FnRole"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {"\"Disabled\"", "\"\"", "{\"Ref\":\"Mode\"}"})
+    void aFunctionTracedNotOrDisabledGetsNoXRayPolicy(String tracing) {
+        JsonNode resources = processor.expandSamTemplate(mapper.readTree("""
+                {"Transform":"AWS::Serverless-2016-10-31","Parameters":{"Mode":{"Type":"String","Default":"Disabled"}},
+                 "Resources":{"Fn":{"Type":"AWS::Serverless::Function","Properties":{"CodeUri":"s3://b/k.zip",
+                   "Handler":"index.handler","Runtime":"python3.13","Tracing":%s}}}}
+                """.formatted(tracing))).path("Resources");
+
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole"),
+                managedPolicies(resources, "FnRole"));
+    }
+
+    @Test
+    void aTracedFunctionNeedsThePartitionOfItsStack() {
+        assertThrows(IllegalStateException.class, () -> expand(",\"Tracing\":\"Active\"", ""));
+    }
+
+    @Test
+    void aDurableFunctionInAVpcGetsTheirPoliciesInsteadOfTheBasicOne() {
+        JsonNode resources = expand(",\"DurableConfig\":{\"ExecutionTimeout\":60},"
+                + "\"VpcConfig\":{\"SubnetIds\":[\"subnet-1\"],\"SecurityGroupIds\":[\"sg-1\"]}", "");
+
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicDurableExecutionRolePolicy",
+                POLICY + "service-role/AWSLambdaVPCAccessExecutionRole"), managedPolicies(resources, "FnRole"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"SQS, Queue, AWSLambdaSQSQueueExecutionRole", "Kinesis, Stream, AWSLambdaKinesisExecutionRole",
+        "DynamoDB, Stream, AWSLambdaDynamoDBExecutionRole"})
+    void aPullEventGivesTheRoleThePolicyOfItsType(String type, String source, String policy) {
+        JsonNode resources = expand(",\"Events\":{\"Pull\":{\"Type\":\"" + type + "\",\"Properties\":{\""
+                + source + "\":\"arn:aws:sqs:us-east-1:000000000000:q\"}},\"Again\":{\"Type\":\"" + type
+                + "\",\"Properties\":{\"" + source + "\":\"arn:aws:sqs:us-east-1:000000000000:r\"}}}", "");
+
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole", POLICY + "service-role/" + policy),
+                managedPolicies(resources, "FnRole"));
+    }
+
+    @Test
+    void anSnsEventsQueueGivesTheRoleTheSqsPolicy() {
+        JsonNode resources = expand(",\"Events\":{\"Note\":{\"Type\":\"SNS\",\"Properties\":{"
+                + "\"Topic\":\"arn:aws:sns:us-east-1:000000000000:t\",\"SqsSubscription\":true}}}", "");
+
+        assertEquals(List.of(POLICY + "service-role/AWSLambdaBasicExecutionRole",
+                POLICY + "service-role/AWSLambdaSQSQueueExecutionRole"), managedPolicies(resources, "FnRole"));
+    }
+
+    @Test
+    void everyEventsPermissionIsFilledFromTheEventOrRefused() {
+        JsonNode properties = mapper.readTree("{\"Topic\":{\"Ref\":\"T\"},\"SkillId\":\"amzn1.ask\"}");
+
+        assertEquals(mapper.readTree("{\"Ref\":\"AWS::AccountId\"}"),
+                SamPolicies.eventPermission("S3", "FnBucket", properties).path("SourceAccount"));
+        assertEquals("amzn1.ask",
+                SamPolicies.eventPermission("AlexaSkill", "FnSkill", properties).path("EventSourceToken").asString());
+        JsonNode iot = SamPolicies.eventPermission("IoTRule", "FnRule", properties);
+        assertEquals(mapper.readTree("""
+                {"Fn::Sub":["arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:rule/${RuleName}",
+                  {"RuleName":{"Ref":"FnRule"}}]}
+                """), iot.path("SourceArn"));
+        assertEquals(mapper.readTree("{\"Fn::Sub\":\"${AWS::AccountId}\"}"), iot.path("SourceAccount"));
+        assertThrows(IllegalStateException.class, () -> SamPolicies.eventPermission("Cognito", "FnPool", properties));
+        assertThrows(IllegalStateException.class, () -> SamPolicies.eventPermission("Api", "FnGet", properties));
+    }
+
+    @Test
+    void aQueuePolicyIsGivenEveryParameterItTakes() {
+        assertThrows(IllegalStateException.class, () -> SamPolicies.queuePolicy(
+                "sns_topic_send_message_role_policy", Map.of("topic_arn", mapper.readTree("\"t\""))));
+        assertEquals(List.of("SQS", "SNS"), SamPolicies.deadLetterQueueTypes());
+    }
+}

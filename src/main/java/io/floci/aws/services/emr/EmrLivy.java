@@ -18,7 +18,8 @@ import java.util.Map;
  * livy.server.port} the cluster's {@code livy-conf} names, which Floci reaches and serves to clients outside the
  * cluster ({@link EmrLivyRoutes}). Its {@code livy.conf} is Floci's, then the cluster's {@code livy-conf}; its {@code
  * livy-env.sh} Floci's, then the variables the cluster's {@code livy-env} exports; and its {@code log4j.properties}
- * Livy's own, then the cluster's {@code livy-log4j}.
+ * Livy's own, then the cluster's {@code livy-log4j}. With the cluster's in-transit encryption it serves HTTPS alone
+ * from emr-7.4.0 ({@link #TLS_VARIABLE}).
  */
 final class EmrLivy {
 
@@ -48,6 +49,16 @@ final class EmrLivy {
     /** The port the server listens on ({@link #port}). */
     static final String PORT_VARIABLE = "FLOCI_LIVY_PORT";
     /**
+     * Set where the server serves HTTPS on its port in place of HTTP: "By default, Livy supports TLS when in-transit
+     * encryption is enabled in Amazon EMR clusters", on {@code livy.server.port} from emr-7.4.0 (Management Guide, the
+     * in-transit table), as "Beginning with release 7.4.0, HTTPS is enabled with Apache Livy by default" (Release
+     * Guide, "Enabling HTTPS with Apache Livy"). Its {@code livy.conf} then names the key store, and its passwords,
+     * that the node's ssl-server.xml names ({@link EmrTlsCertificates#SSL_SERVER_READER}), as that topic's commands for
+     * an earlier release have it; with {@code livy.keystore} set Livy serves HTTPS alone (Livy 0.8.0's {@code
+     * WebServer}).
+     */
+    static final String TLS_VARIABLE = "FLOCI_LIVY_HTTPS";
+    /**
      * The name of the cluster's primary node, whose network the server shares, as it runs there on EMR, which a
      * cluster-mode session's driver, on a core node, calls the server back at.
      */
@@ -70,12 +81,12 @@ final class EmrLivy {
      * ClientConfig", measured on Livy 0.8.0), and its sessions would stay {@code starting}: in Livy's configuration
      * folder, which Livy's launcher puts on the server's class path right after its jars, ahead of {@code
      * HADOOP_CONF_DIR} and {@code YARN_CONF_DIR}, so Hadoop finds it first; writes Livy's {@code
-     * livy.conf}, YARN as its Spark's master, then the cluster's {@code livy-conf}, then the address and port Floci
-     * reaches it at, which the cluster's do not change, and its {@code livy-client.conf}, the server's name on the
-     * cluster's network for a cluster-mode driver to call it back at; its {@code livy-env.sh}, Java 8 and a log
-     * folder, then the cluster's {@code livy-env}; and its {@code log4j.properties}, Livy's, its log on the standard
-     * error, then the cluster's {@code livy-log4j}. Livy's {@code livy-server} without an argument runs the server in
-     * the foreground, so the command runs as long as it does.
+     * livy.conf}, YARN as its Spark's master, the key store where it serves HTTPS ({@link #TLS_VARIABLE}), then the
+     * cluster's {@code livy-conf}, then the address and port Floci reaches it at, which the cluster's do not change,
+     * and its {@code livy-client.conf}, the server's name on the cluster's network for a cluster-mode driver to call it
+     * back at; its {@code livy-env.sh}, Java 8 and a log folder, then the cluster's {@code livy-env}; and its {@code
+     * log4j.properties}, Livy's, its log on the standard error, then the cluster's {@code livy-log4j}. Livy's {@code
+     * livy-server} without an argument runs the server in the foreground, so the command runs as long as it does.
      */
     static final String SERVER_COMMAND = """
             #!/bin/bash
@@ -86,6 +97,7 @@ final class EmrLivy {
               sed -i -E 's#/usr/lib/livy/[^/:[:space:]]+/\\*:?##g' "$spark_defaults" || exit
             fi
             hadoop_conf="${HADOOP_CONF_DIR:-/etc/hadoop/conf}"
+            %9$s
             {
               echo '<configuration xmlns:xi="http://www.w3.org/2001/XInclude">'
               [ ! -f "$hadoop_conf/yarn-site.xml" ] || echo "<xi:include href=\\"file://$hadoop_conf/yarn-site.xml\\"/>"
@@ -94,6 +106,11 @@ final class EmrLivy {
             } > "$conf/yarn-site.xml" || exit
             {
               echo 'livy.spark.master = yarn'
+              if [ -n "${%8$s:-}" ]; then
+                echo "livy.keystore = $(ssl_server keystore.location)"
+                echo "livy.keystore.password = $(ssl_server keystore.password)"
+                echo "livy.key-password = $(ssl_server keystore.keypassword)"
+              fi
               [ -z "${%2$s:-}" ] || printf '%%s\\n' "$%2$s"
               echo 'livy.server.host = 0.0.0.0'
               echo "livy.server.port = $%5$s"
@@ -110,7 +127,7 @@ final class EmrLivy {
             export LIVY_CONF_DIR="$conf"
             exec %1$s/bin/livy-server
             """.formatted(HOME, CONF_VARIABLE, ENV_VARIABLE, LOG4J_VARIABLE, PORT_VARIABLE, HOST_VARIABLE,
-            JAVA_8_HOME);
+            JAVA_8_HOME, TLS_VARIABLE, EmrTlsCertificates.SSL_SERVER_READER);
 
     private EmrLivy() {
     }
@@ -125,11 +142,11 @@ final class EmrLivy {
 
     /**
      * The variables the server's command runs with ({@link #SERVER_COMMAND}): the cluster's {@code livy-conf}, {@code
-     * livy-env} and {@code livy-log4j}, each where it has any, the port the server listens on, and {@code host}, the
-     * name of the cluster's primary node, which the server runs on.
+     * livy-env} and {@code livy-log4j}, each where it has any, the port the server listens on, {@code host}, the name
+     * of the cluster's primary node, which the server runs on, and {@link #TLS_VARIABLE} where it serves {@code https}.
      */
     static Map<String, String> environment(Map<String, String> livyConf, Map<String, String> livyEnvironment,
-                                           Map<String, String> livyLog4j, String host) {
+                                           Map<String, String> livyLog4j, String host, boolean https) {
         Map<String, String> variables = new LinkedHashMap<>();
         if (!livyConf.isEmpty()) {
             variables.put(CONF_VARIABLE, EmrServerlessSparkRunner.propertiesLines(livyConf));
@@ -142,6 +159,9 @@ final class EmrLivy {
         }
         variables.put(PORT_VARIABLE, String.valueOf(port(livyConf)));
         variables.put(HOST_VARIABLE, host);
+        if (https) {
+            variables.put(TLS_VARIABLE, "true");
+        }
         return variables;
     }
 }

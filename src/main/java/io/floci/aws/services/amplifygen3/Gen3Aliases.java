@@ -3,8 +3,10 @@ package io.floci.aws.services.amplifygen3;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
+import io.floci.aws.services.amplifygen3.model.Gen3Alias.Preview;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -26,6 +28,9 @@ import java.util.Optional;
 public class Gen3Aliases {
 
     static final String DOMAIN = ".amplify.app";
+    /** Of a host name, and what is left of an alias name with a prefix and a suffix. */
+    private static final int MAX_LABEL = 63;
+    private static final int MAX_NAME = 100;
     private static final String LABEL_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
     private final AmplifyGen3Service gen3;
@@ -53,12 +58,13 @@ public class Gen3Aliases {
                 AmplifyGen3Service.named(appName, environmentName), maxResults, nextToken));
         synchronized (gen3.lock()) {
             gen3.requireEnvironment(appName, environmentName, region);
-            return AmplifyGen3Service.page(current(region, appName, environmentName).stream().toList(),
+            current(region, appName, environmentName);
+            return AmplifyGen3Service.page(store.aliasesOf(region, appName, environmentName),
                     Gen3Alias::name, maxResults, nextToken);
         }
     }
 
-    /** Deletes an alias. What it routed to stays, and the next deployment that succeeds gets a new one. */
+    /** Deletes an alias. What it routed to stays, and the next deployment of its kind that succeeds gets a new one. */
     public void delete(String appName, String environmentName, String name, String region) {
         AmplifyGen3RequestShapes.check("DeleteAlias", identified(appName, environmentName, name));
         synchronized (gen3.lock()) {
@@ -84,6 +90,9 @@ public class Gen3Aliases {
                 throw Gen3Settings.invalid("The Weight of a RoutingConfig with one deployment must be 100.");
             }
             Gen3Settings.checkRollout(gen3.requireEnvironment(appName, environmentName, region).type(), preset);
+            if (alias.preview() != null && !Gen3Rollouts.ALL_AT_ONCE.equals(preset)) {
+                throw Gen3Settings.invalid("The alias of a branch or a pull request has no gradual rollout.");
+            }
             Gen3Deployment target = store.find(region, appName, environmentName, id).orElseThrow(() ->
                     AmplifyGen3Service.notFound("Deployment with id '" + id + "' not found"));
             if (!Gen3Deployment.SUCCEEDED.equals(target.status())) {
@@ -128,6 +137,34 @@ public class Gen3Aliases {
             store.putAlias(moved(alias.get(), deployment.id(), Gen3Settings.preset(environment.settings()),
                     deployment.endedAt()));
         }
+        if (deployment.git() != null) {
+            preview(deployment, environment);
+        }
+    }
+
+    /** Routes the URL of the branch or pull request to the deployment. The first push or pull request makes it. */
+    private void preview(Gen3Deployment deployment, Gen3Environment environment) {
+        GitSource git = deployment.git();
+        Preview preview = git.pullRequest() == null ? new Preview(Preview.BRANCH, git.ref())
+                : new Preview(Preview.PULL_REQUEST, git.pullRequest());
+        Optional<Gen3Alias> alias = ofPreview(deployment.region(), deployment.appName(),
+                deployment.environmentName(), preview);
+        if (alias.isPresent()) {
+            store.putAlias(alias.get().routedTo(deployment.id(), deployment.endedAt()));
+        } else if (git.preview()) {
+            store.putAlias(created(deployment, environment, preview));
+        }
+    }
+
+    private Optional<Gen3Alias> ofPreview(String region, String appName, String environmentName, Preview preview) {
+        return store.aliasesOf(region, appName, environmentName).stream()
+                .filter(alias -> preview.equals(alias.preview())).findFirst();
+    }
+
+    /** Takes the URL of a pull request that is closed. Called with the service's lock. */
+    void closed(String region, String appName, String environmentName, String pullRequest) {
+        ofPreview(region, appName, environmentName, new Preview(Preview.PULL_REQUEST, pullRequest))
+                .ifPresent(store::deleteAlias);
     }
 
     private boolean newest(Gen3Deployment succeeded) {
@@ -173,6 +210,17 @@ public class Gen3Aliases {
         return Optional.of(alias);
     }
 
+    /** {@code stored} as it is now, or empty when it was deleted meanwhile. */
+    Optional<Gen3Alias> current(Gen3Alias stored) {
+        return stored.preview() == null ? current(stored.region(), stored.appName(), stored.environmentName())
+                : named(stored.region(), stored.appName(), stored.environmentName(), stored.name());
+    }
+
+    private Optional<Gen3Alias> named(String region, String appName, String environmentName, String name) {
+        return store.aliasesOf(region, appName, environmentName).stream()
+                .filter(alias -> alias.name().equals(name)).findFirst();
+    }
+
     /** The newest deployment that succeeded during the alias's last rollout, and is newer than what that rolled out. */
     private Optional<Gen3Deployment> waitingFor(Gen3Alias alias) {
         Rollout rollout = alias.rollout();
@@ -196,7 +244,35 @@ public class Gen3Aliases {
         return new Gen3Alias(deployment.accountId(), deployment.region(), deployment.appName(), environment.name(),
                 name, environment.arn() + "/alias/" + name, host(deployment.appName(), environment),
                 deployment.id(), Gen3Settings.preset(environment.settings()), null, deployment.endedAt(),
-                deployment.endedAt());
+                deployment.endedAt(), null);
+    }
+
+    /** AWS documents neither name. Floci's have the branch or the number in them, as far as a host name has room. */
+    private Gen3Alias created(Gen3Deployment deployment, Gen3Environment environment, Preview preview) {
+        boolean branch = Preview.BRANCH.equals(preview.type());
+        String label = label(branch ? preview.source() : "pr-" + preview.source());
+        String name = branch ? "branch-" + shortened(label, MAX_NAME) : label;
+        while (name.endsWith("-") || named(deployment.region(), deployment.appName(), environment.name(), name)
+                .isPresent()) {
+            name = name.replaceAll("-$", "") + "-" + suffix();
+        }
+        String host;
+        do {
+            String own = "-" + suffix() + "--" + deployment.appName();
+            host = hostOf(shortened(label.isEmpty() ? "branch" : label, MAX_LABEL - own.length()) + own);
+        } while (store.aliasOfHost(host).isPresent());
+        return new Gen3Alias(deployment.accountId(), deployment.region(), deployment.appName(), environment.name(),
+                name, environment.arn() + "/alias/" + name, host, deployment.id(), Gen3Rollouts.ALL_AT_ONCE, null,
+                deployment.endedAt(), deployment.endedAt(), preview);
+    }
+
+    /** What of the name of a Git branch can be part of a host name or of an ARN. */
+    static String label(String source) {
+        return source.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+    }
+
+    static String shortened(String text, int length) {
+        return text.length() <= length ? text : text.substring(0, length).replaceAll("-$", "");
     }
 
     /** Production has the app's own name, unless an app of another Region or account has it already. */
@@ -221,7 +297,8 @@ public class Gen3Aliases {
 
     private Gen3Alias require(String appName, String environmentName, String name, String region) {
         gen3.requireEnvironment(appName, environmentName, region);
-        return current(region, appName, environmentName).filter(alias -> alias.name().equals(name)).orElseThrow(() ->
+        current(region, appName, environmentName);
+        return named(region, appName, environmentName, name).orElseThrow(() ->
                 AmplifyGen3Service.notFound("Alias with name '" + name + "' not found"));
     }
 
