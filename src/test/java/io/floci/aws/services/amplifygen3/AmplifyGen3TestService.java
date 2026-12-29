@@ -39,8 +39,8 @@ public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domain
         Route53Service route53 = AmplifyTestServices.route53(account, regions);
         AcmService acm = AmplifyTestServices.acm();
         Gen3DeploymentStore deployments = new Gen3DeploymentStore(AccountAwareStorageBackend.inMemory(account),
-                AccountAwareStorageBackend.inMemory(account), mock(S3Service.class), mock(BuildContainers.class),
-                mock(Gen3Servers.class));
+                AccountAwareStorageBackend.inMemory(account), AccountAwareStorageBackend.inMemory(account),
+                mock(S3Service.class), mock(BuildContainers.class), mock(Gen3Servers.class));
         AccountAwareStorageBackend<Gen3Domain> stored = AccountAwareStorageBackend.inMemory(account);
         Gen3DomainStore store = new Gen3DomainStore(stored, deployments, new DomainDns(route53, validationWait, clock),
                 clock);

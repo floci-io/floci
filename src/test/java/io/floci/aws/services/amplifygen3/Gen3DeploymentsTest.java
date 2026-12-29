@@ -76,7 +76,8 @@ class Gen3DeploymentsTest {
     private final Gen3Servers servers = mock(Gen3Servers.class);
     private final AccountAwareStorageBackend<Gen3Deployment> stored = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(stored,
-            AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers, servers);
+            AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers,
+            servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
             mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
@@ -214,11 +215,11 @@ class Gen3DeploymentsTest {
             return Path.of("built");
         });
         Gen3Deployment created = createFromGit("main");
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, null, null, null), created.git());
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null), created.git());
         workers.remove().run();
 
         assertEquals("SUCCEEDED", status(created));
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, "c1", "Add the page", "Ann"),
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null).at("c1", "Add the page", "Ann"),
                 current(created).git());
         verify(s3, never()).copyObject(any(), any(), any(), any());
     }
@@ -273,7 +274,7 @@ class Gen3DeploymentsTest {
         gen3.updateApp("shop", json("{\"SourceConfig\":{\"GitLabSource\":{\"RepositoryUrl\":\"" + url
                 + "\",\"Owner\":\"ann\"}}}"), REGION);
 
-        assertEquals(new GitSource("main", url, "ann", null, null, null), createFromGit("main").git());
+        assertEquals(new GitSource("main", url, "ann"), createFromGit("main").git());
     }
 
     private void connect(String repository) {

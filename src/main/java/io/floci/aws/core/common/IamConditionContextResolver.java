@@ -2168,7 +2168,24 @@ public class IamConditionContextResolver {
         // Enforcement evaluates signed IAM credentials, not direct AWS service principals.
         IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         putRequestTime(conditions);
+        if (action != null) {
+            putEquatedGlobalKeys(conditions, action);
+        }
         return conditions;
+    }
+
+    /**
+     * Adds the value of each global key {@code conditions} hold under each key {@code action} takes that a service's
+     * guide equates with it ({@link RequestConditionKeys#equatedKeys}), in place of any the context holds: "All Amazon
+     * EC2 actions support the aws:RequestedRegion and ec2:Region condition keys". None for a global key the context
+     * holds no value of.
+     */
+    private static void putEquatedGlobalKeys(Map<String, List<String>> conditions, String action) {
+        RequestConditionKeys.equatedKeys(action).forEach((key, equals) -> conditions.entrySet().stream()
+                .filter(entry -> entry.getKey().equalsIgnoreCase(equals) && entry.getValue() != null)
+                .findFirst()
+                .map(Map.Entry::getValue)
+                .ifPresent(value -> conditions.put(key, List.copyOf(value))));
     }
 
     /**

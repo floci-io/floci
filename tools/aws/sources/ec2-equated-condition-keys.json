@@ -1,0 +1,27 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/toc-contents.json"
+    ],
+    "fetcher": "tools/aws/fetch_ec2_equated_condition_keys.py",
+    "retrieved": "2026-12-29",
+    "note": "Each EC2 key a page the EC2 user guide's table of contents lists names beside a global key as two every EC2 action supports, or as the one a policy can use in place of the global key the sentence before it names (after), with the global key and the sentences saying so, copied as they stand."
+  },
+  "keys": [
+    {
+      "key": "ec2:Region",
+      "equals": "aws:RequestedRegion",
+      "sentences": [
+        {
+          "page": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html",
+          "sentence": "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."
+        },
+        {
+          "page": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html",
+          "sentence": "Alternatively, you can use the condition key ec2:Region, which is specific to Amazon EC2 and is supported by all Amazon EC2 API actions.",
+          "after": "It uses the global condition key aws:RequestedRegion, which is supported by all Amazon EC2 API actions."
+        }
+      ]
+    }
+  ]
+}

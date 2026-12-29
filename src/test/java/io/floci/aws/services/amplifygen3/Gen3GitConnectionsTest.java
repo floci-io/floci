@@ -113,11 +113,16 @@ class Gen3GitConnectionsTest {
 
         Response connected = page.connect(state, " secret ", "");
 
-        assertEquals(303, connected.getStatus());
-        assertEquals(CONSOLE, connected.getHeaderString("Location"));
+        assertEquals(200, connected.getStatus());
         assertEquals("Bearer secret", authorization);
-        assertEquals(List.of(new Gen3GitConnection(REGION, GITHUB, "Ann", false, "secret")),
-                connections.list(null, null, REGION).items());
+        Gen3GitConnection connection = connections.list(null, null, REGION).items().getFirst();
+        assertEquals(new Gen3GitConnection(REGION, GITHUB, "Ann", false, "secret", connection.webhook(),
+                connection.secret()), connection);
+        String shown = connected.getEntity().toString();
+        for (String part : List.of("href=\"" + CONSOLE + "\"", connections.payloadUrl(connection),
+                connection.secret())) {
+            assertTrue(shown.contains(part), shown);
+        }
         assertTrue(connections.list(null, null, "eu-west-1").items().isEmpty());
         assertEquals(400, page.connect(state, "secret", "").getStatus());
         assertFalse(connections.list(null, null, REGION).items().toString().contains("secret"));
@@ -148,7 +153,7 @@ class Gen3GitConnectionsTest {
         assertTrue(stored.scanAllAccounts().isEmpty());
 
         reply("/user", "{\"login\":\"Ann\"}");
-        assertEquals(303, page.connect(state, "right", null).getStatus());
+        assertEquals(200, page.connect(state, "right", null).getStatus());
     }
 
     @Test
@@ -165,7 +170,7 @@ class Gen3GitConnectionsTest {
         assertEquals(403, page.connect(state, "secret", "acme").getStatus());
         reply("/orgs/acme", "{\"login\":\"Acme\"}");
         reply("/orgs/acme/repos?per_page=1", "[]");
-        assertEquals(303, page.connect(state, "secret", "acme").getStatus());
+        assertEquals(200, page.connect(state, "secret", "acme").getStatus());
         reply("/orgs/Acme/repos?sort=full_name&per_page=50&page=1", "[{\"name\":\"site\",\"full_name\":\"Acme/site\","
                 + "\"default_branch\":\"main\",\"updated_at\":\"2026-12-01T00:00:00Z\",\"clone_url\":\"u\"}]");
 
@@ -328,7 +333,7 @@ class Gen3GitConnectionsTest {
     // --------------------------------------------------------------- helpers
 
     private Map<String, String> login(String url, String owner) {
-        return connections.login(new GitSource("main", url, owner, null, null, null), REGION);
+        return connections.login(new GitSource("main", url, owner), REGION);
     }
 
     private void reply(String url, String body) {
@@ -343,7 +348,7 @@ class Gen3GitConnectionsTest {
     }
 
     private void connect(String gitProvider) {
-        assertEquals(303, page.connect(begin(gitProvider), "secret", null).getStatus());
+        assertEquals(200, page.connect(begin(gitProvider), "secret", null).getStatus());
     }
 
     private static ObjectNode authorizationRequest(String gitProvider, String url) {
