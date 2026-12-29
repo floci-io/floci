@@ -72,8 +72,8 @@ class Gen3GitDeliveriesTest {
     private final AmplifySiteFiles files = mock(AmplifySiteFiles.class);
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), files);
     private final Gen3Deployments deployments = new Gen3Deployments(gen3, store, aliases,
-            mock(Gen3Branches.class), site, mock(TlsCertificateManager.class),
-            mock(Gen3SourceUploads.class), mock(Gen3Builder.class),
+            mock(Gen3Branches.class), mock(Gen3ApiKeys.class), mock(Gen3Migrations.class), site,
+            mock(TlsCertificateManager.class), mock(Gen3SourceUploads.class), mock(Gen3Builder.class),
             mock(BuildContainers.class), mock(Gen3Servers.class), mock(AmplifyJobStore.class), files, regions, clock,
             workers::add);
     private final Gen3GitDeliveries deliveries = new Gen3GitDeliveries(gen3, connections, store, deployments);

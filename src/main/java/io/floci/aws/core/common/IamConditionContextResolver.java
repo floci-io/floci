@@ -42,7 +42,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -3610,23 +3609,11 @@ public class IamConditionContextResolver {
         if (cached instanceof Map<?, ?> map) {
             return (Map<String, String>) map;
         }
-        MediaType mediaType = ResteasyRequests.mediaType(ctx);
         byte[] body = bufferEntity(ctx);
         if (body == null || body.length == 0) {
             return Map.of();
         }
-        Charset charset = charsetOf(mediaType);
-        Map<String, String> parameters = new LinkedHashMap<>();
-        for (String pair : new String(body, charset).split("&")) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eq = pair.indexOf('=');
-            String key = eq < 0 ? pair : pair.substring(0, eq);
-            String value = eq < 0 ? "" : pair.substring(eq + 1);
-            parameters.putIfAbsent(QueryFormDecoder.decode(key, charset, ctx),
-                    QueryFormDecoder.decode(value, charset, ctx));
-        }
+        Map<String, String> parameters = firstValues(QueryForm.parameters(body, ctx));
         ctx.setProperty(BUFFERED_FORM_BODY, parameters);
         return parameters;
     }
@@ -3669,18 +3656,6 @@ public class IamConditionContextResolver {
         }
         ctx.setEntityStream(new ByteArrayInputStream(body));
         return body;
-    }
-
-    private static Charset charsetOf(MediaType mediaType) {
-        String name = mediaType.getParameters().get("charset");
-        if (name == null || name.isBlank()) {
-            return StandardCharsets.UTF_8;
-        }
-        try {
-            return Charset.forName(name);
-        } catch (RuntimeException e) {
-            return StandardCharsets.UTF_8;
-        }
     }
 
     // ── DynamoDB ────────────────────────────────────────────────────────────────

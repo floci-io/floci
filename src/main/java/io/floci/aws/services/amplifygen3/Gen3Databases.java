@@ -31,8 +31,9 @@ public class Gen3Databases {
     private static final Logger LOG = Logger.getLogger(Gen3Databases.class);
 
     /**
-     * The roles and schemas a backend starts with (Amplify User Guide, "API keys and roles" and "Tables and
-     * migrations"). It runs at each start, so a database that has them already keeps them.
+     * The roles, schemas, users and functions a backend starts with (Amplify User Guide, "API keys and roles",
+     * "Tables and migrations" and "Manage users"). The claims are where PostgREST puts those of a request's token.
+     * It runs at each start, so a database that has them already keeps them.
      */
     private static final String SETUP = """
             DO $$
@@ -54,6 +55,33 @@ public class Gen3Databases {
             CREATE SCHEMA IF NOT EXISTS amplify;
             CREATE SCHEMA IF NOT EXISTS extensions;
             GRANT USAGE ON SCHEMA public, auth, extensions TO amplify_admin, anon, authenticated, service_role;
+            GRANT CREATE ON SCHEMA extensions TO amplify_admin;
+            CREATE TABLE IF NOT EXISTS amplify.migrations (
+                name text PRIMARY KEY,
+                checksum text NOT NULL,
+                ddl text NOT NULL,
+                applied_at timestamptz NOT NULL DEFAULT now()
+            );
+            GRANT USAGE ON SCHEMA amplify TO amplify_admin;
+            GRANT SELECT, INSERT ON amplify.migrations TO amplify_admin;
+            CREATE TABLE IF NOT EXISTS auth."user" (
+                id text PRIMARY KEY,
+                name text NOT NULL,
+                email text NOT NULL UNIQUE,
+                "emailVerified" boolean NOT NULL DEFAULT false,
+                image text,
+                "createdAt" timestamptz NOT NULL DEFAULT now(),
+                "updatedAt" timestamptz NOT NULL DEFAULT now()
+            );
+            GRANT SELECT (id, name, email, "emailVerified", "createdAt"), REFERENCES ON auth."user" TO amplify_admin;
+            CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS
+                $$ SELECT nullif(current_setting('request.jwt.claims', true), '')::jsonb $$;
+            CREATE OR REPLACE FUNCTION auth.uid() RETURNS text LANGUAGE sql STABLE AS
+                $$ SELECT auth.jwt() ->> 'sub' $$;
+            CREATE OR REPLACE FUNCTION auth.role() RETURNS text LANGUAGE sql STABLE AS
+                $$ SELECT auth.jwt() ->> 'role' $$;
+            CREATE OR REPLACE FUNCTION auth.email() RETURNS text LANGUAGE sql STABLE AS
+                $$ SELECT auth.jwt() ->> 'email' $$;
             ALTER ROLE amplify_admin SET search_path = public, extensions;
             ALTER DEFAULT PRIVILEGES FOR ROLE amplify_admin IN SCHEMA public
                 GRANT ALL ON TABLES TO service_role;
@@ -103,6 +131,13 @@ public class Gen3Databases {
             // One that answers with an error, such as that it has no connection left, runs.
             return e.getSQLState() != null && !e.getSQLState().startsWith(CONNECTION_FAILED);
         }
+    }
+
+    /** A connection to the database of the branch as the owner of the tables of the app. */
+    Connection connect(Gen3Branch branch) throws SQLException {
+        EndpointInfo endpoint = wake(branch);
+        return JdbcConnections.open(JdbcConnections.postgresUrl(endpoint.host(), endpoint.port(), DATABASE, null),
+                ADMIN, "");
     }
 
     private static void setUp(EndpointInfo endpoint) throws SQLException {

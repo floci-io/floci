@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.PublicKey;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -205,9 +206,8 @@ class TlsHttp2HostRoutingIntegrationTest {
                     .setMethod(HttpMethod.GET)
                     .setURI(pathAndQuery);
             return client.request(options)
-                    .compose(request -> request.send())
-                    .compose(response -> response.body().map(body ->
-                            new Http2Response(response.version(), response.statusCode(), body.toString())))
+                    .compose(request -> ClientAnswers.answer(request, response -> response.body().map(body ->
+                            new Http2Response(response.version(), response.statusCode(), body.toString()))))
                     .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
         } finally {
             client.close();

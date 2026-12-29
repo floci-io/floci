@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -94,8 +95,9 @@ public class Gen3Branches {
      * What a new deployment keeps of the backend, or null for an app without one.
      *
      * @param branchArn the branch the request names, or null
+     * @param newKey    whether the request asks for a new publishable key
      */
-    Backend backendOf(String appName, Gen3Environment environment, String branchArn, String region) {
+    Backend backendOf(String appName, Gen3Environment environment, String branchArn, boolean newKey, String region) {
         JsonNode settings = gen3.requireApp(appName, region).settings().path("Backend");
         if (!settings.isObject()) {
             if (branchArn != null) {
@@ -114,7 +116,7 @@ public class Gen3Branches {
         }
         JsonNode own = environment.settings().path("Backend");
         return new Backend(name, settings.path("MigrationsDirectory").stringValue(null), member(own, "Auth"),
-                member(own, "Database"));
+                member(own, "Database"), null, newKey, null);
     }
 
     private static JsonNode member(JsonNode settings, String name) {
@@ -173,7 +175,7 @@ public class Gen3Branches {
                 .map(Gen3Branches::again).orElseGet(() -> new Gen3Branch(deployment.accountId(), deployment.region(),
                         deployment.appName(), environment.name(), name, arn(deployment, name),
                         UUID.randomUUID().toString(), gitBranch, EpochSeconds.fromInstant(clock.instant()),
-                        Gen3Branch.CREATING, null));
+                        Gen3Branch.CREATING, null, List.of()));
     }
 
     static String arn(Gen3Deployment deployment, String name) {

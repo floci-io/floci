@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -11,9 +12,11 @@ import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Backend;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -23,10 +26,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,6 +59,8 @@ public class Gen3Deployments implements Resettable {
     private final Gen3DeploymentStore deployments;
     private final Gen3Aliases aliases;
     private final Gen3Branches branches;
+    private final Gen3ApiKeys keys;
+    private final Gen3Migrations migrations;
     private final Gen3Site site;
     private final TlsCertificateManager certificates;
     private final Gen3SourceUploads uploads;
@@ -74,26 +81,25 @@ public class Gen3Deployments implements Resettable {
 
     @Inject
     public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
-                           Gen3Branches branches, Gen3Site site, TlsCertificateManager certificates,
-                           Gen3SourceUploads uploads,
-                           Gen3Builder builder, BuildContainers containers, Gen3Servers servers,
-                           AmplifyJobStore buckets,
-                           AmplifySiteFiles siteFiles, RegionResolver regionResolver,
-                           Clock clock) {
-        this(gen3, deployments, aliases, branches, site, certificates, uploads, builder, containers, servers, buckets,
-                siteFiles, regionResolver, clock, task -> Thread.ofVirtual().start(task));
+                           Gen3Branches branches, Gen3ApiKeys keys, Gen3Migrations migrations, Gen3Site site,
+                           TlsCertificateManager certificates, Gen3SourceUploads uploads, Gen3Builder builder,
+                           BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
+                           AmplifySiteFiles siteFiles, RegionResolver regionResolver, Clock clock) {
+        this(gen3, deployments, aliases, branches, keys, migrations, site, certificates, uploads, builder, containers,
+                servers, buckets, siteFiles, regionResolver, clock, task -> Thread.ofVirtual().start(task));
     }
 
     Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
-                    Gen3Branches branches, Gen3Site site, TlsCertificateManager certificates,
-                    Gen3SourceUploads uploads,
-                    Gen3Builder builder, BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
-                    AmplifySiteFiles siteFiles,
-                    RegionResolver regionResolver, Clock clock, Executor workers) {
+                    Gen3Branches branches, Gen3ApiKeys keys, Gen3Migrations migrations, Gen3Site site,
+                    TlsCertificateManager certificates, Gen3SourceUploads uploads, Gen3Builder builder,
+                    BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
+                    AmplifySiteFiles siteFiles, RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
         this.deployments = deployments;
         this.aliases = aliases;
         this.branches = branches;
+        this.keys = keys;
+        this.migrations = migrations;
         this.site = site;
         this.certificates = certificates;
         this.uploads = uploads;
@@ -123,13 +129,14 @@ public class Gen3Deployments implements Resettable {
         return create(appName, environmentName, uploadId,
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
                 request.path("Description").stringValue(null), AmplifyGen3Service.tags(request), repository,
-                request.path("BranchArn").stringValue(null), region);
+                request.path("BranchArn").stringValue(null),
+                "CREATE_NEW".equals(request.path("PublishableKeyAction").stringValue(null)), region);
     }
 
     /** Deploys a commit that a Git provider told of. */
     Gen3Deployment create(String appName, String environmentName, GitSource commit, String region) {
         return create(appName, environmentName, null, Gen3Deployment.SOURCE_CODE, null, Map.of(), commit, null,
-                region);
+                false, region);
     }
 
     /** What is not deployed yet of a pull request gets no URL any more. Called with the service's lock. */
@@ -143,9 +150,9 @@ public class Gen3Deployments implements Resettable {
 
     private Gen3Deployment create(String appName, String environmentName, String uploadId, String sourceType,
                                   String description, Map<String, String> tags, GitSource repository,
-                                  String branchArn, String region) {
+                                  String branchArn, boolean newKey, String region) {
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
-        Backend backend = branches.backendOf(appName, environment, branchArn, region);
+        Backend backend = branches.backendOf(appName, environment, branchArn, newKey, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
                 environment.arn() + "/deployment/" + id, uploadId,
@@ -280,9 +287,14 @@ public class Gen3Deployments implements Resettable {
         String reason;
         String code;
         try {
-            if (deployment.backend() != null) {
-                branches.use(deployment, name -> onBranch(deployment, name));
-            }
+            Gen3Branch branch = deployment.backend() == null ? null
+                    : branches.use(deployment, name -> onBranch(deployment, name));
+            Gen3Deployment running = branch == null ? deployment : bind(deployment, branch);
+            Gen3Builder.BeforeBuild migrating = folder -> {
+                if (branch != null) {
+                    migrate(deployment, branch, folder);
+                }
+            };
             String bucket = buckets.ensureBucket(deployment.accountId(), deployment.region());
             String zip = Gen3DeploymentStore.zipKey(deployment);
             boolean fromGit = deployment.git() != null;
@@ -291,15 +303,16 @@ public class Gen3Deployments implements Resettable {
                 BooleanSupplier wanted = () -> resetFence.isCurrent(generation);
                 if (fromGit) {
                     siteFiles.deployMade(bucket, folder, wanted, work -> {
-                        Path made = build(deployment, generation, settings -> builder.buildRepository(deployment,
-                                settings, work, commit -> cloned(deployment, commit)));
+                        Path made = build(deployment, generation, settings -> builder.buildRepository(running,
+                                settings, work, commit -> cloned(deployment, commit), migrating));
                         Gen3Manifest.check(made);
                         return made;
                     });
                 } else {
                     siteFiles.deployZip(bucket, zip, folder, MAX_FILES, MAX_FILE_BYTES, wanted, (source, work) -> {
                         Path made = deployment.fromSource() ? build(deployment, generation,
-                                settings -> builder.build(deployment, settings, source, work)) : source;
+                                settings -> builder.build(running, settings, source, work, migrating))
+                                : prebuilt(deployment, source, migrating);
                         Gen3Manifest.check(made);
                         return made;
                     });
@@ -329,6 +342,68 @@ public class Gen3Deployments implements Resettable {
             deployments.deleteSite(deployment);
         }
         return end.next();
+    }
+
+    /** Applies the migrations of an app that is built already, and takes them out of the files to serve. */
+    private static Path prebuilt(Gen3Deployment deployment, Path source, Gen3Builder.BeforeBuild migrating)
+            throws IOException {
+        Path migrations = Gen3Builder.migrationsIn(deployment, source);
+        migrating.run(migrations);
+        if (migrations == null || !Files.isDirectory(migrations)) {
+            return source;
+        }
+        if (Files.isSameFile(migrations, source)) {
+            // The site is there too.
+            for (Path file : Gen3Migrations.filesIn(source)) {
+                Files.delete(file);
+            }
+        } else {
+            FileTrees.delete(migrations);
+        }
+        return source;
+    }
+
+    /** Applies the migrations in {@code folder} to the branch. The build starts only when all are applied. */
+    private void migrate(Gen3Deployment deployment, Gen3Branch branch, Path folder) throws IOException {
+        double started = now();
+        migrated(deployment, new Migration(Gen3Deployment.IN_PROGRESS, started, null, List.of(), List.of()));
+        Gen3Migrations.Outcome outcome;
+        try {
+            outcome = migrations.apply(branch, folder);
+        } catch (IOException e) {
+            notMigrated(deployment, started);
+            throw new Gen3Builder.BuildException("MIGRATION_FAILED",
+                    "The migrations could not be read: " + e.getMessage(), e);
+        } catch (SQLException e) {
+            notMigrated(deployment, started);
+            throw new IllegalStateException("The database of the branch did not answer: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            notMigrated(deployment, started);
+            throw e;
+        }
+        String failure = outcome.failure();
+        migrated(deployment, new Migration(failure == null ? Gen3Deployment.SUCCEEDED : Gen3Deployment.FAILED, started,
+                now(), outcome.applied(), outcome.skipped()));
+        List<String> lines = new ArrayList<>(outcome.applied().stream().map(id -> "Applied " + id).toList());
+        if (failure != null) {
+            lines.add(failure);
+        }
+        if (!lines.isEmpty()) {
+            builder.logMigration(deployment, lines);
+        }
+        if (failure != null) {
+            throw new Gen3Builder.BuildException("MIGRATION_FAILED", failure, null);
+        }
+    }
+
+    private void notMigrated(Gen3Deployment deployment, double started) {
+        migrated(deployment, new Migration(Gen3Deployment.FAILED, started, now(), List.of(), List.of()));
+    }
+
+    private void migrated(Gen3Deployment deployment, Migration step) {
+        synchronized (gen3.lock()) {
+            find(deployment).ifPresent(current -> deployments.put(current.withMigration(step)));
+        }
     }
 
     /**
@@ -368,6 +443,17 @@ public class Gen3Deployments implements Resettable {
     private void onBranch(Gen3Deployment deployment, String name) {
         synchronized (gen3.lock()) {
             find(deployment).ifPresent(current -> deployments.put(current.onBranch(name)));
+        }
+    }
+
+    /** Gives the deployment the publishable key of its branch and the variables of the backend. */
+    private Gen3Deployment bind(Gen3Deployment deployment, Gen3Branch branch) throws IOException {
+        synchronized (gen3.lock()) {
+            Gen3Deployment current = find(deployment).orElseThrow(() ->
+                    new IllegalStateException("The deployment was deleted."));
+            Gen3Deployment bound = keys.bound(current, branch);
+            deployments.put(bound);
+            return bound;
         }
     }
 

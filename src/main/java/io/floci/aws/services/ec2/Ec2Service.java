@@ -20078,6 +20078,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "state" -> matchesValue(values, attachment.getState());
                 case "resource-id" -> matchesValue(values, attachment.getVpcId());
                 case "resource-type" -> matchesValue(values, "vpc");
+                // DescribeTransitGatewayAttachments: the gateway's owner finds the attachments other accounts made to
+                // it by resource-owner-id. A pending attachment has no association, so association filters skip it.
+                case "resource-owner-id" -> matchesValue(values, attachment.getVpcOwnerId());
+                case "transit-gateway-owner-id" -> matchesValue(values, attachment.getTransitGatewayOwnerId());
+                case "association.state" -> attachment.getAssociationState() != null
+                        && matchesValue(values, attachment.getAssociationState());
+                case "association.transit-gateway-route-table-id" -> attachment.getAssociationRouteTableId() != null
+                        && matchesValue(values, attachment.getAssociationRouteTableId());
                 default -> true;
             };
         }

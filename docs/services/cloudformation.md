@@ -681,7 +681,7 @@ Function `App`, revision `AppRevision` and endpoint `AppEndpoint`. Use
 `!GetAtt AppEndpoint.DomainName` for the domain name. The endpoint defaults
 to `prod` in the home Region and routes all traffic to the new revision.
 If you omit `ExecutionRoleArn`, SAM creates `AppRole` with the
-`AWSLambdaBasicExecutionRole` managed policy.
+`AWSLambdaBasicExecutionRole` managed policy, the one SAM's translator attaches.
 
 Use a packaged `CodeUri` such as `s3://bucket/app.zip` or a map with
 `Bucket`, `Key` and optional `Version`. As in SAM, a parameter reference can
@@ -694,6 +694,34 @@ resources and does not implement all SAM property validation.
 As in SAM, each `Api` or `HttpApi` event of a function creates an `AWS::Lambda::Permission` whose `SourceArn` is the
 method and path of its route on every stage of the API, a path parameter as `*`. The one for an implicit API's Lambda
 authorizer names the API's authorizers.
+
+## SAM SNS and EventBridge events
+
+As in SAM, an `SNS` event subscribes the function to its `Topic` and creates an `AWS::Lambda::Permission` letting
+`sns.amazonaws.com` invoke it from that topic. With `SqsSubscription: true` the topic is subscribed instead to a queue
+SAM creates (FIFO when the template's topic is), with a queue policy letting the topic send to it, and the function polls
+the queue through an event source mapping (batch size 10); a map names an existing queue by its `QueueArn` and `QueueUrl`.
+An `EventBridgeRule` or `CloudWatchEvent` event creates an `AWS::Events::Rule` targeting the function and a permission
+letting `events.amazonaws.com` invoke it from that rule. Its `DeadLetterConfig` names a queue by `Arn`, or with
+`Type: SQS` has SAM create one, with a queue policy letting the rule send to it. The events of a function with
+`AutoPublishAlias` reach its alias. The principals, source ARNs and policies are the ones SAM's translator writes, read
+from its source.
+
+## SAM execution roles
+
+The role SAM creates for a function gets the AWS managed policies SAM's translator attaches, read from its source:
+`AWSLambdaBasicExecutionRole` (`AWSLambdaBasicDurableExecutionRolePolicy` for a function with `DurableConfig`), the
+X-Ray policy of the stack's partition when `Tracing` is set to anything but `Disabled`, and
+`AWSLambdaVPCAccessExecutionRole` with a `VpcConfig`, then the function's own `Policies`. An `SQS`, `Kinesis` or
+`DynamoDB` event adds the policy SAM gives its type (`AWSLambdaSQSQueueExecutionRole` and so on), as does an `SNS`
+event's `SqsSubscription`, so the event source mapping can read its queue or stream when IAM is enforced. A role the
+function names in `Role` is left as it is.
+
+## SAM dead-letter queues
+
+A function's `DeadLetterQueue` sets its `DeadLetterConfig` to the `TargetArn` and, on the role SAM creates, adds the
+`DeadLetterQueuePolicy` SAM writes: `sqs:SendMessage` on an `SQS` target and `sns:Publish` on an `SNS` one, the
+actions SAM's translator gives each type.
 
 ## SAM layers
 

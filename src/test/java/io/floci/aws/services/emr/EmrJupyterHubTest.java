@@ -22,8 +22,8 @@ class EmrJupyterHubTest {
 
     @Test
     void sparkmagicsKernelsReachTheClustersLivyOnThePrimaryNode() {
-        JsonNode config = JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, Map.of(),
-                JSON));
+        JsonNode config = JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, false,
+                Map.of(), JSON));
 
         assertEquals(JSON.readTree("""
                 {"username": "", "password": "", "url": "http://ip-10-0-0-1.ec2.internal:8998", "auth": "None"}
@@ -31,6 +31,21 @@ class EmrJupyterHubTest {
         assertEquals(config.get("kernel_python_credentials"), config.get("kernel_scala_credentials"));
         assertEquals(config.get("kernel_python_credentials"), config.get("kernel_r_credentials"));
         assertEquals(3, config.size());
+    }
+
+    @Test
+    void sparkmagicsKernelsReachALivyServingHttpsOverHttpsTakingItsCertificateAsItIsUnlessTheClusterSaysOtherwise() {
+        JsonNode config = JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, true,
+                Map.of(), JSON));
+
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8998", config.get("kernel_python_credentials").get("url")
+                .asString());
+        assertEquals(config.get("kernel_python_credentials"), config.get("kernel_scala_credentials"));
+        assertEquals(config.get("kernel_python_credentials"), config.get("kernel_r_credentials"));
+        assertTrue(config.get("ignore_ssl_errors").asBoolean());
+        // The cluster's jupyter-sparkmagic-conf has the last word.
+        assertFalse(JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, true,
+                Map.of("ignore_ssl_errors", "false"), JSON)).get("ignore_ssl_errors").asBoolean());
     }
 
     @Test
@@ -45,8 +60,8 @@ class EmrJupyterHubTest {
         properties.put("heartbeat_refresh_seconds", "");
         properties.put("default_maxrows", "not json");
 
-        JsonNode config = JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, properties,
-                JSON));
+        JsonNode config = JSON.readTree(EmrJupyterHub.sparkmagicConfig("ip-10-0-0-1.ec2.internal", 8998, false,
+                properties, JSON));
 
         assertEquals("diego", config.get("kernel_python_credentials").get("username").asString());
         assertEquals("http://ip-10-0-0-9.ec2.internal:8998", config.get("kernel_python_credentials").get("url")

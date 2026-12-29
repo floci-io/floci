@@ -44,6 +44,7 @@ import java.util.zip.ZipOutputStream;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
@@ -88,6 +89,22 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             fs.writeFileSync('dist/deployment-manifest.json', JSON.stringify({version: 1, staticAssets: 'static',
               compute: {web: {runtime: 'NodeJs-24.x', directory: 'compute/web', entrypoint: 'server.js'}},
               routes: [{source: '.*', target: {kind: 'static'}, fallback: {kind: 'compute', computeName: 'web'}}]}));
+            """;
+
+    private static final String NOTES = "migrations/20260101000000_notes.sql";
+    /** The first migration of the User Guide, whose rows belong to users, and an extension. */
+    private static final String NOTES_SQL = """
+            create extension if not exists "pg_trgm" with schema extensions cascade;
+            create table public.notes (
+              id bigint generated always as identity primary key,
+              owner_id text default auth.uid() references auth."user"(id) on delete cascade,
+              body text not null
+            );
+            create index notes_body_idx on public.notes using gin (body gin_trgm_ops);
+            alter table public.notes enable row level security;
+            create policy "notes_select_own" on public.notes for select
+              to authenticated using ((select auth.uid()) = owner_id);
+            grant select, insert, update, delete on public.notes to authenticated;
             """;
 
     @Inject
@@ -193,8 +210,20 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     @Test
     void aBackendHasADatabaseForEachBranch() throws Exception {
         gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
-        String first = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD));
-        ended(first, "SUCCEEDED").body("Branch.BranchName", equalTo("source-upload"));
+        String first = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL));
+        ended(first, "SUCCEEDED").body("Branch.BranchName", equalTo("source-upload"))
+                .body("Steps.Migration.Status", equalTo("SUCCEEDED"))
+                .body("Steps.Migration.AppliedMigrationNames", contains("20260101000000_notes"))
+                .body("Steps.Build.Status", equalTo("SUCCEEDED"));
+        logOf("/build", first, "[migrate] Applied 20260101000000_notes");
+
+        JsonPath deployed = ended(first, "SUCCEEDED").extract().jsonPath();
+        String key = deployed.getString("Branch.Backend.PublishableKeyId");
+        String value = gen3().queryParam("branchArn", deployed.getString("Branch.BranchArn")).when()
+                .get("/branches/api-keys/" + key).then().statusCode(200).body("Status", equalTo("ACTIVE"))
+                .extract().path("ApiKey");
+        assertEquals(value, deployed.getString(
+                "EnvironmentVariables.find { it.Key == 'AMPLIFY_BACKEND_PUBLISHABLE_KEY' }.Value"));
 
         String branch = "/apps/" + app + "/environments/preview/branches/source-upload";
         JsonPath connection = gen3().when().get(branch).then().statusCode(200)
@@ -204,14 +233,19 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 connection.getString("DatabaseName"), null);
         try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
              Statement statement = database.createStatement()) {
-            statement.execute("CREATE TABLE notes (text text)");
-            statement.execute("INSERT INTO notes VALUES ('kept')");
+            statement.execute("INSERT INTO notes (body) VALUES ('kept')");
         }
 
-        ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD)), "SUCCEEDED");
+        ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
+                "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
+                .body("StatusReasonCode", equalTo("MIGRATION_FAILED"))
+                .body("StatusReason", equalTo("migration '20260102000000_wrong' failed: relation \"public.gone\" "
+                        + "does not exist (SQLSTATE 42P01)"))
+                .body("Steps.Migration.SkippedMigrationNames", contains("20260101000000_notes"))
+                .body("Steps.Build.Status", equalTo("NOT_STARTED"));
         try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
              Statement statement = database.createStatement();
-             ResultSet notes = statement.executeQuery("SELECT text FROM notes")) {
+             ResultSet notes = statement.executeQuery("SELECT body FROM notes")) {
             assertTrue(notes.next());
             assertEquals("kept", notes.getString(1));
         }

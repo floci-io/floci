@@ -326,6 +326,31 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
                 .map(Tag::getValue).toList());
     }
 
+    /** The owner tells apart its own attachment and a consumer's pending one by the documented filters. */
+    @Test
+    void theOwnerFiltersAttachmentsByOwnerAndAssociation() {
+        TransitGateway gateway = gateway(null);
+        String owners = attachment(gateway, "10.65.0.0/16").getTransitGatewayAttachmentId();
+        String consumers = consumersAttachment(gateway, "10.73.0.0/16").getTransitGatewayAttachmentId();
+        String table = gateway.getOptions().getAssociationDefaultRouteTableId();
+
+        assertEquals(List.of(consumers), filtered("resource-owner-id", CONSUMER));
+        assertEquals(List.of(owners), filtered("resource-owner-id", OWNER));
+        assertEquals(List.of(), filtered("resource-owner-id", STRANGER));
+        assertEquals(Set.of(owners, consumers), Set.copyOf(filtered("transit-gateway-owner-id", OWNER)));
+        assertEquals(List.of(), filtered("transit-gateway-owner-id", STRANGER));
+        assertEquals(List.of(owners), filtered("association.state", "associated"));
+        assertEquals(List.of(owners), filtered("association.transit-gateway-route-table-id", table));
+
+        service.acceptTransitGatewayVpcAttachment(REGION, consumers);
+        assertEquals(Set.of(owners, consumers), Set.copyOf(filtered("association.state", "associated")));
+    }
+
+    private List<String> filtered(String name, String value) {
+        return service.describeTransitGatewayVpcAttachments(REGION, List.of(), Map.of(name, List.of(value))).stream()
+                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList();
+    }
+
     private TransitGateway gateway(TransitGatewayOptions options) {
         return service.createTransitGateway(REGION, "hub", options, List.of());
     }

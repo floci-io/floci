@@ -14,9 +14,11 @@ import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
+import io.floci.aws.services.amplifygen3.model.Gen3Branch.Key;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Backend;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Migration;
 import io.floci.aws.services.amplifygen3.model.Gen3Domain;
 import io.floci.aws.services.amplifygen3.model.Gen3Domain.Failure;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
@@ -64,6 +66,7 @@ public class AmplifyGen3Controller {
     private final Gen3Deployments deployments;
     private final Gen3Aliases aliases;
     private final Gen3Branches branches;
+    private final Gen3ApiKeys apiKeys;
     private final Gen3Domains domains;
     private final Gen3Access access;
     private final Gen3NetworkConnectors connectors;
@@ -76,7 +79,7 @@ public class AmplifyGen3Controller {
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Branches branches,
-                                 Gen3Domains domains,
+                                 Gen3ApiKeys apiKeys, Gen3Domains domains,
                                  Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
                                  Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
@@ -85,6 +88,7 @@ public class AmplifyGen3Controller {
         this.deployments = deployments;
         this.aliases = aliases;
         this.branches = branches;
+        this.apiKeys = apiKeys;
         this.domains = domains;
         this.access = access;
         this.connectors = connectors;
@@ -363,6 +367,30 @@ public class AmplifyGen3Controller {
     public Response deleteSourceUpload(@Context HttpHeaders headers, @PathParam("sourceUploadId") String id) {
         uploads.delete(id, region(headers));
         return Response.noContent().build();
+    }
+
+    @GET
+    @Path("/branches/api-keys")
+    public Response listApiKeys(@Context HttpHeaders headers, @QueryParam("branchArn") String branchArn,
+                                @QueryParam("status") String status, @QueryParam("maxResults") String maxResults,
+                                @QueryParam("nextToken") String nextToken) {
+        return page("ApiKeys", apiKeys.list(branchArn, status, size(maxResults), nextToken, region(headers)),
+                AmplifyGen3Controller::keyNode);
+    }
+
+    @GET
+    @Path("/branches/api-keys/{apiKeyId}")
+    public Response getApiKey(@Context HttpHeaders headers, @PathParam("apiKeyId") String id,
+                              @QueryParam("branchArn") String branchArn) {
+        Key key = apiKeys.get(branchArn, id, region(headers));
+        return ok(keyNode(key).put("ApiKey", key.value()));
+    }
+
+    @POST
+    @Path("/branches/api-keys/{apiKeyId}/revoke")
+    public Response revokeApiKey(@Context HttpHeaders headers, @PathParam("apiKeyId") String id, String body) {
+        Key key = apiKeys.revoke(members(body).path("BranchArn").stringValue(null), id, region(headers));
+        return ok(object().put("ApiKeyId", key.id()).put("Status", key.status()));
     }
 
     @POST
@@ -900,7 +928,15 @@ public class AmplifyGen3Controller {
         if (backend.branchName() != null) {
             node.putObject("Branch").put("BranchName", backend.branchName())
                     .put("BranchArn", Gen3Branches.arn(deployment, backend.branchName()));
+            if (backend.keyId() != null) {
+                node.withObjectProperty("Branch").putObject("Backend").put("PublishableKeyId", backend.keyId());
+            }
         }
+    }
+
+    private static ObjectNode keyNode(Key key) {
+        return AmplifyGen3Service.object().put("ApiKeyId", key.id()).put("Status", key.status())
+                .put("CreatedAt", key.createdAt()).put("UpdatedAt", key.updatedAt());
     }
 
     private static ObjectNode branchNode(Gen3Branch branch) {
@@ -913,19 +949,36 @@ public class AmplifyGen3Controller {
     }
 
     /** The build of a source comes before the deploy step, which starts when the build is done. */
-    private static void addSteps(ObjectNode steps, Gen3Deployment deployment) {
+    static void addSteps(ObjectNode steps, Gen3Deployment deployment) {
         String status = switch (deployment.status()) {
             case Gen3Deployment.QUEUED, Gen3Deployment.CANCELLED -> "NOT_STARTED";
             case Gen3Deployment.EXPIRED -> Gen3Deployment.SUCCEEDED;
             default -> deployment.status();
         };
+        Double from = deployment.startedAt();
+        // One that an earlier version of Floci made succeeded without the step.
+        boolean unrecorded = deployment.backend() != null && deployment.backend().migration() == null
+                && Gen3Deployment.SUCCEEDED.equals(status);
+        if (deployment.backend() != null && !unrecorded) {
+            // The database is changed before the build, which waits for it and does not start when that fails.
+            Migration migration = deployment.backend().migration();
+            addMigration(steps.putObject("Migration"), migration);
+            if (migration == null ? !Gen3Deployment.FAILED.equals(status) : !succeeded(migration)) {
+                if (deployment.fromSource()) {
+                    steps.putObject("Build").put("Status", "NOT_STARTED");
+                }
+                steps.putObject("Deploy").put("Status", "NOT_STARTED");
+                return;
+            }
+            from = migration == null ? from : migration.endedAt();
+        }
         if (!deployment.fromSource()) {
-            times(steps.putObject("Deploy").put("Status", status), deployment);
+            times(steps.putObject("Deploy").put("Status", status), deployment, from);
         } else if (deployment.builtAt() == null) {
-            times(steps.putObject("Build").put("Status", status), deployment);
+            times(steps.putObject("Build").put("Status", status), deployment, from);
             steps.putObject("Deploy").put("Status", "NOT_STARTED");
         } else {
-            steps.putObject("Build").put("Status", Gen3Deployment.SUCCEEDED).put("StartedAt", deployment.startedAt())
+            steps.putObject("Build").put("Status", Gen3Deployment.SUCCEEDED).put("StartedAt", from)
                     .put("EndedAt", deployment.builtAt());
             ObjectNode deploy = steps.putObject("Deploy").put("Status", status).put("StartedAt", deployment.builtAt());
             if (deployment.endedAt() != null) {
@@ -934,10 +987,31 @@ public class AmplifyGen3Controller {
         }
     }
 
-    /** A deployment cancelled before it started has an end and no start, which its step then has neither of. */
+    private static boolean succeeded(Migration migration) {
+        return Gen3Deployment.SUCCEEDED.equals(migration.status());
+    }
+
+    private static void addMigration(ObjectNode node, Migration migration) {
+        if (migration == null) {
+            node.put("Status", "NOT_STARTED");
+            return;
+        }
+        node.put("Status", migration.status()).put("StartedAt", migration.startedAt());
+        if (migration.endedAt() != null) {
+            node.put("EndedAt", migration.endedAt());
+            migration.applied().forEach(node.putArray("AppliedMigrationNames")::add);
+            migration.skipped().forEach(node.putArray("SkippedMigrationNames")::add);
+        }
+    }
+
     private static void times(ObjectNode node, Gen3Deployment deployment) {
-        if (deployment.startedAt() != null) {
-            node.put("StartedAt", deployment.startedAt());
+        times(node, deployment, deployment.startedAt());
+    }
+
+    /** A deployment cancelled before it started has an end and no start, which its step then has neither of. */
+    private static void times(ObjectNode node, Gen3Deployment deployment, Double from) {
+        if (from != null) {
+            node.put("StartedAt", from);
         }
         if (deployment.endedAt() != null && (deployment.startedAt() != null || node.has("CreatedAt"))) {
             node.put("EndedAt", deployment.endedAt());

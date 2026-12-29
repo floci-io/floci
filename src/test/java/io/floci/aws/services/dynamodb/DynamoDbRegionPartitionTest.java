@@ -127,6 +127,24 @@ class DynamoDbRegionPartitionTest {
         assertTrue(blank.getMessage().startsWith("Region  is not supported."), blank.getMessage());
     }
 
+    @Test
+    void anUnlistedRegionTakesStrongReplicasButAPublishedOneMustSupportThem() throws Exception {
+        createTable();
+
+        AwsException unsupported = assertThrows(AwsException.class,
+                () -> call("UpdateTable", strongReplicas("local-2", "sa-east-1")));
+        assertEquals("Unsupported Region(s) specified for global tables with MultiRegionConsistency set to STRONG: "
+                + "[sa-east-1].", unsupported.getMessage());
+        assertEquals("STRONG", call("UpdateTable", strongReplicas("local-2", "local-3"))
+                .get("TableDescription").get("MultiRegionConsistency").asString());
+    }
+
+    private static String strongReplicas(String first, String second) {
+        return """
+                {"TableName":"Users","MultiRegionConsistency":"STRONG","ReplicaUpdates":[
+                    {"Create":{"RegionName":"%s"}},{"Create":{"RegionName":"%s"}}]}""".formatted(first, second);
+    }
+
     private static String replicaUpdate(String action, String members) {
         return "{\"TableName\":\"Users\",\"ReplicaUpdates\":[{\"" + action + "\":{" + members + "}}]}";
     }

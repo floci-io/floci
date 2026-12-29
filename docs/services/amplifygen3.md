@@ -43,6 +43,9 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
 | `GetSourceUpload` | Returns an upload, with the size of its zip. |
 | `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `ListApiKeys` | Lists the publishable keys of a branch without their values, in pages. |
+| `GetApiKey` | Returns a publishable key with its value. |
+| `RevokeApiKey` | Revokes a publishable key for good. |
 | `CreateDeployment` | Deploys an uploaded prebuilt app to an environment. |
 | `ListDeploymentsForEnvironment` | Lists the deployments of an environment, the newest first. |
 | `ListDeploymentsForApp` | Lists the deployments of an app, the newest first. |
@@ -345,7 +348,7 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
   port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
   that the code you build must not see.
 - The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
-  start. Migrations, API keys, the Data API and sign-in do not run yet, and deployments get no variables for them.
+  start. The Data API and sign-in do not run yet.
 - `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
   unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
 - `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
@@ -356,6 +359,41 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
+### Publishable keys
+
+The first deployment to a branch makes its publishable key, and later ones use the same. A deployment with
+`"PublishableKeyAction": "CREATE_NEW"`, or the next one after the newest key was revoked, makes another.
+
+```bash
+aws amplifygen3 list-api-keys \
+  --branch-arn arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview/branch/source-upload
+```
+
+- `GetDeployment` returns the ID of the key it was built with, and `GetApiKey` the key.
+- The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY` and the ARN of the branch as
+  `AMPLIFY_BACKEND_BRANCH_ARN`. The other backend variables of AWS, such as `AMPLIFY_BACKEND_URL`, are not set yet.
+- A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
+  scope is `BACKEND`.
+- A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.
+- Nothing checks the key until the Data API runs.
+
+### Migrations
+
+Each deployment applies the `.sql` files of the migrations directory that its branch does not have yet, before it builds
+the app. The directory is `migrations` in the root of the source, unless the `Backend` of the app names another.
+
+- The files run in the order of their names, each in a transaction of its own, as `amplify_admin`. They can refer to
+  `auth."user"` and `auth.uid()`.
+- A file that fails ends the deployment with `MIGRATION_FAILED`, the error of PostgreSQL and its SQLSTATE, without the
+  line. The files before it stay applied.
+- A deployment is refused when a file is not named `<14-digit timestamp>_<description>.sql`, sorts before an applied
+  one, or was changed or removed after it was applied. The table `amplify.migrations` has the applied ones.
+- `GetDeployment` lists the applied and skipped files, and the build log has a `[migrate]` line for each applied one.
+- The migrations of a `PREBUILT_ARTIFACT` are applied too, and are not served with the site.
+- `create extension` works for the extensions the PostgreSQL image has and trusts, such as `pg_trgm` and `pgcrypto`.
+  `vector`, `postgis`, `earthdistance`, `hypopg`, `hll`, `plv8` and `pltcl` need
+  `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` with an image that has and trusts them.
 
 ## Configuration
 

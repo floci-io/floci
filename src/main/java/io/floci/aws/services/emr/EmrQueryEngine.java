@@ -264,14 +264,13 @@ interface EmrQueryEngine {
      * EMR's command for the engine's CLI, the executable jar {@code cli}: on the image's Java 17, which a release whose
      * default is Java 8 has besides, to the cluster's coordinator, whose address {@code serverVariable} holds, unless
      * the step names a server of its own. Over HTTPS it trusts the node's trust store, its path and password read from
-     * the Hadoop configuration's ssl-server.xml with the Release Guide's own commands for a HiveServer2 client on the
-     * primary node ("In-transit encryption in HiveServer2"), as the Management Guide's examples run {@code trino-cli}
-     * on a cluster with in-transit encryption naming no server or trust store ("Using LDAP authentication with
-     * Trino"), and its self-signed certificate goes in trustedCertificates.pem for the cluster's clients to trust
-     * ("Using PEM certificates"); where the cluster's certificates give no trust store, it trusts Java's own
-     * authorities, and where the step names a trust store of its own, that one, as the CLI takes each option once.
-     * "PrestoDB and Trino both use the same command line executable, presto-cli", PrestoDB's with the same trust store
-     * options (PrestoDB 0.287's ClientOptions).
+     * the Hadoop configuration's ssl-server.xml ({@link EmrTlsCertificates#SSL_SERVER_READER}), as the Management
+     * Guide's examples run {@code trino-cli} on a cluster with in-transit encryption naming no server or trust store
+     * ("Using LDAP authentication with Trino"), and its self-signed certificate goes in trustedCertificates.pem for the
+     * cluster's clients to trust ("Using PEM certificates"); where the cluster's certificates give no trust store, it
+     * trusts Java's own authorities, and where the step names a trust store of its own, that one, as the CLI takes each
+     * option once. "PrestoDB and Trino both use the same command line executable, presto-cli", PrestoDB's with the same
+     * trust store options (PrestoDB 0.287's ClientOptions).
      */
     static String cliCommand(String cli, String serverVariable) {
         return """
@@ -287,13 +286,14 @@ interface EmrQueryEngine {
                 done
                 server="${%2$s:-localhost:%3$d}"
                 trust=()
+                %4$s
                 if [ -z "$own" ] && [ "${server#https://}" != "$server" ]; then
-                  store=$(sed -n '/ssl.server.truststore.location/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
-                  password=$(sed -n '/ssl.server.truststore.password/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
+                  store=$(ssl_server truststore.location)
+                  password=$(ssl_server truststore.password)
                   [ ! -f "$store" ] || trust=(--truststore-path "$store" --truststore-password "$password")
                 fi
                 exec "$java" -jar %1$s --server "$server" "${trust[@]}" "$@"
-                """.formatted(cli, serverVariable, PORT, EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml");
+                """.formatted(cli, serverVariable, PORT, EmrTlsCertificates.SSL_SERVER_READER);
     }
 
     /** {@code properties} as the lines of a Java properties file, in their order. */

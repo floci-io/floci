@@ -477,6 +477,18 @@ class AmplifyGen3IntegrationTest {
             refused(gen3().when().delete(branches + "/source-upload").then(), 404, "ResourceNotFoundException",
                     "Branch with name 'source-upload' not found");
 
+            // Its publishable keys come with it.
+            String arn = "arn:aws:amplifygen3:us-east-1:000000000000:app/" + name
+                    + "/environment/preview/branch/source-upload";
+            String missing = "Branch '" + arn + "' not found";
+            refused(gen3().queryParam("branchArn", arn).when().get("/branches/api-keys").then(), 404,
+                    "ResourceNotFoundException", missing);
+            refused(gen3().queryParam("branchArn", arn).when().get("/branches/api-keys/k").then(), 404,
+                    "ResourceNotFoundException", missing);
+            refused(gen3().body("{\"BranchArn\":\"" + arn + "\"}").when().post("/branches/api-keys/k/revoke").then(),
+                    404, "ResourceNotFoundException", missing);
+            gen3().when().get("/branches/api-keys").then().statusCode(400);
+
             gen3().when().delete(app + "/backend").then().statusCode(200);
             gen3().when().delete(app + "/backend").then().statusCode(200);
             gen3().when().get(app).then().statusCode(200).body("Backend", nullValue());

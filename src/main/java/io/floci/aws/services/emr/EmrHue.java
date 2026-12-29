@@ -48,6 +48,14 @@ final class EmrHue {
     /** The section of {@code hue.ini} that holds the server's own settings, and the setting of its port in it. */
     static final String DESKTOP = "desktop";
     static final String HTTP_PORT = "http_port";
+    /**
+     * The settings of that section that name the PEM certificate and private key Hue serves HTTPS with, which it does
+     * where both name one (Hue 4.11.0's {@code is_https_enabled}): "By default, Hue supports TLS when in-transit
+     * encryption is enabled", {@code http_port} 8888, from emr-7.4.0 (Management Guide, the in-transit table, which
+     * points to Hue's "Configure Hue with HTTPS / SSL" for its settings).
+     */
+    static final String SSL_CERTIFICATE = "ssl_certificate";
+    static final String SSL_PRIVATE_KEY = "ssl_private_key";
     /** The user Hue's server runs as, and asks the cluster's HDFS as for the users it acts for. */
     static final String USER = "hue";
     /**
@@ -96,8 +104,10 @@ final class EmrHue {
     /**
      * What the container runs, as root, in the image's folder: the session signing key made where the volume has none,
      * readable by the image's user alone, everything on the volume given to that user, whatever user an earlier image
-     * wrote it as, the two files written, and the {@code hive-site.xml} Hue reads where it is given one, in the folder
-     * it reads it from, then the image's own start, as that user, which migrates Hue's database and runs its server.
+     * wrote it as, the two files written, the {@code hive-site.xml} Hue reads where it is given one, in the folder it
+     * reads it from, and the private key of the node's PEM certificates given to that user where the container holds
+     * it ({@link ClusterStorage.Hue#tls}), then the image's own start, as that user, which migrates Hue's database and
+     * runs its server.
      * {@code runuser}, of util-linux, is in the images of Hue 4.10.0 and 4.11.0, where {@code setpriv} is only in the
      * later.
      */
@@ -107,9 +117,10 @@ final class EmrHue {
             printf '%%s\\n' "$%1$s" > %3$s/%4$s || exit
             printf '%%s\\n' "$%2$s" > %3$s/%5$s || exit
             [ -z "${%9$s:-}" ] || { mkdir -p "$%10$s" && printf '%%s' "$%9$s" > "$%10$s/hive-site.xml"; } || exit
+            [ ! -f %11$s ] || chown %6$s:%6$s %11$s || exit
             exec runuser -u %6$s -- ./startup.sh
             """, FLOCI_INI_VARIABLE, CLUSTER_INI_VARIABLE, CONF, FLOCI_INI, CLUSTER_INI, USER, DATA, SECRET_KEY,
-            HIVE_SITE_VARIABLE, HIVE_CONF_VARIABLE);
+            HIVE_SITE_VARIABLE, HIVE_CONF_VARIABLE, EmrTlsCertificates.PEM_PRIVATE_KEY);
     /**
      * Why the host of a cluster's Hue refuses with IAM enforcement on: the cluster's id. Floci's: no AWS API serves
      * Hue.
@@ -136,16 +147,17 @@ final class EmrHue {
      * its Spark History Server where {@code sparkHistory}, at the ports Floci's nodes give them; and its Livy server,
      * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
      * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
-     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the last over TLS where {@code
-     * hiveServerTls} ({@link #hiveSite}), its certificate taken as it is, as those below; and its S3 browser on Floci's
-     * S3 where {@code s3} is not null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps},
-     * its JobHistory server on its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own
-     * where {@code sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps},
-     * {@link ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of
-     * Hue's for them, and the cluster's certificates need not name the primary node.
+     * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the first over HTTPS where {@code
+     * livyTls} ({@link EmrLivy#TLS_VARIABLE}) and the last over TLS where {@code hiveServerTls} ({@link #hiveSite}),
+     * their certificates taken as they are, as those below; and its S3 browser on Floci's S3 where {@code s3} is not
+     * null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps}, its JobHistory server on
+     * its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own where {@code
+     * sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps}, {@link
+     * ClusterStorage.Yarn#sparkHistoryHttps}), their certificates taken as they are: AWS documents no setting of Hue's
+     * for them, and the cluster's certificates need not name the primary node.
      */
     static String flociIni(String host, boolean sparkHistory, boolean sparkHistoryHttps, boolean yarnHttps,
-                           boolean jobHistoryHttps, int livyPort, int ooziePort, int hiveServerPort,
+                           boolean jobHistoryHttps, int livyPort, boolean livyTls, int ooziePort, int hiveServerPort,
                            boolean hiveServerTls, S3 s3) {
         String yarn = (yarnHttps ? "https://" : "http://") + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         // The image's key emptied, as Hue reads the script's only where no key is set.
@@ -179,7 +191,11 @@ final class EmrHue {
                             : EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT).append('\n');
         }
         if (livyPort > 0) {
-            ini.append("[spark]\nlivy_server_url=http://").append(host).append(':').append(livyPort).append('\n');
+            ini.append("[spark]\nlivy_server_url=").append(livyTls ? "https://" : "http://").append(host).append(':')
+                    .append(livyPort).append('\n');
+            if (livyTls) {
+                ini.append("ssl_cert_ca_verify=false\n");
+            }
         }
         if (ooziePort > 0) {
             ini.append("[liboozie]\noozie_url=http://").append(host).append(':').append(ooziePort).append("/oozie\n");
@@ -249,6 +265,21 @@ final class EmrHue {
     static int port(Section root) {
         Section desktop = root.sections().get(DESKTOP);
         return EmrSparkSteps.port(desktop == null ? null : desktop.properties().get(HTTP_PORT), DEFAULT_PORT);
+    }
+
+    /**
+     * Whether the cluster's Hue serves HTTPS on its port: its {@code hue-ini}'s {@code desktop} names both a {@link
+     * #SSL_CERTIFICATE} and a {@link #SSL_PRIVATE_KEY}, as Hue reads them, an empty one naming none.
+     */
+    static boolean https(Section root) {
+        Section desktop = root.sections().get(DESKTOP);
+        return desktop != null && named(desktop.properties().get(SSL_CERTIFICATE))
+                && named(desktop.properties().get(SSL_PRIVATE_KEY));
+    }
+
+    // Whether a setting names a file: Hue's Config takes an empty value as none.
+    private static boolean named(String value) {
+        return value != null && !value.isEmpty();
     }
 
     /**

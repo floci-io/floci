@@ -211,14 +211,14 @@ class CopyJobRunnerTest {
     }
 
     @FunctionalInterface
-    private interface BackendAction {
+    interface BackendAction {
         void run(CopyBackendSession backend) throws Exception;
     }
 
-    private static void withBackend(ByteArrayOutputStream copied, List<String> statements,
-                                    Function<String, List<List<String>>> rows, BackendAction action) throws Exception {
+    static void withBackend(ByteArrayOutputStream copied, List<String> statements,
+                            Function<String, List<List<String>>> rows, BackendAction action) throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket socket = new Socket("localhost", listener.getLocalPort());
+                Socket socket = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
                 Socket server = listener.accept()) {
             socket.setSoTimeout(3000);
             socket.setTcpNoDelay(true);
