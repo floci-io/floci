@@ -161,9 +161,9 @@ public interface ClusterStorage {
      * <engine>-connector-<catalog>} properties by catalog, which its catalogs get after Floci's (see {@link
      * EmrQueryEngine#catalogs}), whether the cluster's metastore serves TLS ({@code metastoreTls}), which those on it
      * reach it over, trusting the certificate chain of the cluster's certificates, whether its nodes serve HTTPS alone
-     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link EmrTrino#tls}), its
-     * {@code <engine>-config} properties, which its {@code config.properties} gets after Floci's (see {@link
-     * EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
+     * and reach each other over it with the primary node's key stores ({@code serverTls}, {@link
+     * EmrQueryEngine#tls}), its {@code <engine>-config} properties, which its {@code config.properties} gets after
+     * Floci's (see {@link EmrQueryEngine#config}), its {@code <engine>-node} and {@code <engine>-log} properties, which
      * its {@code node.properties} and {@code log.properties} get after its image's own (see {@link
      * EmrQueryEngine#entrypoint}), the variables its {@code <engine>-env} exports, which its environment gets after
      * Floci's own, its {@code trino-exchange-manager} properties, null where it has none, which make its exchange
