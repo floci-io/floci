@@ -19,11 +19,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.services.iam.StsPolicyArnRefusalsIntegrationTest.NOT_A_POLICY;
+import static io.floci.aws.services.iam.StsPolicyArnRefusalsIntegrationTest.NO_SUCH_POLICY;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -81,19 +84,48 @@ class StsManagedSessionPolicyIntegrationTest {
         assertRefused(session, DELETE_PARAMETERS);
     }
 
-    /** "The policies must exist in the same account as the role", which the caller's account is not here. */
+    /**
+     * "The policies must exist in the same account as the role", which the caller's account is not here, so AssumeRole
+     * refuses its policy as one of no policy.
+     */
     @Test
-    void aPolicyOfTheCallersAccountAllowsTheSessionNothing() {
+    void aPolicyOfAnotherAccountThanTheRolesIsRefusedAsNoPolicy() {
         String policy = policy(OTHER_ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*"));
 
-        assertRefused(roleSession(OTHER_ACCOUNT, null, policy), DESCRIBE_PARAMETERS);
+        assertAssumeRoleRefused(OTHER_ACCOUNT, policy, NO_SUCH_POLICY);
     }
 
+    @Test
+    void assumeRoleRefusesAnArnOfNoPolicyAndOneOfSomethingElse() {
+        assertAssumeRoleRefused(ACCOUNT, "arn:aws:iam::" + ACCOUNT + ":policy/missing", NO_SUCH_POLICY);
+        assertAssumeRoleRefused(ACCOUNT, "arn:aws:iam::aws:policy/missing", NO_SUCH_POLICY);
+        assertAssumeRoleRefused(ACCOUNT, "arn:aws:iam::" + ACCOUNT + ":user/managed", NOT_A_POLICY);
+    }
+
+    /**
+     * Whether a policy exists is answered once the role allows the caller the session, so a caller it does not trust
+     * is refused alike for a policy of the role's account that exists and one that does not.
+     */
+    @Test
+    void aCallerTheRoleDoesNotTrustLearnsNothingOfTheRolesAccountsPolicies() {
+        String role = role(ACCOUNT);
+        List<String> messages = new ArrayList<>();
+        for (String arn : List.of(policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*")),
+                "arn:aws:iam::" + ACCOUNT + ":policy/missing")) {
+            messages.add(EnforcementFixtures.query(baseUri.getPort(), auth(OTHER_ACCOUNT, "sts"), "AssumeRole",
+                            "RoleArn", role, "RoleSessionName", "managed", "PolicyArns.member.1.arn", arn)
+                    .statusCode(403)
+                    .body("ErrorResponse.Error.Code", equalTo("AccessDenied"))
+                    .extract().path("ErrorResponse.Error.Message"));
+        }
+        assertEquals(messages.get(0), messages.get(1));
+    }
+
+    /** AWS's evaluation suite records no refusal of these on GetFederationToken, which makes the session. */
     @ParameterizedTest
     @ValueSource(strings = {"arn:aws:iam::" + ACCOUNT + ":policy/missing", "arn:aws:iam::aws:policy/missing",
             "arn:aws:iam::" + ACCOUNT + ":user/managed"})
-    void anArnOfNoPolicyAllowsTheSessionNothing(String arn) {
-        assertRefused(roleSession(ACCOUNT, null, arn), DESCRIBE_PARAMETERS);
+    void anArnOfNoPolicyAllowsAFederatedSessionNothing(String arn) {
         assertRefused(federatedSession(arn), DESCRIBE_PARAMETERS);
     }
 
@@ -101,7 +133,7 @@ class StsManagedSessionPolicyIntegrationTest {
     void aPolicyCreatedAfterTheSessionUnderAnArnItNamesAllowsItNothing() {
         String name = uniqueName("later");
         String later = "arn:aws:iam::" + ACCOUNT + ":policy/" + name;
-        Session session = roleSession(ACCOUNT, null, later,
+        Session session = federatedSession(later,
                 policy(ACCOUNT, statement("Allow", "ssm:" + DESCRIBE_PARAMETERS, "*")));
         assertServed(session, DESCRIBE_PARAMETERS);
         assertRefused(session, LIST_DOCUMENTS);
@@ -110,7 +142,7 @@ class StsManagedSessionPolicyIntegrationTest {
 
         assertServed(session, DESCRIBE_PARAMETERS);
         assertRefused(session, LIST_DOCUMENTS);
-        assertServed(roleSession(ACCOUNT, null, later), LIST_DOCUMENTS);
+        assertServed(federatedSession(later), LIST_DOCUMENTS);
     }
 
     @Test
@@ -179,6 +211,14 @@ class StsManagedSessionPolicyIntegrationTest {
         String credentials = operation + "Response." + operation + "Result.Credentials.";
         return new Session(answer.getString(credentials + "AccessKeyId"),
                 answer.getString(credentials + "SessionToken"));
+    }
+
+    private void assertAssumeRoleRefused(String caller, String policyArn, String message) {
+        EnforcementFixtures.query(baseUri.getPort(), auth(caller, "sts"), "AssumeRole", "RoleArn", role(caller),
+                        "RoleSessionName", "managed", "PolicyArns.member.1.arn", policyArn)
+                .statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
     }
 
     private String policy(String account, String statement) {

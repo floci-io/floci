@@ -1,6 +1,9 @@
 package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.core.common.AccountPurgeable;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,7 +16,11 @@ import tools.jackson.core.type.TypeReference;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 /**
@@ -30,6 +37,11 @@ public class Gen3BranchStore implements AccountPurgeable {
     private final AccountAwareStorageBackend<Gen3Branch> removing;
     private final Gen3Databases databases;
     private final Executor background;
+    // Taken before the service's lock, never inside it: a restore waits here for a reset, which waits for the copies.
+    private final Object copyLock = new Object();
+    private final WorkerResetFence copies = new WorkerResetFence(copyLock, "Amplify Gen 3 restore",
+            () -> new AwsException("ThrottlingException", "Restores are not accepted while the emulator is resetting.",
+                    429));
 
     @Inject
     public Gen3BranchStore(StorageFactory storageFactory, Gen3Databases databases) {
@@ -50,12 +62,16 @@ public class Gen3BranchStore implements AccountPurgeable {
         all(removing).forEach(branch -> background.execute(() -> remove(branch)));
     }
 
-    /** A branch whose creation a restart interrupted. The next deployment to it tries again. */
+    /**
+     * A branch whose creation a restart interrupted. The next deployment to it tries again, with a new database, since
+     * the one it has may hold a part of what a restore copied.
+     */
     private void failInterrupted() {
         for (AccountEntry<Gen3Branch> entry : branches.scanAllAccountEntries(key -> true)) {
             if (Gen3Branch.CREATING.equals(entry.value().status())) {
+                removing.putForAccount(entry.accountId(), entry.value().id(), entry.value());
                 branches.putForAccount(entry.accountId(), entry.key(),
-                        entry.value().as(Gen3Branch.FAILED_TO_CREATE));
+                        entry.value().interrupted(UUID.randomUUID().toString()));
             }
         }
     }
@@ -71,6 +87,10 @@ public class Gen3BranchStore implements AccountPurgeable {
     Optional<Gen3Branch> byArn(String region, String arn) {
         return branches.scan(key -> key.startsWith(region + "/")).stream()
                 .filter(branch -> branch.arn().equals(arn)).findFirst();
+    }
+
+    Gen3Branch require(String region, String arn) {
+        return byArn(region, arn).orElseThrow(() -> AmplifyGen3Service.notFound("Branch '" + arn + "' not found"));
     }
 
     /** The branch whose backend has a host name. */
@@ -104,8 +124,38 @@ public class Gen3BranchStore implements AccountPurgeable {
         branches.scan(key -> key.startsWith(prefix)).forEach(this::delete);
     }
 
-    /** Removes every database, for a reset, which wipes the branches after that. */
+    /**
+     * Stores a branch that {@code creation} makes, if it makes one, and runs {@code copy} with it in the background. A
+     * reset waits for the copy before it removes the databases.
+     *
+     * @param copy is given whether the branch it copies into is still wanted
+     */
+    Gen3Branch restore(Supplier<Restoration> creation, BiConsumer<Gen3Branch, BooleanSupplier> copy,
+                       Executor workers) {
+        synchronized (copyLock) {
+            int generation = copies.admit();
+            Restoration restoration = creation.get();
+            Gen3Branch branch = restoration.branch();
+            if (restoration.started()) {
+                BooleanSupplier wanted = () -> copies.isCurrent(generation) && current(branch).isPresent();
+                workers.execute(() -> RequestScopes.runAs(branch.accountId(), branch.region(),
+                        () -> copies.run(() -> copy.accept(branch, wanted))));
+            }
+            return branch;
+        }
+    }
+
+    /** The branch of a restore, and whether it was made now, not by an earlier one to the same time. */
+    record Restoration(Gen3Branch branch, boolean started) {
+    }
+
+    void afterReset() {
+        copies.afterReset();
+    }
+
+    /** Removes every database, for a reset, which wipes the branches after that and then calls {@link #afterReset}. */
     void removeAll() {
+        copies.beforeReset();
         all(branches).forEach(this::remove);
         all(removing).forEach(this::remove);
     }

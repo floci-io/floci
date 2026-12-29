@@ -829,6 +829,17 @@ class Gen3DeploymentsTest {
     }
 
     @Test
+    void theBranchKeepsWhenItsFirstDeploymentSucceeded() {
+        addBackend();
+        Gen3Deployment first = finished(create("production"));
+        clock.advance(Duration.ofHours(1));
+        finished(create("production"));
+
+        assertEquals(first.endedAt(),
+                branchStore.find(REGION, "shop", "production", "production").orElseThrow().deployedAt());
+    }
+
+    @Test
     void aBranchIsDeletedWithItsDatabase() {
         addBackend();
         finished(create("production"));
@@ -920,7 +931,12 @@ class Gen3DeploymentsTest {
 
         new Gen3BranchStore(storedBranches, removing, databases, Runnable::run);
 
-        assertEquals("FAILED_TO_CREATE", branchStore.current(branch).orElseThrow().status());
+        Gen3Branch failed = branchStore.find(REGION, "shop", "preview", "source-upload").orElseThrow();
+        assertEquals("FAILED_TO_CREATE", failed.status());
+        // What its database has may be a part of a copy, so the next one is another.
+        assertNotEquals(branch.id(), failed.id());
+        verify(databases).remove(argThat(removed -> removed.id().equals(branch.id())));
+        assertTrue(removing.scan(key -> true).isEmpty());
     }
 
     @Test

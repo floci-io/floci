@@ -2553,14 +2553,16 @@ def format_within(inner: str, outer: str) -> bool:
     return True
 
 
-def format_pattern(format_: str) -> re.Pattern:
-    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`)."""
+def format_pattern(format_: str, own: str | None = None) -> re.Pattern:
+    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`), a variable taking a line break
+    too, as the reader's does. The variable `own`, where given, is captured as `value`."""
     parts, at = [], 0
     for variable in VARIABLE_RE.finditer(format_):
         colon, least = FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS)
-        parts += [re.escape(format_[at:variable.start()]), ("." if colon else "[^:]") + ("+" if least else "*")]
+        taken = ("." if colon else "[^:]") + ("+" if least else "*")
+        parts += [re.escape(format_[at:variable.start()]), f"(?P<value>{taken})" if variable.group(1) == own else taken]
         at = variable.end()
-    return re.compile("".join(parts) + re.escape(format_[at:]))
+    return re.compile("".join(parts) + re.escape(format_[at:]), re.S)
 
 
 def format_sample(format_: str) -> str:

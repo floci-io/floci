@@ -180,6 +180,54 @@ class DynamoDbImportIntegrationTest {
     }
 
     @Test
+    void importTable_leavesOutTableParametersAnImportDoesNotHave() {
+        putObject("extra/data.json", "{\"Item\":{\"pk\":{\"S\":\"a\"},\"sk\":{\"S\":\"b\"}}}\n");
+
+        String importArn = ddb("ImportTable", """
+                {
+                    "S3BucketSource": {"S3Bucket": "%s", "S3KeyPrefix": "extra/"},
+                    "InputFormat": "DYNAMODB_JSON",
+                    "TableCreationParameters": {
+                        "TableName": "ImportExtra",
+                        "AttributeDefinitions": [
+                            {"AttributeName": "pk", "AttributeType": "S"},
+                            {"AttributeName": "sk", "AttributeType": "S"}
+                        ],
+                        "KeySchema": [
+                            {"AttributeName": "pk", "KeyType": "HASH"},
+                            {"AttributeName": "sk", "KeyType": "RANGE"}
+                        ],
+                        "BillingMode": "PAY_PER_REQUEST",
+                        "LocalSecondaryIndexes": [{
+                            "IndexName": "lsi",
+                            "KeySchema": [
+                                {"AttributeName": "pk", "KeyType": "HASH"},
+                                {"AttributeName": "sk", "KeyType": "RANGE"}
+                            ],
+                            "Projection": {"ProjectionType": "ALL"}
+                        }],
+                        "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"},
+                        "DeletionProtectionEnabled": true,
+                        "TableClass": "STANDARD_INFREQUENT_ACCESS"
+                    }
+                }
+                """.formatted(BUCKET_NAME))
+            .statusCode(200)
+            .body("ImportTableDescription.TableCreationParameters.keySet()",
+                    containsInAnyOrder("TableName", "AttributeDefinitions", "KeySchema", "BillingMode"))
+            .extract().jsonPath().getString("ImportTableDescription.ImportArn");
+
+        assertEquals("COMPLETED", pollUntilDone(importArn));
+
+        ddb("DescribeTable", "{\"TableName\": \"ImportExtra\"}")
+            .statusCode(200)
+            .body("Table.LocalSecondaryIndexes", nullValue())
+            .body("Table.StreamSpecification", nullValue())
+            .body("Table.DeletionProtectionEnabled", equalTo(false))
+            .body("Table.TableClassSummary.TableClass", equalTo("STANDARD"));
+    }
+
+    @Test
     void importTable_skipsMalformedLinesAndCountsThem() {
         putObject("bad/data.json",
                 "{\"Item\":{\"pk\":{\"S\":\"good\"}}}\nnot json at all\n{\"NoItem\":1}\n\n{\"Item\":{\"other\":{\"S\":\"missing key\"}}}\n");

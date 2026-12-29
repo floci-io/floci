@@ -1594,9 +1594,10 @@ launch creates one EBS volume for each device left, attached at that device:
   `CreateVolume` does. `Iops` applies only to `gp3`, `gp3a`, `io1`, `io2` and `io2a` volumes and
   `Throughput` only to `gp3` and `gp3a`, the types `CreateVolume` takes them for. A request entry that changes a template device's type keeps the template's `Iops` and
   `Throughput`: a type that takes them gets them (a gp3 device's `Iops` stay on it as io1), one that
-  doesn't is refused by `RunInstances` (above), and a launch that doesn't check them drops them. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  doesn't is refused by `RunInstances` (above), and a launch that doesn't check them drops them. A `gp3` or `gp3a` volume gets AWS's baseline for whichever of the two it leaves out, 3000
   IOPS and 125 MiB/s, and a `gp2` volume its baseline IOPS for its size, as `CreateVolume` and
-  `ModifyVolume` give them. A volume is encrypted when
+  `ModifyVolume` give them; an `st1`, `sc1` or `standard` volume reports neither, as on AWS
+  (measured). A volume is encrypted when
   its entry or its snapshot says so, or when encryption by default is on.
 - `DeleteOnTermination` defaults to `true` for every device a launch creates. When the instance
   terminates, the volumes whose
@@ -1718,7 +1719,7 @@ profile.
 | Action | Description |
 |--------|-------------|
 | CreateNetworkInterface | Creates a standalone elastic network interface (ENI) in a subnet, unattached. `Ipv6Addresses` names IPv6 addresses inside one of the subnet's IPv6 blocks; `Ipv6AddressCount` draws that many from the subnet. Left out, the subnet's `AssignIpv6AddressOnCreation` gives the interface one address; an explicit `0` overrides it. Create and describe responses also expose the first assigned IPv6 address as `ipv6Address`, omitting it when the interface has none. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown subnet or security group still gets it, and nothing is created or leased; a missing `SubnetId` is refused first. |
-| DescribeNetworkInterfaces | Lists network interfaces, including primary interfaces for EC2 instances and EKS nodes, standalone ENIs created with `CreateNetworkInterface`, and ENIs for interface VPC endpoints. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| DescribeNetworkInterfaces | Lists network interfaces, including primary interfaces for EC2 instances and EKS nodes, standalone ENIs created with `CreateNetworkInterface`, and ENIs for interface VPC endpoints. The `attachment.status` filter matches the status reported in the attachment. Interfaces without an attachment are excluded when this filter is present. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | AttachNetworkInterface | Attaches an available standalone ENI to a running or stopped instance at a device index. An interface a service holds, such as an ECS `awsvpc` task's, is refused; Floci answers with `InvalidNetworkInterface.InUse`, the code it uses for any interface in use (AWS documents the refusal but no error code). `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown instance, an interface in use or a taken index still gets it, and nothing is attached; a missing `NetworkInterfaceId`, `InstanceId` or `DeviceIndex` is refused first. |
 | DetachNetworkInterface | Detaches a standalone ENI by attachment ID, returning it to `available`. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown attachment still gets it; a missing `AttachmentId` is refused first. |
 | AssignIpv6Addresses | Gives a standalone ENI or an instance's launch-created interface the named IPv6 addresses (`Ipv6Addresses.N`) or a count drawn from its subnet (`Ipv6AddressCount`); one of the two is required. `assignedIpv6Addresses` lists only the addresses the call added. An address outside the subnet's IPv6 blocks answers `InvalidParameterValue`, one another interface holds `InvalidIPAddress.InUse`. Prefix delegation (`Ipv6Prefix`, `Ipv6PrefixCount`) answers `UnsupportedOperation`. |

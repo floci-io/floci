@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -66,6 +67,9 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
     private static final int BUCKET_NAME_MAX_LENGTH = 63;
     private static final String ACCOUNT_REGIONAL_NAMESPACE = "account-regional";
     private static final Pattern BUCKET_NAME_PREFIX_CHARS = Pattern.compile("[a-z0-9][a-z0-9.-]*");
+
+    /** The properties of a lifecycle rule that limit it to objects of a size, in the order S3 returns them. */
+    private static final List<String> OBJECT_SIZES = List.of("ObjectSizeGreaterThan", "ObjectSizeLessThan");
 
     private final S3Service s3Service;
 
@@ -740,27 +744,7 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             appendResolved(xml, "ID", rule, "Id", ctx);
             appendResolved(xml, "Status", rule, "Status", ctx);
 
-            // S3 requires a Filter (or the deprecated top-level Prefix) on every rule; a rule that
-            // declares neither applies to the whole bucket, which is an empty prefix filter.
-            String prefix = ctx.resolveOptional(rule, "Prefix");
-            JsonNode tagFilters = rule.get("TagFilters");
-            boolean hasTags = tagFilters != null && tagFilters.isArray() && !tagFilters.isEmpty();
-            xml.start("Filter");
-            if (hasTags && (tagFilters.size() > 1 || (prefix != null && !prefix.isEmpty()))) {
-                xml.start("And");
-                if (prefix != null && !prefix.isEmpty()) {
-                    xml.elem("Prefix", prefix);
-                }
-                for (JsonNode tag : tagFilters) {
-                    appendLifecycleTag(xml, tag, ctx);
-                }
-                xml.end("And");
-            } else if (hasTags) {
-                appendLifecycleTag(xml, tagFilters.get(0), ctx);
-            } else {
-                xml.elem("Prefix", prefix == null ? "" : prefix);
-            }
-            xml.end("Filter");
+            appendLifecycleFilter(xml, rule, ctx);
 
             String expirationDays = ctx.resolveOptional(rule, "ExpirationInDays");
             String expirationDate = ctx.resolveOptional(rule, "ExpirationDate");
@@ -802,6 +786,37 @@ public class S3CfnProvisioner implements CfnResourceProvisioner {
             xml.end("Rule");
         }
         return xml.end("LifecycleConfiguration").build();
+    }
+
+    /**
+     * What the rule applies to. S3 requires a Filter on every rule and takes more than one condition in an And only.
+     * A rule without a condition applies to the whole bucket, which is an empty prefix, and one with an object size
+     * alone reaches S3 as an And of an empty prefix and the size, as AWS's evaluation suite records it. A size or a
+     * tag that is declared but resolves to nothing is written as it is: S3 then applies the rule to no object, where
+     * leaving the condition out would apply it to every one.
+     */
+    private void appendLifecycleFilter(XmlBuilder xml, JsonNode rule, ProvisionContext ctx) {
+        String prefix = Objects.requireNonNullElse(ctx.resolveOptional(rule, "Prefix"), "");
+        JsonNode declared = rule.path("TagFilters");
+        List<JsonNode> tags = declared.isArray() ? declared.valueStream().toList()
+                : rule.hasNonNull("TagFilters") ? List.of(declared) : List.of();
+        boolean sized = OBJECT_SIZES.stream().anyMatch(rule::hasNonNull);
+        boolean and = sized || tags.size() > (prefix.isEmpty() ? 1 : 0);
+        xml.start("Filter");
+        if (and) {
+            xml.start("And");
+        }
+        if (sized || tags.isEmpty() || !prefix.isEmpty()) {
+            xml.elem("Prefix", prefix);
+        }
+        tags.forEach(tag -> appendLifecycleTag(xml, tag, ctx));
+        for (String size : OBJECT_SIZES) {
+            xml.elem(size, ctx.resolveOptional(rule, size));
+        }
+        if (and) {
+            xml.end("And");
+        }
+        xml.end("Filter");
     }
 
     private void appendLifecycleTransitions(XmlBuilder xml, JsonNode transitions, String element,
