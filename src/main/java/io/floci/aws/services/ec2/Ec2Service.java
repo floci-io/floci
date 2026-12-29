@@ -13003,12 +13003,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      *
      * <p>A volume takes its snapshot's size unless its entry names one, which may not be smaller.
      * The root takes the AMI root's type, else {@code gp3}, and DeleteOnTermination defaults to
-     * true for every device the launch creates. Each device is the launch's merged one, already
-     * held to {@link #requireLaunchableIopsAndThroughput}: an entry changing a template device's
-     * type keeps the template's IOPS and throughput, so a type taking them gets them (gp3 with
-     * IOPS changed to io1 launches io1 with those IOPS) and one refusing them was refused. IOPS
-     * are kept only for the types that take them and throughput only for gp3 and gp3a, for the
-     * root's type when its entry names none.
+     * true for every device the launch creates. Each device is the launch's merged one: an entry
+     * changing a template device's type keeps the template's IOPS and throughput, so a type taking
+     * them gets them (gp3 with IOPS changed to io1 launches io1 with those IOPS). RunInstances has
+     * held each device to {@link #requireLaunchableIopsAndThroughput} already; CreateFleet, Auto
+     * Scaling and CloudFormation launches have not, so IOPS are kept only for the types that take
+     * them and throughput only for gp3 and gp3a, for the root's type when its entry names none.
      *
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html">Add block device mappings to Amazon EC2 instance</a>
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html">Preserve data when an instance is terminated</a>

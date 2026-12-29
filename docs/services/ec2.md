@@ -1551,10 +1551,9 @@ the template's values; devices only one side maps apply as given. A request entr
 volume (`Ebs`), an instance store volume (`VirtualName`) or nothing (`NoDevice`), replaces the
 template's choice for it, an `Ebs` block still merging member by member into the template's. An
 Auto Scaling group launching from a template or a launch configuration gets its mappings the same
-way. CloudFormation does not pass them yet: an `AWS::EC2::Instance` launches without the
-`BlockDeviceMappings` it or its launch template declares, and an `AWS::EC2::LaunchTemplate` or
-`AWS::AutoScaling::LaunchConfiguration` stores none, so instances launched from what a stack
-creates get the AMI's devices alone. A mapping naming a `VolumeType` AWS doesn't know, or one not in
+way. In CloudFormation, an `AWS::EC2::Instance` launches with its own `BlockDeviceMappings` merged
+over those of the launch template it names, and an `AWS::AutoScaling::LaunchConfiguration` stores
+its own, while an `AWS::EC2::LaunchTemplate` stores none. A mapping naming a `VolumeType` AWS doesn't know, or one not in
 lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes a type in any case.
 `RunInstances` also refuses, with `InvalidParameterCombination`, an io1, io2 or io2a mapping without
 `Iops`, and a gp2, st1, sc1, standard or untyped mapping with it, as on AWS (measured with dry-run
@@ -1565,8 +1564,8 @@ naming the device as the mapping writes it), as on AWS (measured). Both checks a
 the launch makes it, a request entry merged member by member into the template's entry for the same
 device, as AWS checks it (measured): an entry changing a template's gp3 device with `Iops` to gp2 is
 refused, one changing it to io1 launches with the template's `Iops`, and an entry adding `Throughput`
-to a template's gp2 device is refused. `CreateFleet` and Auto Scaling launches don't get the `Iops`
-and `Throughput` checks yet. A mapping with `NoDevice` set creates no device, so it is not checked. Template
+to a template's gp2 device is refused. `CreateFleet`, Auto Scaling and CloudFormation
+(`AWS::EC2::Instance`) launches don't get the `Iops` and `Throughput` checks yet. A mapping with `NoDevice` set creates no device, so it is not checked. Template
 versions are not checked when they are stored, so a template with such a mapping is accepted by
 `CreateLaunchTemplate` and fails at launch, as on AWS.
 
@@ -1592,8 +1591,9 @@ launch creates one EBS volume for each device left, attached at that device:
   root, start empty.
 - The root takes the AMI root's `VolumeType`, else `gp3`; other devices default to `gp2`, as
   `CreateVolume` does. `Iops` applies only to `gp3`, `io1` and `io2` volumes and `Throughput` only
-  to `gp3`, so a request entry that changes a template device's type does not carry the old type's
-  settings over. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
+  to `gp3`. A request entry that changes a template device's type keeps the template's `Iops` and
+  `Throughput`: a type that takes them gets them (a gp3 device's `Iops` stay on it as io1), one that
+  doesn't is refused by `RunInstances` (above), and a launch that doesn't check them drops them. A `gp3` volume gets AWS's baseline for whichever of the two it leaves out, 3000
   IOPS and 125 MiB/s, and a `gp2` volume its baseline IOPS for its size, as `CreateVolume` and
   `ModifyVolume` give them. A volume is encrypted when
   its entry or its snapshot says so, or when encryption by default is on.
