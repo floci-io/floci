@@ -1334,6 +1334,10 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             }
         }
 
+        if (messageDeduplicationId != null) {
+            throw new StandardQueueDeduplicationIdException(messageDeduplicationId);
+        }
+
         // Standard queue. MessageGroupId is retained for ReceiveMessage to
         // return (fair queues); it has no effect on standard-queue delivery.
         Instant now = clock.instant();
@@ -1671,7 +1675,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     /**
      * Refuses a whole {@code SendMessageBatch} to a FIFO queue when an entry's MessageGroupId or MessageDeduplicationId
      * is missing or invalid. Runs before the first entry is sent, so that a refused batch stores no message and uses
-     * no deduplication ID. A standard queue is not checked.
+     * no deduplication ID. A standard queue checks each entry when it is sent.
      */
     public void validateBatchFifoIds(String queueUrl, String region, List<FifoIds> entryIds) {
         Queue queue = getQueueByUrl(regionKey(region, queueUrl), queueUrl).orElseThrow(SqsService::nonExistentQueue);
@@ -1726,11 +1730,29 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    private static final String WRONG_QUEUE_TYPE = "The request include parameter that is not valid for this queue type";
+
+    private static final class StandardQueueDeduplicationIdException extends AwsException {
+        private StandardQueueDeduplicationIdException(String id) {
+            super("InvalidParameterValue", "Value " + id + " for parameter MessageDeduplicationId is invalid. Reason: "
+                    + WRONG_QUEUE_TYPE + ".", 400);
+        }
+
+        @Override
+        public String jsonType() {
+            return "com.amazon.coral.service#InvalidParameterValueException";
+        }
+    }
+
+    static String batchFailureMessage(AwsException failure) {
+        return failure instanceof StandardQueueDeduplicationIdException ? WRONG_QUEUE_TYPE : failure.getMessage();
+    }
+
     private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
         if (queue.isFifo() && delaySeconds != null && delaySeconds != 0) {
             throw new AwsException("InvalidParameterValue",
                     "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
-                            + "Reason: The request include parameter that is not valid for this queue type.", 400);
+                            + "Reason: " + WRONG_QUEUE_TYPE + ".", 400);
         }
     }
 
