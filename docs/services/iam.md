@@ -2948,7 +2948,7 @@ its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOpt
 the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
 launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
 `ec2:Tenancy`), and on its metadata options, the launch's own over its launch template's over the launch defaults
-(`ec2:InstanceMetadataTags`), the
+(`ec2:InstanceMetadataTags`, `ec2:MetadataHttpTokens`), the
 interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
 its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
@@ -5238,14 +5238,20 @@ floci populates:
   field of a structure it holds, by the field's name: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
   `Placement.AvailabilityZone` and `Placement.Tenancy`. A key one of the shape's own members ends as, or one two
   structures hold, names none. A key whose Service Authorization Reference row says what it holds of the type is the one
-  member botocore documents as that, and one whose row gives a few values is the one member whose enum holds them all,
-  from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's `ec2:VolumeSize` ("the size of the volume, in
-  GiB") is its `Size` ("The size of the volume, in GiBs"), its `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a
-  security group's `ec2:SecurityGroupID` its `GroupId`, a placement group's `ec2:PlacementGroupStrategy` ("cluster,
-  spread, or partition") its `Strategy`, and a VPC's `ec2:Tenancy` its `InstanceTenancy`. Known gap: an instance's
-  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` are not read. Their rows
-  ("the state of AMD SEV-SNP CPU Options", "whether the instance type supports auto recovery", "the bandwidth weighting
-  of an instance") name no member botocore documents so, and no page says which member holds them: each needs a source.
+  member botocore documents as that, and one whose row gives a few values is the one member, or field of a structure the
+  type's shape holds, whose enum holds them all, from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's
+  `ec2:VolumeSize` ("the size of the volume, in GiB") is its `Size` ("The size of the volume, in GiBs"), its
+  `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a security group's `ec2:SecurityGroupID` its `GroupId`, a
+  placement group's `ec2:PlacementGroupStrategy` ("cluster, spread, or partition") its `Strategy`, a VPC's `ec2:Tenancy`
+  its `InstanceTenancy`, and an instance's `ec2:MetadataHttpTokens` ("optional or required") its
+  `MetadataOptions.HttpTokens`. Known gap: an instance's `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
+  `ec2:InstanceBandwidthWeighting` are not read. Their rows ("the state of AMD SEV-SNP CPU Options", "whether the
+  instance type supports auto recovery", "the bandwidth weighting of an instance") name no member botocore documents so,
+  and no page says which member holds them: each needs a source. Nor are its `ec2:MetadataHttpEndpoint` and
+  `ec2:MetadataHttpPutResponseHopLimit`: their rows ("whether the HTTP endpoint is enabled for the instance metadata
+  service", "the allowed number of hops when calling the instance metadata service") give no values, and name nothing
+  botocore documents so ("Indicates whether the HTTP metadata endpoint on your instances is enabled or disabled", "The
+  maximum number of hops that the metadata token can travel"): each needs a source.
   Floci makes no interruptible Capacity Reservation allocation, so a reservation's
   `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A
   batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization

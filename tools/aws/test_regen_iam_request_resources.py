@@ -4169,7 +4169,8 @@ VOLUME_ROWS = [
     {"key": "ec2:VolumeAge", "describes": "age of the volume"},
     {"key": "ec2:VolumeCount", "describes": "number of reads of the volume"},
     {"key": "ec2:PlacementGroupStrategy", "values": ["cluster", "spread", "partition"]},
-    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]}]
+    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]},
+    {"key": "ec2:MetadataHttpTokens", "values": ["optional", "required"]}]
 
 
 def with_documentation(text: str, shape: str = "Integer") -> dict:
@@ -4214,20 +4215,29 @@ def test_a_key_whose_row_gives_its_values_reads_the_member_whose_enum_holds_them
             "Strategy": {"shape": "PlacementStrategy"}, "SpreadLevel": {"shape": "SpreadLevel"}}},
         "Vpc": {"type": "structure", "members": {
             "InstanceTenancy": {"shape": "Tenancy"}, "DefaultTenancy": {"shape": "Tenancy"}}},
+        "Instance": {"type": "structure", "members": {"MetadataOptions": {"shape": "MetadataOptions"}}},
+        "Fleet": {"type": "structure", "members": {
+            "Tokens": {"shape": "HttpTokensState"}, "Options": {"shape": "MetadataOptions"}}},
+        "MetadataOptions": {"type": "structure", "members": {
+            "HttpTokens": {"shape": "HttpTokensState"}, "HttpEndpoint": {"shape": "EndpointState"}}},
         "PlacementStrategy": {"type": "string", "enum": ["cluster", "spread", "partition"]},
         "SpreadLevel": {"type": "string", "enum": ["host", "rack"]},
-        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]}}}
+        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]},
+        "HttpTokensState": {"type": "string", "enum": ["optional", "required"]},
+        "EndpointState": {"type": "string", "enum": ["disabled", "enabled"]}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
     rows = tmp_path / "ec2-condition-keys.json"
     rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
     monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
-    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy"]
+    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy", "ec2:MetadataHttpTokens"]
     document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["String"]} for key in keys], "Resources": [
         {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"],
-         "ConditionKeys": keys} for kind in ("placement-group", "vpc")]}
-    # The one member whose enum holds every value; two such members (a VPC's) name none.
-    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"placement-group": {
-        "ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
+         "ConditionKeys": keys} for kind in ("placement-group", "vpc", "instance", "fleet")]}
+    # The one member, or field of a structure the shape holds (an instance's `MetadataOptions.HttpTokens`), whose enum
+    # holds every value; two such members (a VPC's), or a member and a field (a fleet's), name none.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
+        "instance": {"ec2:MetadataHttpTokens": {"member": "MetadataOptions.HttpTokens"}},
+        "placement-group": {"ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
 
 
 def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documented_as_its_name(monkeypatch, tmp_path):
@@ -4255,6 +4265,7 @@ def test_the_vendored_table_reads_the_keys_the_rows_say_what_they_hold():
     assert keys["ec2"]["volume"]["ec2:VolumeIops"] == {"member": "Iops"}
     assert keys["ec2"]["volume"]["ec2:VolumeThroughput"] == {"member": "Throughput"}
     assert keys["ec2"]["placement-group"]["ec2:PlacementGroupStrategy"] == {"member": "Strategy"}
+    assert keys["ec2"]["instance"]["ec2:MetadataHttpTokens"] == {"member": "MetadataOptions.HttpTokens"}
     assert keys["ec2"]["reserved-instances"]["ec2:ReservedInstancesOfferingType"] == {"member": "OfferingType"}
     assert keys["ec2"]["vpc"]["ec2:Tenancy"] == {"member": "InstanceTenancy"}
     assert keys["ec2"]["security-group"]["ec2:SecurityGroupID"] == {"member": "GroupId"}

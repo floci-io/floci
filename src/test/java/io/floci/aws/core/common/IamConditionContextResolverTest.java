@@ -2460,7 +2460,7 @@ class IamConditionContextResolverTest {
      */
     /** The zone and tenancy of an instance a request makes are read from the placement it will hold. */
     @Test
-    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataTagsFromItsMetadataOptions() {
+    void aMadeInstancesZoneAndTenancyAreReadFromItsPlacementAndItsMetadataKeysFromItsMetadataOptions() {
         // Qualified: this class imports CDI's Instance.
         io.floci.aws.services.ec2.model.Instance launched = new io.floci.aws.services.ec2.model.Instance();
         launched.setInstanceType("t3.micro");
@@ -2470,6 +2470,7 @@ class IamConditionContextResolverTest {
         launched.setPlacement(placement);
         LaunchTemplateData.MetadataOptions metadata = new LaunchTemplateData.MetadataOptions();
         metadata.setInstanceMetadataTags("enabled");
+        metadata.setHttpTokens("required");
         launched.setMetadataOptions(metadata);
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
@@ -2495,6 +2496,7 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("use1-az2"), instances.getFirst().get("ec2:AvailabilityZoneId"));
         assertEquals(List.of("dedicated"), instances.getFirst().get("ec2:Tenancy"));
         assertEquals(List.of("enabled"), instances.getFirst().get("ec2:InstanceMetadataTags"));
+        assertEquals(List.of("required"), instances.getFirst().get("ec2:MetadataHttpTokens"));
         assertEquals(List.of("t3.micro"), instances.getFirst().get("ec2:InstanceType"));
     }
 
