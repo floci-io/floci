@@ -957,18 +957,8 @@ public class DynamoDbService implements AccountPurgeable {
         for (VectorIndexCreate create : newIndexes) {
             VectorIndex index = create.index();
             Long dimensions = index.getDimensions();
-            if (dimensions > DynamoDbVectorIndexChecks.MAX_DIMENSIONS) {
-                throw new AwsException("ValidationException",
-                        "One or more parameter values were invalid: Number of dimensions must be "
-                        + "between 1 and " + DynamoDbVectorIndexChecks.MAX_DIMENSIONS + " inclusive.", 400);
-            }
-            for (String searchSchemaAttr : index.getSearchSchemaAttributeNames()) {
-                if (!definedAttrs.contains(searchSchemaAttr)) {
-                    throw new AwsException("ValidationException",
-                            "One or more parameter values were invalid: One element in SearchSchema "
-                            + "is not defined in attribute definitions", 400);
-                }
-            }
+            DynamoDbVectorIndexChecks.requireSupportedDimensions(dimensions);
+            DynamoDbVectorIndexChecks.requireDefinedSearchSchema(index.getSearchSchemaAttributeNames(), definedAttrs);
             String vectorAttribute = index.getVectorAttributeName();
             Long seen = dimensionsByVectorAttribute.putIfAbsent(vectorAttribute, dimensions);
             if (seen != null && !seen.equals(dimensions)) {

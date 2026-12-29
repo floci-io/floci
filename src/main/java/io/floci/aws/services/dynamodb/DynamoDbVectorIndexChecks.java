@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import tools.jackson.databind.JsonNode;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -14,7 +15,7 @@ import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
 /** What DynamoDB refuses in the VectorIndexUpdates of an UpdateTable request before it looks the table up. */
 final class DynamoDbVectorIndexChecks {
 
-    static final int MAX_DIMENSIONS = 4096;
+    private static final int MAX_DIMENSIONS = 4096;
 
     private DynamoDbVectorIndexChecks() {
     }
@@ -42,9 +43,7 @@ final class DynamoDbVectorIndexChecks {
 
     // The table is not read yet, so an attribute only the table defines is refused too.
     static void requireValidIndex(JsonNode index, List<AttributeDefinition> requestDefinitions) {
-        if (MAX_DIMENSIONS < JsonNodes.asLong(index.get("Dimensions"), 0L)) {
-            throw invalidParameter("Number of dimensions must be between 1 and " + MAX_DIMENSIONS + " inclusive.");
-        }
+        requireSupportedDimensions(JsonNodes.asLong(index.get("Dimensions"), 0L));
         Set<String> defined = requestDefinitions.stream().map(AttributeDefinition::getAttributeName)
                 .collect(Collectors.toSet());
         Set<String> names = new HashSet<>();
@@ -53,9 +52,7 @@ final class DynamoDbVectorIndexChecks {
             names.add(JsonNodes.asText(element.path("AttributeName")));
             hashKeys += "HASH".equals(JsonNodes.asText(element.path("SearchSchemaElementType"))) ? 1 : 0;
         }
-        if (!defined.containsAll(names)) {
-            throw invalidParameter("One element in SearchSchema is not defined in attribute definitions");
-        }
+        requireDefinedSearchSchema(names, defined);
         if (names.size() < index.path("SearchSchema").size()) {
             throw invalidParameter("SearchSchema contains a duplicate AttributeName");
         }
@@ -65,6 +62,18 @@ final class DynamoDbVectorIndexChecks {
         }
         if (!index.path("Projection").hasNonNull("ProjectionType")) {
             throw invalidParameter("Unknown ProjectionType: null");
+        }
+    }
+
+    static void requireSupportedDimensions(long dimensions) {
+        if (MAX_DIMENSIONS < dimensions) {
+            throw invalidParameter("Number of dimensions must be between 1 and " + MAX_DIMENSIONS + " inclusive.");
+        }
+    }
+
+    static void requireDefinedSearchSchema(Collection<String> names, Set<String> defined) {
+        if (!defined.containsAll(names)) {
+            throw invalidParameter("One element in SearchSchema is not defined in attribute definitions");
         }
     }
 }
