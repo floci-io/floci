@@ -130,8 +130,9 @@ class ResourceExplorer2ConcurrencyTest {
 
         assertOperationWaitsForParkedStore(indexes,
                 () -> service.updateIndexType(index, IndexType.AGGREGATOR),
-                () -> assertConflict("You already have an AGGREGATOR index in a different AWS Region. "
-                        + "Only one aggregator index is allowed per account.",
+                () -> assertRefused("ConflictException", 409,
+                        "You already have an AGGREGATOR index in a different AWS Region. "
+                                + "Only one aggregator index is allowed per account.",
                         () -> service.updateIndexType(other, IndexType.AGGREGATOR)));
 
         assertEquals(IndexType.LOCAL, service.getIndex(OTHER_REGION).type());
@@ -178,7 +179,8 @@ class ResourceExplorer2ConcurrencyTest {
 
         assertOperationWaitsForParkedStore(views,
                 () -> createView("second"),
-                () -> assertConflict("A view with the name second already exists in this AWS Region.",
+                () -> assertRefused("ConflictException", 409,
+                        "A view with the name second already exists in this AWS Region.",
                         () -> createView("second")));
 
         assertEquals(List.of("first", "second"), viewNames());
@@ -187,12 +189,6 @@ class ResourceExplorer2ConcurrencyTest {
     private void assertDeletedAlready() {
         assertRefused("ValidationException", "The index " + index + " is in the DELETED state.",
                 () -> service.deleteIndex(index));
-    }
-
-    private static void assertConflict(String message, Runnable call) {
-        AwsException conflict = assertThrows(AwsException.class, call::run);
-        assertEquals("ConflictException", conflict.getErrorCode());
-        assertEquals(message, conflict.getMessage());
     }
 
     private void filterView() {
