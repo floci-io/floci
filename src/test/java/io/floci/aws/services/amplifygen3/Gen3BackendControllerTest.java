@@ -60,8 +60,8 @@ class Gen3BackendControllerTest {
     private final CurrentVertxRequest current = mock(CurrentVertxRequest.class);
     private final Gen3DataApi dataApi = mock(Gen3DataApi.class);
     private final Gen3Auth auth = mock(Gen3Auth.class);
-    private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth, site, requestContext,
-            current, new ObjectMapper());
+    private final Gen3BackendController backend = new Gen3BackendController(dataApi, auth,
+            mock(Gen3BackendHost.class), site, requestContext, current, new ObjectMapper());
 
     @BeforeEach
     void routeToTheBranch() {

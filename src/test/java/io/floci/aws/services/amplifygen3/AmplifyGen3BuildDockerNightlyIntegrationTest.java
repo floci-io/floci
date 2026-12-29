@@ -322,7 +322,9 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                     "backend": {"auth": {
                       "emailAndPassword": {"enabled": true}, "trustedOrigins": ["https://app.example.com"],
                       "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
-                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}}
+                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}},
+                      "plugins": {"passkey": {"enabled": true},
+                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}}
                     }},
                     """.formatted(pool.clientId(), pool.id());
             ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
@@ -347,8 +349,14 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                     .body("{\"handle\":\"" + landed.replaceFirst(".*amplifygen3_resume=", "") + "\"}").when()
                     .post("/auth/token-mode/resume").then().statusCode(200)
                     .body("redirectTo", equalTo("https://app.example.com/?amplifygen3_mode=token"));
-            given().spec(client).header("X-AmplifyGen3-Session", cookieOf(resumed)).when()
-                    .get("/auth/get-session").then().statusCode(200).body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+            RequestSpecification ann = new RequestSpecBuilder().addRequestSpecification(client)
+                    .addHeader("X-AmplifyGen3-Session", cookieOf(resumed))
+                    .addHeader("Origin", "https://app.example.com").build();
+            given().spec(ann).when().get("/auth/get-session").then().statusCode(200)
+                    .body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+            given().spec(ann).when().get("/auth/passkey/generate-register-options").then().statusCode(200)
+                    .body("rp.id", equalTo("app.example.com"));
+            given().spec(ann).body("{}").when().post("/auth/two-factor/send-otp").then().statusCode(200);
         }
     }
 

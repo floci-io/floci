@@ -13,7 +13,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
 
-const PACKAGES = ['better-auth@1.7.7', 'pg@8.23.1'];
+// The core is named since npm takes a newer one for the passkeys otherwise, which does not go with the rest.
+const PACKAGES = ['better-auth@1.7.7', '@better-auth/core@1.7.7', '@better-auth/passkey@1.7.7', 'pg@8.23.1'];
 /** What the packages depend on is installed as of this day, so it stays the same too. */
 const PACKAGES_AS_OF = '2026-12-29T00:00:00Z';
 const VERSION = PACKAGES[0].split('@')[1];
@@ -37,6 +38,17 @@ const PROVIDER_STARTS = [`${BASE_PATH}/sign-in/social`, `${BASE_PATH}/link-socia
 const CALLBACK = /^\/auth\/callback\/[^/]+$/;
 /** How long the library waits for a provider to send the browser back. */
 const FLOW_LIFETIME_MILLIS = 600_000;
+/** The routes of a first step that comes by email, whose second one must not come from the same mailbox. */
+const EMAILED_CODE = `${BASE_PATH}/sign-in/email-otp`;
+const EMAILED_LINK = `${BASE_PATH}/magic-link/verify`;
+const isEmailed = (path) => [EMAILED_CODE, EMAILED_LINK].includes(path);
+/** How long the library waits for the second step. */
+const STEP_LIFETIME_MILLIS = 600_000;
+/** The wrong codes that lock a user whose only second step is the emailed code, and the time they are counted in. */
+const MAX_WRONG_CODES = 10;
+const WRONG_CODES_MILLIS = 900_000;
+/** The routes that create or use a passkey. */
+const PASSKEY_USE = /^\/auth\/passkey\/(generate|verify)-/;
 const ROUTE = /^\/instances\/([A-Za-z0-9-]+)(\/[^?]*)?(\?.*)?$/;
 
 const instances = new Map();
@@ -59,10 +71,12 @@ async function install() {
       ['install', `--before=${PACKAGES_AS_OF}`, '--ignore-scripts', '--no-audit', '--no-fund',
         '--omit=peer', '--save-exact', ...PACKAGES]);
   }
-  const [auth, migration, plugins, node, pg] = await Promise.all([import('better-auth'),
-    import('better-auth/db/migration'), import('better-auth/plugins'), import('better-auth/node'), import('pg')]);
+  const [auth, migration, plugins, node, api, passkeys, pg] = await Promise.all([import('better-auth'),
+    import('better-auth/db/migration'), import('better-auth/plugins'), import('better-auth/node'),
+    import('better-auth/api'), import('@better-auth/passkey'), import('pg')]);
   return { ...auth, ...migration, jwt: plugins.jwt, emailOTP: plugins.emailOTP,
     magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth,
+    twoFactor: plugins.twoFactor, passkey: passkeys.passkey, APIError: api.APIError,
     toNodeHandler: node.toNodeHandler, Pool: pg.default.Pool };
 }
 
@@ -129,8 +143,54 @@ function emails(options) {
   };
 }
 
+/** The second step, after an emailed link or code too. The library asks for it after a password only. */
+function secondStep({ twoFactor }, { otp }, send) {
+  const plugin = twoFactor(otp?.enabled ? { otpOptions: { sendOTP: ({ user, otp: code }) =>
+    send.emailOtp({ email: user.email, otp: code }) } } : {});
+  const [hook] = plugin.hooks.after;
+  const matches = hook.matcher;
+  hook.matcher = (context) => matches(context)
+    || isEmailed(`${BASE_PATH}${context.path}`);
+  return plugin;
+}
+
+/**
+ * What the first sign-in by email of a user with an unproven address removes. The library removes the password, the
+ * linked accounts and the sessions itself, but not what its plugins keep.
+ */
+function untilProven(plugins) {
+  const proves = (data, context) => data?.emailVerified === true
+    && isEmailed(`${BASE_PATH}${context?.path}`);
+  return { user: { update: {
+    before: async (data, context) => (plugins.twoFactor && proves(data, context)
+      ? { data: { twoFactorEnabled: false } } : undefined),
+    after: async (user, context) => {
+      if (proves(user, context)) {
+        const { adapter } = context.context;
+        for (const model of ['twoFactor', 'passkey'].filter((each) => plugins[each])) {
+          await adapter.deleteMany({ model, where: [{ field: 'userId', value: user.id }] });
+        }
+      }
+    },
+  } } };
+}
+
+/** Passkeys, each used with the PIN, fingerprint or face of the user. */
+function passkeys({ passkey, APIError }, { rpId, origins, appName }) {
+  const check = (info) => {
+    if (!info.userVerified) {
+      throw new APIError('BAD_REQUEST', { code: 'PASSKEY_USER_VERIFICATION_REQUIRED',
+        message: 'The device did not check who is using the passkey. Sign in another way.' });
+    }
+  };
+  return passkey({ rpID: rpId, rpName: appName, ...(origins ? { origin: origins } : {}),
+    registration: { afterVerification: async ({ verification }) => check(verification.registrationInfo) },
+    authentication: { afterVerification: async ({ verification }) => check(verification.authenticationInfo) } });
+}
+
 async function setUp({ baseURL, secret, database, options, plugins = {} }) {
-  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = await load();
+  const loaded = await load();
+  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = loaded;
   const send = emails(options);
   const pool = new Pool({ ...database, connectionTimeoutMillis: 10_000 });
   // One that waits in the pool when its database stops. The next query meets the error itself.
@@ -149,6 +209,7 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
       changeEmail: { ...options.user?.changeEmail, sendChangeEmailConfirmation: send.changeEmail },
       deleteUser: { ...options.user?.deleteUser, sendDeleteAccountVerification: send.deleteUser },
     },
+    databaseHooks: untilProven(plugins),
     plugins: [jwt({
       jwt: {
         expirationTime: TOKEN_LIFETIME,
@@ -165,12 +226,16 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
     ...(plugins.magicLink ? [magicLink({ ...plugins.magicLink,
       sendMagicLink: (sent, context) => send.magicLink(sent, plugins.magicLink.disableSignUp, context) })] : []),
     ...(plugins.emailOtp ? [emailOTP({ ...plugins.emailOtp, sendVerificationOTP: send.emailOtp })] : []),
-    ...(plugins.genericOAuth ? [genericOAuth(plugins.genericOAuth)] : [])],
+    ...(plugins.genericOAuth ? [genericOAuth(plugins.genericOAuth)] : []),
+    ...(plugins.twoFactor ? [secondStep(loaded, plugins.twoFactor, send)] : []),
+    ...(plugins.passkey ? [passkeys(loaded, { ...plugins.passkey, appName: options.appName })] : [])],
   };
   try {
     await (await getMigrations(all)).runMigrations();
     const auth = betterAuth(all);
-    return { auth, pool, handle: toNodeHandler((request) => handle(auth, options, request)) };
+    const own = { origins: options.trustedOrigins ?? [],
+      passkeyHost: plugins.passkey && !plugins.passkey.origins ? plugins.passkey.rpId : null };
+    return { auth, pool, handle: toNodeHandler((request) => handle(auth, own, request)) };
   } catch (error) {
     await pool.end();
     throw error;
@@ -178,9 +243,8 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
 }
 
 /** Answers a request with Better Auth, with what the client SDK and the emails need around it. */
-function handle(auth, options, request) {
+function handle(auth, own, request) {
   const url = new URL(request.url);
-  const own = options.trustedOrigins ?? [];
   const store = { path: url.pathname, origin: request.headers.get('origin'),
     trusted: JSON.parse(request.headers.get(TRUSTED) ?? '[]'), emails: [] };
   return current.run(store, async () => {
@@ -194,7 +258,7 @@ function handle(auth, options, request) {
   });
 }
 
-async function route(auth, own, request, url) {
+async function route(auth, { origins: own, passkeyHost }, request, url) {
   if (request.method === 'GET' && url.pathname === OPENED) {
     return new Response('<!DOCTYPE html><html lang="en"><title>Link opened</title>'
       + '<p>The link worked. You can close this page.</p></html>', { headers: { 'content-type': 'text/html' } });
@@ -207,6 +271,13 @@ async function route(auth, own, request, url) {
   }
   if (request.method === 'GET' && CALLBACK.test(url.pathname)) {
     return await park(auth, url) ?? auth.handler(request);
+  }
+  if (passkeyHost && PASSKEY_USE.test(url.pathname) && isOtherHost(request.headers.get('origin'), passkeyHost)) {
+    return Response.json({ code: 'PASSKEY_ORIGIN_MISMATCH',
+      message: `Passkeys work on ${passkeyHost} only. Set rpId and origins in plugins.passkey.` }, { status: 403 });
+  }
+  if (request.method === 'POST' && /^\/auth\/two-factor\/(send|verify)-otp$/.test(url.pathname)) {
+    return emailedStep(auth, request, url);
   }
   let parks = null;
   if (request.method === 'POST') {
@@ -234,6 +305,13 @@ async function route(auth, own, request, url) {
     await expectCallback(auth, response, parks);
     return response;
   }
+  // The library keeps the redirect of a link as the status, with the second step as the body.
+  if (response.status < 400 && isEmailed(url.pathname)) {
+    const body = await response.clone().json().catch(() => null);
+    if (body?.twoFactorRedirect) {
+      return afterEmail(auth, url, response, body.twoFactorMethods.filter((method) => method !== 'otp'));
+    }
+  }
   const location = response.headers.get('location');
   if (request.method !== 'GET' || !location || !LINKS.test(url.pathname)) {
     return response;
@@ -244,6 +322,97 @@ async function route(auth, own, request, url) {
       headers: { location: `${BASE_PATH}/error?error=${target.searchParams.get('error')}` } });
   }
   return isTokenMode(target.href) ? land(auth, own, response, target) : response;
+}
+
+function isOtherHost(origin, host) {
+  return Boolean(origin) && URL.canParse(origin) && new URL(origin).hostname !== host;
+}
+
+/** What identifies the second step that `cookies`, of a request or an answer, belong to, or null. */
+async function stepOf(auth, cookies) {
+  const { name } = (await auth.$context).createAuthCookie('two_factor');
+  const cookie = cookies.map((each) => each.trim()).find((each) => each.startsWith(`${name}=`));
+  return cookie ? decodeURIComponent(cookie.slice(name.length + 1).split(';')[0]).split('.')[0] : null;
+}
+
+/** The second step after a link or a code that came by email, with the methods that do not. */
+async function afterEmail(auth, url, response, methods) {
+  const refused = () => Response.json({ code: 'TWO_FACTOR_REQUIRES_PASSWORD',
+    message: 'This account uses two-step verification. Sign in with your password.' }, { status: 403 });
+  const cookies = response.headers.getSetCookie();
+  let answered;
+  if (url.pathname === EMAILED_CODE) {
+    if (!methods.length) {
+      return refused();
+    }
+    answered = Response.json({ twoFactorRedirect: true, twoFactorMethods: methods });
+  } else {
+    // The library has checked that the page is trusted before it sent the link.
+    const page = decodeURIComponent(url.searchParams.get('callbackURL') ?? '');
+    if (!page || page === OPENED || !URL.canParse(page, url)) {
+      return refused();
+    }
+    const target = new URL(page, url);
+    target.searchParams.set('error', 'TWO_FACTOR_REQUIRED');
+    target.searchParams.set('two_factor_methods', methods.join(','));
+    if (isTokenMode(target.href)) {
+      toRoot(target);
+    }
+    answered = new Response(null, { status: 302, headers: { location: target.href } });
+    if (!methods.length || isTokenMode(target.href)) {
+      return answered;
+    }
+  }
+  await keep(auth, 'emailed', await stepOf(auth, cookies), true, STEP_LIFETIME_MILLIS);
+  cookies.forEach((cookie) => answered.headers.append('set-cookie', cookie));
+  return answered;
+}
+
+/** Sends or checks an emailed code as the second step, or for a signed-in user who turns it on. */
+async function emailedStep(auth, request, url) {
+  const step = await stepOf(auth, (request.headers.get('cookie') ?? '').split(';'));
+  if (!step || await auth.api.getSession({ headers: request.headers })) {
+    return auth.handler(request);
+  }
+  const { internalAdapter, adapter } = await auth.$context;
+  if (await internalAdapter.findVerificationValue(identifier('emailed', step))) {
+    return Response.json({ code: 'EMAILED_SECOND_FACTOR_REFUSED',
+      message: 'The first step came by email. Use an authenticator app or a backup code.' }, { status: 403 });
+  }
+  const user = (await internalAdapter.findVerificationValue(step))?.value;
+  // The library counts for a user with an authenticator app.
+  if (!user || url.pathname.endsWith('/send-otp')
+    || await adapter.findOne({ model: 'twoFactor', where: [{ field: 'userId', value: user }] })) {
+    return auth.handler(request);
+  }
+  return withinLimit(auth, user, () => auth.handler(request));
+}
+
+/** The answer to a code that `check` gives, unless the user has sent too many wrong ones. They outlast a restart. */
+async function withinLimit(auth, user, check) {
+  const { adapter } = await auth.$context;
+  const model = 'verification';
+  const now = new Date();
+  const ofUser = { field: 'identifier', value: `wrong-code:${user}` };
+  // Counted before it is checked, so that many at once do not get past the limit.
+  const { id } = await adapter.create({ model, data: { identifier: ofUser.value, value: '', createdAt: now,
+    updatedAt: now, expiresAt: new Date(now.getTime() + WRONG_CODES_MILLIS) } });
+  const forget = () => adapter.deleteMany({ model, where: [{ field: 'id', value: id }] });
+  const others = (await adapter.findMany({ model, where: [ofUser] }))
+    .filter((each) => each.id !== id && new Date(each.expiresAt) > now);
+  if (others.length >= MAX_WRONG_CODES) {
+    await forget();
+    const seconds = (Math.min(...others.map((each) => new Date(each.expiresAt).getTime())) - now) / 1000;
+    return Response.json({ code: 'ACCOUNT_TEMPORARILY_LOCKED', message: 'Too many wrong codes. Try again later.' },
+      { status: 429, headers: { 'retry-after': `${Math.ceil(seconds)}` } });
+  }
+  const response = await check();
+  if (response.ok) {
+    await adapter.deleteMany({ model, where: [ofUser] });
+  } else if (response.status !== 401) {
+    await forget();
+  }
+  return response;
 }
 
 function isTokenMode(url) {

@@ -245,7 +245,7 @@ public class Gen3Auth {
                 .put("database", Gen3Databases.DATABASE);
         JsonNode settings = Gen3AuthSettings.of(wanted.settings());
         ObjectNode options = Gen3AuthSettings.options(settings, wanted.url());
-        ObjectNode plugins = Gen3AuthSettings.plugins(settings);
+        ObjectNode plugins = Gen3AuthSettings.plugins(settings, wanted.url());
         providers.add(settings, wanted.secrets(), options, plugins);
         request.set("options", options);
         request.set("plugins", plugins);
