@@ -10464,6 +10464,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (!normalizedFamily.startsWith(expectedPrefix)) {
             throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
         }
+        // shortcut: only a default group is held to the instance's own version family, since its
+        // family is exact; a custom group keeps the engine-prefix check. SQL Server is skipped
+        // because the family create computes for it (sqlserver15) is not AWS's (sqlserver-se-15.0).
+        if (isDefaultParameterGroupName(groupName) && !expectedPrefix.equals("sqlserver")
+                && !normalizedFamily.equals(expectedClusterParameterGroupFamily(engineParam, engineVersion))) {
+            throw new AwsException("InvalidParameterCombination", invalidParameterCombinationMessage(), 400);
+        }
     }
 
     private String expectedFamilyPrefix(String engineParam) {

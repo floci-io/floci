@@ -269,4 +269,25 @@ class RdsDefaultDbParameterGroupIntegrationTest {
             });
         }
     }
+
+    @Test
+    void defaultGroupOfAnotherVersionFamilyIsRefusedOnCreateAndModify() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                    client.createDBInstance(r -> r.dbInstanceIdentifier("family-mismatch-db").engine("mysql")
+                            .engineVersion("5.7.44").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                            .masterUserPassword("password123").allocatedStorage(20)
+                            .dbParameterGroupName("default.mysql8.0"))).awsErrorDetails().errorCode());
+            client.createDBInstance(r -> r.dbInstanceIdentifier("family-match-db").engine("mysql")
+                    .engineVersion("8.0.36").dbInstanceClass("db.t3.micro").masterUsername("admin")
+                    .masterUserPassword("password123").allocatedStorage(20)
+                    .dbParameterGroupName("default.mysql8.0"));
+            assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                    client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
+                            .dbParameterGroupName("default.mysql5.7"))).awsErrorDetails().errorCode());
+            client.modifyDBInstance(r -> r.dbInstanceIdentifier("family-match-db")
+                    .dbParameterGroupName("default.mysql8.0"));
+            client.deleteDBInstance(r -> r.dbInstanceIdentifier("family-match-db").skipFinalSnapshot(true));
+        }
+    }
 }
