@@ -343,6 +343,8 @@ tag key returned, even if that tag has since been removed.
 
 A multi-Region primary key that still has replicas goes to `PendingReplicaDeletion` instead: the response has no `DeletionDate`, and `DescribeKey` gives the waiting period as `PendingDeletionWindowInDays`. Floci keeps a key whose waiting period has ended, so the primary stays in that state until `CancelKeyDeletion`.
 
+`CancelKeyDeletion` leaves the key `Disabled` until `EnableKey`, and refuses a key that is not pending deletion with `KMSInvalidStateException`, as the [key state table](https://docs.aws.amazon.com/kms/latest/developerguide/key-state.html) says.
+
 `GetKeyPolicy` and `PutKeyPolicy` take the key policy names botocore's model documents for their `PolicyName`, `default` and `AWS_RAM`, and read `default` when the request gives none. A key holds one policy, its `default`. Floci shares no key through RAM, so `GetKeyPolicy` naming `AWS_RAM` is answered `NotFoundException` ("No such policy exists"), as the [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/key-policy-viewing.html) says GetKeyPolicy answers a key with no such policy. `PutKeyPolicy` can set only `default`, as the model says, and naming `AWS_RAM` is refused with `ValidationException` ("The AWS_RAM policy can only be managed by the RAM service."), as its [API reference](https://docs.aws.amazon.com/kms/latest/APIReference/API_PutKeyPolicy.html) says. A `PolicyName` that is not a string is refused with `SerializationException`, as `Marker` is. Any other name is refused with `ValidationException` ("Invalid policy name"), as AWS answers it on `PutKeyPolicy`; `GetKeyPolicy` answers it the same way, Floci's reading where no source gives that operation's answer.
 
 ## DryRun
