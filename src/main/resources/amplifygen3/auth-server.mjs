@@ -233,7 +233,7 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
   try {
     await (await getMigrations(all)).runMigrations();
     const auth = betterAuth(all);
-    const own = { origins: options.trustedOrigins ?? [],
+    const own = { base: new URL(baseURL).origin, origins: options.trustedOrigins ?? [],
       passkeyHost: plugins.passkey && !plugins.passkey.origins ? plugins.passkey.rpId : null };
     return { auth, pool, handle: toNodeHandler((request) => handle(auth, own, request)) };
   } catch (error) {
@@ -258,10 +258,14 @@ function handle(auth, own, request) {
   });
 }
 
-async function route(auth, { origins: own, passkeyHost }, request, url) {
+async function route(auth, settings, request, url) {
+  const { origins: own, passkeyHost } = settings;
   if (request.method === 'GET' && url.pathname === OPENED) {
     return new Response('<!DOCTYPE html><html lang="en"><title>Link opened</title>'
       + '<p>The link worked. You can close this page.</p></html>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (request.method === 'GET' && url.pathname === `${BASE_PATH}/ui/return`) {
+    return leavePage(auth, settings, request, url);
   }
   if (request.method === 'POST' && url.pathname === `${BASE_PATH}/token-mode/exchange`) {
     return exchange(auth, await request.json().catch(() => null) ?? {});
@@ -434,13 +438,54 @@ async function take(auth, kind, secret) {
 
 const identifier = (kind, secret) => `token-mode-${kind}:${createHash('sha256').update(secret).digest('hex')}`;
 
+/** Sends the browser from the managed page back to the app, whose address Floci has checked. */
+async function leavePage(auth, { origins: own, base }, request, url) {
+  const app = Buffer.from(url.searchParams.get('to') ?? '', 'base64url').toString('utf8');
+  const signIn = (error) => {
+    const back = new URLSearchParams(url.search);
+    if (error) {
+      back.set('error', error);
+    }
+    return new Response(null, { status: 302, headers: { location: `${BASE_PATH}/ui/sign-in?${back}` } });
+  };
+  const session = url.searchParams.has('error') ? null : await auth.api.getSession({ headers: request.headers });
+  if (!session) {
+    return signIn();
+  }
+  if (!isTokenMode(app)) {
+    return new Response(null, { status: 302, headers: { location: app } });
+  }
+  if (!trustsExactly(own, app) && new URL(app).origin !== base) {
+    return signIn('INVALID_REDIRECT_URI');
+  }
+  // What binds the code to the client that asked. The client SDK always sends one.
+  const challenge = new URL(app).searchParams.get('amplifygen3_challenge');
+  if (!challenge) {
+    return signIn('TOKEN_MODE_CHALLENGE_REQUIRED');
+  }
+  // The app gets the session, and this host, where the next user may sign in, keeps none of it.
+  const { name, attributes } = (await auth.$context).createAuthCookie('session_token');
+  const value = request.headers.get('cookie').split(';').map((each) => each.trim())
+    .find((each) => each.startsWith(`${name}=`)).slice(name.length + 1);
+  const lifetime = Math.floor((new Date(session.session.expiresAt) - Date.now()) / 1000);
+  const line = (kept, age) => [`${name}=${kept}`, `Max-Age=${age}`, `Path=${attributes.path}`, 'HttpOnly',
+    `SameSite=${attributes.sameSite}`, ...(attributes.domain ? [`Domain=${attributes.domain}`] : []),
+    ...(attributes.secure ? ['Secure'] : []), ...(attributes.partitioned ? ['Partitioned'] : [])].join('; ');
+  const target = new URL(app);
+  toRoot(target);
+  const code = randomBytes(32).toString('base64url');
+  await keep(auth, 'code', code, { cookies: [line(value, lifetime)], challenge }, CODE_LIFETIME_MILLIS);
+  target.searchParams.set('amplifygen3_code', code);
+  return new Response(null, { status: 302, headers: { location: target.href, 'set-cookie': line('', 0) } });
+}
+
 /** The answer to a link of a client in token mode: it gets a code for the cookies, on the root page of its app. */
 async function land(auth, own, response, target) {
   toRoot(target);
   const cookies = response.headers.getSetCookie();
   if (cookies.length && trustsExactly(own, target.href)) {
     const code = randomBytes(32).toString('base64url');
-    await keep(auth, 'code', code, cookies, CODE_LIFETIME_MILLIS);
+    await keep(auth, 'code', code, { cookies }, CODE_LIFETIME_MILLIS);
     target.searchParams.set('amplifygen3_code', code);
   }
   return new Response(null, { status: 302, headers: { location: target.href } });
@@ -514,9 +559,10 @@ function isPath(path, { origin }) {
 }
 
 /** Gives the cookies that a code stands for, once. */
-async function exchange(auth, { code }) {
-  const cookies = await take(auth, 'code', code);
-  if (!cookies) {
+async function exchange(auth, { code, verifier }) {
+  const { cookies, challenge } = await take(auth, 'code', code) ?? {};
+  if (!cookies || challenge
+    && challenge !== createHash('sha256').update(String(verifier)).digest('base64url')) {
     return invalidCode();
   }
   const response = Response.json({ success: true });

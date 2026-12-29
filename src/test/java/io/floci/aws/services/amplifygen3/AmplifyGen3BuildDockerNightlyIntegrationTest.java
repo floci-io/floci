@@ -324,7 +324,8 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                       "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
                         "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}},
                       "plugins": {"passkey": {"enabled": true},
-                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}}
+                        "twoFactor": {"enabled": true, "otp": {"enabled": true}}},
+                      "platform": {"hostedUi": {"enabled": true}}
                     }},
                     """.formatted(pool.clientId(), pool.id());
             ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
@@ -357,6 +358,11 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             given().spec(ann).when().get("/auth/passkey/generate-register-options").then().statusCode(200)
                     .body("rp.id", equalTo("app.example.com"));
             given().spec(ann).body("{}").when().post("/auth/two-factor/send-otp").then().statusCode(200);
+            RequestSpecification page = new RequestSpecBuilder().addHeader("Host", host).addQueryParam("key", key)
+                    .addQueryParam("redirect_uri", "https://app.example.com/notes").build();
+            given().spec(page).when().get("/auth/ui/sign-in").then().statusCode(200);
+            given().spec(page).redirects().follow(false).when().get("/auth/ui/return").then().statusCode(302)
+                    .header("Location", startsWith("/auth/ui/sign-in?key="));
         }
     }
 

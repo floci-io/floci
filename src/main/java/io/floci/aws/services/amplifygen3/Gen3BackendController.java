@@ -173,14 +173,25 @@ public class Gen3BackendController {
         String method = request.method().name();
         boolean link = method.equals("GET") && LINKS.matcher(path).matches()
                 || (method.equals("GET") || method.equals("POST")) && CALLBACK.matcher(path).matches();
-        Response.ResponseBuilder refusal = signed ? refusalOfSigner(branch, caller)
-                : link ? null : refusal(branch, request);
+        // A browser that is sent to the page cannot send a header.
+        boolean page = isUnder(path, Gen3SignInPage.ROOT);
+        Response.ResponseBuilder refusal = signed && !page ? refusalOfSigner(branch, caller)
+                : link ? null : refusal(branch, page ? request.getParam("key") : request.getHeader("apikey"));
         if (refusal != null) {
             return refusal;
         }
         boolean data = isUnder(path, REST);
         if (!data && !isUnder(path, AUTH)) {
-            return Gen3DataApi.error(404, "NOT_FOUND", "The backend has nothing at " + path + ".");
+            return Gen3DataApi.notFound(path);
+        }
+        if (page) {
+            JsonNode settings = Gen3AuthSettings.of(branch.auth());
+            String url = host.url(branch);
+            Response.ResponseBuilder refused = Gen3SignInPage.refusal(settings, request, path,
+                    target -> trustsPage(branch, settings, url, target));
+            if (refused != null || !path.equals(Gen3SignInPage.RETURN)) {
+                return refused != null ? refused : Gen3SignInPage.page(settings, request, path, url);
+            }
         }
         String rest = data ? uri.substring(REST.length()) : uri;
         int limit = data && !signed ? MAX_BODY : MAX_SMALL_BODY;
@@ -200,6 +211,16 @@ public class Gen3BackendController {
             return auth.answer(branch, call, sent, sitesNamed(branch, request, sent));
         } catch (IOException e) {
             throw new UncheckedIOException("The body of the request could not be read.", e);
+        }
+    }
+
+    private boolean trustsPage(Gen3Branch branch, JsonNode settings, String url, String page) {
+        try {
+            String origin = originOf(page);
+            return origin != null && (origin.equals(url) || isSite(branch, origin))
+                    || Gen3AuthSettings.trustsPage(settings, page);
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
@@ -234,6 +255,7 @@ public class Gen3BackendController {
         named.add(request.getHeader(ORIGIN));
         named.add(originOf(request.getHeader("Referer")));
         JsonNode sent = json(body);
+        named.add(originOf(Gen3SignInPage.redirect(request)));
         for (String page : PAGES) {
             named.add(originOf(request.getParam(page)));
             named.add(originOf(sent.path(page).stringValue(null)));
@@ -275,8 +297,7 @@ public class Gen3BackendController {
                 "The identity that signed the request is not of the account of the backend.");
     }
 
-    private static Response.ResponseBuilder refusal(Gen3Branch branch, HttpServerRequest request) {
-        String key = request.getHeader("apikey");
+    private static Response.ResponseBuilder refusal(Gen3Branch branch, String key) {
         if (key == null) {
             return unauthorized("No apikey was sent.");
         }

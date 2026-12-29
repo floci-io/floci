@@ -431,7 +431,7 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- Floci does not use `platform.hostedUi` yet, and there is no admin API.
+- There is no admin API yet.
 - `plugins.passkey` and `plugins.twoFactor` work as on AWS. Without an `rpId`, `origins` or `trustedOrigins`, passkeys
   belong to the host of the backend. Browsers allow them over HTTPS and on `localhost` names only, so set
   `trustedOrigins` to the address of your dev server, such as `http://localhost:5173`.
@@ -462,6 +462,16 @@ accounts, as on AWS. Register `$API/auth/callback/<provider>` as the redirect UR
 - Any other provider is the real one, so the container needs access to the internet, and the provider has to accept the
   URL of the backend as a redirect URI. Several accept `http` for `localhost` only.
 - The secret is the value that the variable had when the deployment was created.
+
+#### Managed sign-in page
+
+`platform.hostedUi` serves a page to sign in, sign up and reset a password under `$API/auth/ui/`. Open the URL that
+`auth.hostedSignInUrl` of the client SDK returns.
+
+- It has each method that the settings turn on, in English, Spanish or Chinese.
+- The page is one of Floci's own and does not look like that of AWS, which says not to rely on its wording and HTML.
+- It offers passkeys only when the backend is served over HTTPS or on a `localhost` name, since browsers have none
+  elsewhere.
 
 #### Emails
 
