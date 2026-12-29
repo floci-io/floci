@@ -3030,6 +3030,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * {@link #callerRequestCheck}, for requests carrying condition keys of their own, the tags of what they create
+     * ({@code aws:RequestTag}) among them: the calls CloudFormation's resource handlers make as a stack operation's
+     * caller, after its request was answered, called via CloudFormation.
+     */
+    public KeyedRequestCheck keyedRequestCheck() {
+        if (!enforces()) {
+            return KeyedRequestCheck.UNCHECKED;
+        }
+        DeferredCaller caller = deferredCaller();
+        return (endpoint, action, resource, keys) -> caller.call(requestContext, () -> {
+            Map<String, List<String>> context = new HashMap<>(keys);
+            IamConditionContextResolver.putForwardingService(context, endpoint);
+            return serviceRequestRefusal(List.of(new RequestResources.StatementRequest(action, resource)),
+                    caller.connection(), context, caller.callerArn(), true);
+        });
+    }
+
+    /**
      * {@link #authorizeForwarded} for the caller of the current request, asked as {@link #serviceRequestCheck} asks
      * its checks: on any thread, after the request was answered, a caller IAM no longer holds refused. A request the
      * service of the caller's request makes to another as the caller on what that service holds by {@code name}, read
@@ -3163,6 +3181,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
          * makes, null for one not named; empty where it is allowed.
          */
         Optional<String> refusal(String endpoint, String action, String resource);
+    }
+
+    /** {@link CallerRequestCheck} for a request carrying condition keys of its own ({@link #keyedRequestCheck}). */
+    @FunctionalInterface
+    public interface KeyedRequestCheck {
+
+        /** Checks nothing, as with IAM enforcement off. */
+        KeyedRequestCheck UNCHECKED = (endpoint, action, resource, keys) -> Optional.empty();
+
+        /**
+         * The refusal of {@code action} on {@code resource} with the condition keys {@code keys}, a request the service
+         * whose endpoint is {@code endpoint} makes; empty where it is allowed.
+         */
+        Optional<String> refusal(String endpoint, String action, String resource, Map<String, List<String>> keys);
     }
 
     /**

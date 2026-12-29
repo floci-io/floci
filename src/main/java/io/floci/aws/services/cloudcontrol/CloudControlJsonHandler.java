@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -69,6 +70,20 @@ public class CloudControlJsonHandler {
         String roleArn = JsonNodes.asText(request.path("RoleArn"), null);
         authorizer.requireAssumable(roleArn, accountId);
         return roleArn;
+    }
+
+    /** The resource model a listing selects by, the input its handler is called with, or null where it names none. */
+    private JsonNode resourceModel(String text) {
+        if (text == null) {
+            return null;
+        }
+        try {
+            JsonNode model = mapper.readTree(text);
+            return model.isObject() ? model : null;
+        } catch (JacksonException ignored) {
+            // A model that does not parse gives the handler's request no value, as one leaving the property out does.
+            return null;
+        }
     }
 
     private Response getResource(JsonNode request, String region, String accountId) {
@@ -161,11 +176,13 @@ public class CloudControlJsonHandler {
 
     private Response listResources(JsonNode request, String region, String accountId) {
         String typeName = required(request, "TypeName");
-        assumableRole(request, accountId);
+        String roleArn = assumableRole(request, accountId);
+        JsonNode resourceModel = resourceModel(JsonNodes.asText(request.path("ResourceModel"), null));
         ObjectNode response = mapper.createObjectNode();
         response.put("TypeName", typeName);
         ArrayNode resources = response.putArray("ResourceDescriptions");
-        for (CloudControlService.ResourceDescription resource : service.listResources(region, accountId, typeName)) {
+        for (CloudControlService.ResourceDescription resource : service.listResources(region, accountId, typeName,
+                () -> authorizer.listingRefusal(typeName, resourceModel, roleArn, region, accountId))) {
             ObjectNode node = mapper.createObjectNode();
             node.put("Identifier", resource.identifier());
             node.put("Properties", resource.properties());

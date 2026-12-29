@@ -172,6 +172,65 @@ is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for
 whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
 (`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
 
+A stack operation naming a role in `RoleARN`, and a `CreateStackSet` or `UpdateStackSet` naming one in
+`AdministrationRoleARN`, needs a role CloudFormation can assume; one it cannot fails the request with
+`ValidationError` "Role <arn> is invalid or cannot be assumed", as AWS's emulator refuses it (in
+`src/main/resources/aws/cfn-handler-refusals.json`), before anything changes. The role stays the stack's
+for its later operations, as `DescribeStacks` shows in `RoleARN`, until another names one; a change set's role is the
+stack's once the change set executes. The call each resource's handler makes to the service behind it
+(`sqs:CreateQueue` for an `AWS::SQS::Queue`) is then made as that role's session
+(`assumed-role/<role>/AWSCloudFormation`), or, for a stack with no role, as the caller, holding
+`cloudformation.amazonaws.com` under `aws:CalledVia`. The calls
+decided are the ones Cloud Control API decides, for the resource types and handlers
+`src/main/resources/aws/cloudcontrol-handler-requests.json` gives (see [Cloud Control API](cloudcontrol.md)): a
+create on the name the resource gets, a name the stack generates for it (`<stack>-<logical id>-<suffix>`) included;
+an update in place on the resource; a replacement as a create; a delete, from `DeleteStack`, a failed create's
+rollback or an update's cleanup of what it replaced, on the identifier the resource was created with; and the calls
+of a rollback itself: the update handler's call that puts a resource back with the properties it had, a resource
+whose own update was the one refused included, and the delete of a replacement. A refused call fails the resource
+(`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`) and makes nothing, and a refused rollback call leaves the stack
+`UPDATE_ROLLBACK_FAILED` for `ContinueUpdateRollback`, with another role or `ResourcesToSkip`. The reason is worded
+as CloudFormation words it: `Resource handler returned message: "User: <session> is not authorized to perform:
+sqs:createqueue on resource: <arn> because no identity-based policy allows the sqs:createqueue action (Service: Sqs,
+Status Code: 403, Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`, the
+service's name, the shape of its part in parentheses, the status and the spelling of the action following
+`src/main/resources/aws/cfn-handler-refusals.json`, which `make cfn-handler-refusals-fetch` vendors from AWS's
+emulator of CloudFormation and what AWS's evaluation suite records on AWS. A service the suite records no refusal of
+is reported with status 403.
+
+An update in place that changes a resource's `Tags` also makes the tagging calls: one for the tags it adds or gives
+another value, checked with them as `aws:RequestTag/<key>` and `aws:TagKeys`, then one for the keys it drops, with
+them as `aws:TagKeys` (`sqs:TagQueue` and `sqs:UntagQueue` for a queue). A rollback that puts an applied update back
+makes them too, the other way round. The table's `tagging` gives each type's two calls: the tagging permission of the
+type's schema whose request takes tags, and the one whose request takes tag keys alone, read from botocore through
+`src/main/resources/aws/iam-tag-on-create.json`; a type whose schema says its tags are not updated has none, and
+`leftOut` says why for the rest (an SNS topic or a state machine, named by an ARN no format of theirs builds from
+their identifier). A refused one is reported as CloudFormation reports a tagging call: `Resource handler returned
+message: "Encountered a permissions error performing a tagging operation, please add required tag permissions. See
+https://repost.aws/knowledge-center/cloudformation-tagging-permission-error for how to resolve. Resource handler
+returned message: "User: <session> is not authorized to perform: sqs:tagqueue ..."" (RequestToken: <id>,
+HandlerErrorCode: UnauthorizedTaggingOperation)`. Floci applies a stack's own tags to its nested stacks alone (see
+[nested stack tags](#nested-stack-tags)), so a change to them makes no tagging call on its other resources.
+
+Before a stack with no role creates or updates a resource of a type Floci provisions, a nested stack included, the
+caller needs `iam:PassRole` on each role the resource's properties hand to its service, as AWS's emulator decides it
+(the table's `passRole`): a property whose name, less an `Arn` or `ARN` suffix, ends in `Role` and whose value is the
+ARN of a role, eight levels deep at most (`RoleArn` of an `AWS::StepFunctions::StateMachine`, `Targets[].RoleArn` of
+an `AWS::Events::Rule`). It is checked with `iam:PassedToService` naming the service the roles go to, where every call
+the type's handler makes that passes a role passes it to the same service (`states.amazonaws.com` for a state
+machine), read from `src/main/resources/aws/iam-passed-roles.json`, and with none otherwise. A refusal fails the
+resource before its provisioner runs, worded with no call's part in parentheses: `Resource handler returned message:
+"User: <caller> is not authorized to perform: iam:PassRole on resource: <role> because no identity-based policy allows
+the iam:PassRole action" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`; the types the table's `ownWords`
+gives, which CloudFormation reports in its own words (a nested stack, an ELB listener certificate and the Access
+Analyzer types), report the refusal as it reads. A stack with a role passes the roles as that role, which the emulator
+does not decide, and neither does Floci.
+
+The other calls a handler makes only for some requests are not decided, as Cloud Control's are not. Nor are the calls
+of a resource type the table gives none for, or those of a stack set's instances, which AWS makes as the stack set's
+execution role and Floci deploys without it, as AWS's emulator does: no source names the session those calls are made
+under, which a refusal would name.
+
 ## StackSets compatibility
 
 StackSets support both `SELF_MANAGED` and the Cloud Launchpad `SERVICE_MANAGED` workflow. `ActivateOrganizationsAccess` requires an Organizations management account with all features enabled and enables trusted access for `stacksets.cloudformation.amazonaws.com`. Service-managed organizational-unit deployment targets are resolved from the caller's actual Organizations state rather than converted into synthetic account IDs. Targeting an OU includes eligible accounts directly in that OU and in all descendant OUs, while excluding the organization management account, matching AWS StackSets targeting semantics. `DescribeStackSet` returns the stack set's ARN as `StackSetARN`, its `Tags` and, for a service-managed stack set, the root and OU ids its instances were created for as `OrganizationalUnitIds`.
