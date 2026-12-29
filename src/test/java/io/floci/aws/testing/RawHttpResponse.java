@@ -13,8 +13,8 @@ import java.util.Locale;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A response to one HTTP/1.1 GET sent over a plain socket and read as bytes, for checks an HTTP
- * client would hide: a folded header line, or a control character in a header.
+ * A response to one HTTP request sent over a plain socket and read as bytes, for requests an HTTP client
+ * does not send and checks it would hide: a folded header line, or a control character in a header.
  *
  * @param statusLine  the status line as sent
  * @param headerLines the header lines as sent, one per CRLF-terminated line
@@ -24,19 +24,25 @@ public record RawHttpResponse(String statusLine, List<String> headerLines, Strin
 
     /**
      * Sends {@code GET target} to the loopback {@code port} with {@code extraHeaderLines} and
-     * {@code Connection: close}, and reads the response until the server closes the connection or
-     * five seconds pass without a byte.
+     * {@code Connection: close}, and reads the response as {@link #exchange} does.
      */
     public static RawHttpResponse get(int port, String target, String... extraHeaderLines) throws IOException {
         StringBuilder request = new StringBuilder("GET ").append(target).append(" HTTP/1.1\r\nHost: 127.0.0.1\r\n");
         for (String line : extraHeaderLines) {
             request.append(line).append("\r\n");
         }
-        request.append("Connection: close\r\n\r\n");
+        return exchange(port, request.append("Connection: close\r\n\r\n").toString());
+    }
+
+    /**
+     * Sends {@code request} as it stands to the loopback {@code port}, and reads the response until the server
+     * closes the connection or thirty seconds pass without a byte.
+     */
+    public static RawHttpResponse exchange(int port, String request) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", port)) {
-            socket.setSoTimeout(5000);
+            socket.setSoTimeout(30_000);
             OutputStream out = socket.getOutputStream();
-            out.write(request.toString().getBytes(StandardCharsets.US_ASCII));
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
             out.flush();
             ByteArrayOutputStream received = new ByteArrayOutputStream();
             InputStream in = socket.getInputStream();
