@@ -53,6 +53,7 @@ class RamServiceTest {
 
     private static final String OWNER = "111111111111";
     private static final String ACCEPTER = "222222222222";
+    private static final String MANAGEMENT = "999999999999";
     private static final String OU_ARN = "arn:aws:organizations::000000000000:ou/o-abc123/ou-root-infra";
     private static final String TGW_ARN = "arn:aws:ec2:us-east-1:111111111111:transit-gateway/tgw-0abc";
 
@@ -750,18 +751,12 @@ class RamServiceTest {
      */
     @Test
     void organizationSharingEnabledByTheManagementAccountCoversSharesOfMembers() {
-        String management = "999999999999";
         String outsider = "888888888888";
-        OrganizationsService organizations = mock(OrganizationsService.class);
-        Organization organization = new Organization();
-        organization.setId("o-abc123");
-        organization.setMasterAccountId(management);
-        when(organizations.describeOrganization(anyString())).thenReturn(organization);
+        OrganizationsService organizations = organizationWithManagementAccount();
         when(organizations.describeOrganization(outsider)).thenThrow(new AwsException(
                 "AWSOrganizationsNotInUseException", "Your account is not a member of an organization.", 400));
-        RamService organizationService = new RamService(new SharedStorageFactory(), organizations);
-        organizationService.initializeStorage();
-        organizationService.enableSharingWithAwsOrganization(management);
+        RamService organizationService = ramServiceWith(organizations);
+        organizationService.enableSharingWithAwsOrganization(MANAGEMENT);
 
         ResourceShare share = organizationService.createResourceShare(
                 "member-share", List.of(ACCEPTER, outsider), List.of(TGW_ARN), true, "us-east-1", OWNER);
@@ -781,13 +776,7 @@ class RamServiceTest {
 
     @Test
     void organizationSharingEnabledOnlyInAMembersOwnSettingDoesNotCoverItsShares() {
-        OrganizationsService organizations = mock(OrganizationsService.class);
-        Organization organization = new Organization();
-        organization.setId("o-abc123");
-        organization.setMasterAccountId("999999999999");
-        when(organizations.describeOrganization(anyString())).thenReturn(organization);
-        RamService organizationService = new RamService(new SharedStorageFactory(), organizations);
-        organizationService.initializeStorage();
+        RamService organizationService = ramServiceWith(organizationWithManagementAccount());
         organizationService.enableSharingWithAwsOrganization(OWNER);
 
         organizationService.createResourceShare(
@@ -795,6 +784,22 @@ class RamServiceTest {
 
         assertEquals(1, organizationService.getResourceShareInvitations(ACCEPTER, List.of(), List.of(), "us-east-1")
                 .size(), "the organization's setting is the management account's, not the owner's");
+    }
+
+    /** Every account is in organization {@code o-abc123}, whose management account is {@link #MANAGEMENT}. */
+    private static OrganizationsService organizationWithManagementAccount() {
+        OrganizationsService organizations = mock(OrganizationsService.class);
+        Organization organization = new Organization();
+        organization.setId("o-abc123");
+        organization.setMasterAccountId(MANAGEMENT);
+        when(organizations.describeOrganization(anyString())).thenReturn(organization);
+        return organizations;
+    }
+
+    private static RamService ramServiceWith(OrganizationsService organizations) {
+        RamService ram = new RamService(new SharedStorageFactory(), organizations);
+        ram.initializeStorage();
+        return ram;
     }
 
     @Test
