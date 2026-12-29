@@ -19,7 +19,9 @@ from vendored_sources import fetch_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/ec2-id-examples.json"
-PAGES = {"CreateVpcEndpoint": "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CreateVpcEndpoint.html"}
+API_REFERENCE = "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/"
+PAGES = {"CreateVpcEndpoint": API_REFERENCE + "API_CreateVpcEndpoint.html",
+         "CreateVpcPeeringConnection": API_REFERENCE + "API_CreateVpcPeeringConnection.html"}
 ID_RE = re.compile(r"[a-z0-9]+-[0-9a-f]{8,17}")
 
 

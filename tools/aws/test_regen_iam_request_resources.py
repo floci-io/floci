@@ -7171,6 +7171,24 @@ def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_
         r.id_targets("ec2:DeleteVpcEndpoints", ["vpc-endpoint"], formats, models, known)
 
 
+def test_the_vendored_ec2_examples_give_tag_calls_the_peering_connection_prefix():
+    data, _ = r.resolve_botocore_data(None)
+    models = r.load_models(data, {"ec2"})
+    examples = r.load_examples(data, {"ec2"})
+    known = r.namespace_id_prefixes("ec2", models, examples)
+    merged = r.documented_id_prefixes("ec2", models, examples)
+    assert "vpc-peering-connection" not in known
+    assert merged.prefixes["vpc-peering-connection"] == "pcx-"
+    # The VPCs the same response example names are no id target, so its vpc- ids add no prefix.
+    assert set(merged.prefixes) == set(r.ID_TARGETS["ec2"])
+    kind = "vpc-peering-connection"
+    formats = {kind: "arn:${Partition}:ec2:${Region}:${Account}:vpc-peering-connection/${VpcPeeringConnectionId}"}
+    for operation in ("ec2:CreateTags", "ec2:DeleteTags"):
+        assert r.id_targets(operation, [kind], formats, models, merged) == {
+            "member": "Resources[]", "query": "ResourceId", "prefixes": {kind: "pcx-"}}
+        assert r.id_targets(operation, [kind], formats, models, known) is None
+
+
 SSM_SESSION_FORMATS = {
     "document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
     "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",

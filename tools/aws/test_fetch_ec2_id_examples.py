@@ -16,11 +16,31 @@ RESPONSE = '''<CreateVpcEndpointResponse xmlns="https://example.test/ec2">
 <serviceName>com.amazonaws.us-east-1.s3</serviceName></vpcEndpoint>
 </CreateVpcEndpointResponse>'''
 
+PEERING_RESPONSE = '''<CreateVpcPeeringConnectionResponse xmlns="https://example.test/ec2">
+<vpcPeeringConnection><vpcPeeringConnectionId>pcx-73a5401a</vpcPeeringConnectionId>
+<requesterVpcInfo><ownerId>777788889999</ownerId><vpcId>vpc-1a2b3c4d</vpcId></requesterVpcInfo>
+<status><code>initiating-request</code></status></vpcPeeringConnection>
+</CreateVpcPeeringConnectionResponse>'''
+
+RESPONSES = {"CreateVpcEndpoint": RESPONSE, "CreateVpcPeeringConnection": PEERING_RESPONSE}
+
+
+def pages(responses=None):
+    """Each page the fetcher reads, holding its own operation's response example."""
+    return {url: page((responses or RESPONSES)[operation]) for operation, url in f.PAGES.items()}
+
 
 def test_copies_response_paths_and_values_without_assigning_resource_types():
     assert f.read_examples("CreateVpcEndpoint", page(RESPONSE)) == [
         {"path": ["vpcEndpoint", "vpcEndpointId"], "value": "vpce-abc12345"},
         {"path": ["vpcEndpoint", "networkInterfaceIdSet", "item"], "value": "eni-cd1a3319"},
+    ]
+
+
+def test_copies_a_peering_connection_id_under_its_own_response_path():
+    assert f.read_examples("CreateVpcPeeringConnection", page(PEERING_RESPONSE)) == [
+        {"path": ["vpcPeeringConnection", "vpcPeeringConnectionId"], "value": "pcx-73a5401a"},
+        {"path": ["vpcPeeringConnection", "requesterVpcInfo", "vpcId"], "value": "vpc-1a2b3c4d"},
     ]
 
 
@@ -45,18 +65,23 @@ def test_malformed_response_is_not_silently_omitted():
 def test_verification_detects_changed_examples_and_ignores_retrieval_date(tmp_path, monkeypatch):
     output = tmp_path / "examples.json"
     monkeypatch.setattr(f, "OUTPUT", output)
-    fetch = lambda url: page(RESPONSE)
+    fetch = pages().get
     assert f.main([], fetch) == 0
     source = json.loads(output.read_text())
     source["_source"]["retrieved"] = "2000-01-01"
     output.write_text(json.dumps(source))
     assert f.main(["--verify"], fetch) == 0
-    assert f.main(["--verify"], lambda url: page(RESPONSE.replace("vpce-abc12345", "vpce-ffffffff"))) == 1
+    for operation, old, new in (("CreateVpcEndpoint", "vpce-abc12345", "vpce-ffffffff"),
+                                ("CreateVpcPeeringConnection", "pcx-73a5401a", "pcx-ffffffff")):
+        changed = dict(RESPONSES, **{operation: RESPONSES[operation].replace(old, new)})
+        assert f.main(["--verify"], pages(changed).get) == 1
 
 
 def test_source_declares_namespace_and_pages_for_shared_verification():
-    source = f.build({url: page(RESPONSE) for url in f.PAGES.values()})
+    assert set(f.PAGES) == set(RESPONSES)
+    source = f.build(pages())
     assert source["namespace"] == "ec2"
     assert source["_source"]["pages"] == list(f.PAGES.values())
+    assert set(source["operations"]) == set(f.PAGES)
     source["namespace"] = "other"
-    assert f.stale(source, {url: page(RESPONSE) for url in f.PAGES.values()})
+    assert f.stale(source, pages())

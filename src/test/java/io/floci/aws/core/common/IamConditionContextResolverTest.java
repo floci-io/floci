@@ -1444,6 +1444,47 @@ class IamConditionContextResolverTest {
         verify(ec2Service).heldResources("us-east-1", "network-interface", Set.of("eni-1", "eni-2", "eni-3"));
     }
 
+    /**
+     * A tag call reads each VPC peering connection it names as one: under both resource-tag prefixes the tags the
+     * caller's side holds in the request's Region, and the connection's own keys, each target its own.
+     */
+    @Test
+    void aTagBatchGivesEachPeeringConnectionTheTagsOfTheCallersSideAndItsOwnKeys() {
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("Action", "CreateTags");
+        query.add("ResourceId.1", "pcx-1");
+        query.add("ResourceId.2", "pcx-2");
+        ContainerRequestContext request = queryRequest("ec2", query);
+        Map<String, Object> properties = new HashMap<>();
+        properties.put(AwsProtocolClaimFilter.CLAIM_PROPERTY,
+                request.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY));
+        when(request.getProperty(anyString())).thenAnswer(call -> properties.get(call.<String>getArgument(0)));
+        doAnswer(call -> properties.put(call.getArgument(0), call.getArgument(1)))
+                .when(request).setProperty(anyString(), any());
+        when(ec2Service.resourceTags("us-east-1", "pcx-1")).thenReturn(List.of(new Tag("Side", "accepter")));
+        when(ec2Service.heldResources(eq("us-east-1"), eq("vpc-peering-connection"), anyCollection()))
+                .thenReturn(Map.of(
+                        "pcx-1", peeringConnection("pcx-1", peeringSide("vpc-req", "111111111111", "eu-west-1"),
+                                peeringSide("vpc-acc", "123456789012", "us-east-1")),
+                        "pcx-2", peeringConnection("pcx-2", peeringSide("vpc-req", "111111111111", "eu-west-1"),
+                                peeringSide("vpc-other", "123456789012", "us-east-1"))));
+
+        Map<String, List<String>> first = resolver.resolve("ec2", "ec2:CreateTags", request);
+        List<Map<String, List<String>>> rest = resolver.resolveRemainingTargets("ec2", "ec2:CreateTags", request);
+
+        assertEquals(List.of("accepter"), first.get("aws:ResourceTag/Side"));
+        assertEquals(List.of("accepter"), first.get("ec2:ResourceTag/Side"));
+        assertEquals(List.of("pcx-1"), first.get("ec2:VpcPeeringConnectionID"));
+        assertEquals(List.of("arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-req"), first.get("ec2:RequesterVpc"));
+        assertEquals(List.of("arn:aws:ec2:us-east-1:123456789012:vpc/vpc-acc"), first.get("ec2:AccepterVpc"));
+        assertEquals(1, rest.size());
+        assertFalse(rest.get(0).containsKey("aws:ResourceTag/Side"));
+        assertFalse(rest.get(0).containsKey("ec2:ResourceTag/Side"));
+        assertEquals(List.of("pcx-2"), rest.get(0).get("ec2:VpcPeeringConnectionID"));
+        assertEquals(List.of("arn:aws:ec2:us-east-1:123456789012:vpc/vpc-other"), rest.get(0).get("ec2:AccepterVpc"));
+        verify(ec2Service).heldResources("us-east-1", "vpc-peering-connection", Set.of("pcx-1", "pcx-2"));
+    }
+
     private static NetworkInterface networkInterface(String id, String vpcId) {
         NetworkInterface networkInterface = new NetworkInterface();
         networkInterface.setNetworkInterfaceId(id);

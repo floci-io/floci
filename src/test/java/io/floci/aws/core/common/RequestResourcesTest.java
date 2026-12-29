@@ -1056,6 +1056,21 @@ class RequestResourcesTest {
     }
 
     @Test
+    void peeringConnectionTagTargetsAreNamedInTheCallersPartitionRegionAndAccount() throws Exception {
+        for (String operation : List.of("ec2:CreateTags", "ec2:DeleteTags")) {
+            List<String> expected = List.of(
+                    "arn:aws-cn:ec2:cn-northwest-1:111111111111:vpc-peering-connection/pcx-11111111",
+                    "arn:aws-cn:ec2:cn-northwest-1:111111111111:vpc-peering-connection/pcx-22222222");
+            assertEquals(expected, RequestResources.ofBody(operation,
+                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"pcx-11111111\",\"pcx-22222222\"]}"),
+                    "aws-cn", "cn-northwest-1", "111111111111", null));
+            assertEquals(expected, RequestResources.of(operation,
+                    form("ResourceId.1=pcx-11111111&ResourceId.2=pcx-22222222"),
+                    "aws-cn", "cn-northwest-1", "111111111111", null));
+        }
+    }
+
+    @Test
     void aSentRequestIsReadAsTheServiceItIsSentToReadsIt() throws Exception {
         String bus = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/a1b2c3d4e5f6g7h8i9j0k1l2m";
         SentRequest request = SentRequest.json(JacksonConfig.jsonMapper().readTree(
