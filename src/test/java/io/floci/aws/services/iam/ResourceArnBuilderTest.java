@@ -789,8 +789,10 @@ class ResourceArnBuilderTest {
         assertEquals(List.of("arn:aws:ec2:us-east-1:000000000000:instance/i-first",
                         "arn:aws:ec2:us-east-1:000000000000:instance/i-second"),
                 builder.buildResources("ec2", "ec2:CreateTags", ctx, "us-east-1", ACCOUNT, "aws"));
-        setFormBody("Action=DeleteTags&ResourceId.1=i-first&ResourceId.2=vol-second");
-        assertEquals(List.of("arn:aws-us-gov:ec2:us-gov-west-1:000000000000:instance/i-first", "*"),
+        // A volume's id, whose prefix botocore gives, names it; a key pair's, whose prefix it gives none of, names none.
+        setFormBody("Action=DeleteTags&ResourceId.1=i-first&ResourceId.2=vol-second&ResourceId.3=key-third");
+        assertEquals(List.of("arn:aws-us-gov:ec2:us-gov-west-1:000000000000:instance/i-first",
+                        "arn:aws-us-gov:ec2:us-gov-west-1:000000000000:volume/vol-second", "*"),
                 builder.buildResources("ec2", "ec2:DeleteTags", ctx, "us-gov-west-1", ACCOUNT, "aws-us-gov"));
         assertEquals(List.of("*"), builder.buildResources("ec2", "ec2:DescribeInstances", ctx,
                 "us-east-1", ACCOUNT, "aws"));
