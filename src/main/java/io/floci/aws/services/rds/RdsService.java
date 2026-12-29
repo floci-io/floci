@@ -99,6 +99,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -188,6 +189,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             managedOptionGroup("postgres", "16"),
             managedOptionGroup("postgres", "17"),
             managedOptionGroup("postgres", "18"));
+
+    /**
+     * The families listed as {@code default.<family>} DB parameter groups: every family the engine
+     * catalogue uses, the managed cluster families (DocumentDB's are cluster-only), and MySQL 5.7,
+     * which instances still name though the catalogue does not run it.
+     */
+    private static final List<String> LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES = defaultParameterGroupFamilies();
+
+    /** An engine plus version, the shape of a DB parameter group family AWS provides a default group for. */
+    private static final Pattern DEFAULT_PARAMETER_GROUP_FAMILY = Pattern.compile(
+            "(aurora-mysql|aurora-postgresql|mysql|mariadb|postgres|sqlserver(?:-(?:ee|se|ex|web))?"
+                    + "|oracle-(?:ee|se2)(?:-cdb)?|db2-(?:ae|se)|docdb|neptune)-?\\d[\\d.]*");
 
     private final StorageBackend<String, DbInstance> instances;
     private final StorageBackend<String, DbCluster> clusters;
@@ -4143,7 +4156,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case "pg" -> {
                 DbParameterGroup group = readTagResource(parameterGroups, targetArn, resourceId,
                         DbParameterGroup::getDbParameterGroupArn)
-                        .orElseGet(() -> storedOnly ? null : getDbParameterGroup(resourceId, effectiveRegion));
+                        .orElseGet(() -> storedOnly ? null : getStoredDbParameterGroup(resourceId, effectiveRegion));
                 if (group == null) {
                     yield null;
                 }
@@ -9480,6 +9493,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup createDbParameterGroup(
             String name, String family, String description, String region) {
         String effectiveRegion = effectiveRegion(region);
+        requireParameterGroupIdentifier(name);
         if (findParameterGroupForRegion(name, effectiveRegion) != null
                 || scopedKeyExists(parameterGroups, currentAccountId(),
                 dbResourceKey(effectiveRegion, name))) {
@@ -9500,10 +9514,21 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup getDbParameterGroup(String name, String region) {
         DbParameterGroup group = findParameterGroupForRegion(name, effectiveRegion(region));
         if (group == null) {
+            group = managedParameterGroup(name, effectiveRegion(region));
+        }
+        if (group == null) {
             throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+                    "DBParameterGroup not found: " + name, 404);
         }
         return group;
+    }
+
+    /** A parameter group the account holds; a default group is not one, so it cannot carry tags. */
+    private DbParameterGroup getStoredDbParameterGroup(String name, String region) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("DBParameterGroupNotFound", "DBParameterGroup not found: " + name, 404);
+        }
+        return getDbParameterGroup(name, region);
     }
 
     public Collection<DbParameterGroup> listDbParameterGroups(String filterName) {
@@ -9517,6 +9542,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String effectiveRegion = effectiveRegion(region);
         Map<String, DbParameterGroup> unique = new LinkedHashMap<>();
+        for (String family : LISTED_DEFAULT_PARAMETER_GROUP_FAMILIES) {
+            DbParameterGroup managed = managedParameterGroup("default." + family, effectiveRegion);
+            unique.put(managed.getDbParameterGroupName(), managed);
+        }
         List<DbParameterGroup> storedGroups;
         if (parameterGroups instanceof AccountAwareStorageBackend<DbParameterGroup> aware) {
             storedGroups = new ArrayList<>(aware.scanForAccount(currentAccountId(), k -> true));
@@ -9536,7 +9565,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 }
             }
         }
-        return unique.values();
+        return unique.values().stream()
+                .sorted(Comparator.comparing(DbParameterGroup::getDbParameterGroupName)).toList();
     }
 
     public void deleteDbParameterGroup(String name) {
@@ -9545,9 +9575,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     public void deleteDbParameterGroup(String name, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupDelete(name);
         if (findParameterGroupForRegion(name, effectiveRegion) == null) {
             throw new AwsException("DBParameterGroupNotFound",
-                    "DBParameterGroupName doesn't refer to an existing DB parameter group.", 404);
+                    "DBParameterGroup not found: " + name, 404);
         }
         deleteParameterGroupForRegion(name, effectiveRegion);
     }
@@ -9561,6 +9592,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup modifyDbParameterGroup(
             String name, Map<String, String> parameters, Map<String, String> applyMethods, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         if (parameters != null) {
             group.getParameters().putAll(parameters);
@@ -9569,6 +9601,51 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         putParameterGroupForRegion(name, effectiveRegion, group);
         return group;
+    }
+
+    private static List<String> defaultParameterGroupFamilies() {
+        Set<String> families = new TreeSet<>();
+        RdsEngineCatalog.VERSIONS.forEach(v -> families.add(v.family()));
+        MANAGED_CLUSTER_PARAMETER_GROUPS.stream().map(ManagedClusterParameterGroup::family)
+                .filter(f -> !f.startsWith("docdb")).forEach(families::add);
+        families.add("mysql5.7");
+        return List.copyOf(families);
+    }
+
+    /** Every {@code default.*} name is AWS's, whether or not its family is one Floci lists. */
+    private static boolean isDefaultParameterGroupName(String name) {
+        return name != null && name.toLowerCase(Locale.ROOT).startsWith("default.");
+    }
+
+    /** The default group {@code name} resolves to, or null when it does not name an engine version family. */
+    private DbParameterGroup managedParameterGroup(String name, String region) {
+        if (!isDefaultParameterGroupName(name)) {
+            return null;
+        }
+        String family = name.substring("default.".length()).toLowerCase(Locale.ROOT);
+        if (!DEFAULT_PARAMETER_GROUP_FAMILY.matcher(family).matches()) {
+            return null;
+        }
+        String groupName = "default." + family;
+        DbParameterGroup group = new DbParameterGroup(groupName, family, "Default parameter group for " + family);
+        group.setRegion(region);
+        group.setDbParameterGroupArn(regionResolver.buildArn("rds", region, "pg:" + groupName));
+        return group;
+    }
+
+    /** AWS refuses a delete of a default group with its own sentence; checked before any lookup. */
+    private static void refuseDefaultParameterGroupDelete(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidDBParameterGroupState",
+                    "Default DBParameterGroup cannot be deleted: " + name, 400);
+        }
+    }
+
+    /** Modify and Reset of a default group are refused before the group is looked up. */
+    private static void refuseDefaultParameterGroupChange(String name) {
+        if (isDefaultParameterGroupName(name)) {
+            throw new AwsException("InvalidParameterValue", "Cannot modify a default parameter group.", 400);
+        }
     }
 
     /**
@@ -9599,6 +9676,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     public DbParameterGroup resetDbParameterGroup(
             String name, boolean resetAllParameters, List<String> parameterNames, String region) {
         String effectiveRegion = effectiveRegion(region);
+        refuseDefaultParameterGroupChange(name);
         DbParameterGroup group = getDbParameterGroup(name, effectiveRegion);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);

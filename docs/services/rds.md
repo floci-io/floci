@@ -367,6 +367,11 @@ this does not change a plan.
 
 ## Cluster parameter groups
 
+Instance DB parameter groups also include the read-only `default.<family>` groups AWS provides in
+every account. `DescribeDBParameterGroups` lists them, and an instance can name one. Modifying or
+resetting any `default.*` group is refused with `InvalidParameterValue`, deleting one with
+`InvalidDBParameterGroupState`. A default group is not stored, so it cannot be tagged.
+
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`
 groups as well as customer-created groups, in both named and list responses. Managed default ARNs
 use the request's account, region, and partition with the `cluster-pg:<group-name>` resource form.
