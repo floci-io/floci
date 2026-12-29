@@ -161,6 +161,13 @@ public class Ec2QueryHandler {
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of("image", "snapshot");
     /** The RunInstances parameters a retry with the same ClientToken may change. */
     private static final Set<String> RUN_INSTANCES_UNCOMPARED = Set.of("Action", "Version", "ClientToken", "DryRun");
+    /**
+     * The ModifyInstanceAttribute members each holding the new value of the attribute it names, as botocore models the
+     * request ({@code InstanceType.Value}, {@code EnclaveOptions.Enabled}).
+     */
+    private static final List<String> INSTANCE_ATTRIBUTE_MEMBERS = List.of("DisableApiStop", "DisableApiTermination",
+            "EbsOptimized", "EnaSupport", "EnclaveOptions", "InstanceInitiatedShutdownBehavior", "InstanceType",
+            "Kernel", "Ramdisk", "SourceDestCheck", "SriovNetSupport", "UserData");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -1942,7 +1949,7 @@ public class Ec2QueryHandler {
             blockDeviceMappings.add(new Ec2Service.InstanceBlockDeviceMappingChange(
                     deviceName, volumeId, value == null || value));
         }
-        if (!blockDeviceMappings.isEmpty() && (userDataEncoded != null || attrName != null || !groupIds.isEmpty())) {
+        if (namedInstanceAttributes(p, !groupIds.isEmpty(), !blockDeviceMappings.isEmpty()).size() > 1) {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
@@ -1969,6 +1976,34 @@ public class Ec2QueryHandler {
             service.modifyInstanceBlockDeviceMappings(region, instanceId, blockDeviceMappings);
         }
         return booleanResponse("ModifyInstanceAttribute");
+    }
+
+    /**
+     * The attributes a ModifyInstanceAttribute request names, by the names its {@code Attribute} takes: the one its
+     * {@code Attribute} names, the one each member holding an attribute's new value sets
+     * ({@link #INSTANCE_ATTRIBUTE_MEMBERS}), the groups ({@code groupSet}) and the block device mappings
+     * ({@code blockDeviceMapping}). AWS takes "only one attribute at a time", so a request naming two is refused before
+     * either changes: a condition on the attribute a request sets then cannot let one through to change another.
+     */
+    private static Set<String> namedInstanceAttributes(MultivaluedMap<String, String> p, boolean groups,
+                                                       boolean blockDeviceMappings) {
+        Set<String> named = new HashSet<>();
+        String attribute = p.getFirst("Attribute");
+        if (attribute != null) {
+            named.add(attribute);
+        }
+        for (String member : INSTANCE_ATTRIBUTE_MEMBERS) {
+            if (p.keySet().stream().anyMatch(key -> key.startsWith(member + "."))) {
+                named.add(Character.toLowerCase(member.charAt(0)) + member.substring(1));
+            }
+        }
+        if (groups) {
+            named.add("groupSet");
+        }
+        if (blockDeviceMappings) {
+            named.add("blockDeviceMapping");
+        }
+        return named;
     }
 
     private Response handleModifyInstanceMetadataOptions(MultivaluedMap<String, String> p, String region) {
@@ -2153,6 +2188,12 @@ public class Ec2QueryHandler {
 
     private Response handleModifyVpcAttribute(MultivaluedMap<String, String> p, String region) {
         String vpcId = p.getFirst("VpcId");
+        // "You cannot modify the DNS resolution and DNS hostnames attributes in the same request. Use separate requests
+        // for each attribute." (the API reference): refused, neither changes.
+        if (p.containsKey("EnableDnsSupport.Value") && p.containsKey("EnableDnsHostnames.Value")) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You cannot modify the DNS resolution and DNS hostnames attributes in the same request.", 400);
+        }
         if (p.containsKey("EnableDnsSupport.Value")) {
             service.modifyVpcAttribute(region, vpcId, "enableDnsSupport", p.getFirst("EnableDnsSupport.Value"));
         } else if (p.containsKey("EnableDnsHostnames.Value")) {
