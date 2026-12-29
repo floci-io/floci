@@ -62,7 +62,7 @@ class Gen3DomainsTest {
         domains = services.domains();
         app("shop");
         services.deployments().putAlias(new Gen3Alias(ACCOUNT, REGION, "shop", "production", "production", ALIAS,
-                "shop.amplify.app", "d1", "ALL_AT_ONCE", null, 0, 0));
+                "shop.amplify.app", "d1", "ALL_AT_ONCE", null, 0, 0, null));
     }
 
     @Test

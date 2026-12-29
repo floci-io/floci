@@ -66,6 +66,7 @@ public class AmplifyGen3Controller {
     private final Gen3NetworkConnectors connectors;
     private final Gen3Integrations integrations;
     private final Gen3GitConnections gitConnections;
+    private final Gen3GitDeliveries gitDeliveries;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
@@ -73,8 +74,8 @@ public class AmplifyGen3Controller {
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
                                  Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
-                                 Gen3GitConnections gitConnections, RegionResolver regionResolver,
-                                 ObjectMapper objectMapper) {
+                                 Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
+                                 RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
@@ -84,6 +85,7 @@ public class AmplifyGen3Controller {
         this.connectors = connectors;
         this.integrations = integrations;
         this.gitConnections = gitConnections;
+        this.gitDeliveries = gitDeliveries;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -356,6 +358,14 @@ public class AmplifyGen3Controller {
                                      @PathParam("deploymentId") String id) {
         deployments.delete(appName, name, id, region(headers));
         return ok(object());
+    }
+
+    @POST
+    @Path("/apps/{appName}/fork-pr-authorizations")
+    public Response acceptForkPullRequestDeployment(@Context HttpHeaders headers,
+                                                    @PathParam("appName") String appName, String body) {
+        boolean accepted = gitDeliveries.accept(appName, members(body), region(headers));
+        return ok(object().put("Outcome", accepted ? "ACCEPTED" : "ALREADY_ACCEPTED"));
     }
 
     @GET
@@ -758,7 +768,8 @@ public class AmplifyGen3Controller {
 
     private ObjectNode aliasNode(Gen3Alias alias) {
         ObjectNode node = object().put("AliasName", alias.name()).put("AliasArn", alias.arn())
-                .put("Type", "ENVIRONMENT").put("Url", "https://" + alias.host());
+                .put("Type", alias.preview() == null ? "ENVIRONMENT" : alias.preview().type())
+                .put("Url", "https://" + alias.host());
         node.set("RoutingConfig", routingNode(alias.deploymentId()));
         return node.put("CreatedAt", alias.createdAt()).put("UpdatedAt", alias.updatedAt());
     }

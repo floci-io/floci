@@ -114,7 +114,8 @@ public class Gen3Builder {
             log.line("Cloning " + git.repositoryUrl());
             Commit commit;
             try {
-                Map<String, String> variables = RepositoryClone.variables(git.repositoryUrl(), git.ref(), null);
+                Map<String, String> variables = RepositoryClone.variables(git.repositoryUrl(), git.ref(),
+                        connections.headOf(git), git.commitId());
                 variables.putAll(connections.login(git, deployment.region()));
                 commit = RepositoryClone.run(containers, build, variables, log);
             } catch (BuildContainers.TimedOutException e) {
