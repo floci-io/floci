@@ -190,8 +190,12 @@ final class Gen3Settings {
 
     /** Whether access logs go to CloudWatch Logs; the environment has a log group then. */
     static boolean deliversToCloudWatch(ObjectNode settings) {
-        return "ENABLED".equals(settings.path("Web").path("AccessLogConfig").path("CloudWatchLogsConfig")
-                .path("Status").stringValue(""));
+        return delivers(settings.path("Web").path("AccessLogConfig").path("CloudWatchLogsConfig"));
+    }
+
+    /** Whether access logs go to a destination with this {@code config}. */
+    static boolean delivers(JsonNode config) {
+        return "ENABLED".equals(config.path("Status").stringValue(""));
     }
 
     static void putAccessLogGroup(ObjectNode settings, String logGroupArn) {
