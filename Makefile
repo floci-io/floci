@@ -135,6 +135,9 @@
 # src/main/resources/aws/amazonmq-configurations.json, the engine versions Amazon MQ offers and what a broker
 # configuration can hold, is copied from the Amazon MQ developer guide by tools/aws/fetch_amazonmq_configurations.py
 # (make amazonmq-configurations-fetch).
+# src/main/resources/amplifygen3/auth-config.schema.json, the JSON Schema of the sign-in settings of an AWS Amplify Gen 3
+# backend, is copied from a release of the AWS CLI by tools/aws/fetch_amplifygen3_auth_schema.py
+# (make amplifygen3-auth-schema-sync).
 # src/main/resources/aws/cloudcontrol-request-shapes.json, the Cloud Control API request constraints of the operations
 # that read, list and cancel resource requests, is generated from botocore's Cloud Control model by
 # tools/aws/regen_cloudcontrol_shapes.py.
@@ -362,7 +365,7 @@ PREFIX ?= $(HOME)/.local
         cloudtrail-read-only-operations-sync cloudtrail-read-only-operations-check \
         cloudtrail-read-only-operations-verify \
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
-        snowball-sync snowball-verify \
+        snowball-sync snowball-verify amplifygen3-auth-schema-sync amplifygen3-auth-schema-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         bcm-data-exports-tables-sync bcm-data-exports-tables-check bcm-data-exports-tables-verify \
         aps-prometheus-apis-sync aps-prometheus-apis-check aps-prometheus-apis-verify \
@@ -2835,6 +2838,12 @@ snowball-sync: ## Copy the Snowball stemmers and stopwords text search uses from
 
 snowball-verify: ## Compare the vendored Snowball stemmers and stopwords with their pinned releases (online)
 	$(PYTHON) tools/aws/fetch_snowball_stemmers.py --verify
+
+amplifygen3-auth-schema-sync: ## Copy the schema of Amplify Gen 3's sign-in settings from its AWS CLI release (online; commit the result)
+	$(PYTHON) tools/aws/fetch_amplifygen3_auth_schema.py
+
+amplifygen3-auth-schema-verify: ## Compare the vendored schema of Amplify Gen 3's sign-in settings with its release (online)
+	$(PYTHON) tools/aws/fetch_amplifygen3_auth_schema.py --verify
 
 elasticache-otel-metrics-sync: ## Regenerate src/main/resources/aws/elasticache-otel-metrics.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_elasticache_otel_metrics.py

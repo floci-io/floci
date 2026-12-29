@@ -33,7 +33,7 @@ import static org.mockito.Mockito.when;
 class Gen3DatabasesTest {
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of());
+            "dev", 0, Gen3Branch.READY, null, List.of(), null);
     private final TrustingPostgres postgres = mock(TrustingPostgres.class);
     private final Gen3PostgRest postgRest = mock(Gen3PostgRest.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
