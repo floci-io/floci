@@ -19,11 +19,11 @@ import java.util.Set;
  * S3 reads joined, and a header proxies add to may come more than once, and so may any other header of HTTP.
  * {@code Authorization} may be repeated word for word, which leaves one signature to check.
  *
- * <p>Runs before any filter that reads or moves the request.
+ * <p>Runs before any filter that moves the request.
  */
 @Provider
 @PreMatching
-@Priority(2) // after MissingHostHeaderFilter (1), ahead of the host-routing filters
+@Priority(3) // after AllQueryParametersFilter (2), ahead of the host-routing filters
 public class RepeatedHeaderFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(RepeatedHeaderFilter.class);

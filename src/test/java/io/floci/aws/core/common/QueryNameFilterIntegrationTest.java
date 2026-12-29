@@ -16,13 +16,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.URI;
 import java.util.List;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.policyOf;
+import static io.floci.aws.testing.EnforcementFixtures.presignedQuery;
 import static io.floci.aws.testing.EnforcementFixtures.statement;
 import static io.floci.aws.testing.EnforcementFixtures.uniqueName;
+import static io.floci.aws.testing.QueryRequests.unknownNames;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -129,11 +129,26 @@ class QueryNameFilterIntegrationTest {
         put("one");
         allow("s3:GetObject");
 
-        s3(accessKeyId, "GET", names(1024) + "&acl").statusCode(414)
+        s3(accessKeyId, "GET", unknownNames(1024) + "&acl").statusCode(414)
                 .body("Error.Code", equalTo("InvalidRequest")).body("Error.Message", equalTo(TOO_MANY));
-        s3Bucket("GET", names(1024) + "&policy").statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
-        efs(accessKeyId).urlEncodingEnabled(false).get("/2015-02-01/file-systems?" + names(1025)).then()
+        s3Bucket("GET", unknownNames(1024) + "&policy").statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
+        efs(accessKeyId).urlEncodingEnabled(false).get("/2015-02-01/file-systems?" + unknownNames(1025)).then()
                 .statusCode(414).body("__type", equalTo("InvalidRequest")).body("message", equalTo(TOO_MANY));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Action=ListQueues&Version=2012-11-05&%s", "%s&Action=ListQueues&Version=2012-11-05"})
+    void theRefusalOfAQueryRequestHasItsFormWhereverTheActionStands(String query) {
+        given().port(port()).header("Authorization", auth(accessKeyId, "sqs")).urlEncodingEnabled(false)
+                .get("/?" + query.formatted(unknownNames(1024))).then()
+                .statusCode(414).body("ErrorResponse.Error.Code", equalTo("InvalidRequest"));
+    }
+
+    @Test
+    void theRefusalOfAPresignedRequestHasItsServicesFormWhereverTheCredentialStands() {
+        given().port(port()).urlEncodingEnabled(false)
+                .get("/" + bucket + KEY + "?" + unknownNames(1024) + "&" + presignedQuery(accessKeyId, "s3")).then()
+                .statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
     }
 
     @Test
@@ -141,10 +156,11 @@ class QueryNameFilterIntegrationTest {
         put("one");
         allow("s3:GetObject");
 
-        s3(accessKeyId, "GET", names(1023) + "&acl").statusCode(403).body(containsString("s3:GetObjectAcl"));
+        s3(accessKeyId, "GET", unknownNames(1023) + "&acl").statusCode(403).body(containsString("s3:GetObjectAcl"));
 
         allow("s3:GetObjectAcl");
-        s3(accessKeyId, "GET", names(1023) + "&acl").statusCode(200).body(containsString("<AccessControlPolicy"));
+        s3(accessKeyId, "GET", unknownNames(1023) + "&acl").statusCode(200)
+                .body(containsString("<AccessControlPolicy"));
     }
 
     @Test
@@ -176,11 +192,6 @@ class QueryNameFilterIntegrationTest {
 
         efs(ADMIN).delete(tags + "?TagKeys=owner&tagKeys=team").then().statusCode(200);
         efs(ADMIN).get(tags).then().statusCode(200).body("Tags.Key", equalTo(List.of("owner")));
-    }
-
-    /** Names of two characters keep the request line under 4,096 bytes. */
-    private static String names(int count) {
-        return IntStream.range(0, count).mapToObj(i -> Integer.toString(i + 36, 36)).collect(Collectors.joining("&"));
     }
 
     private String put(String body) {

@@ -271,9 +271,9 @@ class CloudTrailS3CoverageIntegrationTest {
     /** S3 serves the object, so the read is recorded as one. */
     @Test
     void aSubresourceInAnotherCaseIsRecordedAsTheCallS3Served() throws IOException {
-        String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String bucket = "ct-s3-case-" + suffix;
-        String logs = startTrail(suffix, bucket);
+        String name = uniqueName("case");
+        String bucket = "ct-s3-" + name;
+        String logs = startTrail(name, bucket);
         given().when().put("/" + bucket).then().statusCode(200);
         removeBucketAfterTest(bucket);
         given().body("body").when().put("/" + bucket + "/key").then().statusCode(200);

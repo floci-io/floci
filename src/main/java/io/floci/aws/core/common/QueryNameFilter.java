@@ -1,6 +1,8 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
 import io.vertx.core.http.QueryParamDecoderConfig;
@@ -32,6 +34,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Lets a request's operation and the filters before it read the same query parameters, by their exact names. The names
@@ -49,8 +53,8 @@ public class QueryNameFilter implements ContainerRequestFilter {
     private static final int DECODED_PARAMETERS = QueryParamDecoderConfig.DEFAULT_MAX_SIZE;
 
     /** The parameters of a presigned URL, which every operation takes and {@link RequestSigning} reads. */
-    private static final Set<String> SIGNING_NAMES = Set.of("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
-            "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Security-Token", "X-Amz-Region-Set");
+    private static final Set<String> SIGNING_NAMES = Stream.concat(SigV4SignedRequest.PRESIGN_PARAMETERS.stream(),
+            Stream.of(SigV4aSignature.REGION_SET)).collect(Collectors.toUnmodifiableSet());
 
     @Context
     ResourceInfo resourceInfo;
@@ -74,28 +78,18 @@ public class QueryNameFilter implements ContainerRequestFilter {
         if (routing == null || routing.queryParams().isEmpty()) {
             return;
         }
-        Map<String, List<String>> all = routing.queryParams().entries().size() < DECODED_PARAMETERS ? Map.of()
-                : decodeAll(request.getUriInfo().getRequestUri().getRawQuery());
-        boolean cut = all.values().stream().mapToInt(List::size).sum() > DECODED_PARAMETERS;
-        if (cut) {
-            EmulatorConfig.ServicesConfig services = config.get().services();
-            if (services.iam().enforcementEnabled() || services.s3().enforceAuth()) {
-                // The filters ahead of the matching have told the caller without the parameters left out.
-                ctx.abortWith(errors.of(ctx, 414, CallerErrorResponses.INVALID_REQUEST,
-                        "The request has more than " + DECODED_PARAMETERS + " query parameters."));
-                return;
-            }
-            routing.queryParams().clear();
-            all.forEach(routing.queryParams()::add);
-            routing.request().params().clear();
-            all.forEach(routing.request().params()::add);
-        }
+        boolean cut = readAll(request, routing);
         // The map keeps every name as it was sent, since a signature covers those no operation knows too.
         MultivaluedMap<String, String> sent = sentNames(routing.queryParams());
         if (cut || sent.size() != ignoringCase(sent.keySet()).size()) {
             request.setUriInfo(new SentUriInfo(request, sent));
         } else {
             request.getUriInfo().getQueryParameters();
+        }
+        if (cut && accessIsChecked()) {
+            ctx.abortWith(errors.of(ctx, 414, CallerErrorResponses.INVALID_REQUEST,
+                    "The request has more than " + DECODED_PARAMETERS + " query parameters."));
+            return;
         }
         Method operation = resourceInfo.getResourceMethod();
         Set<String> declared = operation == null ? SIGNING_NAMES
@@ -104,6 +98,31 @@ public class QueryNameFilter implements ContainerRequestFilter {
         dropOtherSpellings(routing.request().params(), declared);
     }
 
+    private boolean accessIsChecked() {
+        EmulatorConfig.ServicesConfig services = config.get().services();
+        return services.iam().enforcementEnabled() || services.s3().enforceAuth();
+    }
+
+    /**
+     * Gives the request the parameters the server left out, and returns whether there are any. A filter that rewrites
+     * the request's URI has it decoded anew, so they are left out again after it.
+     */
+    static boolean readAll(ResteasyReactiveRequestContext request, RoutingContext routing) {
+        if (routing.queryParams().entries().size() < DECODED_PARAMETERS) {
+            return false;
+        }
+        Map<String, List<String>> all = decodeAll(request.getUriInfo().getRequestUri().getRawQuery());
+        if (all.values().stream().mapToInt(List::size).sum() <= DECODED_PARAMETERS) {
+            return false;
+        }
+        routing.queryParams().clear();
+        all.forEach(routing.queryParams()::add);
+        routing.request().params().clear();
+        all.forEach(routing.request().params()::add);
+        return true;
+    }
+
+    /** Splits at {@code ;} too, as {@code application.yml} has the server do and as a rewritten URI is decoded. */
     private static Map<String, List<String>> decodeAll(String query) {
         return new QueryStringDecoder(query, StandardCharsets.UTF_8, false, Integer.MAX_VALUE).parameters();
     }

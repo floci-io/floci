@@ -2662,9 +2662,9 @@ Setting `enforcement-enabled: true` activates the policy evaluator as a JAX-RS r
 
 The startup banner reports the effective state (`IAM: policy enforcement enabled` / `disabled`). If requests you expect to be denied keep succeeding, check that line first: the flag is only read under the name below, and any other spelling (for example `FLOCI_IAM_STRICT_VALIDATION`, which does not exist) is silently ignored, leaving the permissive default in place.
 
-Access is checked on a request's query parameters as Floci decodes them, the first 1,024. With enforcement on, or with
-`FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than that is refused with status 414 and the code
-`InvalidRequest`.
+With enforcement on, or with `FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than 1,024 query parameters is
+refused with status 414 and the code `InvalidRequest`, except by endpoints that Floci serves outside its REST routes,
+such as CodeArtifact's npm registry.
 
 Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
 context, including calls made with service-role credentials or directly by service principals: the IAM User Guide

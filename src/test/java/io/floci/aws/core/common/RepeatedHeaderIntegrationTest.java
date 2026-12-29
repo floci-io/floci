@@ -13,6 +13,7 @@ import tools.jackson.dataformat.cbor.CBORMapper;
 import java.nio.charset.StandardCharsets;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.QueryRequests.unknownNames;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -100,6 +101,16 @@ class RepeatedHeaderIntegrationTest {
         assertThat(refused.body(), containsString(envelope + "<Code>InvalidRequest</Code>"));
         assertRefused("Authorization", twoSignatures);
         assertThat(twoSignatures.body(), containsString(envelope + "<Code>" + signatureCode + "</Code>"));
+    }
+
+    @Test
+    void aQueryCallerReadsTheRefusalInXmlWithTheActionBehindOtherParameters() throws Exception {
+        RawHttpResponse refused = RawHttpResponse.exchange(RestAssured.port, "GET /?" + unknownNames(1024)
+                + "&Action=ListMetrics&Version=2010-08-01 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
+                + "X-Amz-Date: a\r\nX-Amz-Date: a\r\n\r\n");
+
+        assertRefused("X-Amz-Date", refused);
+        assertThat(refused.body(), containsString("<ErrorResponse><Error><Type>Sender</Type>"));
     }
 
     @Test

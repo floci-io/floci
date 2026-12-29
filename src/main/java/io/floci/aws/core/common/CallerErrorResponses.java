@@ -25,7 +25,8 @@ public class CallerErrorResponses {
     /**
      * S3's, S3 Control's and EC2's own form for a request signed for them, the Query one for a request signed for
      * another REST-XML service, as {@link IamEnforcementFilter} answers it, and otherwise that of the protocol the
-     * request is claimed for. One that repeats what names its protocol is answered in JSON.
+     * request is claimed for: by {@link AwsProtocolClaimFilter}, which moves a Query GET to another path then, or
+     * here, ahead of it. One that repeats what names its protocol is answered in JSON.
      */
     Response of(ContainerRequestContext ctx, int status, Codes codes, String message) {
         ClaimSignals signals = ClaimSignals.from(ctx);
@@ -39,7 +40,8 @@ public class CallerErrorResponses {
         if ("ec2".equals(service)) {
             return Ec2ErrorResponses.of(codes.query(), message, status);
         }
-        WireProtocol protocol = claimer.claim(signals).map(ProtocolClaim::protocol).orElse(null);
+        WireProtocol protocol = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                ? claim.protocol() : claimer.claim(signals).map(ProtocolClaim::protocol).orElse(null);
         if (protocol == WireProtocol.AWS_QUERY || catalog.servesRestXml(service)) {
             return ProtocolErrorResponses.queryXml(codes.query(), message, status);
         }
