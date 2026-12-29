@@ -3684,7 +3684,7 @@ class EmrServiceContainerStepsTest {
         Map<String, String> oozieSite = new LinkedHashMap<>();
         oozieSite.put("oozie.http.port", "11001");
         oozieSite.put("oozie.service.coord.check.maximum.frequency", "false");
-        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1), false),
                 job.environment().get(EmrOozie.SITE_VARIABLE));
         assertEquals("export OOZIE_HEAPSIZE='2048'", job.environment().get(EmrOozie.ENV_VARIABLE));
         assertEquals("/user/oozie/share/lib", job.environment().get(EmrOozie.LIBPATH_VARIABLE));
@@ -3874,8 +3874,8 @@ class EmrServiceContainerStepsTest {
         // of the cluster's to reach.
         ClusterStorage.Yarn yarn = fixture.clusterStorage.yarns.get(0);
         assertEquals(new ClusterStorage.Hue("gethue/hue:4.11.0", 1024, 8889, false,
-                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, false, 0, 0, false, EmrHue.HIVE_CONF,
-                null), hueOf(yarn));
+                "[desktop]\nhttp_port=8889\n[[database]]\nengine=mysql\n", 0, false, 0, false, 0, false,
+                EmrHue.HIVE_CONF, null), hueOf(yarn));
         // The NameNode lets Hue's user act for those signed in to it.
         assertEquals(EmrHue.PROXY_USER, yarn.coreSite());
         assertEquals(0, fixture.stepThreadsWaiting());
@@ -3925,8 +3925,65 @@ class EmrServiceContainerStepsTest {
         oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.hosts", "ip-10-0-0-9.ec2.internal");
         oozieSite.put("oozie.service.ProxyUserService.proxyuser.hue.groups", "*");
         oozieSite.put("oozie.http.port", "11001");
-        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1)),
+        assertEquals(EmrOozie.site(oozieSite, fixture.clusterStorage.hdfs.get(0).get(1), false),
                 oozie.environment().get(EmrOozie.SITE_VARIABLE));
+    }
+
+    @Test
+    void aClustersOozieServesHttpsWithItsPemCertificatesFromEmr730AndItsHostAndHueReachItSoAsItsOwnSiteSays() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withServers = fixture.withHue(false, true, false);
+        createPemSecurityConfiguration(withServers);
+        Map<String, Boolean> launched = new LinkedHashMap<>();
+        Map<String, Integer> ports = new LinkedHashMap<>();
+        Map<String, Boolean> hosted = new LinkedHashMap<>();
+        Map<String, String> hue = new LinkedHashMap<>();
+        Map<String, Boolean> calledBackOverHttp = new LinkedHashMap<>();
+        for (String kind : List.of("emr-7.3.0", "emr-7.2.0", "no-certificates", "own-http", "own-https")) {
+            EmrCluster requested = cluster(kind, true);
+            requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Oozie\"}, {\"Name\": \"Hue\"}]");
+            requested.setReleaseLabel(kind.startsWith("emr-") ? kind : "emr-7.5.0");
+            if (!kind.equals("no-certificates") && !kind.equals("own-https")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if (kind.equals("emr-7.3.0")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.http.port": "11001"}}]""");
+            } else if (kind.equals("own-http")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.https.enabled": "false"}}]""");
+            } else if (kind.equals("own-https")) {
+                requested.setConfigurations("""
+                        [{"Classification": "oozie-site", "Properties": {"oozie.https.enabled": "true",
+                          "oozie.https.port": "11444"}}]""");
+            }
+            String id = withServers.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            SparkJobRunner.Job job = runner.jobs.stream()
+                    .filter(each -> each.runId().startsWith("oozie-" + id + "-")).findFirst().orElseThrow();
+            launched.put(kind, job.environment().containsKey(EmrOozie.TLS_VARIABLE));
+            ports.put(kind, job.listenPort());
+            hosted.put(kind, withServers.oozieCluster(id).orElseThrow().tls());
+            ClusterStorage.Hue primaryHue = hueOf(fixture.clusterStorage.yarns.getLast());
+            hue.put(kind, primaryHue.ooziePort() + " " + primaryHue.oozieTls());
+            calledBackOverHttp.put(kind, job.environment().get(EmrOozie.SITE_VARIABLE).contains("<name>"
+                    + EmrOozie.BASE_URL_PROPERTY + "</name><value>http://"));
+        }
+
+        // From emr-7.3.0 its server gets Floci's settings for HTTPS; not on an earlier release, nor on a cluster
+        // without certificates.
+        assertEquals(List.of(true, false, false, true, false), List.copyOf(launched.values()));
+        // Its host and Hue's Oozie editor reach its web services API over HTTPS at its HTTPS port, whatever HTTP port
+        // the cluster's oozie-site names, unless that oozie-site turns HTTPS off; and the cluster's own settings for it
+        // serve HTTPS too, at the port they name.
+        assertEquals(List.of(true, false, false, false, true), List.copyOf(hosted.values()));
+        assertEquals(List.of(11443, 11000, 11000, 11000, 11444), List.copyOf(ports.values()));
+        assertEquals(List.of("11443 true", "11000 false", "11000 false", "11000 false", "11444 true"),
+                List.copyOf(hue.values()));
+        // Its launchers call it back over HTTP, at its HTTP port, as EMR's do.
+        assertEquals(List.of(true, true, true, true, true), List.copyOf(calledBackOverHttp.values()));
     }
 
     @Test
