@@ -6,19 +6,22 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
 
-/** What DynamoDB refuses in the keys and secondary indexes of a CreateTable request, in its order. */
+/** What DynamoDB refuses in the keys and indexes of a CreateTable request, in its order. */
 final class DynamoDbCreateTableChecks {
 
     private static final int MAX_LOCAL_INDEXES = 5;
     private static final int MAX_PROJECTED_ATTRIBUTES = 100;
     private static final String LOCAL_INDEXES = "LocalSecondaryIndexes";
     private static final String GLOBAL_INDEXES = "GlobalSecondaryIndexes";
+    private static final String VECTOR_INDEXES = "VectorIndexes";
 
     private DynamoDbCreateTableChecks() {
     }
@@ -52,7 +55,7 @@ final class DynamoDbCreateTableChecks {
             String name = JsonNodes.asText(index.path("IndexName"));
             DynamoDbKeySchemaChecks.requireLocalIndexKeys(name, keySchema(index), tableKeys, definitions);
             DynamoDbKeySchemaChecks.requireNewName(names, name);
-            projectedAttributes += requireValidProjection(index.path("Projection"));
+            projectedAttributes += requireValidProjection(index.path("Projection")).size();
         }
         requireNotEmpty(globalIndexes, GLOBAL_INDEXES);
         for (JsonNode index : globalIndexes) {
@@ -66,9 +69,21 @@ final class DynamoDbCreateTableChecks {
                             + " when BillingMode is PAY_PER_REQUEST");
             DynamoDbKeySchemaChecks.requireGlobalIndexKeys(keySchema(index), definitions);
             DynamoDbKeySchemaChecks.requireNewName(names, name);
-            projectedAttributes += requireValidProjection(index.path("Projection"));
+            projectedAttributes += requireValidProjection(index.path("Projection")).size();
         }
-        requireNotEmpty(request.path("VectorIndexes"), "VectorIndexes");
+        JsonNode vectorIndexes = request.path(VECTOR_INDEXES);
+        requireNotEmpty(vectorIndexes, VECTOR_INDEXES);
+        Map<String, Long> dimensions = new HashMap<>();
+        for (JsonNode index : vectorIndexes) {
+            requireIndex(index, VECTOR_INDEXES);
+            DynamoDbVectorIndexChecks.requireSupportedDimensions(DynamoDbVectorIndexChecks.dimensions(index));
+            DynamoDbVectorIndexChecks.requireValidSearchSchema(index, definitions);
+            DynamoDbKeySchemaChecks.requireNewName(names, JsonNodes.asText(index.path("IndexName")));
+            DynamoDbVectorIndexChecks.requireSameDimensions(dimensions,
+                    DynamoDbVectorIndexChecks.vectorAttribute(index), DynamoDbVectorIndexChecks.dimensions(index));
+            projectedAttributes += DynamoDbVectorIndexChecks.requireValidProjection(index);
+        }
+        DynamoDbVectorIndexChecks.requireUndefined(dimensions.keySet(), definitions);
         if (MAX_PROJECTED_ATTRIBUTES < projectedAttributes) {
             throw invalidParameter("Number of projected attributes in all indexes exceeds limit of "
                     + MAX_PROJECTED_ATTRIBUTES + ", number of projected attributes:" + projectedAttributes);
@@ -113,13 +128,14 @@ final class DynamoDbCreateTableChecks {
         }
     }
 
-    private static int requireValidProjection(JsonNode projection) {
+    /** The names in NonKeyAttributes. */
+    static List<String> requireValidProjection(JsonNode projection) {
         String type = JsonNodes.asText(projection.path("ProjectionType"), null);
         if (type == null) {
             throw invalidParameter("Unknown ProjectionType: null");
         }
         List<String> attributes = NativeDynamoDbJsonHandler.readNonKeyAttributes(projection.path("NonKeyAttributes"));
         NativeDynamoDbJsonHandler.validateProjectionSpec(type, attributes);
-        return attributes.size();
+        return attributes;
     }
 }
