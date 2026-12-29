@@ -6,6 +6,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
@@ -25,6 +26,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -445,7 +447,23 @@ class ElbClassicServiceTest {
     }
 
     @Test
-    void describeInstanceHealthRejectsAnInstanceThatIsNotRegistered() {
+    void healthOmitsTerminatedInstancesEvenWhenNamed() {
+        ClassicLoadBalancer lb = create("my-elb");
+        lb.setAccountId(DEFAULT_ACCOUNT);
+        // CDI's Instance is also used by the storage fixture in this class.
+        io.floci.aws.services.ec2.model.Instance terminated = new io.floci.aws.services.ec2.model.Instance();
+        terminated.setState(InstanceState.terminated());
+        when(ec2Service.findInstanceForAccount(DEFAULT_ACCOUNT, REGION, "i-terminated"))
+                .thenReturn(Optional.of(terminated));
+        service.registerInstances(REGION, "my-elb", List.of("i-terminated"));
+
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of()).isEmpty());
+        service.deregisterInstances(REGION, "my-elb", List.of("i-terminated"));
+        assertTrue(service.describeInstanceHealth(REGION, "my-elb", List.of("i-terminated")).isEmpty());
+    }
+
+    @Test
+    void describeInstanceHealthRejectsAnUnknownInstance() {
         create("my-elb");
         AwsException e = assertThrows(AwsException.class,
                 () -> service.describeInstanceHealth(REGION, "my-elb", List.of("i-unknown")));
