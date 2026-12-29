@@ -55,6 +55,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
@@ -67,6 +68,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
 
@@ -77,6 +79,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -440,7 +443,8 @@ class Ec2ContainerManagerTest {
                 docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
+                mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5),
+                Clock.systemUTC());
         Instance instance = new Instance();
         instance.setInstanceId("i-stop-restart");
         instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -689,7 +693,8 @@ class Ec2ContainerManagerTest {
                     docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                     mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                     mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                    mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
+                    mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5),
+                    Clock.systemUTC());
             Instance instance = new Instance();
             instance.setInstanceId("i-full-launch-queue");
             instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -2130,6 +2135,147 @@ class Ec2ContainerManagerTest {
         exitWatches.getLast().onNext(exitStatus(130));
 
         assertEquals(1, shutDown.size(), "only the exit after the reboot is the guest's");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "NOT_RUNNING, , , false",
+            "NOT_RUNNING, 2026-01-01T00:00:00Z, 2026-01-01T00:00:00Z, false",
+            "NOT_RUNNING, 2026-01-01T00:00:00Z, 2026-01-01T00:01:00Z, true",
+            "RUNNING, , , false",
+            "RUNNING, 2026-01-01T00:00:00Z, 2026-01-01T00:01:00Z, true",
+            "UNKNOWN, , , false"
+    })
+    void aFailedRebootReportsOnlyAnExitThatMayBelongToANewGuest(
+            ContainerLiveness afterError, String previousStart, String latestStart, boolean expectNewWatch)
+            throws Exception {
+        try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30));
+            List<ResultCallback<WaitResponse>> watches = stubExitWatches(harness);
+            List<Instance> shutDown = new CopyOnWriteArrayList<>();
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            AtomicReference<ContainerLiveness> liveness = failRestartWithLiveness(harness, afterError);
+            InspectContainerResponse response = inspectResponse("192.168.215.42");
+            InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+            when(response.getState()).thenReturn(state);
+            when(state.getStartedAt()).thenReturn(previousStart, latestStart);
+            Boolean running = switch (afterError) {
+                case RUNNING -> true;
+                case NOT_RUNNING -> false;
+                case UNKNOWN -> null;
+            };
+            when(state.getRunning()).thenReturn(running);
+            Instance instance = launchRunningInstance(harness, "i-failed-reboot", watches, response);
+
+            harness.manager.reboot(instance);
+            // The same worker reads the watch count after the reboot task finishes.
+            int watchCount = worker.submit(watches::size).get(5, TimeUnit.SECONDS);
+            liveness.set(ContainerLiveness.NOT_RUNNING);
+            if (expectNewWatch) {
+                watches.getFirst().onNext(exitStatus(137));
+                assertTrue(shutDown.isEmpty(), "a late callback from the old guest must be ignored");
+            }
+            watches.getLast().onNext(exitStatus(137));
+
+            assertEquals(expectNewWatch ? List.of(instance) : List.of(), shutDown);
+            assertEquals(expectNewWatch ? 2 : 1, watchCount);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(ContainerLiveness.class)
+    void aLateRestartIsWatchedEvenIfTheOldGuestIsStillRunningOrInspectionFails(
+            ContainerLiveness firstInspection) throws Exception {
+        try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30));
+            List<ResultCallback<WaitResponse>> watches = stubExitWatches(harness);
+            List<Instance> shutDown = new CopyOnWriteArrayList<>();
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+            AtomicReference<String> startedAt = new AtomicReference<>("2026-01-01T00:00:00Z");
+            AtomicBoolean failNextInspect = new AtomicBoolean();
+            InspectContainerResponse response = inspectResponse("192.168.215.42");
+            InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+            when(response.getState()).thenReturn(state);
+            when(state.getStartedAt()).thenAnswer(call -> startedAt.get());
+            when(state.getRunning()).thenAnswer(call -> liveness.get() == ContainerLiveness.RUNNING);
+            InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+            when(inspect.exec()).thenAnswer(call -> {
+                if (failNextInspect.getAndSet(false)) {
+                    throw new DockerException("temporarily unavailable", 503);
+                }
+                return response;
+            });
+            RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+            when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+            when(restart.exec()).thenAnswer(call -> {
+                if (firstInspection != ContainerLiveness.RUNNING) {
+                    liveness.set(ContainerLiveness.NOT_RUNNING);
+                    watches.getFirst().onNext(exitStatus(137));
+                }
+                failNextInspect.set(firstInspection == ContainerLiveness.UNKNOWN);
+                throw new IllegalStateException("Docker restart reply lost");
+            });
+            Instance instance = launchRunningInstance(harness, "i-late-reboot", watches, inspect);
+
+            harness.manager.reboot(instance);
+            assertEquals(1, worker.submit(watches::size).get(5, TimeUnit.SECONDS));
+            if (firstInspection == ContainerLiveness.RUNNING) {
+                liveness.set(ContainerLiveness.NOT_RUNNING);
+                watches.getFirst().onNext(exitStatus(137));
+            }
+            assertTrue(shutDown.isEmpty(), "the API reboot stopped the old guest");
+            // The new guest can start and exit between two inspections.
+            startedAt.set("2026-01-01T00:01:00Z");
+            awaitUntil(() -> watches.size() == 2, Duration.ofSeconds(5));
+            watches.getLast().onNext(exitStatus(0));
+            assertEquals(List.of(instance), shutDown);
+        }
+    }
+
+    @Test
+    void aFailedRestartThatLeavesTheSameGuestRunningWatchesItAfterTheGracePeriod() throws Exception {
+        try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+            MutableClock clock = new MutableClock();
+            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30), namespaceHelper(), clock);
+            List<ResultCallback<WaitResponse>> watches = stubExitWatches(harness);
+            List<Instance> shutDown = new CopyOnWriteArrayList<>();
+            harness.manager.setGuestShutdownHandler(shutDown::add);
+            AtomicReference<ContainerLiveness> liveness = failRestartWithLiveness(harness, ContainerLiveness.RUNNING);
+            InspectContainerResponse response = inspectResponse("192.168.215.42");
+            InspectContainerResponse.ContainerState state = mock(InspectContainerResponse.ContainerState.class);
+            when(response.getState()).thenReturn(state);
+            when(state.getStartedAt()).thenReturn("2026-01-01T00:00:00Z");
+            when(state.getRunning()).thenReturn(true);
+            Instance instance = launchRunningInstance(harness, "i-reboot-rejected", watches, response);
+
+            harness.manager.reboot(instance);
+            assertEquals(1, worker.submit(watches::size).get(5, TimeUnit.SECONDS));
+            clock.advance(Duration.ofSeconds(9));
+            clearInvocations(state);
+            // A second inspection means the first poll finished with the clock still before the deadline.
+            verify(state, timeout(5000).atLeast(2)).getStartedAt();
+            assertEquals(1, watches.size());
+
+            clock.advance(Duration.ofSeconds(1));
+            awaitUntil(() -> watches.size() == 2, Duration.ofSeconds(5));
+
+            liveness.set(ContainerLiveness.NOT_RUNNING);
+            watches.getLast().onNext(exitStatus(0));
+            assertEquals(List.of(instance), shutDown);
+        }
+    }
+
+    private static AtomicReference<ContainerLiveness> failRestartWithLiveness(
+            LaunchHarness harness, ContainerLiveness afterError) {
+        AtomicReference<ContainerLiveness> liveness = stubLiveness(harness);
+        RestartContainerCmd restart = mock(RestartContainerCmd.class, RETURNS_SELF);
+        when(harness.dockerClient.restartContainerCmd(TEST_CONTAINER_ID)).thenReturn(restart);
+        when(restart.exec()).thenAnswer(invocation -> {
+            liveness.set(afterError);
+            throw new IllegalStateException("Docker restart failed");
+        });
+        return liveness;
     }
 
     /** A reboot restarts the container, which ends the sshd the launch started; it is started again. */
@@ -3619,11 +3765,22 @@ class Ec2ContainerManagerTest {
 
     private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
                                                   List<ResultCallback<WaitResponse>> exitWatches) throws Exception {
-        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        return launchRunningInstance(harness, instanceId, exitWatches, inspectResponse("192.168.215.42"));
+    }
+
+    private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
+                                                  List<ResultCallback<WaitResponse>> exitWatches,
+                                                  InspectContainerResponse response) throws Exception {
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
-        InspectContainerResponse response = inspectResponse("192.168.215.42");
-        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
         when(inspect.exec()).thenReturn(response);
+        return launchRunningInstance(harness, instanceId, exitWatches, inspect);
+    }
+
+    private static Instance launchRunningInstance(LaunchHarness harness, String instanceId,
+                                                  List<ResultCallback<WaitResponse>> exitWatches,
+                                                  InspectContainerCmd inspect) throws Exception {
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
         Instance instance = instance(instanceId);
         harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
         awaitUntil(() -> !exitWatches.isEmpty(), Duration.ofSeconds(5));
@@ -3653,6 +3810,11 @@ class Ec2ContainerManagerTest {
 
     private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
                                                SecurityGroupFirewallManager firewall) {
+        return launchHarness(executor, userDataTimeout, firewall, Clock.systemUTC());
+    }
+
+    private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
+                                               SecurityGroupFirewallManager firewall, Clock clock) {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, withSettings().defaultAnswer(RETURNS_SELF));
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
@@ -3708,7 +3870,9 @@ class Ec2ContainerManagerTest {
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
                         reachableEndpoint,
-                        firewall)
+                        firewall,
+                        new Ec2InstanceTypeCatalog(),
+                        clock)
                 : new Ec2ContainerManager(
                         containerBuilder,
                         lifecycleManager,
@@ -3726,7 +3890,8 @@ class Ec2ContainerManagerTest {
                         reachableEndpoint,
                         firewall,
                         executor,
-                        userDataTimeout);
+                        userDataTimeout,
+                        clock);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,
                 logStreamer, containerBuilder, builder, portAllocator, portForwardManager, config, vpcNetworkManager,
                 dockerHostResolver, new CopyOnWriteArrayList<>());
