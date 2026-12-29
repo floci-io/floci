@@ -272,6 +272,17 @@ public final class S3CopySimulator {
         return iamService.findAccountForAccessKeyId(accessKeys.accessKeyId()).orElse(null);
     }
 
+    /**
+     * Terminal role's account when an {@code IAM_ROLE} (or chain) is used, or null when the current request scope
+     * already identifies the uploader.
+     */
+    static String unloadWriterAccount(String iamRoleArn) {
+        if (iamRoleArn == null) {
+            return null;
+        }
+        return AwsArnUtils.parse(RedshiftRoleAccess.RoleChain.terminalRoleArn(iamRoleArn)).accountId();
+    }
+
     static String copyBackendSql(CopyStatementParser.S3CopyFrom spec) {
         return fabricateCopy(spec, null);
     }
@@ -404,8 +415,9 @@ public final class S3CopySimulator {
         }
         try {
             String effectiveAccount = keyAccount != null ? keyAccount : caller.accountId();
+            String writerAccount = unloadWriterAccount(spec.iamRoleArn());
             return new S3UnloadCollector(spec, s3, iamService, roleSession, cleanPath, parquetWriter,
-                    effectiveAccount, keyAccount);
+                    effectiveAccount, keyAccount, writerAccount);
         } catch (IOException e) {
             UNLOAD_HEAP_MIB.release(UNLOAD_INITIAL_MIB);
             RedshiftRoleAccess.releaseRoleSession(roleSession, spec.iamRoleArn(), iamService);
@@ -1361,9 +1373,11 @@ public final class S3CopySimulator {
     }
 
     private static void putUnloadObject(S3Service s3, CopyStatementParser.S3Unload spec, String key,
-                                        byte[] payload, String contentType) {
+                                        byte[] payload, String contentType, String writerAccount) {
         PutObjectOptions options = unloadObjectOptions(spec);
-        if (options == null) {
+        if (writerAccount != null) {
+            s3.putObject(writerAccount, spec.bucket(), key, payload, contentType, Map.of(), options);
+        } else if (options == null) {
             s3.putObject(spec.bucket(), key, payload, contentType, Map.of());
         } else {
             s3.putObject(spec.bucket(), key, payload, contentType, Map.of(), options);
@@ -1403,6 +1417,7 @@ public final class S3CopySimulator {
         private final RedshiftParquetWriter parquetWriter;
         private final String accountId;
         private final String keyAccount;
+        private final String writerAccount;
         private List<RedshiftParquetWriter.Column> columns = List.of();
         private boolean quotedCsv;
         private final S3Service s3;
@@ -1434,11 +1449,12 @@ public final class S3CopySimulator {
         private S3UnloadCollector(CopyStatementParser.S3Unload spec, S3Service s3,
                                   IamService iamService, RedshiftRoleAccess.RoleSession roleSession,
                                   boolean cleanPath, RedshiftParquetWriter parquetWriter,
-                                  String accountId, String keyAccount) throws IOException {
+                                  String accountId, String keyAccount, String writerAccount) throws IOException {
             this.spec = spec;
             this.parquetWriter = parquetWriter;
             this.accountId = accountId;
             this.keyAccount = keyAccount;
+            this.writerAccount = writerAccount;
             this.cleanPathPending = cleanPath;
             this.s3 = s3;
             this.iamService = iamService;
@@ -1536,7 +1552,7 @@ public final class S3CopySimulator {
                         putUnloadObject(s3, spec, key,
                                 manifestJson(spec.bucket(), writtenKeys, writtenLengths)
                                         .getBytes(StandardCharsets.UTF_8),
-                                "application/json");
+                                "application/json", writerAccount);
                     });
                 } catch (RuntimeException e) {
                     fail(SQLSTATE_INTERNAL, "UNLOAD manifest write failed", e);
@@ -1639,7 +1655,7 @@ public final class S3CopySimulator {
                     } else {
                         s3.authorizeAnonymousPutObject(spec.bucket(), key);
                     }
-                    putUnloadObject(s3, spec, key, payload, contentType);
+                    putUnloadObject(s3, spec, key, payload, contentType, writerAccount);
                 });
             } catch (AwsException e) {
                 fail(unloadWriteSqlState(e), unloadWriteMessage(e, spec), e);
