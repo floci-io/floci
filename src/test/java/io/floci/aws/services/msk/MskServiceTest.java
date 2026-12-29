@@ -1599,13 +1599,13 @@ class MskServiceTest {
     void createAnswersWhileTheBrokerImageIsDownloadedAndADeleteMeanwhileStartsNoBroker() throws Exception {
         CountDownLatch downloaded = new CountDownLatch(1);
         CompletableFuture<Thread> background = new CompletableFuture<>();
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         MskCluster cluster = createWhileImageIsDownloaded("pulled", () -> {
             background.complete(Thread.currentThread());
             assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
         });
 
         assertEquals(ClusterState.CREATING, cluster.getState());
-        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         mskService.checkReadiness(cluster);
         assertEquals(ClusterState.CREATING, cluster.getState(), "nothing runs for it yet");
         mskService.deleteCluster(cluster.getClusterArn());
