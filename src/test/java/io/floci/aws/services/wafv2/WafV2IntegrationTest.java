@@ -120,6 +120,21 @@ class WafV2IntegrationTest {
 
     @Test
     @Order(5)
+    void getWebAclUsesArnEvenWhenIdDisagrees() {
+        String unknownId = UUID.randomUUID().toString();
+        String request = """
+                {"Name":"floci-waf-acl","Scope":"REGIONAL","Id":"%s","ARN":"%s"}
+                """;
+        waf("GetWebACL", request.formatted(unknownId, webAclArn)).statusCode(200)
+                .body("WebACL.Id", equalTo(webAclId))
+                .body("LockToken", equalTo(webAclLockToken));
+        waf("GetWebACL", request.formatted(webAclId, webAclArn.replace(webAclId, unknownId))).statusCode(400)
+                .body("__type", equalTo("WAFNonexistentItemException"))
+                .body("message", equalTo("AWS WAF couldn’t perform the operation because your resource doesn’t exist."));
+    }
+
+    @Test
+    @Order(5)
     void getWebAclWithWrongNameReturnsNonexistentItem() {
         call("GetWebACL",
                 "{\"Name\":\"wrong-name\",\"Scope\":\"REGIONAL\",\"Id\":\"" + webAclId + "\"}")
