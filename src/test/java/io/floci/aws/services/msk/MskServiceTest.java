@@ -1168,6 +1168,7 @@ class MskServiceTest {
     @Test
     void restoreTriesEveryClusterAndFailsTheOnesWhoseBrokerDoesNotStart() {
         MskCluster broken = runningCluster("broken");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(broken.getClusterArn()));
         MskCluster healthy = runningCluster("healthy");
         Mockito.doAnswer(invocation -> {
             if ("broken".equals(invocation.getArgument(0, MskCluster.class).getClusterName())) {
@@ -1180,6 +1181,8 @@ class MskServiceTest {
 
         assertEquals(ClusterState.FAILED, mskService.describeCluster(broken.getClusterArn()).getState());
         assertEquals(ClusterState.REBOOTING_BROKER, mskService.describeCluster(healthy.getClusterArn()).getState());
+        assertNoBootstrapBrokers(broken, "FAILED");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(healthy.getClusterArn()));
     }
 
     @Test
