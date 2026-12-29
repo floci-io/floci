@@ -223,11 +223,13 @@ final class EmrPresto implements EmrQueryEngine {
 
     /**
      * PrestoDB's catalogs, by name: {@code hive}, then each that {@code connectors}, the cluster's
-     * {@code presto-connector-<catalog>} classifications' properties by catalog, name (see {@link #catalog}).
+     * {@code presto-connector-<catalog>} classifications' properties by catalog, name (see {@link #catalog}). They
+     * reach the metastore without TLS, whatever {@code metastoreTls} says, as PrestoDB has no TLS client for a
+     * metastore (EmrService#HIVE_METASTORE_SSL).
      */
     @Override
     public Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String metastoreHost,
-                                                     String endpoint, String region) {
+                                                     boolean metastoreTls, String endpoint, String region) {
         Map<String, Map<String, String>> catalogs = new LinkedHashMap<>();
         catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), metastoreHost, endpoint, region));
         connectors.forEach((name, classification) -> catalogs.computeIfAbsent(name,

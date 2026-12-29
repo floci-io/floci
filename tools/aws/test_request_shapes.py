@@ -81,6 +81,7 @@ import regen_kinesisvideo_shapes
 import regen_kms_shapes
 import regen_lambda_event_source_mapping_shapes
 import regen_lambda_microvm_shapes
+import regen_opensearch_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
 import regen_payment_cryptography_shapes
@@ -616,6 +617,7 @@ def test_build_constraints_output_is_stable():
     (regen_codebuild_constraint_shapes, "codebuild/2016-10-06", "codebuild-request-constraints.json",
      {"prepare": regen_codebuild_constraint_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),
+    (regen_opensearch_shapes, "opensearch/2021-01-01", "opensearch-request-shapes.json", {}),
     (regen_route53_shapes, "route53/2013-04-01", "route53-request-shapes.json",
      {"extend": regen_route53_shapes.add_xml_names}),
     (regen_rum_shapes, "rum/2018-05-10", "rum-request-shapes.json",
@@ -627,7 +629,8 @@ def test_build_constraints_output_is_stable():
      {"prepare": r.widen_partition_and_region}),
     (regen_textract_shapes, "textract/2018-06-27", "textract-request-shapes.json",
      {"prepare": r.drop_timestamp_members}),
-    (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json", {}),
+    (regen_control_catalog_shapes, "controlcatalog/2018-05-10", "control-catalog-request-shapes.json",
+     {"prepare": regen_control_catalog_shapes.prepare}),
     (regen_kinesisanalytics_shapes, "kinesisanalyticsv2/2018-05-23", "kinesisanalytics-request-shapes.json",
      {"prepare": regen_kinesisanalytics_shapes.prepare}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
@@ -808,6 +811,7 @@ def test_amplify_gen3_lists_enum_values_in_the_order_aws_quotes():
     regen_servicequotas_shapes,
     regen_autoscaling_shapes,
     regen_tagging_shapes,
+    regen_opensearch_shapes,
     regen_route53_shapes,
     regen_control_catalog_shapes,
     regen_cloudcontrol_shapes,
@@ -903,7 +907,9 @@ def test_securityhub_shapes_keep_modelled_findings_and_filter_constraints():
     assert shapes["AwsSecurityFinding"]["members"]["ProductFields"] == "FieldMap"
     assert shapes["FindingProviderFields"]["members"]["RelatedFindings"] == "RelatedFindingList"
     assert shapes["RelatedFinding"]["required"] == ["ProductArn", "Id"]
-    assert "Double" not in shapes
+    assert list(shapes["Severity"]["members"]) == ["Label"]
+    assert shapes["AutomationRulesFindingFilters"]["members"]["ResourceTags"] == "MapFilterList"
+    assert "InsightArn" not in shapes["UpdateInsightRequest"]["members"]
 
 
 def test_rekognition_shapes_keep_constraints_and_leave_image_bytes_to_the_image_validator():

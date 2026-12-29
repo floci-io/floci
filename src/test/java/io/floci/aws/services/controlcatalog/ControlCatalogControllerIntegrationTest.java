@@ -125,7 +125,7 @@ class ControlCatalogControllerIntegrationTest {
                 .statusCode(200)
                 .body("Controls.size()", equalTo(2))
                 .body("Controls[0].Implementation.Type", equalTo("AWS::Organizations::Policy::RESOURCE_CONTROL_POLICY"))
-                .body("NextToken", equalTo("2"))
+                .body("NextToken", notNullValue())
                 .extract().response();
 
         List<String> allArns = new ArrayList<>(firstPage.path("Controls.Arn"));
@@ -138,7 +138,7 @@ class ControlCatalogControllerIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("Controls.size()", equalTo(2))
-                .body("NextToken", equalTo("4"))
+                .body("NextToken", notNullValue())
                 .extract().response();
         allArns.addAll(secondPage.path("Controls.Arn"));
 
@@ -173,13 +173,13 @@ class ControlCatalogControllerIntegrationTest {
         given()
                 .contentType("application/json")
                 .header("Authorization", auth("us-east-1"))
-                .body("{\"Filter\":{\"Implementations\":{\"Identifiers\":[\"CT.S3.PV.5\"]},\"GovernedProviders\":[\"AWS\"]}}")
+                .body("{\"Filter\":{\"Implementations\":{\"Identifiers\":[\"S3_BUCKET_VERSIONING_ENABLED\"]},\"GovernedProviders\":[\"AWS\"]}}")
                 .when()
                 .post("/list-controls")
                 .then()
                 .statusCode(200)
                 .body("Controls.size()", equalTo(1))
-                .body("Controls[0].Implementation.Identifier", equalTo("CT.S3.PV.5"))
+                .body("Controls[0].Implementation.Identifier", equalTo("S3_BUCKET_VERSIONING_ENABLED"))
                 .body("Controls[0].GovernedProviders[0]", equalTo("AWS"));
 
         given()
@@ -188,6 +188,43 @@ class ControlCatalogControllerIntegrationTest {
                 .body("{\"Filter\":{\"GovernedProviders\":[\"invalid\"]}}")
                 .when()
                 .post("/list-controls")
+                .then()
+                .statusCode(400)
+                .body("__type", containsString("ValidationException"));
+    }
+
+    @Test
+    void listsControlMappingsByFilterAndPage() {
+        String arn = "arn:aws:controlcatalog:::control/1038h7d21e6g8i10g6v3xsssi";
+        String filter = "{\"Filter\":{\"ControlArns\":[\"" + arn + "\"]}}";
+        String token = given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .body(filter)
+                .when()
+                .post("/list-control-mappings?maxResults=30")
+                .then()
+                .statusCode(200)
+                .body("ControlMappings.size()", equalTo(30))
+                .body("ControlMappings.ControlArn", everyItem(equalTo(arn)))
+                .extract().path("NextToken");
+        given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .queryParam("nextToken", token)
+                .body(filter)
+                .when()
+                .post("/list-control-mappings")
+                .then()
+                .statusCode(200)
+                .body("ControlMappings.size()", equalTo(3))
+                .body("NextToken", nullValue());
+        given()
+                .contentType("application/json")
+                .header("Authorization", auth("us-east-1"))
+                .body("{\"Filter\":{\"MappingTypes\":[\"OTHER\"]}}")
+                .when()
+                .post("/list-control-mappings")
                 .then()
                 .statusCode(400)
                 .body("__type", containsString("ValidationException"));
@@ -242,7 +279,7 @@ class ControlCatalogControllerIntegrationTest {
 
     @Test
     void listsRefuseABodyThatIsNotAnObject() {
-        for (String path : List.of("/objectives", "/common-controls", "/list-controls")) {
+        for (String path : List.of("/objectives", "/common-controls", "/list-controls", "/list-control-mappings")) {
             for (String body : List.of("[]", "\"text\"", "null")) {
                 given()
                         .contentType("application/json")

@@ -90,7 +90,11 @@ class UniversalTargetInputTest {
     @CsvSource({
             "sqs:addPermission, 'QueueUrl, Label, AwsAccountIds, Actions'",
             "ec2instanceconnect:sendSSHPublicKey, 'InstanceId, InstanceOSUser, SshPublicKey'",
-            "iam:createServiceLinkedRole, AwsServiceName"})
+            "iam:createServiceLinkedRole, AwsServiceName",
+            "codeartifact:deletePackage, 'Domain, Repository, Format, PackageValue'",
+            "sns:addPermission, 'TopicArn, Label, AwsAccountIds, ActionNames'",
+            "s3:putObject, 'Bucket, Key, Body'",
+            "s3:copyObject, 'Bucket, CopySource, Key'"})
     void aMissingMemberIsNamedAsTheSdkForJavaNamesIt(String action, String members) {
         assertReason("Request payload is missing the following field(s): " + members + ".", action, "{}");
     }

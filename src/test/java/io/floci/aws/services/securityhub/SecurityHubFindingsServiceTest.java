@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +46,7 @@ class SecurityHubFindingsServiceTest {
     private AccountAwareStorageBackend<Map<String, ObjectNode>> storage;
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
+    private AutomationRuleService rules;
 
     @BeforeEach
     void setUp() {
@@ -53,7 +55,9 @@ class SecurityHubFindingsServiceTest {
         SecurityHubState state = new SecurityHubState();
         state.setEnabled(true);
         when(hub.state(anyString())).thenReturn(state);
-        service = new SecurityHubFindingsService(storage, hub, new RegionResolver(REGION, ACCOUNT));
+        rules = mock(AutomationRuleService.class);
+        when(rules.findingRules(anyString())).thenReturn(new FindingRules(List.of()));
+        service = service(ACCOUNT);
     }
 
     @Test
@@ -94,14 +98,14 @@ class SecurityHubFindingsServiceTest {
     void importedFindingSurvivesPersistentStoreRestart() {
         StorageFactory firstFactory = persistentFactory();
         SecurityHubFindingsService first = new SecurityHubFindingsService(firstFactory, hub,
-                new RegionResolver(REGION, ACCOUNT));
+                rules, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
         assertEquals(1, first.batchImportFindings(REGION, batch(finding("persisted", ACCOUNT, REGION)))
                 .successCount());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
-                new RegionResolver(REGION, ACCOUNT));
+                rules, new RegionResolver(REGION, ACCOUNT), Clock.systemUTC());
         assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
@@ -667,8 +671,7 @@ class SecurityHubFindingsServiceTest {
         differentFilter.set("RecordState", predicates("ACTIVE", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(differentFilter, 1, first.nextToken()))).getErrorCode());
-        SecurityHubFindingsService other = new SecurityHubFindingsService(storage, hub,
-                new RegionResolver(REGION, OTHER_ACCOUNT));
+        SecurityHubFindingsService other = service(OTHER_ACCOUNT);
         assertTrue(other.getFindings(REGION, objectMapper.createObjectNode()).items().isEmpty());
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> other.getFindings(REGION, query(null, 1, first.nextToken()))).getErrorCode());
@@ -685,7 +688,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, sort)).getErrorCode());
         ObjectNode unsupported = objectMapper.createObjectNode();
-        unsupported.set("Title", predicates("title", "EQUALS"));
+        unsupported.set("Keyword", predicates("title", "EQUALS"));
         assertEquals("InvalidInputException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, query(unsupported, null, null))).getErrorCode());
 
@@ -693,6 +696,11 @@ class SecurityHubFindingsServiceTest {
         when(hub.state(anyString())).thenReturn(disabled);
         assertEquals("InvalidAccessException", assertThrows(AwsException.class,
                 () -> service.getFindings(REGION, objectMapper.createObjectNode())).getErrorCode());
+    }
+
+    private SecurityHubFindingsService service(String account) {
+        return new SecurityHubFindingsService(storage, hub, rules, new RegionResolver(REGION, account),
+                Clock.systemUTC());
     }
 
     private List<ObjectNode> findWithFilter(String field, String value) {

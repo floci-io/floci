@@ -1,17 +1,26 @@
 package io.floci.aws.services.elb;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ec2.Ec2Client;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
+import software.amazon.awssdk.services.elasticloadbalancing.model.Instance;
+import software.amazon.awssdk.services.elasticloadbalancing.model.InstanceState;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -282,7 +291,34 @@ class ElbClassicIntegrationTest {
 
     @Test
     @Order(10)
-    void describeInstanceHealthRejectsAnUnregisteredInstance() {
+    void namedDeregisteredInstanceIsOutOfServiceAndAbsentFromTheUnfilteredList() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1);
+             ElasticLoadBalancingClient elb = AwsTestClients.create(
+                     ElasticLoadBalancingClient.builder(), "test", Region.US_EAST_1)) {
+            String id = ec2.runInstances(r -> r.imageId("ami-test").instanceType("t3.micro").minCount(1).maxCount(1))
+                    .instances().getFirst().instanceId();
+            Instance instance = Instance.builder().instanceId(id).build();
+            try {
+                elb.registerInstancesWithLoadBalancer(r -> r.loadBalancerName(LB).instances(instance));
+                elb.deregisterInstancesFromLoadBalancer(r -> r.loadBalancerName(LB).instances(instance));
+
+                List<InstanceState> states = elb.describeInstanceHealth(r -> r.loadBalancerName(LB)
+                        .instances(instance)).instanceStates();
+                assertEquals(1, states.size());
+                assertEquals(id, states.getFirst().instanceId());
+                assertEquals("OutOfService", states.getFirst().state());
+                assertEquals("Instance is not currently registered with the LoadBalancer.",
+                        states.getFirst().description());
+                assertTrue(elb.describeInstanceHealth(r -> r.loadBalancerName(LB)).instanceStates().isEmpty());
+            } finally {
+                ec2.terminateInstances(r -> r.instanceIds(id));
+            }
+        }
+    }
+
+    @Test
+    @Order(11)
+    void describeInstanceHealthRejectsAnUnknownInstance() {
         given()
                 .formParam("Action", "DescribeInstanceHealth")
                 .formParam("Version", V1)
@@ -297,7 +333,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void modifyAndDescribeAttributesRoundTrip() {
         given()
                 .formParam("Action", "ModifyLoadBalancerAttributes")
@@ -340,7 +376,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void listenersCanBeAddedAndRemoved() {
         given()
                 .formParam("Action", "CreateLoadBalancerListeners")
@@ -388,7 +424,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(13)
+    @Order(14)
     void tagsRoundTripByLoadBalancerName() {
         given()
                 .formParam("Action", "DescribeTags")
@@ -435,7 +471,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(15)
     void subnetAndSecurityGroupChangesRoundTrip() {
         given()
                 .formParam("Action", "AttachLoadBalancerToSubnets")
@@ -480,7 +516,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void unimplementedClassicPolicyOperationsSaySoInTheClassicNamespace() {
         String body = given()
                 .formParam("Action", "CreateLBCookieStickinessPolicy")
@@ -498,7 +534,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void aRequestWithoutAVersionRoutesOnItsParameterShape() {
         // A hand-rolled client that omitted Version but named a load balancer is Classic.
         given()
@@ -514,7 +550,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void elbV2RequestsStillReachTheV2Handler() {
         String body = given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -546,7 +582,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void deleteRemovesTheClassicLoadBalancerAndIsIdempotent() {
         given()
                 .formParam("Action", "DeleteLoadBalancer")
@@ -576,7 +612,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(20)
     void describeIncludesTheAttachedSecurityGroupsOwnerAndName() {
         String groupId = given()
                 .formParam("Action", "CreateSecurityGroup")
@@ -624,7 +660,7 @@ class ElbClassicIntegrationTest {
                         equalTo("elb-source-sg"));
     }
     @Test
-    @Order(20)
+    @Order(21)
     void vpcLoadBalancerCreatedWithoutSecurityGroupsGetsTheVpcDefaultGroup() {
         String account = "444444444444";
         String ec2Auth = "AWS4-HMAC-SHA256 Credential=" + account

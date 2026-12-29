@@ -17,6 +17,7 @@ import io.floci.aws.services.organizations.model.Root;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService.TaggedResource;
 import io.floci.aws.services.resourcegroupstagging.model.ComplianceSummary;
 import io.floci.aws.services.resourcegroupstagging.model.RequiredTag;
+import io.floci.aws.services.resourcegroupstagging.model.TagCompliance;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +27,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -83,8 +85,11 @@ public class TagPolicyService {
     /** The caller's effective tag policy; without one, a policy that says nothing of any tag. */
     TagPolicy callersPolicy() {
         String accountId = regionResolver.getAccountId();
-        return effectivePolicy(accountId, accountId)
-                .orElseGet(() -> new TagPolicy(objectMapper.createObjectNode()));
+        return effectivePolicy(accountId, accountId).orElseGet(this::emptyPolicy);
+    }
+
+    private TagPolicy emptyPolicy() {
+        return new TagPolicy(objectMapper.createObjectNode());
     }
 
     /** Counts the noncompliant resources of the organization's accounts as they are now. */
@@ -106,7 +111,7 @@ public class TagPolicyService {
         Set<String> groupBy = Set.copyOf(texts(request.path("GroupBy")));
         boolean byTarget = groupBy.contains("TARGET_ID");
         Set<String> seen = new HashSet<>();
-        Map<String, List<Counted>> byAccount = new HashMap<>();
+        Map<String, List<CheckedResource>> byAccount = new HashMap<>();
         Map<Group, Long> counts = new HashMap<>();
         boolean policyFound = false;
         for (Target target : targets(caller, texts(request.path("TargetIdFilters")))) {
@@ -120,8 +125,8 @@ public class TagPolicyService {
                     continue;
                 }
                 policyFound = true;
-                for (Counted resource : byAccount.computeIfAbsent(account,
-                        ignored -> counted(account, policy.get(), types))) {
+                for (CheckedResource resource : byAccount.computeIfAbsent(account,
+                        ignored -> checked(account, policy.get(), types))) {
                     if (!regions.isEmpty() && !regions.contains(resource.region())
                             || !tagKeys.isEmpty() && tagKeys.stream().noneMatch(resource.tagKeys()::contains)) {
                         continue;
@@ -129,13 +134,12 @@ public class TagPolicyService {
                     counts.merge(new Group(byTarget ? target.id() : null, byTarget ? target.type() : null,
                             groupBy.contains("REGION") ? resource.region() : null,
                             groupBy.contains("RESOURCE_TYPE") ? resource.type() : null),
-                            resource.compliant() ? 0L : 1L, Long::sum);
+                            resource.compliance().compliant() ? 0L : 1L, Long::sum);
                 }
             }
         }
-        if (!policyFound && organizations.listPolicies(caller, TAG_POLICY).stream()
-                .allMatch(policy -> policy.getTargets().isEmpty())) {
-            throw constraint("A tag policy must be attached to the organization root, an OU or an account.");
+        if (!policyFound) {
+            requireAttachedPolicy(caller);
         }
         String now = clock.instant().truncatedTo(ChronoUnit.SECONDS).toString();
         return counts.entrySet().stream().map(count -> new ComplianceSummary(count.getKey().targetId(),
@@ -147,14 +151,28 @@ public class TagPolicyService {
     private record Group(String targetId, String targetIdType, String region, String resourceType) {
     }
 
-    private record Counted(String region, String type, Set<String> tagKeys, boolean compliant) {
+    /** A tagged resource of an account of the organization, compared with the account's effective tag policy. */
+    record CheckedResource(String accountId, String region, String type, String arn, Set<String> tagKeys,
+                           TagCompliance compliance) {
     }
 
-    private List<Counted> counted(String account, TagPolicy policy, List<String> types) {
+    /** Every tagged resource of the organization's accounts, by account, Region and ARN. */
+    List<CheckedResource> checkedResources(String caller) {
+        List<CheckedResource> checked = new ArrayList<>();
+        for (Target target : targets(caller, List.of())) {
+            TagPolicy policy = effectivePolicy(caller, target.id()).orElseGet(this::emptyPolicy);
+            checked(target.id(), policy, List.of()).stream()
+                    .sorted(Comparator.comparing(CheckedResource::region).thenComparing(CheckedResource::arn))
+                    .forEach(checked::add);
+        }
+        return checked;
+    }
+
+    private List<CheckedResource> checked(String account, TagPolicy policy, List<String> types) {
         return RequestScopes.callAs(account, () -> tagging.taggedResources(types)).stream()
                 .filter(resource -> !resource.tags().isEmpty())
-                .map(resource -> new Counted(resource.region(), typeOf(resource), resource.tags().keySet(),
-                        policy.check(resource.types(), resource.tags()).compliant())).toList();
+                .map(resource -> new CheckedResource(account, resource.region(), typeOf(resource), resource.arn(),
+                        resource.tags().keySet(), policy.check(resource.types(), resource.tags()))).toList();
     }
 
     /** The one type a resource is counted under: the first of those it has, or its service when its ARN names none. */
@@ -198,7 +216,8 @@ public class TagPolicyService {
         return accounts;
     }
 
-    private void requireTagPolicies(String caller, String region) {
+    /** Refuses a caller or a Region that cannot evaluate the tag policies of the whole organization. */
+    void requireTagPolicies(String caller, String region) {
         if (!AwsRegions.globalRegionFor(region).equals(region)) {
             throw new AwsException("InvalidParameterException", "Requested API is not available in this region.", 400);
         }
@@ -209,6 +228,13 @@ public class TagPolicyService {
                 .noneMatch(access -> PRINCIPAL.equals(ServicePrincipals.canonical(access.servicePrincipal())))) {
             throw constraint("The service principal " + PRINCIPAL
                     + " must have trusted access to the organization.");
+        }
+    }
+
+    void requireAttachedPolicy(String caller) {
+        if (organizations.listPolicies(caller, TAG_POLICY).stream()
+                .allMatch(policy -> policy.getTargets().isEmpty())) {
+            throw constraint("A tag policy must be attached to the organization root, an OU or an account.");
         }
     }
 

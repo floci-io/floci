@@ -54,7 +54,8 @@ FETCH_TIMEOUT_SECONDS = 60
 
 # The resource types whose provisioners read their properties through CfnPropertyTypes.
 RESOURCE_TYPES = ["AWS::Amplify::App", "AWS::Amplify::Branch", "AWS::Amplify::Domain", "AWS::Amplify::Webhook",
-                  "AWS::AmplifyGen3::App", "AWS::AmplifyGen3::Environment",
+                  "AWS::AmplifyGen3::App", "AWS::AmplifyGen3::DomainAssociation",
+                  "AWS::AmplifyGen3::Environment",
                   "AWS::AmplifyUIBuilder::Component", "AWS::AmplifyUIBuilder::Form", "AWS::AmplifyUIBuilder::Theme",
                   "AWS::ApiGateway::DocumentationPart", "AWS::ApiGateway::DocumentationVersion",
                   "AWS::AutoScaling::LaunchConfiguration", "AWS::CloudWatch::OTelEnrichment",

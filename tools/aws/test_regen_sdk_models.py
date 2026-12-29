@@ -189,13 +189,19 @@ def test_check_names_a_stale_file_and_a_file_of_no_model(tmp_path, monkeypatch):
 def test_a_member_carries_its_sdk_name_where_it_is_not_the_models():
     shapes = {"In": {"type": "structure", "members": {
         "QueueUrl": {"shape": "Text"}, "taskDefinition": {"shape": "Text"}, "SSEType": {"shape": "Text"},
-        "NULL": {"shape": "Flag"}}},
+        "package": {"shape": "Text"}, "Value": {"shape": "AttributeValue"}}},
+        "AttributeValue": {"type": "structure", "members": {"NULL": {"shape": "Flag"}}},
         "Text": {"type": "string"}, "Flag": {"type": "boolean"}}
 
-    assert r.reduce(model({"Put": operation("In")}, shapes))["shapes"]["In"]["members"] == {
+    kept = r.reduce(model({"Put": operation("In")}, shapes, serviceId="DynamoDB"))["shapes"]
+
+    assert kept["In"]["members"] == {
         "QueueUrl": {"shape": "string"},
         "taskDefinition": {"shape": "string", "sdkName": "TaskDefinition"},
         "SSEType": {"shape": "string", "sdkName": "SseType"},
+        "package": {"shape": "string", "sdkName": "PackageValue"},
+        "Value": {"shape": "AttributeValue"}}
+    assert kept["AttributeValue"]["members"] == {
         "NULL": {"shape": "boolean", "sdkName": "Nul", "sdkAliases": ["Null"]}}
 
 

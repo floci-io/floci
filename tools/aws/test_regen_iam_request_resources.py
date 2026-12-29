@@ -4,6 +4,7 @@ Run with: pytest tools/aws -q  (or: make iam-request-resources-test)
 """
 from __future__ import annotations
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -6585,6 +6586,15 @@ def test_every_permission_source_is_written_by_its_own_fetcher():
             assert fetchers[namespace].OUTPUT == path, namespace
 
 
+def test_each_fetcher_verified_by_url_takes_its_pages_whole():
+    # verify_sources passes a fetch_all giving its pages by URL to stale as one argument.
+    fetchers = {**r.PERMISSION_FETCHERS, **r.ID_EXAMPLE_FETCHERS, **r.ARN_FORMAT_FETCHERS, **r.TAG_INHERITANCE_FETCHERS,
+                **r.CATALOG_FETCHERS, **r.STEP_FETCHERS, **r.SAMPLE_FETCHERS, **r.TAG_KEY_FORMAT_FETCHERS}
+    for namespace, fetcher in fetchers.items():
+        if str(inspect.signature(fetcher.fetch_all).return_annotation).startswith("dict"):
+            assert len(inspect.signature(fetcher.stale).parameters) == 2, (namespace, fetcher.__name__)
+
+
 def test_each_permission_source_is_verified_against_the_pages_its_own_fetcher_reads(tmp_path):
     class Fetcher:
         def __init__(self, page: str):
@@ -9175,6 +9185,36 @@ def test_the_members_the_guide_names_a_version_or_alias_by_are_the_ones_botocore
                               QUALIFIED_FORMATS, members, models)
 
 
+def test_an_action_the_guide_authorizes_on_the_request_s_function_is_read_by_the_member_the_guide_names():
+    # ListDurableExecutionJobs' `Qualifier`, "Return only the jobs that you started for this function version", opens
+    # with no version or alias, so botocore's documentation names nothing; the guide authorizes the action "against the
+    # function ARN from the request" and its `qualifiedBy` names the member.
+    jobs = model({"ListJobs": {"FunctionName": "FunctionName", "Qualifier": "String"},
+                  "GetJob": {"FunctionName": "FunctionName", "JobId": "String"}})
+    jobs["shapes"]["FunctionName"] = _qualified_model()["shapes"]["FunctionName"]
+    jobs["shapes"]["ListJobsIn"]["members"]["Qualifier"]["documentation"] = (
+        "<p>Return only the jobs that you started for this function version.</p>")
+    table = {"qualifiedResources": [{"row": "ListJobs GetJob Function version N/A",
+                                     "operations": [{"operation": "ListJobs"}, {"operation": "GetJob"}],
+                                     "resources": ["Function version"]}]}
+    by = {**table, "qualifiedBy": {"named": "FunctionName", "qualifier": "Qualifier"}}
+    said = {**by, "requestFunctionArn": [{"actions": ["svc:ListJobs", "svc:GetJob"]}]}
+    members = {"FunctionName": "FunctionName", "Qualifier": "Qualifier"}
+    # Without the statement, the guide's member is no reading of an action's: botocore's documentation decides.
+    for source in (table, by):
+        assert r.qualified_resources("svc:ListJobs", "svc:ListJobs", [FUNCTION_ROW], source, QUALIFIED_FORMATS,
+                                     members, {"svc": jobs}) == [FUNCTION_ROW]
+    assert r.qualified_resources("svc:ListJobs", "svc:ListJobs", [FUNCTION_ROW], said, QUALIFIED_FORMATS, members,
+                                 {"svc": jobs}) == [
+        {**FUNCTION_ROW, "when": {"Qualifier": [None]}},
+        {"type": "function version", "fill": {"FunctionName": "FunctionName", "Version": "Qualifier"},
+         "arnOf": {"FunctionName": "function"}, "partialArn": True, "unless": {"Qualifier": [None]},
+         "apis": ["rest-json/2015-03-31"]}]
+    # A request without the member the guide names keeps its reading.
+    assert r.qualified_resources("svc:GetJob", "svc:GetJob", [FUNCTION_ROW], said, QUALIFIED_FORMATS,
+                                 {"FunctionName": "FunctionName", "JobId": "JobId"}, {"svc": jobs}) == [FUNCTION_ROW]
+
+
 def test_a_version_or_alias_the_guide_names_by_one_member_or_another_is_checked_without_a_qualifier_past_it(
         tmp_path, monkeypatch):
     # The Lambda guide: "a version ARN or alias ARN in the GetFunction FunctionName parameter, or by setting a value in
@@ -9210,7 +9250,8 @@ def test_the_operations_the_lambda_guide_restricts_to_a_version_or_alias_are_che
                                                                       "DeleteProvisioned")))
     assert qualified == ["lambda:AddPermission", "lambda:CreateFunctionUrlConfig", "lambda:DeleteFunctionUrlConfig",
                          "lambda:GetFunctionUrlConfig", "lambda:Invoke", "lambda:InvokeWithResponseStream",
-                         "lambda:ListDurableExecutionsByFunction", "lambda:RemovePermission",
+                         "lambda:ListDurableExecutionJobs", "lambda:ListDurableExecutionsByFunction",
+                         "lambda:RemovePermission",
                          "lambda:StopDurableExecutionsByFunction", "lambda:UpdateFunctionUrlConfig"]
 
 

@@ -23,7 +23,8 @@ public class AmplifyGen3RouteFilter implements ContainerRequestFilter {
     @Inject
     public AmplifyGen3RouteFilter(ResolvedServiceCatalog catalog) {
         this.route = new SignedServiceRoute(catalog, AmplifyGen3Service.SERVICE, INTERNAL_PREFIX,
-                SignedServiceRoute.under("/apps").or(SignedServiceRoute.under("/source-uploads"))
+                SignedServiceRoute.under("/apps").or(SignedServiceRoute.under("/domains"))
+                        .or(SignedServiceRoute.under("/source-uploads"))
                         .or(SignedServiceRoute.under("/violations")).or(SignedServiceRoute.under("/runtime")));
     }
 

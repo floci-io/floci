@@ -23,6 +23,15 @@ interface EmrQueryEngine {
      */
     int PORT = 8889;
     /**
+     * The port the coordinator and workers serve HTTPS on with in-transit encryption, unless the cluster's
+     * {@code <engine>-config} names another: "Presto on Amazon EMR uses port 8446 for internal HTTPS by default. The
+     * port used for internal communication must be the same port used for client HTTPS access to the Presto
+     * coordinator" (Release Guide, "Using SSL/TLS and configuring LDAPS with Presto"), {@code http-server.https.port}
+     * 8446 for Trino's coordinator and workers from emr-6.1.0 (Management Guide, "Understanding in-transit
+     * encryption").
+     */
+    int HTTPS_PORT = 8446;
+    /**
      * A catalog's name as Floci takes it: the engine's own, letters, digits and underscores, which the entrypoint
      * passes as the name of a shell variable.
      */
@@ -38,6 +47,11 @@ interface EmrQueryEngine {
     String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_ENGINE_PASSWORD_AUTHENTICATOR";
     /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
     String CATALOG_PREFIX = "FLOCI_ENGINE_CATALOG_";
+    /**
+     * The variable it writes the certificate chain of the cluster's certificates from, which its catalogs trust in the
+     * cluster's metastore where that serves TLS ({@link ClusterStorage.QueryEngine#metastoreTls}).
+     */
+    String METASTORE_CA_VARIABLE = "FLOCI_ENGINE_METASTORE_CA";
     /** The folder of the cluster's image that holds EMR's command for the engine's CLI ({@link #commandName}). */
     String COMMAND_FOLDER = "/usr/bin";
 
@@ -118,11 +132,12 @@ interface EmrQueryEngine {
 
     /**
      * The engine's catalogs, by name, for {@code connectors}, the cluster's {@code <engine>-connector-<catalog>}
-     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, and
-     * Floci's S3 and Glue at {@code endpoint} in {@code region}.
+     * classifications' properties by catalog: their metastore on the primary node, at {@code metastoreHost}, over TLS
+     * where it serves it ({@code metastoreTls}) and the engine reaches it so, and Floci's S3 and Glue at
+     * {@code endpoint} in {@code region}.
      */
     Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors, String metastoreHost,
-                                              String endpoint, String region);
+                                              boolean metastoreTls, String endpoint, String region);
 
     /**
      * Why the engine does not run with {@code config}, the cluster's {@code <engine>-config} properties, as it would
@@ -176,9 +191,22 @@ interface EmrQueryEngine {
         return EmrSparkSteps.port(config.get("http-server.http.port"), PORT);
     }
 
+    /**
+     * The port the engine serves clients on: where it serves HTTPS ({@code tls}), the {@code http-server.https.port} of
+     * the cluster's {@code <engine>-config}, or {@link #HTTPS_PORT}; else its {@link #port(Map)}.
+     */
+    static int port(Map<String, String> config, boolean tls) {
+        return tls ? EmrSparkSteps.port(config.get("http-server.https.port"), HTTPS_PORT) : port(config);
+    }
+
     /** The address a step's CLI reaches the coordinator at, on the primary node named {@code host}. */
     static String server(String host, int port) {
-        return "http://" + host + ":" + port;
+        return server(host, port, false);
+    }
+
+    /** The same, over HTTPS where the engine serves it ({@code tls}). */
+    static String server(String host, int port, boolean tls) {
+        return (tls ? "https://" : "http://") + host + ":" + port;
     }
 
     /** {@code properties} as the lines of a Java properties file, in their order. */

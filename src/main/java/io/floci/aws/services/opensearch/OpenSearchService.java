@@ -14,6 +14,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.AdvancedSecurityOptions;
+import io.floci.aws.services.opensearch.model.AuthorizedPrincipal;
 import io.floci.aws.services.opensearch.model.ClusterConfig;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.DomainEndpointOptions;
@@ -46,6 +47,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.UnaryOperator;
 
 /**
  * Domain metadata, scoped to an account and a region the way AWS scopes it: a domain name is
@@ -655,6 +657,24 @@ public class OpenSearchService implements ResourceProvider, StoredResourceArns {
             return Optional.of(findByArn(arn, accountId));
         } catch (AwsException e) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Changes who can create VPC endpoints for a domain of the caller. False, and nothing changed, when there is no
+     * such domain or it is being deleted.
+     */
+    boolean changeAuthorizedPrincipals(String domainName, String region,
+                                       UnaryOperator<List<AuthorizedPrincipal>> change) {
+        String accountId = regionResolver.getAccountId();
+        String key = storageKey(region, domainName);
+        synchronized (storedDomainLock(accountId, key)) {
+            Optional<Domain> domain = findDomain(accountId, region, domainName).filter(found -> !found.isDeleted());
+            domain.ifPresent(found -> {
+                found.setAuthorizedPrincipals(change.apply(found.getAuthorizedPrincipals()));
+                domainStore.putForAccount(accountId, key, found);
+            });
+            return domain.isPresent();
         }
     }
 

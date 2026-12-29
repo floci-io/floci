@@ -14,6 +14,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -55,19 +56,24 @@ final class ControlCatalogOntology {
     private static ObjectNode page(String member, String field, JsonNode request, String partition, String filteredBy,
                                    Predicate<JsonNode> filter) {
         List<JsonNode> items = new ArrayList<>();
-        for (JsonNode vendored : CATALOG.path(field)) {
-            JsonNode item = inPartition(vendored, partition);
-            if (filter.test(item)) {
+        for (JsonNode item : CATALOG.path(field)) {
+            if (filter.test(inPartition(item, partition))) {
                 items.add(item);
             }
         }
-        int limit = request.path("MaxResults").asInt(PAGE_SIZE);
-        PaginatedResult<JsonNode> page = Pagination.paginate(items, item -> JsonNodes.asText(item.path(ARN)), limit,
+        return page(member, items, item -> JsonNodes.asText(item.path(ARN)), request, PAGE_SIZE, filteredBy, partition);
+    }
+
+    /** The page of {@code items}, sorted by {@code cursor}, that the request asks for. */
+    static ObjectNode page(String member, List<JsonNode> items, Function<JsonNode, String> cursor, JsonNode request,
+                           int pageSize, String filteredBy, String partition) {
+        int limit = request.path("MaxResults").asInt(pageSize);
+        PaginatedResult<JsonNode> page = Pagination.paginate(items, cursor, limit,
                 request.path("NextToken").stringValue(null), member + ":" + filteredBy,
                 token -> validation("The NextToken parameter is not valid or expired."));
         ObjectNode response = MAPPER.createObjectNode();
         ArrayNode listed = response.putArray(member);
-        page.items().forEach(listed::add);
+        page.items().forEach(item -> listed.add(inPartition(item, partition)));
         if (page.nextToken() != null) {
             response.put("NextToken", page.nextToken());
         }
@@ -91,21 +97,32 @@ final class ControlCatalogOntology {
         return arn.isEmpty() || arn.equals(JsonNodes.asText(item.path(member).path(ARN)));
     }
 
-    /** A copy of {@code vendored} whose ARNs, its own and those of what it belongs to, are in {@code partition}. */
-    private static JsonNode inPartition(JsonNode vendored, String partition) {
-        ObjectNode item = (ObjectNode) vendored.deepCopy();
-        movePartition(item, partition);
-        for (String member : List.of(DOMAIN, OBJECTIVE)) {
-            if (item.get(member) instanceof ObjectNode owner) {
-                movePartition(owner, partition);
-            }
-        }
-        return item;
+    /** The items the catalog holds in {@code field}. */
+    static List<JsonNode> items(String field) {
+        List<JsonNode> items = new ArrayList<>();
+        CATALOG.path(field).forEach(items::add);
+        return items;
     }
 
-    private static void movePartition(ObjectNode named, String partition) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(JsonNodes.asText(named.path(ARN)));
-        named.put(ARN, AwsArnUtils.Arn.global(partition, arn.service(), "", arn.resource()).toString());
+    /** A copy of {@code vendored} whose ARNs are in {@code partition}. */
+    static JsonNode inPartition(JsonNode vendored, String partition) {
+        JsonNode copy = vendored.deepCopy();
+        movePartition(copy, partition);
+        return copy;
+    }
+
+    private static void movePartition(JsonNode node, String partition) {
+        if (node instanceof ObjectNode object) {
+            for (String member : List.copyOf(object.propertyNames())) {
+                JsonNode value = object.get(member);
+                if (value.isString() && AwsArnUtils.isArnFor(value.stringValue(null), "controlcatalog")) {
+                    AwsArnUtils.Arn arn = AwsArnUtils.parse(value.stringValue(null));
+                    object.put(member, AwsArnUtils.Arn.global(partition, arn.service(), "", arn.resource()).toString());
+                } else {
+                    movePartition(value, partition);
+                }
+            }
+        }
     }
 
     private static AwsException validation(String message) {

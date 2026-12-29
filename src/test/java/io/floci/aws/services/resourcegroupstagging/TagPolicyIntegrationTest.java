@@ -12,10 +12,14 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What the tagging API reports from a tag policy attached in Organizations, in a management account of this test's
@@ -112,6 +116,31 @@ class TagPolicyIntegrationTest {
                 .body("SummaryList.find { it.TargetId == '" + MANAGEMENT_ACCOUNT + "' }.NonCompliantResources",
                         equalTo(1))
                 .body("SummaryList.find { it.TargetId == '" + member + "' }.NonCompliantResources", equalTo(2));
+
+        tagging("DescribeReportCreation", "{}").statusCode(200).body("Status", equalTo("NO REPORT"));
+        tagging("StartReportCreation", "{\"S3Bucket\":\"tag-report-missing\"}").statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"));
+        tagging("StartReportCreation", "{\"S3Bucket\":\"No\"}").statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        tagging(member, "StartReportCreation", "{\"S3Bucket\":\"tag-reports\"}").statusCode(400)
+                .body("__type", equalTo("ConstraintViolationException"));
+        String s3 = EnforcementFixtures.auth(MANAGEMENT_ACCOUNT, "us-east-1", "s3");
+        given().header("Authorization", s3).put("/tag-reports").then().statusCode(200);
+        tagging("StartReportCreation", "{\"S3Bucket\":\"tag-reports\"}").statusCode(200)
+                .body("$", anEmptyMap());
+        String location = tagging("DescribeReportCreation", "{}").statusCode(200)
+                .body("Status", equalTo("SUCCEEDED"))
+                .body("S3Location", matchesPattern(
+                        "s3://tag-reports/AwsTagPolicies/o-[a-z0-9]+/[0-9-]{10}T[0-9:]{8}Z/report\\.csv"))
+                .extract().path("S3Location");
+        List<String> lines = given().header("Authorization", s3).get("/" + location.substring("s3://".length()))
+                .then().statusCode(200).extract().asString().lines().toList();
+        assertEquals("AccountId,Region,ResourceType,ComplianceStatus,NoncompliantKeys,KeysWithNoncompliantValues,"
+                + "ResourceARN", lines.getFirst());
+        assertTrue(lines.contains(MANAGEMENT_ACCOUNT + ",us-east-1,ec2:instance,FALSE,cost,Cost," + instance));
+        assertTrue(lines.contains(member + ",us-east-1,ec2:instance,FALSE,cost,Cost,arn:aws:ec2:us-east-1:" + member
+                + ":instance/i-3"));
+        assertEquals(5, lines.size());
     }
 
     private static ValidatableResponse tagging(String action, String body) {

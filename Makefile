@@ -121,6 +121,8 @@
 # generated from botocore's WAFv2 model by tools/aws/regen_wafv2_api_key_shapes.py.
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
+# src/main/resources/aws/opensearch-request-shapes.json, the OpenSearch Service request constraints of the VPC endpoint
+# access operations, is generated from botocore's OpenSearch model by tools/aws/regen_opensearch_shapes.py.
 # src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
 # and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
 # tools/aws/regen_route53_shapes.py.
@@ -577,7 +579,7 @@ MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
 	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
 	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
 
-control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
+control-catalog-fetch: ## Read the domains, objectives, controls and control mappings of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
 
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
@@ -751,6 +753,7 @@ aws-data-sync-botocore: ## Regenerate only the AWS data derived from botocore, s
 	$(PYTHON) tools/aws/regen_servicequotas_shapes.py
 	$(PYTHON) tools/aws/regen_autoscaling_shapes.py
 	$(PYTHON) tools/aws/regen_tagging_shapes.py
+	$(PYTHON) tools/aws/regen_opensearch_shapes.py
 	$(PYTHON) tools/aws/regen_route53_shapes.py
 	$(PYTHON) tools/aws/regen_control_catalog_shapes.py
 	$(PYTHON) tools/aws/regen_cloudcontrol_shapes.py
@@ -1028,6 +1031,10 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(PYTHON) tools/aws/regen_tagging_shapes.py --check || { \
 		echo "error: Resource Groups Tagging API request shapes are out of date; run 'make aws-data-sync'."; \
+		exit 1; \
+	}
+	@$(PYTHON) tools/aws/regen_opensearch_shapes.py --check || { \
+		echo "error: OpenSearch Service request shapes are out of date; run 'make aws-data-sync'."; \
 		exit 1; \
 	}
 	@$(PYTHON) tools/aws/regen_route53_shapes.py --check || { \
@@ -1794,6 +1801,7 @@ IAM_REQUEST_RESOURCES_PATHS := src/main/resources/aws/iam-request-resources.json
 	tools/aws/test_fetch_ses_override_permissions.py \
 	tools/aws/sources/lambda-permissions.json tools/aws/fetch_lambda_permissions.py \
 	tools/aws/test_fetch_lambda_permissions.py tools/aws/vendored_sources.py tools/aws/test_vendored_sources.py \
+	tools/aws/fetch_sns_source_keys.py tools/aws/fetch_service_principal_grants.py \
 	tools/aws/sources/rds-cluster-group-permissions.json tools/aws/fetch_rds_cluster_group_permissions.py \
 	tools/aws/test_fetch_rds_cluster_group_permissions.py \
 	tools/aws/sources/verifiedpermissions-alias-permissions.json \
@@ -2125,7 +2133,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IAM_ACCESS_DENIED_MESSAGES_PATHS)" "the policy types an access denied message names"; then \
 		$(MAKE) --no-print-directory iam-access-denied-messages-verify || accessdenied=$$?; \
 	fi; \
-	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; then \
+	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives, controls and control mappings of AWS Control Catalog"; then \
 		$(MAKE) --no-print-directory control-catalog-verify || controlcatalog=$$?; \
 	fi; \
 	if covers "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; then \

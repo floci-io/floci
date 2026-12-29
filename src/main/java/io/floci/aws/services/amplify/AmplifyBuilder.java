@@ -8,6 +8,7 @@ import io.floci.aws.services.amplify.AmplifyBuildSpec.Phase;
 import io.floci.aws.services.amplify.AmplifyBuildSpec.Tests;
 import io.floci.aws.services.amplify.BuildContainers.Build;
 import io.floci.aws.services.amplify.BuildContainers.Log;
+import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,8 +19,6 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,7 +27,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -46,7 +44,6 @@ public class AmplifyBuilder implements AccountPurgeable {
     private static final String FOLDER = BuildContainers.FOLDER;
     private static final String SOURCE = BuildContainers.SOURCE;
     private static final String OUTPUT = BuildContainers.OUTPUT;
-    private static final String COMMIT = FOLDER + "/commit";
     private static final String SCRIPT = "build.sh";
     private static final String TEST_SCRIPT = "test.sh";
     private static final String TESTS_DISABLED = "USER_DISABLE_TESTS";
@@ -99,10 +96,6 @@ public class AmplifyBuilder implements AccountPurgeable {
         void testing();
     }
 
-    /** The commit a build is of. */
-    record Commit(String id, double time, String message) {
-    }
-
     /**
      * Makes the build of {@code job} one that can be stopped, which {@link #build} may be long in starting. Whoever
      * accepts a build calls {@link #forget} once its worker is done.
@@ -143,8 +136,7 @@ public class AmplifyBuilder implements AccountPurgeable {
             containers.start(build, config.services().amplify().defaultBuildImage(),
                     job.appId() + "/" + job.branchName() + "/" + job.number(), job.region(), request.timeout());
             output.line("Cloning " + request.repository());
-            containers.run(build, "/", cloneVariables(request), cloneScript(FOLDER), output);
-            Commit commit = commit(build.containerId());
+            Commit commit = RepositoryClone.run(containers, build, cloneVariables(request), output);
             progress.cloned(commit);
             output.line("Building commit " + commit.id());
             spec = spec(build.containerId(), request);
@@ -214,81 +206,13 @@ public class AmplifyBuilder implements AccountPurgeable {
     /** The variables of the clone alone, so that no command of the build sees the token. */
     Map<String, String> cloneVariables(Request request) {
         Job job = request.job();
-        Map<String, String> variables = new LinkedHashMap<>();
-        // Without a token Git asks for no password, which nothing could answer.
-        variables.put("GIT_TERMINAL_PROMPT", "0");
-        variables.put("FLOCI_REPOSITORY", request.repository());
-        variables.put("FLOCI_BRANCH", job.branchName());
-        variables.put("FLOCI_COMMIT", request.commitId() == null ? "" : request.commitId());
+        Map<String, String> variables = RepositoryClone.variables(request.repository(), job.branchName(),
+                request.commitId());
         RepositoryToken token = tokens.get(new AppKey(job.accountId(), job.region(), job.appId()));
         if (token != null && request.repository().equals(token.repository())) {
-            variables.putAll(login(request.repository(), token.token()));
+            variables.putAll(RepositoryClone.login(request.repository(), token.token()));
         }
         return variables;
-    }
-
-    /** What Git signs in to {@code repository} with, and to no other host. Empty for one that is not at an HTTP URL. */
-    static Map<String, String> login(String repository, String token) {
-        URI uri;
-        try {
-            uri = new URI(repository);
-        } catch (URISyntaxException e) {
-            LOG.debugv("The repository of an Amplify app is not at a URL: {0}", e.getMessage());
-            return Map.of();
-        }
-        if (uri.getHost() == null || !AmplifySiteFiles.isHttp(uri.getScheme())) {
-            return Map.of();
-        }
-        String host = uri.getPort() < 0 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
-        return Map.of("FLOCI_HOST", host, "FLOCI_USER", tokenUser(uri.getHost()), "FLOCI_TOKEN", token);
-    }
-
-    /** The user name each provider documents for Git with an access token. The others take any. */
-    private static String tokenUser(String host) {
-        return switch (host.toLowerCase(Locale.ROOT)) {
-            case "bitbucket.org" -> "x-token-auth";
-            case "gitlab.com" -> "oauth2";
-            default -> "x-access-token";
-        };
-    }
-
-    /** Clones the repository into {@code folder}. Git asks a program there for the login, so no command line has it. */
-    static String cloneScript(String folder) {
-        return """
-                mkdir -p %1$s
-                if [ -n "$FLOCI_TOKEN" ]; then
-                  cat > %1$s/askpass <<'END'
-                #!/bin/sh
-                case "$1" in
-                  *"//$FLOCI_HOST'"*|*"@$FLOCI_HOST'"*) ;;
-                  *) exit 1 ;;
-                esac
-                case "$1" in
-                  Username*) echo "$FLOCI_USER" ;;
-                  *) echo "$FLOCI_TOKEN" ;;
-                esac
-                END
-                  chmod 700 %1$s/askpass
-                  export GIT_ASKPASS=%1$s/askpass
-                fi
-                git clone --quiet --branch="$FLOCI_BRANCH" -- "$FLOCI_REPOSITORY" %2$s
-                cd %2$s
-                if [ -n "$FLOCI_COMMIT" ]; then
-                  commit=$(git rev-parse --verify --quiet --end-of-options "$FLOCI_COMMIT^{commit}") || {
-                    echo "The branch has no commit $FLOCI_COMMIT."
-                    exit 1
-                  }
-                  git checkout --quiet --detach "$commit"
-                fi
-                git log -1 --format='%%H%%n%%ct%%n%%s' > %3$s
-                """.formatted(folder, folder + "/source", folder + "/commit");
-    }
-
-    private Commit commit(String containerId) throws IOException {
-        String[] lines = containers.read(containerId,
-                COMMIT).orElseThrow(() -> new IOException("The clone has no commit."))
-                .split("\n", 3);
-        return new Commit(lines[0], Double.parseDouble(lines[1]), lines[2].strip());
     }
 
     private AmplifyBuildSpec spec(String containerId, Request request) {

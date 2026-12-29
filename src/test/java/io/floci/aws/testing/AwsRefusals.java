@@ -14,9 +14,14 @@ public final class AwsRefusals {
 
     /** Asserts that {@code call} is refused with {@code code} and exactly {@code message} at HTTP 400. */
     public static void assertRefused(String code, String message, Executable call) {
+        assertRefused(code, 400, message, call);
+    }
+
+    /** Asserts that {@code call} is refused with {@code code} and exactly {@code message} at HTTP {@code status}. */
+    public static void assertRefused(String code, int status, String message, Executable call) {
         AwsException refused = assertThrows(AwsException.class, call);
         assertEquals(code, refused.getErrorCode());
         assertEquals(message, refused.getMessage());
-        assertEquals(400, refused.getHttpStatus());
+        assertEquals(status, refused.getHttpStatus());
     }
 }

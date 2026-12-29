@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_cfn_property_types.py",
     "schemas": "https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip",
-    "retrieved": "2026-12-28",
+    "retrieved": "2026-12-29",
     "note": "make cfn-property-types-verify checks the file against AWS."
   },
   "operations": {
@@ -11,6 +11,7 @@
     "AWS::Amplify::Domain": "AWS::Amplify::Domain",
     "AWS::Amplify::Webhook": "AWS::Amplify::Webhook",
     "AWS::AmplifyGen3::App": "AWS::AmplifyGen3::App",
+    "AWS::AmplifyGen3::DomainAssociation": "AWS::AmplifyGen3::DomainAssociation",
     "AWS::AmplifyGen3::Environment": "AWS::AmplifyGen3::Environment",
     "AWS::AmplifyUIBuilder::Component": "AWS::AmplifyUIBuilder::Component",
     "AWS::AmplifyUIBuilder::Form": "AWS::AmplifyUIBuilder::Form",
@@ -1137,6 +1138,107 @@
       "minLength": 1,
       "maxLength": 2048,
       "pattern": "^arn:(aws|aws-cn|aws-us-gov):s3:::[a-z0-9][a-z0-9.-]*$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation": {
+      "type": "structure",
+      "members": {
+        "AppName": "AWS::AmplifyGen3::DomainAssociation.AppName",
+        "DomainName": "AWS::AmplifyGen3::DomainAssociation.DomainName",
+        "DomainAssociationArn": "AWS::AmplifyGen3::DomainAssociation.DomainAssociationArn",
+        "Routing": "AWS::AmplifyGen3::DomainAssociation/Routing",
+        "DnsManagementType": "String",
+        "CreatedAt": "String",
+        "Tags": "AWS::AmplifyGen3::DomainAssociation.Tags"
+      },
+      "required": [
+        "AppName",
+        "DomainName",
+        "Routing",
+        "DnsManagementType"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation.AppName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "AWS::AmplifyGen3::DomainAssociation.DomainAssociationArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^arn:(aws|aws-cn|aws-us-gov):amplifygen3:[a-z0-9-]+:[0-9]{12}:app/[a-zA-Z0-9]([a-zA-Z0-9_-]*[a-zA-Z0-9])?/domain/([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.){1,31}[a-z]{2,}$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation.DomainName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 64,
+      "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.){1,31}[a-z]{2,}$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation.Tags": {
+      "type": "list",
+      "member": "AWS::AmplifyGen3::DomainAssociation/Tag",
+      "uniqueItems": true
+    },
+    "AWS::AmplifyGen3::DomainAssociation/AliasRouting": {
+      "type": "structure",
+      "members": {
+        "AliasArn": "AWS::AmplifyGen3::DomainAssociation/AliasRouting.AliasArn"
+      },
+      "required": [
+        "AliasArn"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/AliasRouting.AliasArn": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "AWS::AmplifyGen3::DomainAssociation/RedirectRouting": {
+      "type": "structure",
+      "members": {
+        "TargetUrl": "AWS::AmplifyGen3::DomainAssociation/RedirectRouting.TargetUrl",
+        "StatusCode": "String"
+      },
+      "required": [
+        "TargetUrl",
+        "StatusCode"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/RedirectRouting.TargetUrl": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 2048,
+      "pattern": "^https://.*$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Routing": {
+      "type": "structure",
+      "members": {
+        "Alias": "AWS::AmplifyGen3::DomainAssociation/AliasRouting",
+        "Redirect": "AWS::AmplifyGen3::DomainAssociation/RedirectRouting"
+      }
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag": {
+      "type": "structure",
+      "members": {
+        "Key": "AWS::AmplifyGen3::DomainAssociation/Tag.Key",
+        "Value": "AWS::AmplifyGen3::DomainAssociation/Tag.Value"
+      },
+      "required": [
+        "Key",
+        "Value"
+      ]
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag.Key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]+$"
+    },
+    "AWS::AmplifyGen3::DomainAssociation/Tag.Value": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 256,
+      "pattern": "^[a-zA-Z0-9 _\\.:\\/=+\\-@]*$"
     },
     "AWS::AmplifyGen3::Environment": {
       "type": "structure",

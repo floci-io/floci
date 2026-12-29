@@ -685,9 +685,14 @@ public class CloudMapService implements StoredResourceArns {
 
     public DiscoverResult discoverInstances(String namespaceName, String serviceName,
                                             String healthFilter, Map<String, String> queryParameters,
+                                            Map<String, String> optionalParameters,
                                             Integer maxResults, String region) {
         Service service = resolveService(namespaceName, serviceName, region);
         List<Instance> filtered = filterInstances(service.getId(), healthFilter, queryParameters, region);
+        List<Instance> preferred = withAttributes(filtered, optionalParameters);
+        if (!preferred.isEmpty()) {
+            filtered = preferred;
+        }
         if (maxResults != null && maxResults > 0 && filtered.size() > maxResults) {
             filtered = filtered.subList(0, maxResults);
         }
@@ -706,14 +711,17 @@ public class CloudMapService implements StoredResourceArns {
 
     private List<Instance> filterInstances(List<Instance> instances, String healthFilter,
                                             Map<String, String> queryParameters) {
-        List<Instance> filtered = applyHealthFilter(instances, healthFilter);
-        if (queryParameters != null && !queryParameters.isEmpty()) {
-            filtered = filtered.stream()
-                    .filter(i -> queryParameters.entrySet().stream()
-                            .allMatch(e -> e.getValue().equals(attributesOf(i).get(e.getKey()))))
-                    .toList();
+        return withAttributes(applyHealthFilter(instances, healthFilter), queryParameters);
+    }
+
+    private static List<Instance> withAttributes(List<Instance> instances, Map<String, String> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return instances;
         }
-        return filtered;
+        return instances.stream()
+                .filter(i -> attributes.entrySet().stream()
+                        .allMatch(e -> e.getValue().equals(attributesOf(i).get(e.getKey()))))
+                .toList();
     }
 
     private static Map<String, String> attributesOf(Instance instance) {

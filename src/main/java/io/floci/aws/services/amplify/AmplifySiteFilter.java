@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  */
 @Provider
 @PreMatching
-@Priority(16)
+@Priority(17) // after Gen3SiteFilter (16), which has a custom domain of both only when it came later
 public class AmplifySiteFilter implements ContainerRequestFilter {
 
     /** Set on a request that is routed to a site, for the filters that route by host after this one. */
@@ -66,7 +66,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
-        if (host == null || isRouted(request)) {
+        if (host == null || isRouted(request) || Boolean.TRUE.equals(request.getProperty(ROUTED_PROPERTY))) {
             return;
         }
         if (WEBHOOK_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches()

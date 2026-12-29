@@ -15,7 +15,8 @@ final class ControlCatalogRequestShapes {
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/control-catalog-request-shapes.json", "Control Catalog request shapes",
             RequestConstraintCheck.standardMessages("ValidationException"),
-            RequestConstraintCheck.ViolationOrder.STANDARD, null, SmithyValidationErrors.Violations.WITHOUT_VALUES);
+            new RequestConstraintCheck.ViolationOrder(false, false, false), null, SmithyValidationErrors.Violations.WITHOUT_VALUES)
+            .withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES);
 
     private ControlCatalogRequestShapes() {
     }

@@ -24,6 +24,15 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `PutEnvironmentVariables` | Sets environment variables. |
 | `ListEnvironmentVariables` | Lists environment variables, in pages. |
 | `DeleteEnvironmentVariables` | Deletes environment variables. |
+| `PutIdentityProviderConfig` | Sets the identity provider of an app. |
+| `GetIdentityProviderConfig` | Returns the identity provider of an app, without its client secret. |
+| `DeleteIdentityProviderConfig` | Deletes the identity provider of an app that no environment uses. |
+| `RotateIdentityProviderSecret` | Replaces the client secret of the identity provider. |
+| `EnableAccessControl` | Has the visitors of an environment sign in. |
+| `UpdateAccessControl` | Changes which deployments need a sign-in and who is let in. |
+| `DisableAccessControl` | Makes an environment public again. |
+| `GetAccessControl` | Returns the access control of an environment. |
+| `ListAccessControls` | Lists the access control of an app's environments, in pages. |
 | `ListPlanViolations` | Lists what of the account does not fit a plan. |
 | `CreateSourceUpload` | Creates an upload and the URL to put its zip to. |
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
@@ -39,11 +48,18 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `UpdateAliasRouting` | Routes an alias to another deployment, at once or gradually. |
 | `DeleteAlias` | Deletes an alias. The next deployment that succeeds gets a new one. |
 | `CancelGradualRollout` | Returns all traffic to the deployment before a rollout. |
+| `CreateDomainAssociation` | Connects a custom domain to an environment or a redirect. |
+| `ListDomainAssociationsForApp` | Lists the domains of an app, in pages. |
+| `ListDomainAssociationsForAccount` | Lists the domains of the Region, in pages. |
+| `GetDomainAssociation` | Returns a domain with its status and the DNS records it needs. |
+| `UpdateDomainAssociation` | Changes where a domain leads, and starts one that failed again. |
+| `DeleteDomainAssociation` | Deletes a domain and its routing record. |
+| `GetDomainConnectUrl` | Answers that no registrar is supported. |
 | `ResetCache` | Checks the request. Floci caches no site, so nothing is left to remove. |
 | `StartCacheRevalidation` | Checks the request. Floci caches no site, so nothing is left to revalidate. |
 <!-- floci:actions:end -->
 
-`TagResource`, `UntagResource` and `ListTagsForResource` work on apps and environments.
+`TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
 
 ## Usage
 
@@ -73,17 +89,22 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
-  be deleted. An upload can have 10,000 files of 100 MB each. A `GitSource` is refused.
+  be deleted. An upload can have 10,000 files of 100 MB each.
+- A `GitSource` builds a branch or tag of the repository the app is connected to. It is cloned in the build container
+  without signing in, so it must be public. A push starts no deployment, and a request without a `SourceConfig` is
+  refused, since AWS does not document what it deploys.
 - The files of a `PREBUILT_ARTIFACT` are deployed as they are. `SOURCE_CODE` is built first, which needs Docker: the
   `install` and `build` commands of the `deploy` block in `amplify.jsonc`, or those stored on the app, run in a
   `node:24` container for up to an hour, and the files of `output_directory` are deployed.
-  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash.
+  `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` sets another image, which needs Bash, and Git for a repository.
 - A build has the environment's variables with the scope `BUILD` or `ALL`. Its log is written when it ends, to the
   stream of the deployment's ID in the log group `/aws/amplifygen3/<app>/build`.
 - An output with a `deployment-manifest.json`, as the adapters of AWS write it, is an app with a server. One that
   cannot be applied fails the deployment with the reason, and so does a server of more than 512 MB.
-- The uploads to one environment are deployed one at a time. Of those that wait only the newest runs, and the older ones
-  end as `CANCELLED`. The last 50 that succeeded are kept, and older ones become `EXPIRED`.
+- The uploads to one environment are deployed one at a time, and so are the deployments of each branch.
+  Of those that wait only the newest runs, and the older ones end as `CANCELLED`. The last 50 that succeeded are kept,
+  and older ones become `EXPIRED`.
+- A build that ends after a newer deployment has succeeded gets no traffic.
 - An environment gets its alias with its first deployment that succeeds: `preview`, `production` or `env-<name>`. With
   `AUTO_ROUTE_TO_LATEST` the alias follows the latest one, and with `MANUAL` it stays on the first until
   `UpdateAliasRouting`.
@@ -134,15 +155,71 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 
+### Custom domains
+
+A domain serves an environment or redirects. Without a real DNS name, name it in the `Host` header:
+
+```bash
+aws amplifygen3 create-domain-association --app-name shop --domain-name www.shop.test \
+  --dns-management-type MANUAL --routing "alias={AliasArn=$ALIAS_ARN}"
+curl -H "Host: www.shop.test" http://localhost:4566/
+```
+
+- Floci looks for the domain's records in the public hosted zones of its Route 53. Where it has none for the name, the
+  records count as added after `FLOCI_SERVICES_ACM_VALIDATION_WAIT_SECONDS`, which is at once by default. A domain that
+  waits for more than 72 hours fails, and an update starts it again.
+- With `ROUTE_53` the records are written to the closest public hosted zone of the account. A record the zone already
+  has for the domain is not replaced, and fails it. `DeleteDomainAssociation` removes only the routing record.
+- With `NS_DELEGATION` the domain gets a hosted zone of its own. It stays when the domain is deleted, which is Floci's
+  own choice, and serves the domain again when it is added again.
+- A host name is of one domain of the account, also across [AWS Amplify](amplify.md). One that another account or Region
+  has needs the TXT record `_amplify-challenge.<domain>`. AWS does not document its value. Floci only accepts the record
+  in a public hosted zone of its Route 53, since a wait proves nothing.
+- A domain that is active stays so when its alias is deleted, and answers with a 404 until an update routes it to
+  another alias. AWS does not document that.
+- CAA records have to allow Amazon. `example.com` and its subdomains fail, as ACM holds them back for a review.
+- A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.
+- `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
+- With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
+
+### Access control
+
+Visitors of an environment with access control sign in first, with the identity provider of the app:
+
+```bash
+aws amplifygen3 put-identity-provider-config --app-name shop --identity-provider-name pool \
+  --identity-provider-config "Oidc={IssuerUrl=https://cognito-idp.us-east-1.amazonaws.com/$POOL,ClientId=$ID,ClientSecret=$SECRET}"
+aws amplifygen3 enable-access-control --app-name shop --environment-name preview
+```
+
+- The issuer of a user pool on AWS names Floci's pool with that ID. Another provider needs an `https` issuer that
+  answers within 3 seconds, with its endpoints at `https` URLs too.
+- The callback URL is `https://auth.amplify.app/callback`. For a site opened by its local name it has that name's
+  scheme, suffix and port, such as `http://auth.amplify.localhost.floci.io:4566/callback`. Add the one you use to the
+  client of the provider.
+- Floci asks the provider for the scope `openid`. For another, such as `openid email` for a rule on `email`, set `scope`
+  in `AuthorizeRequestParams`. AWS does not document the scope it asks for.
+- With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
+  checks none. The session lasts 8 hours, which is Floci's own choice.
+- With `NON_ACTIVE_DEPLOYMENTS` a page that skew protection keeps on an older deployment needs a sign-in for its files.
+- A change is in effect at once. `EnableAccessControl` answers `ENABLING`, a new rule `UPDATING`, and after
+  `DisableAccessControl` nothing of the settings is left.
+- Sessions are kept in memory, so after a restart visitors sign in again. AWS does not document the names of its
+  cookies. Floci's are `amplify-session` and `amplify-visitor`.
+- The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.
+
 ## CloudFormation
 
 `AWS::AmplifyGen3::App` holds the settings and variables of its production and preview environments, and
-`AWS::AmplifyGen3::Environment` is a custom one. `Ref` returns the ARN of each.
+`AWS::AmplifyGen3::Environment` is a custom one. `AWS::AmplifyGen3::DomainAssociation` is a custom domain. `Ref` returns
+the ARN of each.
 
 - `Fn::GetAtt` returns the attributes of the two environments by path, such as
   `ProductionEnvironment.EnvironmentArn`. The log group of the access logs is there while they are delivered.
 - A new `AppName` or `EnvironmentName` replaces the resource. A changed `ProductionBranch`, or an app's `SourceConfig`
   that is added or dropped, needs a new `AppName` in the same update: a stack cannot replace an app that keeps its name.
+- A stack does not wait until a domain is active. Another `AppName` or `DnsManagementType` needs a new `DomainName` in
+  the same update.
 - An update that drops the `Backend` of an app, the `SourceConfig` of an `Environment` or the environment variables
   removes them. Another setting that is dropped keeps its value.
 

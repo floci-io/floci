@@ -18,6 +18,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
 import io.floci.aws.services.ec2.model.Image;
+import io.floci.aws.services.ec2.model.KeyPair;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Placement;
@@ -2646,6 +2647,35 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("ebs"), fromAmazon.get("ec2:RootDeviceType"));
         assertEquals(List.of("123456789012"), fromOwn.get("ec2:Owner"));
         assertEquals(List.of("false"), fromOwn.get("ec2:Public"));
+    }
+
+    /** A key pair's {@code ec2:KeyPairName} is the name EC2 holds it under. */
+    @Test
+    void aKeyPairsNameKeyIsItsKeyName() {
+        KeyPair keyPair = new KeyPair();
+        keyPair.setKeyName("held-key");
+        keyPair.setKeyPairId("key-0123456789abcdef0");
+        when(ec2Service.heldResources("us-east-1", "key-pair", List.of("held-key")))
+                .thenReturn(Map.of("held-key", keyPair));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1:123456789012:key-pair/held-key", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("held-key"), context.get("ec2:KeyPairName"));
+    }
+
+    /** An image's {@code ec2:ImageType} is the type DescribeImages reports for it, {@code machine}. */
+    @Test
+    void anImagesTypeKeyIsTheTypeDescribeImagesReports() {
+        Image image = new Image();
+        image.setImageId("ami-own");
+        when(ec2Service.heldResources("us-east-1", "image", List.of("ami-own")))
+                .thenReturn(Map.of("ami-own", image));
+
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+                "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
+
+        assertEquals(List.of("machine"), context.get("ec2:ImageType"));
     }
 
     @Test

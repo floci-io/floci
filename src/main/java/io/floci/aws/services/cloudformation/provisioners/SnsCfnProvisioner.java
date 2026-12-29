@@ -10,13 +10,14 @@ import io.floci.aws.services.sns.model.Topic;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -46,6 +47,14 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     /** The tag keys the last deployment wrote: the next update removes the ones its template omits. */
     static final String TAG_KEYS_ATTR = "__FlociSnsTopicTagKeys";
     private static final String TAG_SNAPSHOT = "topicTags";
+
+    /** What an update in place writes, the role first: a missing firehose role is refused before any other write. */
+    private static final List<String> SUBSCRIPTION_ATTRIBUTES = List.of("SubscriptionRoleArn", "FilterPolicy",
+            "FilterPolicyScope", "RawMessageDelivery", "RedrivePolicy");
+    /** What one of them has unset, where that is not the empty value. */
+    private static final Map<String, String> SUBSCRIPTION_DEFAULTS =
+            Map.of("FilterPolicyScope", "MessageAttributes", "RawMessageDelivery", "false");
+    private static final String SUBSCRIPTION_SNAPSHOT_ATTR = CfnRollback.SNS_SUBSCRIPTION_UPDATE_SNAPSHOT_ATTR;
 
     private final SnsService snsService;
 
@@ -88,11 +97,20 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(PRIOR_INLINE_ATTR);
         resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(SUBSCRIPTION_SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
+        JsonNode subscription = CfnRollback.updateSnapshot(resource, SUBSCRIPTION_SNAPSHOT_ATTR);
+        if (subscription != null) {
+            subscription.path("attributes").properties().forEach(attribute -> snsService.setSubscriptionAttribute(
+                    CfnRollback.snapshotText(subscription, "subscriptionArn"), attribute.getKey(),
+                    JsonNodes.asText(attribute.getValue()), CfnRollback.snapshotText(subscription, "region")));
+            resource.getAttributes().remove(SUBSCRIPTION_SNAPSHOT_ATTR);
+            return true;
+        }
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, TOPIC_SNAPSHOT_ATTR);
         boolean restored = false;
         if (snapshot != null) {
@@ -103,12 +121,16 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             snapshot.path("subscriptions").forEach(arn -> added.add(JsonNodes.asText(arn)));
             restored = restoreTopic(resource, CfnRollback.snapshotText(snapshot, "topicArn"),
                     CfnRollback.snapshotText(snapshot, "region"), prior, added, snapshot.get(TAG_SNAPSHOT));
+            if (restored) {
+                resubscribe(resource, snapshot);
+            }
         }
         boolean revertedReplacement = ReplacementCleanup.rollback(resource, this::delete);
         if (restored || revertedReplacement) {
             resource.getAttributes().remove(TOPIC_SNAPSHOT_ATTR);
         }
         if (!revertedReplacement) {
+            // An earlier version recorded that the update removed an inline subscription, but not which one.
             return restored && !snapshot.path("removedSubscription").asBoolean(false);
         }
         String prior = resource.getAttributes().remove(PRIOR_INLINE_ATTR);
@@ -267,12 +289,9 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
                 desired.put("DisplayName", "");
             }
         }
-        // Keep the live values, including an absent one, for both adoption and in-place updates.
-        boolean snapshotTopic = ctx.isUpdate() && !created
-                && (!ctx.priorPhysicalId().equals(topic.getTopicArn())
-                        || desired.containsKey("KmsMasterKeyId")
-                        || changesTags
-                        || !Collections.disjoint(desired.keySet(), DELIVERY_DEFAULTS.keySet()));
+        // Keep the live values, including an absent one, for adoption and for every in-place update: the
+        // rollback puts back an attribute, a tag or an inline subscription the update changed.
+        boolean snapshotTopic = ctx.isUpdate() && !created;
         Map<String, String> priorAttributes = new HashMap<>();
         if (snapshotTopic) {
             desired.keySet().forEach(name -> {
@@ -320,10 +339,14 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
         if (snapshotTopic) {
             ObjectNode snapshot = MAPPER.createObjectNode();
-            // Restoring attributes cannot recreate an inline subscription the update deleted.
-            if (!replaced && existing.stream().map(sub -> INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn())
-                    .anyMatch(name -> attributesBefore.containsKey(name) && !r.getAttributes().containsKey(name))) {
-                snapshot.put("removedSubscription", true);
+            if (!replaced) {
+                ArrayNode removed = snapshot.putArray("removedSubscriptions");
+                for (Subscription sub : existing) {
+                    String mark = INLINE_SUBSCRIPTION_PREFIX + sub.getSubscriptionArn();
+                    if (attributesBefore.containsKey(mark) && !r.getAttributes().containsKey(mark)) {
+                        removed.addObject().put("protocol", sub.getProtocol()).put("endpoint", sub.getEndpoint());
+                    }
+                }
             }
             snapshot.put("topicArn", topic.getTopicArn());
             snapshot.put("region", ctx.region());
@@ -363,6 +386,20 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
             Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, tagSnapshot);
         }
         return true;
+    }
+
+    /** Subscribes the endpoints of the inline subscriptions the update removed again, each under a new ARN. */
+    private void resubscribe(StackResource resource, JsonNode snapshot) {
+        for (JsonNode removed : snapshot.path("removedSubscriptions")) {
+            SnsService.SubscriptionCreation creation = snsService.subscribeWithStatus(
+                    CfnRollback.snapshotText(snapshot, "topicArn"), CfnRollback.snapshotText(removed, "protocol"),
+                    CfnRollback.snapshotText(removed, "endpoint"), CfnRollback.snapshotText(snapshot, "region"),
+                    Map.of());
+            if (creation.created()) {
+                resource.getAttributes().put(
+                        INLINE_SUBSCRIPTION_PREFIX + creation.subscription().getSubscriptionArn(), "true");
+            }
+        }
     }
 
     private void reconcileTags(String topicArn, String region, Collection<String> managedKeys,
@@ -451,32 +488,38 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         if (inPlace) {
             subscriptionArn = ctx.priorPhysicalId();
             // A subscription removed outside the stack is not updated or adopted: NotFound before any write.
-            snsService.getSubscriptionAttributes(subscriptionArn, ctx.region());
-            // Validate the firehose role before changing other attributes, including a removed role.
-            if (attributes.containsKey("SubscriptionRoleArn") || ctx.previouslyDeclared("SubscriptionRoleArn")) {
-                snsService.setSubscriptionAttribute(subscriptionArn, "SubscriptionRoleArn",
-                        attributes.getOrDefault("SubscriptionRoleArn", ""), ctx.region());
-            }
-            Map<String, String> desired = new HashMap<>(attributes);
-            desired.remove("SubscriptionRoleArn");
-            for (String policy : List.of("FilterPolicy", "RedrivePolicy")) {
-                if (!desired.containsKey(policy) && ctx.previouslyDeclared(policy)) {
-                    desired.put(policy, "");
-                }
-            }
-            if (!desired.containsKey("RawMessageDelivery") && ctx.previouslyDeclared("RawMessageDelivery")) {
-                desired.put("RawMessageDelivery", "false");
-            }
-            if (!desired.containsKey("FilterPolicyScope") && ctx.previouslyDeclared("FilterPolicyScope")) {
-                desired.put("FilterPolicyScope", "MessageAttributes");
-            }
-            desired.forEach((name, value) ->
-                    snsService.setSubscriptionAttribute(subscriptionArn, name, value, ctx.region()));
+            Map<String, String> live = new HashMap<>(
+                    snsService.getSubscriptionAttributes(subscriptionArn, ctx.region()));
+            // That call leaves out a scope stored without a filter policy, so the stored attributes go over it.
+            snsService.listSubscriptionsByTopic(topicArn, ctx.region()).stream()
+                    .filter(stored -> subscriptionArn.equals(stored.getSubscriptionArn()))
+                    .forEach(stored -> live.putAll(stored.getAttributes()));
+            Map<String, String> prior = new LinkedHashMap<>();
+            CfnRollback.guarded(r, ctx, false, () -> { },
+                    () -> prior.forEach((name, value) ->
+                            snsService.setSubscriptionAttribute(subscriptionArn, name, value, ctx.region())),
+                    () -> {
+                        for (String name : SUBSCRIPTION_ATTRIBUTES) {
+                            if (attributes.containsKey(name) || ctx.previouslyDeclared(name)) {
+                                String unset = SUBSCRIPTION_DEFAULTS.getOrDefault(name, "");
+                                snsService.setSubscriptionAttribute(subscriptionArn, name,
+                                        attributes.getOrDefault(name, unset), ctx.region());
+                                prior.put(name, Objects.requireNonNullElse(live.get(name), unset));
+                            }
+                        }
+                    });
+            ObjectNode snapshot = MAPPER.createObjectNode();
+            snapshot.put("subscriptionArn", subscriptionArn);
+            snapshot.put("region", ctx.region());
+            ObjectNode attrs = snapshot.putObject("attributes");
+            prior.forEach(attrs::put);
+            r.getAttributes().put(SUBSCRIPTION_SNAPSHOT_ATTR, snapshot.toString());
         } else {
             SnsService.SubscriptionCreation creation =
                     snsService.subscribeWithStatus(topicArn, protocol, endpoint, ctx.region(), attributes);
             subscriptionArn = creation.subscription().getSubscriptionArn();
             created = creation.created();
+            r.getAttributes().remove(SUBSCRIPTION_SNAPSHOT_ATTR);
         }
         r.setPhysicalId(subscriptionArn);
         r.getAttributes().put("Arn", subscriptionArn);

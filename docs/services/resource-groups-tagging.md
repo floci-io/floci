@@ -22,6 +22,8 @@ well, and its tags are kept in the tagging store.
 | `GetTagValues` | Lists distinct values for a requested tag key in the current region |
 | `ListRequiredTags` | Lists the tag keys the account's effective tag policy requires, by resource type |
 | `GetComplianceSummary` | Counts the resources of the organization's accounts that do not comply with their tag policy |
+| `StartReportCreation` | Writes the tag compliance of the organization's resources to an S3 bucket |
+| `DescribeReportCreation` | Returns the status and the S3 location of the last report |
 
 `TagResources` and `UntagResources` return an empty `FailedResourcesMap` on
 success. An ARN the owning service rejected is listed there with that
@@ -256,6 +258,27 @@ evaluates an organization every 48 hours; Floci counts the resources as they
 are when it is called. Without `GroupBy`, all are in one count. IAM resources
 are not counted, as `GetResources` does not list them.
 
+`StartReportCreation` writes a CSV file with every tagged resource of the
+organization to
+`s3://<bucket>/AwsTagPolicies/<organization id>/<YYYY-MM-ddTHH:mm:ssZ>/report.csv`.
+It has the same conditions as `GetComplianceSummary`, and the bucket has to be
+in `us-east-1`. The file is written before the call returns, so
+`DescribeReportCreation` answers `SUCCEEDED`, or `FAILED` when S3 refused the
+file, and never `RUNNING`. Without a report of the last 90 days it answers
+`NO REPORT`.
+
+AWS does not document the file. Its columns are those of the
+[report on the AWS News Blog](https://aws.amazon.com/blogs/aws/new-use-tag-policies-to-manage-tags-across-multiple-aws-accounts/),
+from 2019: `AccountId`, `Region`, `ResourceType`, `ComplianceStatus` (`TRUE` or
+`FALSE`), `NoncompliantKeys`, `KeysWithNoncompliantValues` and `ResourceARN`.
+The picture is cut off there, so AWS may have more. Several keys in one column
+are separated by commas, which is Floci's choice. A resource that only lacks a
+required tag is `FALSE` with both key columns empty.
+
+The bucket has to belong to the management account. AWS also delivers to
+another account's bucket when its policy allows it. Floci does not check the
+caller's S3 permissions or the bucket policy for the delivery.
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -321,5 +344,3 @@ print(resources["ResourceTagMappingList"])
   lists as supported by the tagging API: an S3 object or an EventBridge
   Scheduler schedule is accepted too.
 - AWS Organizations tag policy enforcement.
-- `StartReportCreation` and `DescribeReportCreation`: AWS does not publish the
-  columns of the report.

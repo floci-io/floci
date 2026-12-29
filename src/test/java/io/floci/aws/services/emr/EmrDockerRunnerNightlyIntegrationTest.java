@@ -434,7 +434,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Test
     @Timeout(value = 5, unit = TimeUnit.MINUTES)
     void aClusterWhoseInTransitEncryptionServesItsShuffleAndWebInterfacesOverTlsWithItsPemCertificates() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         startCluster("[]", null, ",{\"Name\":\"core\",\"InstanceRole\":\"CORE\",\"InstanceType\":\"m5.xlarge\","
                 + "\"InstanceCount\":1}", securityConfiguration,
                 "[{\"Name\":\"Hadoop\"},{\"Name\":\"Hive\"},{\"Name\":\"Spark\"},{\"Name\":\"Tez\"}]");
@@ -498,6 +499,16 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 CURL_TRUSTING_CERTIFICATE + "\"https://$FLOCI_HDFS_HOST:8188/ws/v1/timeline/TEZ_DAG_ID\"");
         assertEquals(0, dags.exitCode(), dags.summary());
         assertTrue(dags.stdout().contains("\"entitytype\":\"TEZ_DAG_ID\""), dags.stdout());
+        // That step's Hive kept its tables in the cluster's metastore, which serves TLS with it too from emr-7.3.0,
+        // valid for the primary node's name, and a Spark SQL step reads one back through it, as Spark's defaults from
+        // emr-7.4.0 have it trust the metastore's certificate.
+        ContainerExec.Result metastore = trustingCertificate(core, "openssl s_client -connect"
+                + " \"$FLOCI_HDFS_HOST:9083\" -CAfile " + CERTIFICATE_FILE + " -verify_return_error"
+                + " -verify_hostname \"$FLOCI_HDFS_HOST\" < /dev/null");
+        assertEquals(0, metastore.exitCode(), metastore.summary());
+        assertTrue(metastore.stdout().contains("Verify return code: 0 (ok)"), metastore.stdout());
+        assertEquals("COMPLETED", runStep("command-runner.jar", "bash", "-c",
+                "spark-sql -S -e 'SELECT x * 10 + n FROM tls_counts' | grep -qx 11"));
         // Its HiveServer2, started as the cluster got ready, serves TLS with the zip file's certificate, valid for the
         // primary node's name, and a step connects to it there with the Release Guide's JDBC URL, the trust store and
         // its password read out of ssl-server.xml. Its web interface serves TLS too, from emr-7.3.0.
@@ -518,7 +529,8 @@ class EmrDockerRunnerNightlyIntegrationTest {
 
     @Test
     void aClusterWhoseSecurityConfigurationEncryptsInTransitRunsItsSparkStepsWithAesEncryptedRpc() {
-        String securityConfiguration = inTransitSecurityConfiguration();
+        String securityConfiguration = EmrCertificateFixtures.inTransitSecurityConfiguration(s3, bucket,
+                "docker-runner-in-transit-", cleanup);
         put("side/rpc.py", """
                 import sys
                 from pyspark.sql import SparkSession
@@ -735,24 +747,6 @@ class EmrDockerRunnerNightlyIntegrationTest {
         String quoted = Arrays.stream(urls).map(url -> "\"" + url + "\"").collect(Collectors.joining(" "));
         return trustingCertificate(container, "for url in " + quoted + "; do " + CURL_TRUSTING_CERTIFICATE
                 + "\"$url\" > /dev/null || exit; done");
-    }
-
-    /**
-     * A security configuration of in-transit encryption with EmrCertificateFixtures' PEM certificates, in a zip file in
-     * the test's bucket, by its name.
-     */
-    private String inTransitSecurityConfiguration() {
-        String name = "docker-runner-in-transit-" + System.nanoTime();
-        s3.putObject(request -> request.bucket(bucket).key("certificates/certs.zip"),
-                RequestBody.fromBytes(EmrCertificateFixtures.certificatesZip()));
-        emr("CreateSecurityConfiguration", JSON.createObjectNode().put("Name", name)
-                .put("SecurityConfiguration", """
-                    {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
-                      "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
-                        "CertificateProviderType": "PEM", "S3Object": "%s"}}}}"""
-                        .formatted(s3Uri("certificates/certs.zip"))).toString()).then().statusCode(200);
-        cleanup.register(() -> emr("DeleteSecurityConfiguration", "{\"Name\":\"" + name + "\"}"));
-        return name;
     }
 
     /** Runs a tiny streaming fixture with one mapper and one reducer. */

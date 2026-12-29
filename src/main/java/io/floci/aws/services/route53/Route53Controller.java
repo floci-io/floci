@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
@@ -584,6 +585,7 @@ public class Route53Controller {
     @Path("/healthcheck")
     public Response createHealthCheck(String body) {
         try {
+            requireWellFormed(body);
             String callerRef = XmlParser.extractFirst(body, "CallerReference", null);
             if (callerRef == null) {
                 throw new AwsException("InvalidInput", "CallerReference is required.", 400);
@@ -664,6 +666,7 @@ public class Route53Controller {
     @Path("/healthcheck/{HealthCheckId}")
     public Response updateHealthCheck(@PathParam("HealthCheckId") String id, String body) {
         try {
+            requireWellFormed(body);
             HealthCheckConfig cfg = parseHealthCheckConfig(body);
             HealthCheck hc = service.updateHealthCheck(id, cfg);
             String xml = new XmlBuilder()
@@ -888,10 +891,7 @@ public class Route53Controller {
                                            @PathParam("ResourceId") String resourceId,
                                            String body) {
         try {
-            // The extraction keeps the tags read before a parse error, so a cut-off body is refused here.
-            if (body != null && !body.isEmpty() && XmlParser.parseDocumentElementTree(body) == null) {
-                throw Route53RequestShapes.invalidInput("The XML you provided was not well-formed.");
-            }
+            requireWellFormed(body);
             List<Map<String, String>> addTags = XmlParser.extractGroups(body, "Tag").stream()
                     .filter(g -> g.containsKey("Key"))
                     .map(g -> Map.of("Key", g.get("Key"), "Value", g.getOrDefault("Value", "")))
@@ -1158,6 +1158,13 @@ public class Route53Controller {
     }
 
     // ── Request parsers ───────────────────────────────────────────────────────
+
+    /** Refuses a cut-off body, of which the parsers would keep what they read before the error; an empty one passes. */
+    private static void requireWellFormed(String body) {
+        if (XmlBodies.isMalformed(body)) {
+            throw Route53RequestShapes.invalidInput("The XML you provided was not well-formed.");
+        }
+    }
 
     /**
      * The VPC a request names, read only where Route 53's schema puts it, its {@code VPCId} and {@code VPCRegion} in

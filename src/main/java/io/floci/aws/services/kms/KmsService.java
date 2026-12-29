@@ -87,6 +87,7 @@ public class KmsService implements ResourceProvider {
     private static final String EXTERNAL_ORIGIN = "EXTERNAL";
     private static final String PENDING_IMPORT = "PendingImport";
     private static final String PENDING_DELETION = "PendingDeletion";
+    private static final String PENDING_REPLICA_DELETION = "PendingReplicaDeletion";
     private static final String MULTI_REGION_PRIMARY = "PRIMARY";
     private static final String MULTI_REGION_REPLICA = "REPLICA";
     private static final String KEY_MATERIAL_EXPIRES = "KEY_MATERIAL_EXPIRES";
@@ -954,10 +955,21 @@ public class KmsService implements ResourceProvider {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:ScheduleKeyDeletion");
             requireNotPendingDeletion(key);
-            key.setKeyState("PendingDeletion");
-            key.setDeletionDate(Instant.now().plusSeconds((long) pendingWindowInDays * 86400).getEpochSecond());
+            if (hasReplicas(key)) {
+                key.setKeyState(PENDING_REPLICA_DELETION);
+                key.setPendingDeletionWindowInDays(pendingWindowInDays);
+            } else {
+                key.setKeyState(PENDING_DELETION);
+                key.setDeletionDate(Instant.now().plusSeconds((long) pendingWindowInDays * 86400).getEpochSecond());
+            }
             keyStore.put(region + "::" + key.getKeyId(), key);
         }
+    }
+
+    private boolean hasReplicas(KmsKey key) {
+        return MULTI_REGION_PRIMARY.equals(key.getMultiRegionKeyType())
+                && listAllMultiRegionKeys(key.getKeyId()).stream()
+                        .anyMatch(related -> MULTI_REGION_REPLICA.equals(related.getMultiRegionKeyType()));
     }
 
     /**
@@ -977,6 +989,7 @@ public class KmsService implements ResourceProvider {
                 key.setKeyState("Enabled");
             }
             key.setDeletionDate(0);
+            key.setPendingDeletionWindowInDays(null);
             keyStore.put(region + "::" + key.getKeyId(), key);
         }
     }
@@ -1460,7 +1473,7 @@ public class KmsService implements ResourceProvider {
                 && KEY_MATERIAL_EXPIRES.equals(key.getExpirationModel())
                 && key.getValidTo() > 0;
         boolean holdsMaterial = !PENDING_IMPORT.equals(key.getKeyState())
-                && !PENDING_DELETION.equals(key.getKeyState());
+                && !isPendingDeletion(key);
         if (!expires || !holdsMaterial || key.getValidTo() > Instant.now().getEpochSecond()) {
             return key;
         }
@@ -1483,7 +1496,7 @@ public class KmsService implements ResourceProvider {
             key.setExpirationModel(null);
             key.setValidTo(0);
             key.setImportParameters(null);
-            if (PENDING_DELETION.equals(key.getKeyState())) {
+            if (isPendingDeletion(key)) {
                 return;
             }
             key.setEnabled(false);
@@ -1645,9 +1658,16 @@ public class KmsService implements ResourceProvider {
                 key.getArn() + " origin is " + key.getOrigin() + " which is not valid for this operation.", 400);
     }
 
+    /** Whether the key's deletion is scheduled, which for a multi-Region primary may still wait on its replicas. */
+    public static boolean isPendingDeletion(KmsKey key) {
+        return PENDING_DELETION.equals(key.getKeyState()) || PENDING_REPLICA_DELETION.equals(key.getKeyState());
+    }
+
     private static void requireNotPendingDeletion(KmsKey key) {
-        if (PENDING_DELETION.equals(key.getKeyState())) {
-            throw new AwsException("KMSInvalidStateException", key.getArn() + " is pending deletion.", 400);
+        if (isPendingDeletion(key)) {
+            throw new AwsException("KMSInvalidStateException", key.getArn()
+                    + (PENDING_DELETION.equals(key.getKeyState()) ? " is pending deletion."
+                            : " is pending replica deletion."), 400);
         }
     }
 
@@ -3389,13 +3409,7 @@ public class KmsService implements ResourceProvider {
     }
 
     private static void validateKeyIsUsableForCryptoOperations(KmsKey key) {
-        if (PENDING_DELETION.equals(key.getKeyState())) {
-            throw new AwsException(
-                    "KMSInvalidStateException",
-                    key.getArn() + " is pending deletion.",
-                    400
-            );
-        }
+        requireNotPendingDeletion(key);
         requireImportedKeyMaterial(key);
         if (!key.isEnabled()) {
             throw new AwsException(

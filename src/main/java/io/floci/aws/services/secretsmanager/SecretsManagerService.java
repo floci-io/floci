@@ -69,7 +69,6 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
     /** The random characters Secrets Manager adds after a hyphen at the end of a secret's ARN. */
     private static final int RANDOM_SUFFIX_LENGTH = 6;
     private static final String AWS_MANAGED_KEY = "aws/secretsmanager";
-    private static final String PENDING_DELETION_STATE = "PendingDeletion";
     private static final Pattern SECRET_NAME_PATTERN = Pattern.compile("[a-zA-Z0-9/_+=.@-]+");
     private static final Pattern WORD_BOUNDARY = Pattern.compile(
             "[^\\p{Alnum}]+|(?<=\\p{Lower})(?=\\p{Upper})|(?<=\\p{Alpha})(?=\\p{Digit})");
@@ -2455,7 +2454,7 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
             throw new AwsException("InvalidParameterException",
                     "You can't access the KMS key " + kmsKeyId + " in this Region.", 400);
         }
-        if (key != null && (!key.isEnabled() || PENDING_DELETION_STATE.equals(key.getKeyState()))) {
+        if (key != null && (!key.isEnabled() || KmsService.isPendingDeletion(key))) {
             throw new AwsException("EncryptionFailure",
                     "Secrets Manager can't encrypt the protected secret text using the provided KMS key. "
                             + "Check that the KMS key is available, enabled, and not in an invalid state.", 400);

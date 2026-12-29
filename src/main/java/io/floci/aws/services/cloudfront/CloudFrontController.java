@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -161,6 +162,7 @@ public class CloudFrontController {
                                        @HeaderParam("If-Match") String ifMatch,
                                        String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -226,6 +228,7 @@ public class CloudFrontController {
     @Path("/connection-group")
     public Response createConnectionGroup(String body) {
         try {
+            requireWellFormed(body);
             Map<String, String> request = XmlParser.extractGroups(body, "CreateConnectionGroupRequest")
                     .stream().findFirst().orElse(Map.of());
             ConnectionGroup group = service.createConnectionGroup(
@@ -277,6 +280,7 @@ public class CloudFrontController {
                                           @HeaderParam("If-Match") String ifMatch,
                                           String body) {
         try {
+            requireWellFormed(body);
             Map<String, String> request = XmlParser.extractGroups(body, "UpdateConnectionGroupRequest")
                     .stream().findFirst().orElse(Map.of());
             ConnectionGroup group = service.updateConnectionGroup(id, ifMatch,
@@ -308,6 +312,7 @@ public class CloudFrontController {
     @Path("/connection-groups")
     public Response listConnectionGroups(String body) {
         try {
+            requireWellFormed(body);
             Map<String, String> request = XmlParser.extractGroups(body, "ListConnectionGroupsRequest")
                     .stream().findFirst().orElse(Map.of());
             String marker = request.get("Marker");
@@ -376,6 +381,7 @@ public class CloudFrontController {
     @Path("/distribution-tenant")
     public Response createDistributionTenant(String body) {
         try {
+            requireWellFormed(body);
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "CreateDistributionTenantRequest");
             DistributionTenant tenant = service.createDistributionTenant(
                     tenantText(request, "DistributionId"),
@@ -454,6 +460,7 @@ public class CloudFrontController {
     @Path("/verify-dns-configuration")
     public Response verifyDnsConfiguration(String body) {
         try {
+            requireWellFormed(body);
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "VerifyDnsConfigurationRequest");
             List<DnsConfiguration> configurations = service.verifyDnsConfiguration(
                     tenantText(request, "Identifier"), tenantText(request, "Domain"));
@@ -476,6 +483,7 @@ public class CloudFrontController {
     @Path("/domain-conflicts")
     public Response listDomainConflicts(String body) {
         try {
+            requireWellFormed(body);
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "ListDomainConflictsRequest");
             XmlParser.XmlElement resource = request == null ? null : request.child("DomainControlValidationResource");
             int pageSize = pageSizeOf(parseMaxItems(tenantText(request, "MaxItems")));
@@ -505,6 +513,7 @@ public class CloudFrontController {
                                              @HeaderParam("If-Match") String ifMatch,
                                              String body) {
         try {
+            requireWellFormed(body);
             XmlParser.XmlElement request = XmlParser.extractElementTree(body, "UpdateDistributionTenantRequest");
             DistributionTenant tenant = service.updateDistributionTenant(id, ifMatch,
                     tenantText(request, "DistributionId"),
@@ -538,6 +547,7 @@ public class CloudFrontController {
     @Path("/distribution-tenants")
     public Response listDistributionTenants(String body) {
         try {
+            requireWellFormed(body);
             Map<String, String> request = XmlParser.extractGroups(body, "ListDistributionTenantsRequest")
                     .stream().findFirst().orElse(Map.of());
             String distributionId = null;
@@ -561,6 +571,7 @@ public class CloudFrontController {
     @Path("/distribution-tenants-by-customization")
     public Response listDistributionTenantsByCustomization(String body) {
         try {
+            requireWellFormed(body);
             Map<String, String> request =
                     XmlParser.extractGroups(body, "ListDistributionTenantsByCustomizationRequest")
                             .stream().findFirst().orElse(Map.of());
@@ -582,6 +593,7 @@ public class CloudFrontController {
                                                       @HeaderParam("If-Match") String ifMatch,
                                                       String body) {
         try {
+            requireWellFormed(body);
             XmlParser.XmlElement request =
                     XmlParser.extractElementTree(body, "AssociateDistributionTenantWebACLRequest");
             String webAclArn = tenantText(request, "WebACLArn");
@@ -742,6 +754,7 @@ public class CloudFrontController {
     @Path("/cache-policy")
     public Response createCachePolicy(String body) {
         try {
+            requireWellFormed(body);
             CachePolicy policy = parseCachePolicy(body);
             policy = service.createCachePolicy(policy);
             String xml = xmlCachePolicyResponse(policy);
@@ -790,6 +803,7 @@ public class CloudFrontController {
                                       @HeaderParam("If-Match") String ifMatch,
                                       String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -855,6 +869,7 @@ public class CloudFrontController {
     @Path("/origin-request-policy")
     public Response createOriginRequestPolicy(String body) {
         try {
+            requireWellFormed(body);
             OriginRequestPolicy policy = parseOriginRequestPolicy(body);
             policy = service.createOriginRequestPolicy(policy);
             String xml = xmlOriginRequestPolicyResponse(policy);
@@ -903,6 +918,7 @@ public class CloudFrontController {
                                               @HeaderParam("If-Match") String ifMatch,
                                               String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -968,6 +984,7 @@ public class CloudFrontController {
     @Path("/response-headers-policy")
     public Response createResponseHeadersPolicy(String body) {
         try {
+            requireWellFormed(body);
             ResponseHeadersPolicy policy = parseResponseHeadersPolicy(body);
             policy = service.createResponseHeadersPolicy(policy);
             String xml = xmlResponseHeadersPolicyResponse(policy);
@@ -1017,6 +1034,7 @@ public class CloudFrontController {
                                                 @HeaderParam("If-Match") String ifMatch,
                                                 String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1090,6 +1108,7 @@ public class CloudFrontController {
     @Path("/origin-access-control")
     public Response createOriginAccessControl(String body) {
         try {
+            requireWellFormed(body);
             OriginAccessControl oac = parseOriginAccessControl(body);
             oac = service.createOriginAccessControl(oac);
             String xml = xmlOriginAccessControlResponse(oac);
@@ -1141,6 +1160,7 @@ public class CloudFrontController {
                                               @HeaderParam("If-Match") String ifMatch,
                                               String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1203,6 +1223,7 @@ public class CloudFrontController {
     @Path("/origin-access-identity/cloudfront")
     public Response createCloudFrontOriginAccessIdentity(String body) {
         try {
+            requireWellFormed(body);
             CloudFrontOriginAccessIdentity oai = parseOai(body);
             oai = service.createCloudFrontOriginAccessIdentity(oai);
             String xml = xmlOaiResponse(oai);
@@ -1251,6 +1272,7 @@ public class CloudFrontController {
                                                          @HeaderParam("If-Match") String ifMatch,
                                                          String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1318,6 +1340,7 @@ public class CloudFrontController {
     @Path("/function")
     public Response createFunction(String body) {
         try {
+            requireWellFormed(body);
             CloudFrontFunction fn = parseFunction(body);
             fn = service.createFunction(fn, parseTags(body));
             String xml = xmlFunctionResponse(fn);
@@ -1389,6 +1412,7 @@ public class CloudFrontController {
                                    @HeaderParam("If-Match") String ifMatch,
                                    String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1593,6 +1617,7 @@ public class CloudFrontController {
                             @QueryParam("Resource") String resource,
                             String body) {
         try {
+            requireWellFormed(body);
             if ("Tag".equals(operation)) {
                 Map<String, String> tags = parseTags(body);
                 service.tagResource(resource, tags);
@@ -1615,6 +1640,7 @@ public class CloudFrontController {
     @Path("/continuous-deployment-policy")
     public Response createContinuousDeploymentPolicy(String body) {
         try {
+            requireWellFormed(body);
             ContinuousDeploymentPolicy policy = parseContinuousDeploymentPolicy(body);
             policy = service.createContinuousDeploymentPolicy(policy);
             String xml = xmlContinuousDeploymentPolicyResponse(policy);
@@ -1646,6 +1672,7 @@ public class CloudFrontController {
                                                       @HeaderParam("If-Match") String ifMatch,
                                                       String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1713,6 +1740,7 @@ public class CloudFrontController {
     public Response copyDistribution(@PathParam("PrimaryDistributionId") String primaryId,
                                      String body) {
         try {
+            requireWellFormed(body);
             String callerReference = XmlParser.extractFirst(body, "CallerReference", null);
             Map<String, String> tags = parseTags(body);
             Distribution dist = service.copyDistribution(primaryId, callerReference, tags);
@@ -1733,6 +1761,7 @@ public class CloudFrontController {
     @Path("/public-key")
     public Response createPublicKey(String body) {
         try {
+            requireWellFormed(body);
             PublicKey key = parsePublicKey(body);
             key = service.createPublicKey(key);
             String xml = xmlPublicKeyResponse(key);
@@ -1782,6 +1811,7 @@ public class CloudFrontController {
                                     @HeaderParam("If-Match") String ifMatch,
                                     String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1841,6 +1871,7 @@ public class CloudFrontController {
     @Path("/key-group")
     public Response createKeyGroup(String body) {
         try {
+            requireWellFormed(body);
             KeyGroup group = parseKeyGroup(body);
             group = service.createKeyGroup(group);
             String xml = xmlKeyGroupResponse(group);
@@ -1890,6 +1921,7 @@ public class CloudFrontController {
                                    @HeaderParam("If-Match") String ifMatch,
                                    String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -1949,6 +1981,7 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response createRealtimeLogConfig(String body) {
         try {
+            requireWellFormed(body);
             // Create is addressed by Name alone; the parser's ARN fallback serves Update.
             if (XmlParser.extractFirst(body, "Name", "").isEmpty()) {
                 throw new AwsException("InvalidArgument", "An argument is invalid: a real-time log configuration "
@@ -1974,6 +2007,7 @@ public class CloudFrontController {
     @Path("/get-realtime-log-config")
     public Response getRealtimeLogConfig(String body) {
         try {
+            requireWellFormed(body);
             String name = XmlParser.extractFirst(body, "Name", null);
             String arn = XmlParser.extractFirst(body, "ARN", null);
             RealtimeLogConfig cfg = service.getRealtimeLogConfig(name != null ? name : arn);
@@ -1992,6 +2026,7 @@ public class CloudFrontController {
     @Path("/realtime-log-config")
     public Response updateRealtimeLogConfig(String body) {
         try {
+            requireWellFormed(body);
             RealtimeLogConfig cfg = parseRealtimeLogConfig(body);
             cfg = service.updateRealtimeLogConfig(cfg, XmlParser.extractFirst(body, "Name", null),
                     XmlParser.extractFirst(body, "ARN", null),
@@ -2011,6 +2046,7 @@ public class CloudFrontController {
     @Path("/delete-realtime-log-config")
     public Response deleteRealtimeLogConfig(String body) {
         try {
+            requireWellFormed(body);
             String name = XmlParser.extractFirst(body, "Name", null);
             String arn = XmlParser.extractFirst(body, "ARN", null);
             service.deleteRealtimeLogConfig(name, arn);
@@ -2053,6 +2089,7 @@ public class CloudFrontController {
     @Path("/streaming-distribution")
     public Response createStreamingDistribution(@Context UriInfo uriInfo, String body) {
         try {
+            requireWellFormed(body);
             StreamingDistribution sd = parseStreamingDistribution(body);
             Map<String, String> tags = uriInfo.getQueryParameters().containsKey("WithTags")
                     ? parseTags(body) : Map.of();
@@ -2098,6 +2135,7 @@ public class CloudFrontController {
                                                  @HeaderParam("If-Match") String ifMatch,
                                                  String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -2133,6 +2171,7 @@ public class CloudFrontController {
     @Path("/field-level-encryption")
     public Response createFieldLevelEncryptionConfig(String body) {
         try {
+            requireWellFormed(body);
             FieldLevelEncryptionConfig cfg = parseFieldLevelEncryptionConfig(body);
             cfg = service.createFieldLevelEncryptionConfig(cfg);
             String xml = xmlFieldLevelEncryptionConfigResponse(cfg);
@@ -2176,6 +2215,7 @@ public class CloudFrontController {
                                                       @HeaderParam("If-Match") String ifMatch,
                                                       String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -2238,6 +2278,7 @@ public class CloudFrontController {
     @Path("/field-level-encryption-profile")
     public Response createFieldLevelEncryptionProfile(String body) {
         try {
+            requireWellFormed(body);
             FieldLevelEncryptionProfile profile = parseFieldLevelEncryptionProfile(body);
             profile = service.createFieldLevelEncryptionProfile(profile);
             String xml = xmlFieldLevelEncryptionProfileResponse(profile);
@@ -2282,6 +2323,7 @@ public class CloudFrontController {
                                                        @HeaderParam("If-Match") String ifMatch,
                                                        String body) {
         try {
+            requireWellFormed(body);
             if (ifMatch == null || ifMatch.isEmpty()) {
                 throw new AwsException("InvalidIfMatchVersion",
                         "The If-Match version is missing or not valid for the resource.", 400);
@@ -2345,6 +2387,7 @@ public class CloudFrontController {
     public Response createMonitoringSubscription(@PathParam("DistributionId") String distributionId,
                                                   String body) {
         try {
+            requireWellFormed(body);
             MonitoringSubscription sub = parseMonitoringSubscription(body);
             sub = service.createMonitoringSubscription(distributionId, sub);
             String xml = xmlMonitoringSubscriptionResponse(sub);
@@ -4426,8 +4469,19 @@ public class CloudFrontController {
 
     private static void validateRequestXml(String body, String root) {
         if (!root.equals(XmlParser.rootElementName(body))) {
-            throw new AwsException("InvalidArgument", "The request XML is malformed or has an invalid root element.", 400);
+            throw invalidRequestXml();
         }
+    }
+
+    /** Refuses a cut-off body, of which the parsers would keep what they read before the error; an empty one passes. */
+    private static void requireWellFormed(String body) {
+        if (XmlBodies.isMalformed(body)) {
+            throw invalidRequestXml();
+        }
+    }
+
+    private static AwsException invalidRequestXml() {
+        return new AwsException("InvalidArgument", "The request XML is malformed or has an invalid root element.", 400);
     }
 
     private CloudFrontFunction parseFunction(String body) {
