@@ -327,7 +327,7 @@ row_notes:
   AWS::Amplify: >-
     `Ref` returns the ARN of each. See [Amplify](amplify.md#cloudformation) for updates.
   AWS::AmplifyGen3: >-
-    `Ref` returns the ARN of each. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates.
+    `Ref` returns the ARN of each, and the ID of an `IntegrationConnection`. See [Amplify Gen 3](amplifygen3.md#cloudformation) for updates.
   AWS::AmplifyUIBuilder: >-
     `Ref` returns `<AppId>|<EnvironmentName>|<Id>`. See [Amplify UI Builder](amplifyuibuilder.md#cloudformation).
   AWS::AppSync: >-

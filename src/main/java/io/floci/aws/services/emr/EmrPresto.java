@@ -18,9 +18,11 @@ import java.util.Set;
  * {@code password-authenticator.properties} and each {@code presto-connector-<catalog>} a catalog's. Its steps run
  * {@code presto-cli}, as "PrestoDB and Trino both use the same command line executable, presto-cli". PrestoDB has no
  * exchange manager, and its nodes sign nothing to each other unless the cluster's {@code presto-config} turns on
- * {@code internal-communication.jwt.enabled}, with a secret of its own. It authenticates a client only over its own
- * HTTPS, which Floci does not give it, and lets every request in over HTTP, Floci's TLS included (measured on PrestoDB
- * 0.287), so it does not run where the cluster asks it to authenticate ({@link #refusal}).
+ * {@code internal-communication.jwt.enabled}, with a secret of its own. With in-transit encryption its nodes serve
+ * HTTPS alone ({@link #tls}). It authenticates a client only over its own HTTPS, and there checks every request against
+ * the cluster's authenticator, its own nodes' calls to each other included, which it has no credentials for, so its
+ * nodes never find each other; over HTTP it lets every request in, Floci's TLS included (both measured on PrestoDB
+ * 0.287). So it does not run where the cluster asks it to authenticate ({@link #refusal}).
  */
 final class EmrPresto implements EmrQueryEngine {
 
@@ -40,21 +42,8 @@ final class EmrPresto implements EmrQueryEngine {
     static final String CLI = "/usr/lib/presto/presto-cli";
     /** The name of EMR's {@code presto-cli} command, in {@link #COMMAND_FOLDER}. */
     static final String COMMAND_NAME = "presto-cli";
-    /**
-     * EMR's {@code presto-cli}: the CLI on the image's Java 17, which a release whose default is Java 8 has besides, to
-     * the cluster's coordinator, unless the step names a server of its own.
-     */
-    static final String COMMAND = """
-            #!/bin/bash
-            java=/usr/lib/jvm/jre-17/bin/java
-            [ -x "$java" ] || java=java
-            for argument in "$@"; do
-              case "$argument" in
-                --server|--server=*) exec "$java" -jar %1$s "$@" ;;
-              esac
-            done
-            exec "$java" -jar %1$s --server "${%2$s:-localhost:%3$d}" "$@"
-            """.formatted(CLI, SERVER_VARIABLE, PORT);
+    /** EMR's {@code presto-cli} ({@link EmrQueryEngine#cliCommand}). */
+    static final String COMMAND = EmrQueryEngine.cliCommand(CLI, SERVER_VARIABLE);
     /** The folder of PrestoDB's configuration in its image. */
     static final String ETC = "/opt/presto-server/etc";
     /**
@@ -83,12 +72,18 @@ final class EmrPresto implements EmrQueryEngine {
             + " && exec /opt/presto-server/bin/launcher run";
     /**
      * What tells the PrestoDB container is ready: PrestoDB's {@code /v1/info}, which takes no credentials, says it is
-     * no longer starting, on the port its {@code config.properties} names, as its image has no health check of its own.
+     * no longer starting, on the port its {@code config.properties} names, as its image has no health check of its own;
+     * where that turns HTTP off, over HTTPS on its HTTPS port, taking the certificate as it is, as Trino's image's own
+     * health check does, the certificate being for the node's name and not {@code localhost}.
      */
     static final List<String> READY_CHECK = List.of("bash", "-c",
-            "port=$(sed -n 's/^http-server\\.http\\.port=//p' " + ETC + "/config.properties | tail -n 1);"
-                    + " curl -sf -m 5 \"http://localhost:${port:-" + PORT + "}/v1/info\""
-                    + " | grep -q '\"starting\":false'");
+            "config=" + ETC + "/config.properties;"
+                    + " if [ \"$(sed -n 's/^http-server\\.http\\.enabled=//p' \"$config\" | tail -n 1)\" = false ];"
+                    + " then url=\"https://localhost:$(sed -n 's/^http-server\\.https\\.port=//p' \"$config\""
+                    + " | tail -n 1)\";"
+                    + " else port=$(sed -n 's/^http-server\\.http\\.port=//p' \"$config\" | tail -n 1);"
+                    + " url=\"http://localhost:${port:-" + PORT + "}\"; fi;"
+                    + " curl -sfk -m 5 \"$url/v1/info\" | grep -q '\"starting\":false'");
     /** The properties of PrestoDB's password authenticators that name a file: the {@code file} one's password file. */
     static final List<String> AUTHENTICATOR_FILES = List.of("file.password-file");
     /** The catalog every PrestoDB cluster has. */
@@ -98,9 +93,9 @@ final class EmrPresto implements EmrQueryEngine {
      * Why PrestoDB does not run where the cluster's {@code presto-config} names an
      * {@code http-server.authentication.type}: it would let every client in, with no password or a wrong one.
      */
-    static final String NO_AUTHENTICATION = "PrestoDB authenticates a client only over its own HTTPS, which Floci does"
-            + " not give it, and lets every request in over HTTP, so Floci does not run it with the"
-            + " http-server.authentication.type of the cluster's presto-config";
+    static final String NO_AUTHENTICATION = "PrestoDB authenticates a client only over its own HTTPS, where it refuses"
+            + " its own nodes' calls to each other, which it has no credentials for, and lets every request in over"
+            + " HTTP, so Floci does not run it with the http-server.authentication.type of the cluster's presto-config";
 
     private static final String GLUE = "glue";
     private static final String NODE_ID = "node.id";
@@ -208,15 +203,24 @@ final class EmrPresto implements EmrQueryEngine {
     }
 
     /**
-     * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's
-     * {@code host}, then the cluster's {@code presto-node}, but a {@code node.id}, which must be every node's own: that
-     * one is the coordinator's, and the entrypoint names a worker after its node's host.
+     * PrestoDB's {@link EmrQueryEngine#httpsSettings}, its trust store in
+     * {@code internal-communication.https.trust-store-path} and {@code trust-store-password}, as PrestoDB names them
+     * (PrestoDB 0.287's InternalCommunicationConfig). It makes no certificates of its own for its nodes.
+     */
+    @Override
+    public Map<String, String> tls(String primaryHost, int port, EmrTlsCertificates.Stores stores) {
+        return EmrQueryEngine.httpsSettings(primaryHost, port, stores, "internal-communication.https.trust-store-path",
+                "internal-communication.https.trust-store-password");
+    }
+
+    /**
+     * A worker's {@code node.properties} additions: its {@link EmrQueryEngine#addressedNode}, then the cluster's
+     * {@code presto-node}, but a {@code node.id}, which must be every node's own: that one is the coordinator's, and
+     * the entrypoint names a worker after its node's host.
      */
     @Override
     public Map<String, String> workerNode(Map<String, String> classification, String host) {
-        Map<String, String> node = new LinkedHashMap<>();
-        node.put("node.internal-address", host);
-        node.putAll(classification);
+        Map<String, String> node = EmrQueryEngine.addressedNode(classification, host);
         node.remove(NODE_ID);
         return node;
     }

@@ -6,12 +6,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +27,6 @@ class EmrTrinoTest {
     private static final EmrQueryEngine TRINO = EmrTrino.ENGINE;
 
     private static final String ENDPOINT = "http://floci:4566";
-    private static final String SERVER = "http://ip-10-0-0-1.ec2.internal:8889";
     private static final String PRIMARY = "ip-10-0-0-1.ec2.internal";
     private static final String NAMENODE = EmrTrino.namenode(PRIMARY);
 
@@ -199,6 +195,25 @@ class EmrTrinoTest {
                         .split("\n")));
         assertEquals("http://ip-10-0-0-1.ec2.internal:8889",
                 TRINO.workerConfig(classification, PRIMARY, 8889, "s3cret").get("discovery.uri"));
+    }
+
+    @Test
+    void theCoordinatorWithInTransitEncryptionIsReachedAtThePrimaryNodesNameKeepingTheIdTheClusterGivesIt() {
+        assertEquals(List.of("node.internal-address=ip-10-0-0-1.ec2.internal", "node.id=mine"),
+                List.of(EmrQueryEngine.properties(EmrQueryEngine.addressedNode(Map.of("node.id", "mine"), PRIMARY))
+                        .split("\n")));
+    }
+
+    @Test
+    void overHttpsTrinoListensOnEmrsPortForItElseTheOneTrinoConfigNames() {
+        Map<String, String> config = Map.of("http-server.http.port", "8890", "http-server.https.port", "9443");
+
+        assertEquals(8446, EmrQueryEngine.port(Map.of(), true));
+        assertEquals(9443, EmrQueryEngine.port(config, true));
+        assertEquals(8889, EmrQueryEngine.port(Map.of(), false));
+        assertEquals(8890, EmrQueryEngine.port(config, false));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8446", EmrQueryEngine.server(PRIMARY, 8446, true));
+        assertEquals("http://ip-10-0-0-1.ec2.internal:8889", EmrQueryEngine.server(PRIMARY, 8889, false));
     }
 
     @Test
@@ -435,42 +450,5 @@ class EmrTrinoTest {
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(process.waitFor(30, TimeUnit.SECONDS));
         assertEquals(0, process.exitValue(), output);
-    }
-
-    @Test
-    void trinoCliReachesTheClustersCoordinatorUnlessTheStepNamesAServer(@TempDir Path folder) throws Exception {
-        // A java that prints its arguments, one to a line, in place of the image's Java 17.
-        Path java = folder.resolve("java");
-        Files.writeString(java, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
-        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwxr-xr-x"));
-        Path command = folder.resolve("trino-cli");
-        assertTrue(EmrTrino.COMMAND.contains("/usr/lib/jvm/jre-17/bin/java"));
-        Files.writeString(command, EmrTrino.COMMAND.replace("/usr/lib/jvm/jre-17/bin/java", java.toString()));
-
-        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", SERVER, "--execute", "SHOW CATALOGS"),
-                run(command, SERVER, "--execute", "SHOW CATALOGS"));
-        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", "localhost:8889", "--version"),
-                run(command, null, "--version"));
-        assertEquals(List.of("-jar", EmrTrino.CLI, "--server=http://other:8080", "--version"),
-                run(command, SERVER, "--server=http://other:8080", "--version"));
-        assertEquals(List.of("-jar", EmrTrino.CLI, "--execute", "SELECT 1", "--server", "http://other:8080"),
-                run(command, SERVER, "--execute", "SELECT 1", "--server", "http://other:8080"));
-    }
-
-    // What command passes its java, run with server as its FLOCI_TRINO_SERVER, unless that is null.
-    private static List<String> run(Path command, String server, String... arguments)
-            throws IOException, InterruptedException {
-        List<String> line = new ArrayList<>(List.of("bash", command.toString()));
-        line.addAll(List.of(arguments));
-        ProcessBuilder builder = new ProcessBuilder(line).redirectErrorStream(true);
-        builder.environment().remove(EmrTrino.SERVER_VARIABLE);
-        if (server != null) {
-            builder.environment().put(EmrTrino.SERVER_VARIABLE, server);
-        }
-        Process process = builder.start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
-        assertEquals(0, process.exitValue(), output);
-        return List.of(output.strip().split("\n"));
     }
 }

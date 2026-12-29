@@ -79,7 +79,10 @@ class Gen3DeploymentsTest {
             AccountAwareStorageBackend.inMemory(ACCOUNT), s3, containers, servers);
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
-            mock(Gen3DomainStore.class), mock(CloudWatchLogsService.class), regions, clock);
+            mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
+                    AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                    AccountAwareStorageBackend.inMemory(ACCOUNT)), mock(Gen3GitConnections.class),
+            mock(CloudWatchLogsService.class), regions, clock);
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final AtomicInteger drawn = new AtomicInteger();
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), siteFiles,
@@ -211,11 +214,11 @@ class Gen3DeploymentsTest {
             return Path.of("built");
         });
         Gen3Deployment created = createFromGit("main");
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, null, null), created.git());
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, null, null, null), created.git());
         workers.remove().run();
 
         assertEquals("SUCCEEDED", status(created));
-        assertEquals(new GitSource("main", "https://git.example.com/shop.git", "c1", "Add the page", "Ann"),
+        assertEquals(new GitSource("main", "https://git.example.com/shop.git", null, "c1", "Add the page", "Ann"),
                 current(created).git());
         verify(s3, never()).copyObject(any(), any(), any(), any());
     }
@@ -262,6 +265,15 @@ class Gen3DeploymentsTest {
         Gen3Deployment next = createFromGit("main");
         workers.remove().run();
         assertEquals(next.id(), aliases.current(REGION, "shop", "preview").orElseThrow().deploymentId());
+    }
+
+    @Test
+    void aGitLabRepositoryIsReadByItsConnectedAccount() {
+        String url = "https://gitlab.com/group/shop";
+        gen3.updateApp("shop", json("{\"SourceConfig\":{\"GitLabSource\":{\"RepositoryUrl\":\"" + url
+                + "\",\"Owner\":\"ann\"}}}"), REGION);
+
+        assertEquals(new GitSource("main", url, "ann", null, null, null), createFromGit("main").git());
     }
 
     private void connect(String repository) {

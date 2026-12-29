@@ -69,21 +69,8 @@ final class EmrTrino implements EmrQueryEngine {
     static final String CLI = "/usr/lib/trino/trino-cli";
     /** The name of EMR's {@code trino-cli} command, in {@link #COMMAND_FOLDER}. */
     static final String COMMAND_NAME = "trino-cli";
-    /**
-     * EMR's {@code trino-cli}: the CLI on the image's Java 17, which a release whose default is Java 8 has besides, to
-     * the cluster's coordinator, unless the step names a server of its own.
-     */
-    static final String COMMAND = """
-            #!/bin/bash
-            java=/usr/lib/jvm/jre-17/bin/java
-            [ -x "$java" ] || java=java
-            for argument in "$@"; do
-              case "$argument" in
-                --server|--server=*) exec "$java" -jar %1$s "$@" ;;
-              esac
-            done
-            exec "$java" -jar %1$s --server "${%2$s:-localhost:%3$d}" "$@"
-            """.formatted(CLI, SERVER_VARIABLE, PORT);
+    /** EMR's {@code trino-cli} ({@link EmrQueryEngine#cliCommand}). */
+    static final String COMMAND = EmrQueryEngine.cliCommand(CLI, SERVER_VARIABLE);
     /**
      * The Hadoop configuration Trino's {@code hdfs} exchange manager reads, as EMR's {@code hdfs.config.resources}
      * names "the paths to core-site.xml, hdfs-site.xml files", which the entrypoint writes from the variable after
@@ -238,6 +225,18 @@ final class EmrTrino implements EmrQueryEngine {
     }
 
     /**
+     * Trino's {@link EmrQueryEngine#httpsSettings}, its trust store in
+     * {@code internal-communication.https.truststore.*}. Trino's automatic certificates for its internal
+     * communication, which it makes where it is given neither store, are for the nodes' IP addresses, and a node
+     * serving the cluster's certificate is not reached with them (measured on Trino 446).
+     */
+    @Override
+    public Map<String, String> tls(String primaryHost, int port, EmrTlsCertificates.Stores stores) {
+        return EmrQueryEngine.httpsSettings(primaryHost, port, stores, "internal-communication.https.truststore.path",
+                "internal-communication.https.truststore.key");
+    }
+
+    /**
      * A worker's {@code config.properties}: no coordinator, on Trino's {@link #PORT}, finding the coordinator on the
      * primary node named {@code primaryHost} at {@code coordinatorPort}; the cluster's {@code secret}; and its node's
      * {@code trino-config} after these, as "configuration properties must be set on the coordinator and all worker
@@ -256,17 +255,13 @@ final class EmrTrino implements EmrQueryEngine {
     }
 
     /**
-     * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's
-     * {@code host}, which Trino would otherwise pick from the node's addresses, link-local ones and those of other
-     * networks among them; then the cluster's {@code trino-node}, each in its place, but a {@code node.id}, which Trino
-     * needs "unique for every node": that one is the coordinator's, and the entrypoint names a worker after its
-     * node's host, as it does a node given no id.
+     * A worker's {@code node.properties} additions: its {@link EmrQueryEngine#addressedNode}, each of the cluster's
+     * {@code trino-node} in its place, but a {@code node.id}, which Trino needs "unique for every node": that one is
+     * the coordinator's, and the entrypoint names a worker after its node's host, as it does a node given no id.
      */
     @Override
     public Map<String, String> workerNode(Map<String, String> classification, String host) {
-        Map<String, String> node = new LinkedHashMap<>();
-        node.put("node.internal-address", host);
-        node.putAll(classification);
+        Map<String, String> node = EmrQueryEngine.addressedNode(classification, host);
         node.remove(NODE_ID);
         return node;
     }

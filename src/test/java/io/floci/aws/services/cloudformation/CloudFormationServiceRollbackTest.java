@@ -23,6 +23,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
@@ -1248,6 +1249,36 @@ class CloudFormationServiceRollbackTest {
         assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
         assertEquals("UPDATE_FAILED", alarm.getStatus());
         assertTrue(alarm.getStatusReason().contains(cause), alarm::getStatusReason);
+    }
+
+    /**
+     * A subscription that a failed update changed in an earlier version has no record of what it had before. The
+     * retry has to report it again: the filter policy that only the failed update added is still set.
+     */
+    @Test
+    void resumeUpdateRollback_ofASubscriptionWithoutASnapshot_failsAgain() {
+        String template = """
+                {"Resources": {"Subscription": {"Type": "AWS::SNS::Subscription", "Properties": {
+                  "TopicArn": "topic", "Protocol": "sqs", "Endpoint": "queue"%s}}}}""";
+        Stack stack = new Stack();
+        stack.setStackName("retry-subscription");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
+        stack.setTemplateBody(template.formatted(", \"FilterPolicy\": {\"color\": [\"red\"]}"));
+        StackResource subscription = resource("Subscription", "arn", "AWS::SNS::Subscription", "UPDATE_FAILED");
+        stack.getResources().put(subscription.getLogicalId(), subscription);
+        stack.setUpdateRollbackSnapshot(new StackUpdateSnapshot(template.formatted(""), null,
+                Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of("Subscription",
+                        resource("Subscription", "arn", "AWS::SNS::Subscription", "CREATE_COMPLETE")))
+                .storedByTheFailedUpdate());
+        stack.setUpdateRollbackResourceIds(List.of("Subscription"));
+        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder().sns(mock(SnsService.class)).build();
+
+        CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
+
+        assertEquals("UPDATE_ROLLBACK_FAILED", stack.getStatus());
+        assertEquals("UPDATE_FAILED", subscription.getStatus());
     }
 
     /**

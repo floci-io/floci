@@ -25,7 +25,12 @@ public class AmplifyGen3RouteFilter implements ContainerRequestFilter {
         this.route = new SignedServiceRoute(catalog, AmplifyGen3Service.SERVICE, INTERNAL_PREFIX,
                 SignedServiceRoute.under("/apps").or(SignedServiceRoute.under("/domains"))
                         .or(SignedServiceRoute.under("/source-uploads"))
-                        .or(SignedServiceRoute.under("/violations")).or(SignedServiceRoute.under("/runtime")));
+                        .or(SignedServiceRoute.under("/violations")).or(SignedServiceRoute.under("/runtime"))
+                        .or(SignedServiceRoute.under("/network-connectors"))
+                        .or(SignedServiceRoute.under("/integration-types"))
+                        .or(SignedServiceRoute.under("/integration-configurations"))
+                        .or(SignedServiceRoute.under("/integration-connections"))
+                        .or(SignedServiceRoute.under("/git-connections")));
     }
 
     @Override

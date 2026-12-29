@@ -124,8 +124,8 @@ public class Gen3Deployments implements Resettable {
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
                 environment.arn() + "/deployment/" + id, uploadId,
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
-                request.path("Description").stringValue(null), tags, environment.variables(), Gen3Deployment.QUEUED,
-                null, null, now(), null, null, null, null, repository);
+                request.path("Description").stringValue(null), tags, gen3.deployedVariables(environment, region),
+                Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
         if (uploadId != null) {
@@ -142,7 +142,8 @@ public class Gen3Deployments implements Resettable {
     /** The {@code ref} of the repository the app is connected to. */
     private GitSource repository(String appName, String ref, String region) {
         for (JsonNode connected : gen3.requireApp(appName, region).settings().path("SourceConfig")) {
-            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(), null, null, null);
+            return new GitSource(ref, connected.get("RepositoryUrl").stringValue(),
+                    connected.path("Owner").stringValue(null), null, null, null);
         }
         throw Gen3Settings.invalid("App '" + appName + "' is not connected to a Git repository.");
     }
@@ -330,7 +331,8 @@ public class Gen3Deployments implements Resettable {
     private void cloned(Gen3Deployment deployment, Commit commit) {
         synchronized (gen3.lock()) {
             find(deployment).ifPresent(current -> deployments.put(current.cloned(new GitSource(current.git().ref(),
-                    current.git().repositoryUrl(), commit.id(), commit.message(), commit.author()))));
+                    current.git().repositoryUrl(), current.git().owner(),
+                    commit.id(), commit.message(), commit.author()))));
         }
     }
 

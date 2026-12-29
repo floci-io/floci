@@ -17,9 +17,14 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                              String reasonCode, double createdAt, Double startedAt, Double endedAt,
                              Double expiredAt, Double builtAt, GitSource git) {
 
-    /** The branch or tag to build, and its commit, whose members are null until the repository is cloned. */
+    /**
+     * The branch or tag to build, and its commit, whose members are null until the repository is cloned.
+     *
+     * @param owner the connected account a GitLab repository is read with, or null
+     */
     @RegisterForReflection
-    public record GitSource(String ref, String repositoryUrl, String commitId, String commitMessage, String author) {
+    public record GitSource(String ref, String repositoryUrl, String owner, String commitId, String commitMessage,
+                            String author) {
     }
 
     /** The type of a source that Amplify builds. */

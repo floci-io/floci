@@ -2067,7 +2067,7 @@ public class S3Controller {
         String xml = new String(body, StandardCharsets.UTF_8);
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
         // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
-        if (entries.isEmpty() || XmlParser.parseDocumentElementTree(xml) == null) {
+        if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed.", 400);
         }
@@ -2469,7 +2469,7 @@ public class S3Controller {
             throw emptyCompleteMultipartXml();
         }
         // The extraction keeps the parts read before a parse error, so a cut-off body is refused here.
-        if (XmlParser.parseDocumentElementTree(xml) == null) {
+        if (xml.isBlank() || XmlBodies.isMalformed(xml)) {
             throw malformedCompleteMultipartXml();
         }
         List<Map<String, String>> parts = XmlParser.extractGroups(xml, "Part");

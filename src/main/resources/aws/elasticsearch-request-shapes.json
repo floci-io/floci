@@ -1,0 +1,98 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_elasticsearch_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateOutboundCrossClusterSearchConnection": "CreateOutboundCrossClusterSearchConnectionRequest",
+    "DescribeInboundCrossClusterSearchConnections": "DescribeInboundCrossClusterSearchConnectionsRequest",
+    "DescribeOutboundCrossClusterSearchConnections": "DescribeOutboundCrossClusterSearchConnectionsRequest"
+  },
+  "shapes": {
+    "ConnectionAlias": {
+      "type": "string",
+      "max": 20
+    },
+    "CreateOutboundCrossClusterSearchConnectionRequest": {
+      "type": "structure",
+      "required": [
+        "SourceDomainInfo",
+        "DestinationDomainInfo",
+        "ConnectionAlias"
+      ],
+      "members": {
+        "SourceDomainInfo": "DomainInformation",
+        "DestinationDomainInfo": "DomainInformation",
+        "ConnectionAlias": "ConnectionAlias"
+      }
+    },
+    "DescribeInboundCrossClusterSearchConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DescribeOutboundCrossClusterSearchConnectionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": "FilterList",
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken"
+      }
+    },
+    "DomainInformation": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "OwnerId": "OwnerId",
+        "DomainName": "DomainName",
+        "Region": "Region"
+      }
+    },
+    "DomainName": {
+      "type": "string",
+      "min": 3,
+      "max": 28,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "Filter": {
+      "type": "structure",
+      "members": {
+        "Name": "NonEmptyString",
+        "Values": "ValueStringList"
+      }
+    },
+    "FilterList": {
+      "type": "list",
+      "member": "Filter"
+    },
+    "MaxResults": {
+      "type": "integer",
+      "max": 100
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "NonEmptyString": {
+      "type": "string",
+      "min": 1
+    },
+    "OwnerId": {
+      "type": "string",
+      "min": 12,
+      "max": 12
+    },
+    "Region": {
+      "type": "string"
+    },
+    "ValueStringList": {
+      "type": "list",
+      "min": 1,
+      "member": "NonEmptyString"
+    }
+  }
+}

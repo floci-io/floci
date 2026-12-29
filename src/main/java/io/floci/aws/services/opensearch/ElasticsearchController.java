@@ -171,6 +171,30 @@ public class ElasticsearchController {
         return delegate.listVpcEndpointsForDomain(headers, domainName);
     }
 
+    @POST
+    @Path("/es/domain/{domainName}/authorizeVpcEndpointAccess")
+    public Response authorizeVpcEndpointAccess(@Context HttpHeaders headers,
+                                               @PathParam("domainName") String domainName, String body) {
+        return delegate.authorizeVpcEndpointAccess(headers, domainName, withoutService(body));
+    }
+
+    @POST
+    @Path("/es/domain/{domainName}/revokeVpcEndpointAccess")
+    public Response revokeVpcEndpointAccess(@Context HttpHeaders headers,
+                                            @PathParam("domainName") String domainName, String body) {
+        return delegate.revokeVpcEndpointAccess(headers, domainName, withoutService(body));
+    }
+
+    /** The legacy model has no {@code ServiceOptions} in a principal. */
+    @GET
+    @Path("/es/domain/{domainName}/listVpcEndpointAccess")
+    public Response listVpcEndpointAccess(@Context HttpHeaders headers, @PathParam("domainName") String domainName) {
+        Response response = delegate.listVpcEndpointAccess(headers, domainName);
+        ((ObjectNode) response.getEntity()).path("AuthorizedPrincipalList")
+                .forEach(principal -> ((ObjectNode) principal).remove("ServiceOptions"));
+        return response;
+    }
+
     // ── Versions and instance types ──────────────────────────────────────────
 
     @GET
@@ -319,6 +343,11 @@ public class ElasticsearchController {
         ObjectNode request = readObject(body);
         dropEgress(request);
         return request.toString();
+    }
+
+    /** The legacy model authorizes accounts only, and AWS ignores members a model does not have. */
+    private String withoutService(String body) {
+        return readObject(body).without(List.of("Service", "ServiceOptions")).toString();
     }
 
     private static Response toLegacyVpcEndpoint(Response response) {

@@ -14,6 +14,7 @@ import java.util.Deque;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.XmlTestBodies.cutOff;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -172,10 +173,6 @@ class S3CutOffXmlBodyIntegrationTest {
 
     private static void assertMalformed(Response response) {
         response.then().statusCode(400).body(containsString("<Code>MalformedXML</Code>"));
-    }
-
-    private static String cutOff(String xml) {
-        return xml.substring(0, xml.lastIndexOf("</"));
     }
 
     private static RequestSpecification control() {

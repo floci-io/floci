@@ -2560,6 +2560,61 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClustersQueryEngineServesHttpsOnEmrsPortWithItsPemCertificatesWhereItsNodesGetThemWithYarn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService engines = fixture.withEngines(true, true);
+        engines.createSecurityConfiguration("pem", """
+                {"EncryptionConfiguration": {"EnableInTransitEncryption": true, "EnableAtRestEncryption": false,
+                  "InTransitEncryptionConfiguration": {"TLSCertificateConfiguration": {
+                    "CertificateProviderType": "PEM", "S3Object": "s3://certificates/certs.zip"}}}}""", REGION);
+        Map<String, Boolean> serverTls = new LinkedHashMap<>();
+        Map<String, EmrService.QueryEngineCluster> found = new LinkedHashMap<>();
+        Map<String, String> servers = new LinkedHashMap<>();
+        for (String kind : List.of("trino", "trino-alone", "presto", "no-certificates", "https-off",
+                "presto-https-off")) {
+            boolean presto = kind.startsWith("presto");
+            EmrStep query = sparkStep(kind, "CONTINUE");
+            List<String> args = List.of(presto ? "presto-cli" : "trino-cli", "--execute", kind);
+            query.setArgs(args);
+            EmrCluster requested = cluster(kind, true, query);
+            requested.setApplications(presto ? "[{\"Name\": \"Presto\"}]" : TRINO);
+            requested.setReleaseLabel(kind.equals("trino-alone") ? "emr-7.14.0" : "emr-7.5.0");
+            if (!kind.equals("no-certificates")) {
+                requested.setSecurityConfiguration("pem");
+            }
+            if (kind.endsWith("https-off")) {
+                requested.setConfigurations("""
+                        [{"Classification": "%s-config", "Properties": {"http-server.https.enabled": "false"}}]"""
+                        .formatted(presto ? "presto" : "trino"));
+            }
+            String id = engines.runJobFlow(requested, REGION).getId();
+            while (fixture.stepThreadsWaiting() > 0) {
+                fixture.runStepThread();
+            }
+            serverTls.put(kind, fixture.clusterStorage.metastores.getLast().queryEngine().serverTls());
+            found.put(kind, engines.queryEngineCluster(id).orElseThrow());
+            runner.jobs.stream().filter(job -> args.equals(job.command())).findFirst().ifPresent(job -> servers.put(
+                    kind, job.environment().getOrDefault(EmrTrino.SERVER_VARIABLE,
+                            job.environment().get(EmrPresto.SERVER_VARIABLE))));
+        }
+
+        // Trino or PrestoDB on a cluster with YARN, whose nodes hold the certificates: its nodes serve HTTPS on 8446,
+        // where Floci's routes and its steps' CLI reach it, at the primary node's name, which they are for. Not Trino
+        // alone, whose nodes get none, a cluster without certificates, nor one whose own <engine>-config turns HTTPS
+        // off.
+        assertEquals(List.of(true, false, true, false, false, false), List.copyOf(serverTls.values()));
+        assertEquals(List.of(8446, 8889, 8446, 8889, 8889, 8889), found.values().stream()
+                .map(EmrService.QueryEngineCluster::port).toList());
+        assertEquals(List.of(true, false, true, false, false, false), found.values().stream()
+                .map(EmrService.QueryEngineCluster::tls).toList());
+        assertEquals("https://" + fixture.clusterStorage.hdfs.get(0).get(1) + ":8446", servers.get("trino"));
+        assertEquals("https://" + fixture.clusterStorage.hdfs.get(2).get(1) + ":8446", servers.get("presto"));
+        assertTrue(servers.get("no-certificates").matches("http://[^/]+:8889"), servers::toString);
+        assertTrue(servers.get("https-off").matches("http://[^/]+:8889"), servers::toString);
+        assertTrue(servers.get("presto-https-off").matches("http://[^/]+:8889"), servers::toString);
+    }
+
+    @Test
     void aClusterThatAddsHadoopToTrinoOrIsOfAnEarlierReleaseRunsHdfsAndYarnAsBefore() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withTrino = fixture.withTrino();

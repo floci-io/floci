@@ -37,6 +37,12 @@ class OpenSearchVpcEndpointIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/es/aws4_request";
     private static final String WEST_AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/eu-west-1/es/aws4_request";
+    private static final String GUEST = "222233330001";
+    private static final String GUEST_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=" + GUEST + "/20260101/us-east-1/es/aws4_request";
+    private static final String UI_SERVICE = "application.opensearchservice.amazonaws.com";
+    private static final String NO_VPC_DOMAIN = "Either the domain doesn't exist, it doesn't support creation of VPC"
+            + " endpoints, or you don't have permission to create a VPC endpoint for the domain.";
     private static final String VPC_DOMAIN = "vpce-domain";
     private static final String PUBLIC_DOMAIN = "vpce-public";
     // The seeded default subnets, so EC2 can name their VPC and zones.
@@ -230,6 +236,120 @@ class OpenSearchVpcEndpointIntegrationTest {
                 .body("__type", containsString("ResourceNotFoundException"));
     }
 
+    @Test
+    void anAuthorizedAccountCreatesAnEndpointForAnotherAccountsDomain() {
+        String domainArn = createVpcDomain().extract().path("DomainStatus.ARN");
+        String address = given().header("Authorization", AUTH_HEADER)
+                .when().get("/2021-01-01/opensearch/domain/" + VPC_DOMAIN)
+                .then().extract().path("DomainStatus.Endpoints.vpc");
+        createEndpoint(GUEST_AUTH_HEADER, domainArn, null).statusCode(400)
+                .body("message", equalTo("Domain not found for ARN: " + domainArn));
+
+        access("authorize", VPC_DOMAIN, "{\"Account\":\"" + GUEST + "\"}").statusCode(200)
+                .body("AuthorizedPrincipal.PrincipalType", equalTo("AWS Account"))
+                .body("AuthorizedPrincipal.Principal", equalTo(GUEST))
+                .body("AuthorizedPrincipal.ServiceOptions", nullValue());
+        String id = createEndpoint(GUEST_AUTH_HEADER, domainArn, null).statusCode(200)
+                .body("VpcEndpoint.VpcEndpointOwner", equalTo(GUEST))
+                .body("VpcEndpoint.Endpoint", equalTo(address))
+                .extract().path("VpcEndpoint.VpcEndpointId");
+        given().header("Authorization", AUTH_HEADER)
+                .when().get("/2021-01-01/opensearch/domain/" + VPC_DOMAIN + "/vpcEndpoints")
+                .then().statusCode(200)
+                .body("VpcEndpointSummaryList.VpcEndpointId", contains(id));
+        describe("[\"" + id + "\"]").body("VpcEndpoints", empty());
+
+        access("revoke", VPC_DOMAIN, "{\"Account\":\"111122223333\"}").statusCode(200);
+        accessList("/2021-01-01/opensearch").body("AuthorizedPrincipalList.Principal", contains(GUEST));
+        access("revoke", VPC_DOMAIN, "{\"Account\":\"" + GUEST + "\"}").statusCode(200);
+        createEndpoint(GUEST_AUTH_HEADER, domainArn, null).statusCode(400);
+        given().header("Authorization", GUEST_AUTH_HEADER)
+                .when().delete("/2021-01-01/opensearch/vpcEndpoints/" + id).then().statusCode(200);
+    }
+
+    @Test
+    void aServiceIsAuthorizedForItsRegionsAndTheLegacyApiListsIt() {
+        createVpcDomain();
+        String service = "{\"Service\":\"" + UI_SERVICE + "\"";
+        access("authorize", VPC_DOMAIN, service + "}").statusCode(200)
+                .body("AuthorizedPrincipal.PrincipalType", equalTo("AWS Service"));
+        access("authorize", VPC_DOMAIN, service + ",\"ServiceOptions\":{\"SupportedRegions\":[\"us-east-1\"]}}")
+                .statusCode(200)
+                .body("AuthorizedPrincipal.ServiceOptions.SupportedRegions", contains("us-east-1"));
+        accessList("/2021-01-01/opensearch")
+                .body("AuthorizedPrincipalList", hasSize(1))
+                .body("AuthorizedPrincipalList[0].ServiceOptions.SupportedRegions", contains("us-east-1"));
+        accessList("/2015-01-01/es")
+                .body("AuthorizedPrincipalList.Principal", contains(UI_SERVICE))
+                .body("AuthorizedPrincipalList[0].ServiceOptions", nullValue());
+
+        given().contentType("application/json").header("Authorization", AUTH_HEADER)
+                .body(service + ",\"Account\":\"" + GUEST + "\"}")
+                .when().post("/2015-01-01/es/domain/" + VPC_DOMAIN + "/authorizeVpcEndpointAccess")
+                .then().statusCode(200).body("AuthorizedPrincipal.Principal", equalTo(GUEST));
+        given().contentType("application/json").header("Authorization", AUTH_HEADER)
+                .body("{\"Account\":\"" + GUEST + "\"}")
+                .when().post("/2015-01-01/es/domain/" + VPC_DOMAIN + "/revokeVpcEndpointAccess")
+                .then().statusCode(200);
+        accessList("/2015-01-01/es").body("AuthorizedPrincipalList.Principal", contains(UI_SERVICE));
+    }
+
+    @Test
+    void aDomainTakesTenPrincipalsAndLosesThemWhenItIsDeleted() {
+        createVpcDomain();
+        for (int number = 0; number < 10; number++) {
+            access("authorize", VPC_DOMAIN, "{\"Account\":\"22223333444" + number + "\"}").statusCode(200);
+        }
+        access("authorize", VPC_DOMAIN, "{\"Account\":\"" + GUEST + "\"}").statusCode(409)
+                .body("__type", containsString("LimitExceededException"));
+        access("authorize", VPC_DOMAIN, "{\"Account\":\"222233334440\"}").statusCode(200);
+        accessList("/2021-01-01/opensearch").body("AuthorizedPrincipalList", hasSize(10));
+        given().header("Authorization", AUTH_HEADER)
+                .when().delete("/2021-01-01/opensearch/domain/" + VPC_DOMAIN).then().statusCode(200);
+        createVpcDomain();
+        accessList("/2021-01-01/opensearch").body("AuthorizedPrincipalList", empty());
+    }
+
+    /** The messages were captured from AWS, but for the one that asks for one principal. */
+    @Test
+    void accessIsOnlyGivenToADomainInAVpc() {
+        String account = "{\"Account\":\"" + GUEST + "\"}";
+        for (String action : List.of("authorize", "revoke")) {
+            access(action, "no-such-domain", account).statusCode(404)
+                    .body("__type", containsString("ResourceNotFoundException"))
+                    .body("message", equalTo(NO_VPC_DOMAIN));
+        }
+        accessList("/2021-01-01/opensearch").body("AuthorizedPrincipalList", empty());
+        given().contentType("application/json").header("Authorization", AUTH_HEADER)
+                .body("{\"DomainName\":\"" + PUBLIC_DOMAIN + "\"}")
+                .when().post("/2021-01-01/opensearch/domain").then().statusCode(200);
+        access("authorize", PUBLIC_DOMAIN, account).statusCode(400)
+                .body("__type", containsString("ValidationException"))
+                .body("message", equalTo(NO_VPC_DOMAIN));
+
+        access("authorize", "no-such-domain", "{}").statusCode(400)
+                .body("message", equalTo("Specify either an Account or a Service."));
+        access("authorize", "no-such-domain", "{\"Service\":\"" + UI_SERVICE
+                + "\",\"ServiceOptions\":{\"SupportedRegions\":[\"us-west-2_east\"]}}").statusCode(400)
+                .body("message", equalTo("1 validation error detected: Value '[us-west-2_east]' at "
+                        + "'serviceOptions.supportedRegions' failed to satisfy constraint: Member must satisfy "
+                        + "constraint: [Member must have length less than or equal to 30, Member must have length "
+                        + "greater than or equal to 5, Member must satisfy regular expression pattern: "
+                        + "[a-z][a-z0-9\\-]+]"));
+    }
+
+    private static ValidatableResponse access(String action, String domain, String body) {
+        return given().contentType("application/json").header("Authorization", AUTH_HEADER).body(body)
+                .when().post("/2021-01-01/opensearch/domain/" + domain + "/" + action + "VpcEndpointAccess")
+                .then();
+    }
+
+    private static ValidatableResponse accessList(String api) {
+        return given().header("Authorization", AUTH_HEADER)
+                .when().get(api + "/domain/" + VPC_DOMAIN + "/listVpcEndpointAccess")
+                .then().statusCode(200).body("NextToken", nullValue());
+    }
+
     private ValidatableResponse createVpcDomain() {
         return given().contentType("application/json").header("Authorization", AUTH_HEADER)
                 .body("{\"DomainName\":\"" + VPC_DOMAIN + "\",\"EngineVersion\":\"OpenSearch_2.19\","
@@ -244,8 +364,12 @@ class OpenSearchVpcEndpointIntegrationTest {
     }
 
     private ValidatableResponse createEndpointResponse(String domainArn, String clientToken) {
+        return createEndpoint(AUTH_HEADER, domainArn, clientToken);
+    }
+
+    private static ValidatableResponse createEndpoint(String authorization, String domainArn, String clientToken) {
         String token = clientToken == null ? "" : ",\"ClientToken\":\"" + clientToken + "\"";
-        return given().contentType("application/json").header("Authorization", AUTH_HEADER)
+        return given().contentType("application/json").header("Authorization", authorization)
                 .body("{\"DomainArn\":\"" + domainArn + "\",\"VpcOptions\":{\"SubnetIds\":[\"" + SUBNET_A + "\",\""
                         + SUBNET_B + "\"],\"SecurityGroupIds\":[\"sg-one\"]}" + token + "}")
                 .when().post("/2021-01-01/opensearch/vpcEndpoints")

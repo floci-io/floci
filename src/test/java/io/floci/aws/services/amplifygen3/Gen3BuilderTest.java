@@ -47,7 +47,8 @@ class Gen3BuilderTest {
     private final BuildContainers containers = mock(BuildContainers.class);
     private final CloudWatchLogsService logs = mock(CloudWatchLogsService.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
-    private final Gen3Builder builder = new Gen3Builder(containers, logs, config);
+    private final Gen3GitConnections connections = mock(Gen3GitConnections.class);
+    private final Gen3Builder builder = new Gen3Builder(containers, logs, config, connections);
     private final Gen3Deployment deployment = new Gen3Deployment("000000000000", REGION, "shop", "preview", "d1",
             "arn", "up", Gen3Deployment.SOURCE_CODE, null, Map.of(), Map.of(
                     "ANY", new Variable("0", "PLAINTEXT", null, null),
@@ -128,6 +129,7 @@ class Gen3BuilderTest {
                 .thenReturn(Optional.of("c1\n5\nAnn\nAdd the page\n"));
         when(containers.read(any(), endsWith("source/./web/amplify.jsonc")))
                 .thenReturn(Optional.of("{\"deploy\": {\"output_directory\": \"out\"}}"));
+        when(connections.login(any(), eq(REGION))).thenReturn(Map.of("FLOCI_TOKEN", "secret"));
         List<Commit> cloned = new ArrayList<>();
 
         Path site = buildRepository(cloned);
@@ -138,7 +140,8 @@ class Gen3BuilderTest {
         order.verify(containers).start(any(), any(), any(), any(), any());
         order.verify(containers).run(any(), any(), argThat(variables ->
                 "https://git.example.com/shop.git".equals(variables.get("FLOCI_REPOSITORY"))
-                        && "main".equals(variables.get("FLOCI_BRANCH"))), any(), any());
+                        && "main".equals(variables.get("FLOCI_BRANCH"))
+                        && "secret".equals(variables.get("FLOCI_TOKEN"))), any(), any());
         order.verify(containers).runScript(any(), eq("build.sh"), startsWith("cd './web'\n"), any(), any(), any());
         order.verify(containers).remove(any());
         verify(containers, never()).copySource(any(), any(), any(), any());
@@ -181,7 +184,7 @@ class Gen3BuilderTest {
 
     private Path buildRepository(String root, List<Commit> cloned) throws IOException {
         Gen3Deployment fromGit = deployment.cloned(new GitSource("main", "https://git.example.com/shop.git", null, null,
-                null));
+                null, null));
         return builder.buildRepository(fromGit, new ObjectMapper().createObjectNode()
                 .put("RootDirectory", root), work,
                 cloned::add);

@@ -49,7 +49,7 @@ public final class RepositoryClone {
     }
 
     /** What Git signs in to {@code repository} with, and to no other host. Empty for one that is not at an HTTP URL. */
-    static Map<String, String> login(String repository, String token) {
+    public static Map<String, String> login(String repository, String token) {
         URI uri;
         try {
             uri = new URI(repository);
