@@ -88,6 +88,30 @@ class SigV4AuthorizationHeaderServiceTest {
         assertIncomplete(value + ", Signature=" + SIGNATURE, algorithm);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "OtherCredential=%2$s, Credential=%1$s, SignedHeaders=host, Signature=ab",
+            "Credential=%1$s, OtherCredential=%2$s, SignedHeaders=host, Signature=ab",
+            "Second Credential=%2$s, Credential=%1$s, SignedHeaders=host, Signature=ab",
+            "OtherCredential=%1$s, Credential=%1$s, SignedHeaders=host, Signature=ab",
+            "Credential=%1$s, OtherCredential=%1$s, SignedHeaders=host, Signature=ab",
+            "Second Credential=%1$s, Credential=%1$s, SignedHeaders=host, Signature=ab",
+            "Credential=%1$s, SignedHeaders=host/20261113/eu-west-1/sqs, Signature=ab",
+            "Credential =%1$s, SignedHeaders=host, Signature=ab",
+            "Credential= %1$s, SignedHeaders=host, Signature=ab",
+            "Credential=FIRST/20261113/us east-1/sqs/aws4_request, SignedHeaders=host, Signature=ab"
+    })
+    void aHeaderThatIsNotWellFormedGivesNoCredential(String parameters) {
+        assertIncomplete(ALGORITHM + " " + parameters.formatted(CREDENTIAL, CREDENTIAL.replace("FIRST/", "SECOND/")),
+                ALGORITHM);
+    }
+
+    @Test
+    void anUnknownParameterThatNamesNoCredentialChangesNothing() {
+        assertEquals(SigV4AuthorizationHeader.parse(AUTHORIZATION),
+                SigV4AuthorizationHeader.parse(AUTHORIZATION + ", Note=text"));
+    }
+
     @Test
     void anUnrecognizedAuthenticationSchemeRemainsUnrecognized() {
         assertNull(SigV4AuthorizationHeader.parse(null));

@@ -188,7 +188,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 incompleteSignature(ctx, resource, "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256.");
                 return;
             }
-            signed = new SigV4AuthorizationHeader(query.getFirst("X-Amz-Credential"),
+            String credential = query.getFirst("X-Amz-Credential");
+            // What the account and IAM enforcement read the credential from.
+            String credentialText = IamEnforcementFilter.requestAuthorization(null, query);
+            signed = new SigV4AuthorizationHeader(credentialText != null
+                    && SigV4AuthorizationHeader.namesOnly(credentialText, credential) ? credential : null,
                     query.getFirst("X-Amz-SignedHeaders"), query.getFirst("X-Amz-Signature"), false);
         } else {
             if (authorization != null && authorization.trim().startsWith(SigV4aSignature.ALGORITHM + " ")) {
