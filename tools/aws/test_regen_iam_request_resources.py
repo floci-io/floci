@@ -1611,6 +1611,62 @@ def test_a_record_names_the_types_it_links_beside_the_id_a_request_names_it_by(t
     assert r.with_record_through([], MEMBERSHIP_FORMATS, reached, {"Group", "User"}) == []
 
 
+def peering_record_model(documentation):
+    string = {"shape": "String"}
+    side = {"VpcId": string, "OwnerId": string, "Region": string}
+    return {"metadata": {"protocol": "ec2", "apiVersion": "2016-11-15"},
+            "operations": {"AcceptPeering": {"input": {"shape": "AcceptPeeringIn"}, "documentation": documentation}},
+            "shapes": {
+                "String": {"type": "string"},
+                "AcceptPeeringIn": {"type": "structure", "members": {"PeeringId": string}},
+                "Peering": {"type": "structure", "members": {
+                    "PeeringId": string,
+                    "AccepterVpcInfo": {"shape": "VpcInfo",
+                                        "documentation": "<p>Information about the accepter VPC. CIDR blocks are "
+                                                         "returned once active.</p>"},
+                    "RequesterVpcInfo": {"shape": "VpcInfo",
+                                         "documentation": "<p>Information about the requester VPC.</p>"}}},
+                "VpcInfo": {"type": "structure", "members": side}}}
+
+
+PEERING_RECORD_FORMATS = {"peering": "arn:${Partition}:svc:${Region}:${Account}:peering/${PeeringId}",
+                          "vpc": "arn:${Partition}:svc:${Region}:${Account}:vpc/${VpcId}"}
+
+
+def test_a_type_a_record_gives_in_two_fields_is_the_one_the_operations_documentation_names(tmp_path):
+    types = ["peering", "vpc"]
+    named = [{"type": "peering", "fill": {"PeeringId": "PeeringId"}}]
+
+    def through(documentation):
+        data = tmp_path / str(len(list(tmp_path.iterdir())))
+        write_models(data, {"svc": peering_record_model(documentation)})
+        models = r.load_models(data, {"svc"})
+        reached = r.record_reached(models, "AcceptPeering", types)
+        assert reached == {"PeeringId": {"peering": ["vpc"]}}
+        return r.record_described(models, "AcceptPeering",
+                                  r.with_record_through(named, PEERING_RECORD_FORMATS, reached, {"vpc"}), types)
+
+    # AcceptVpcPeeringConnection's documentation names the accepter VPC, the words AccepterVpcInfo's documentation
+    # leads with past those both sides' lead with ("information about the"), and not the requester VPC.
+    assert through("<p>You must accept the connection in the Region of the accepter VPC. If the requester allows "
+                   "it, so does the accepter VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId", "described": "AccepterVpcInfo"}]
+    # Naming both sides, or neither, tells none apart, and the VPC stays named by every field giving one.
+    assert through("<p>Either the accepter VPC or the requester VPC.</p>") == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+    assert through("<p>Accepts a peering request.</p>") == named + [{"types": ["vpc"], "through": "PeeringId"}]
+    # A type the record gives in one field needs no telling apart.
+    model = peering_record_model("<p>In the Region of the accepter VPC.</p>")
+    del model["shapes"]["Peering"]["members"]["RequesterVpcInfo"]
+    data = tmp_path / "one"
+    write_models(data, {"svc": model})
+    models = r.load_models(data, {"svc"})
+    rows = r.with_record_through(named, PEERING_RECORD_FORMATS, r.record_reached(models, "AcceptPeering", types),
+                                 {"vpc"})
+    assert r.record_described(models, "AcceptPeering", rows, types) == named + [
+        {"types": ["vpc"], "through": "PeeringId"}]
+
+
 def test_a_lookup_finds_the_type_whose_id_it_returns_by_what_its_request_names(tmp_path):
     # GetGroupMembershipId returns the id of the membership of its GroupId and MemberId.UserId.
     write_models(tmp_path, {"svc": membership_model()})
