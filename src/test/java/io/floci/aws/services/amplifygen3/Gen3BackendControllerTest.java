@@ -18,12 +18,16 @@ import io.vertx.ext.web.RoutingContext;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
@@ -49,7 +53,7 @@ class Gen3BackendControllerTest {
 
     private final Gen3Branch branch = new Gen3Branch(ACCOUNT, "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev",
             0, Gen3Branch.READY, null, List.of(new Key("1", "old", Key.INACTIVE, 0, 0),
-                    new Key("2", "current", Key.ACTIVE, 0, 0)), null);
+                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null);
     private final Gen3Site site = mock(Gen3Site.class);
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
@@ -107,6 +111,23 @@ class Gen3BackendControllerTest {
 
         ask("POST", "/auth/sign-out", Map.of("apikey", "current", "Origin", "https://example.com"), "no JSON");
         verify(auth).answer(any(), any(), any(), eq(List.of()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GET, /auth/verify-email?token=t, 200", "GET, /auth/magic-link/verify?token=t, 200",
+        "GET, /auth/reset-password/t?callbackURL=u, 200", "GET, /auth/delete-user/callback?token=t, 200",
+        "POST, /auth/reset-password/t, 401", "GET, /auth/get-session, 401"})
+    void aLinkOfAnEmailNeedsNoKey(String method, String uri, int status) {
+        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+
+        assertEquals(status, ask(method, uri, Map.of()).getStatus());
+    }
+
+    @Test
+    void theContainerKnowsTheSameLinks() throws IOException {
+        String script = Files.readString(Path.of("src/main/resources/amplifygen3/auth-server.mjs"));
+
+        assertTrue(script.replace("\\/", "/").contains("^/auth/(" + Gen3BackendController.EMAIL_LINKS + ")$"));
     }
 
     @Test

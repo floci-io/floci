@@ -431,15 +431,35 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- Floci uses `appName`, `trustedOrigins`, `emailAndPassword`, `emailVerification`, `session` and `advanced`. It does not
-  use the others yet: there is no sign-in with a link, a code, a passkey or a provider, no second factor, no hosted page
-  and no admin API.
-- No email is sent yet. A password cannot be reset, and with `requireEmailVerification` no user can sign in.
+- Floci does not use `socialProviders`, `account`, `platform.hostedUi` and the plugins other than `magicLink` and
+  `emailOtp` yet: there is no sign-in with a passkey or a provider, no second factor, no hosted page and no admin API.
 - A user token lasts 15 minutes and is refused as soon as its session ends. AWS takes up to 30 seconds for that.
 - The session cookie is `__Host-amplifygen3.session_token` when Floci serves HTTPS, and `amplifygen3.session_token`
   otherwise, since browsers keep the first over HTTPS only.
 - `rateLimit` is not simulated, so nothing answers with `over_request_rate_limit`.
 - The users are in the database of the branch. Its `auth."user"` can be read and referred to as on AWS.
+
+#### Emails
+
+Email verification, password resets, sign-in links and codes, email changes and account deletions send their emails
+through Floci's [SES](ses.md). They are at `/_aws/ses`, and go to a mail server when SES has an SMTP relay.
+
+```bash
+curl -X POST "$API/auth/request-password-reset" -H "apikey: $KEY" -H 'content-type: application/json' \
+  -d '{"email":"ann@example.com"}'
+curl -s http://localhost:4566/_aws/ses | jq -r '.messages[-1].Body.text_part'
+```
+
+- Floci never connects to the server in `platform.customEmail.smtp`, so a wrong host or password is not noticed. The
+  setting changes the sender and has the templates of the app used, as on AWS.
+- The templates are the `email-templates/<flow>.html` and `<flow>.<locale>.html` in the root of the source. One that
+  Amplify does not take fails the deployment with `CONFIG_RETRIEVAL_FAILED`.
+- The built-in emails are those of the AWS CLI, which has them in English only. AWS sends them in Spanish and Chinese
+  too.
+- Emails to domains reserved for testing, such as `example.com`, are sent, and there is no daily limit.
+- A second password reset or verification email to an address within a minute is held back, as on AWS.
+- A change to an email address that has an account already sends no email. AWS sends the usual one.
+- The pages a link opens when the app names none are plain ones of Floci.
 
 ### Migrations
 

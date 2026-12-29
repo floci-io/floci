@@ -39,6 +39,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -304,6 +306,25 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .post("/auth/sign-out").then().statusCode(200);
         given().spec(app).header("Authorization", "Bearer " + token).when().get("/rest/notes").then().statusCode(401)
                 .body("message", equalTo("invalid credential"));
+        passwordIsResetByEmail(app, URI.create(url).getAuthority());
+    }
+
+    private static void passwordIsResetByEmail(RequestSpecification app, String host) {
+        given().spec(app).body("{\"email\":\"bob@example.com\"}").when().post("/auth/request-password-reset").then()
+                .statusCode(200);
+        String text = given().when().get("/_aws/ses").then().statusCode(200).extract()
+                .path("messages.findAll { it.Subject == 'Reset your password' }.last().Body.text_part");
+        Matcher link = Pattern.compile("Reset password: http://[^/]+(/auth/reset-password/([^?]+)[^\\s]*)")
+                .matcher(text);
+        assertTrue(link.find(), text);
+
+        // As a browser opens it, without the key.
+        given().header("Host", host).urlEncodingEnabled(false).redirects().follow(false).when().get(link.group(1))
+                .then().statusCode(302).header("Location", containsString("token=" + link.group(2)));
+        given().spec(app).body("{\"token\":\"" + link.group(2) + "\",\"newPassword\":\"password456\"}").when()
+                .post("/auth/reset-password").then().statusCode(200);
+        given().spec(app).body("{\"email\":\"bob@example.com\",\"password\":\"password456\"}").when()
+                .post("/auth/sign-in/email").then().statusCode(200);
     }
 
     private static String tokenOf(RequestSpecification app, String email) {

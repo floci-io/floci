@@ -123,6 +123,26 @@ class Gen3AuthSettingsTest {
         assertEquals(128, methods.at("/emailAndPassword/maxPasswordLength").intValue());
     }
 
+    @Test
+    void thePasswordNeedsAnEmailOnlyWhenTheSettingsSaySo() {
+        JsonNode required = Gen3AuthSettings.of("{\"emailAndPassword\":{\"enabled\":true,"
+                + "\"requireEmailVerification\":true},\"plugins\":{\"magicLink\":{\"enabled\":true,\"expiresIn\":600},"
+                + "\"emailOtp\":{\"enabled\":false}}}");
+        JsonNode options = Gen3AuthSettings.options(required, "http://b.test");
+        assertTrue(options.at("/emailVerification/sendOnSignIn").booleanValue());
+        assertTrue(options.at("/emailAndPassword/revokeSessionsOnPasswordReset").booleanValue());
+        assertEquals("{\"magicLink\":{\"enabled\":true,\"expiresIn\":600}}",
+                Gen3AuthSettings.plugins(required).toString());
+        JsonNode methods = Gen3AuthSettings.methods(required);
+        assertTrue(methods.at("/emailAndPassword/verificationEmailOnSignUp").booleanValue());
+        assertTrue(methods.path("magicLink").booleanValue());
+        assertFalse(methods.path("emailOtp").booleanValue());
+        assertEquals(22, methods.path("locales").size());
+
+        assertFalse(Gen3AuthSettings.options(Gen3AuthSettings.of("{}"), "http://b.test")
+                .at("/emailVerification/sendOnSignIn").booleanValue());
+    }
+
     private static JsonNode cookies(String document, String url) {
         return Gen3AuthSettings.options(Gen3AuthSettings.of(document), url).path("advanced");
     }

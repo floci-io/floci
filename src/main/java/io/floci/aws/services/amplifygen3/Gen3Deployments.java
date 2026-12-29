@@ -295,9 +295,9 @@ public class Gen3Deployments implements Resettable {
             Gen3Branch branch = deployment.backend() == null ? null
                     : branches.use(deployment, name -> onBranch(deployment, name));
             Gen3Deployment running = branch == null ? deployment : bind(deployment, branch);
-            Gen3Builder.BeforeBuild migrating = (folder, config) -> {
+            Gen3Builder.BeforeBuild migrating = (folder, config, emails) -> {
                 if (branch != null) {
-                    authenticate(running, config);
+                    authenticate(running, config, emails);
                     migrate(deployment, branch, folder);
                 }
             };
@@ -350,11 +350,18 @@ public class Gen3Deployments implements Resettable {
         return end.next();
     }
 
-    /** Applies the migrations of an app that is built already, and takes them out of the files to serve. */
+    /**
+     * Applies the migrations of an app that is built already, and takes them and the templates of its emails out of the
+     * files to serve.
+     */
     private static Path prebuilt(Gen3Deployment deployment, Path source, Gen3Builder.BeforeBuild migrating)
             throws IOException {
         Path migrations = Gen3Builder.migrationsIn(deployment, source);
-        migrating.run(migrations, Gen3Builder.text(source.resolve(Gen3SiteRules.FILE)));
+        Path emails = Gen3Builder.emailsIn(deployment, source);
+        migrating.run(migrations, Gen3Builder.text(source.resolve(Gen3SiteRules.FILE)), emails);
+        if (emails != null && Files.isDirectory(emails)) {
+            FileTrees.delete(emails);
+        }
         if (migrations == null || !Files.isDirectory(migrations)) {
             return source;
         }
@@ -370,18 +377,20 @@ public class Gen3Deployments implements Resettable {
     }
 
     /**
-     * Records the sign-in settings the deployment sends to its branch.
+     * Records the sign-in settings and the templates of its emails that the deployment sends to its branch.
      *
-     * @throws IllegalArgumentException for settings Amplify cannot use, with the reason
+     * @throws IllegalArgumentException for settings or templates Amplify cannot use, with the reason
      */
-    private void authenticate(Gen3Deployment deployment, Optional<String> config) {
+    private void authenticate(Gen3Deployment deployment, Optional<String> config, Path emails) throws IOException {
         String sent = Gen3AuthSettings.sent(config, deployment.environmentName(), deployment.backend().auth(),
                 deployment.variables());
-        if (sent == null) {
+        Map<String, String> templates = Gen3EmailTemplates.read(emails);
+        if (sent == null && templates == null) {
             return;
         }
         synchronized (gen3.lock()) {
-            find(deployment).ifPresent(current -> deployments.put(current.withAuth(StringNode.valueOf(sent))));
+            find(deployment).ifPresent(current -> deployments.put(
+                    current.withAuth(sent == null ? null : StringNode.valueOf(sent), templates)));
         }
     }
 

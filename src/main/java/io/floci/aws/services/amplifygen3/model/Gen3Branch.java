@@ -4,6 +4,7 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import tools.jackson.databind.JsonNode;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * A branch of an environment, which has a database of its own.
@@ -14,11 +15,12 @@ import java.util.List;
  * @param database  the database settings that the deployments applied, or null before the first has
  * @param keys      its publishable keys in the order they were made. The last one is that of new deployments.
  * @param auth      the sign-in settings of the live deployment, a JSON document, or null when none has sent any
+ * @param emailTemplates the templates of the emails of the sign-in by their names, empty when none has sent any
  */
 @RegisterForReflection
 public record Gen3Branch(String accountId, String region, String appName, String environmentName, String name,
                          String arn, String id, String gitBranch, double createdAt, String status, JsonNode database,
-                         List<Key> keys, String auth) {
+                         List<Key> keys, String auth, Map<String, String> emailTemplates) {
 
     public static final String CREATING = "CREATING";
     public static final String READY = "READY";
@@ -43,25 +45,31 @@ public record Gen3Branch(String accountId, String region, String appName, String
     public Gen3Branch {
         // One that an earlier version stored has none.
         keys = keys == null ? List.of() : List.copyOf(keys);
+        emailTemplates = emailTemplates == null ? Map.of() : Map.copyOf(emailTemplates);
     }
 
     public Gen3Branch as(String changed) {
         return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, changed,
-                database, keys, auth);
+                database, keys, auth, emailTemplates);
     }
 
     public Gen3Branch withDatabase(JsonNode changed) {
         return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
-                changed, keys, auth);
+                changed, keys, auth, emailTemplates);
     }
 
     public Gen3Branch withKeys(List<Key> changed) {
         return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
-                database, changed, auth);
+                database, changed, auth, emailTemplates);
+    }
+
+    public Gen3Branch withEmailTemplates(Map<String, String> changed) {
+        return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
+                database, keys, auth, changed);
     }
 
     public Gen3Branch withAuth(String changed) {
         return new Gen3Branch(accountId, region, appName, environmentName, name, arn, id, gitBranch, createdAt, status,
-                database, keys, changed);
+                database, keys, changed, emailTemplates);
     }
 }
