@@ -585,6 +585,29 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aFleetSubnetIdGivingSeveralSubnetsSeparatedByCommasIsCheckedOnEachOfThem() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:subnet/";
+        // Botocore: "Separate multiple subnet IDs using commas (for example, subnet-1234abcdeexample1,
+        // subnet-0987cdef6example2)", and a spot fleet's "To specify multiple subnets, separate them using commas".
+        List<String> fleet = of("ec2:CreateFleet", form("Action=CreateFleet&Type=maintain"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=subnet-one,%20subnet-two,"));
+        assertTrue(fleet.containsAll(List.of(prefix + "subnet-one", prefix + "subnet-two")), fleet.toString());
+        assertFalse(fleet.stream().anyMatch(arn -> arn.contains(",") || arn.endsWith("/")), fleet.toString());
+        List<String> spot = of("ec2:RequestSpotFleet", form("Action=RequestSpotFleet"
+                + "&SpotFleetRequestConfig.LaunchSpecifications.1.SubnetId=subnet-one,subnet-two"));
+        assertTrue(spot.containsAll(List.of(prefix + "subnet-one", prefix + "subnet-two")), spot.toString());
+        // One holding nothing but commas names the subnet the handler takes it as, the value whole.
+        List<String> commas = of("ec2:CreateFleet", form("Action=CreateFleet&Type=maintain"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=%20,%20"));
+        assertTrue(commas.contains(prefix + " , "), commas.toString());
+        // A member botocore documents no separator of is read whole.
+        List<String> one = of("ec2:RunInstances", form("Action=RunInstances&ImageId=ami-1&SubnetId=subnet-a,subnet-b"));
+        assertTrue(one.contains(prefix + "subnet-a,subnet-b"), one.toString());
+    }
+
+    @Test
     void aRuleUpdateNamingNoRuleEndsTheRulesReadAsItsHandlerStopsThere() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group-rule/";
         // A field of each rule is read rule by rule, up to the first naming none of the members read: a first rule

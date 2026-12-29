@@ -5352,6 +5352,37 @@ def test_ec2_query_names_follow_model_serialization_and_only_read_resource_membe
 
 
 
+def test_a_filled_member_botocore_documents_as_several_values_separated_by_commas_is_read_separated():
+    ec2 = model({"CreateFleet": {"Configs": "Configs", "SubnetId": "String", "ImageId": "String"}}, "ec2")
+    ec2["shapes"].update({
+        "Configs": {"type": "list", "member": {"shape": "Config"}},
+        "Config": {"type": "structure", "members": {"Overrides": {"shape": "Overrides"}}},
+        "Overrides": {"type": "list", "member": {"shape": "Override"}},
+        "Override": {"type": "structure", "members": {"SubnetId": {"shape": "String", "documentation": (
+            "<p>The IDs of the subnets in which to launch the instances. Separate multiple subnet IDs using commas "
+            "(for example, <code>subnet-1234abcdeexample1, subnet-0987cdef6example2</code>).</p>")}}}})
+    members = ec2["shapes"]["CreateFleetIn"]["members"]
+    members["SubnetId"]["documentation"] = ("<p>The IDs of the subnets. To specify multiple subnets, separate them "
+                                            "using commas; for example, \"subnet-1, subnet-2\".</p>")
+    members["ImageId"]["documentation"] = "<p>The ID of the AMI.</p>"
+    resources = [{"type": "subnet", "fill": {"SubnetId": "Configs[].Overrides[].SubnetId"}},
+                 {"type": "subnet", "fill": {"SubnetId": "SubnetId"}},
+                 {"type": "image", "fill": {"ImageId": "ImageId"}}]
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources) == {
+        "Configs[].Overrides[].SubnetId": ",", "SubnetId": ","}
+    # A member no resource fills from is not read, documented so or not.
+    assert r.separated_members("ec2:CreateFleet", {"ec2": ec2}, resources[2:]) == {}
+
+
+def test_separated_members_are_paths_a_resource_of_the_operation_fills_from_with_a_comma():
+    document = good_document()
+    document["operations"]["svc:B"]["separated"] = {"Names[]": ","}
+    assert r.validate(document) == []
+    for separated in ({"Other": ","}, {"Names[]": ";"}, {}, ["Names[]"]):
+        document["operations"]["svc:B"]["separated"] = separated
+        assert any("separated" in problem for problem in r.validate(document)), separated
+
+
 def launch_model() -> dict:
     """An EC2 model whose RunInstances takes security groups and a subnet at its top level or on each network
     interface, as botocore's does."""

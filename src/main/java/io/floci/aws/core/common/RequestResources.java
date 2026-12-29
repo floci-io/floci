@@ -11,6 +11,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -2359,6 +2360,26 @@ public final class RequestResources {
         return isNull(body, member) ? List.of() : values(form, body, member);
     }
 
+    /**
+     * Each value the strings {@code given} of a member hold, split at the separator the resource's table gives the
+     * member ({@code separated}) and stripped, blank ones dropped: a spot fleet's
+     * {@code subnet-1234abcdeexample1, subnet-0987cdef6example2}; a string holding nothing but blanks between its
+     * separators as it is, as its handler takes it ({@code ,} names the subnet {@code ,}); {@code given} as it is for
+     * a member given none.
+     */
+    private static List<String> separated(RequestResourceMembers.Resource resource,
+                                          RequestResourceMembers.Member member, List<String> given) {
+        String separator = resource.separated().get(member.path());
+        if (separator == null) {
+            return given;
+        }
+        return given.stream().flatMap(value -> {
+            List<String> parts = Arrays.stream(value.split(Pattern.quote(separator), -1)).map(String::strip)
+                    .filter(part -> !part.isEmpty()).toList();
+            return parts.isEmpty() ? Stream.of(value) : parts.stream();
+        }).toList();
+    }
+
     /** The format of the type whose ARN a member of the resource may give instead of its name; null for none. */
     private static RequestResourceMembers.ArnFormat arnOf(RequestResourceMembers.Resource resource, String member,
                                                           Map<String, RequestResourceMembers.ArnFormat> formats) {
@@ -2465,7 +2486,8 @@ public final class RequestResources {
         // with a null ClusterId names no cluster of its own.
         boolean given = false;
         for (Map.Entry<String, RequestResourceMembers.Member> variable : resource.fill().entrySet()) {
-            List<String> values = namingNoneWhenNull(form, body, variable.getValue()).stream()
+            List<String> values = separated(resource, variable.getValue(),
+                    namingNoneWhenNull(form, body, variable.getValue())).stream()
                     .map(value -> variable.getKey().endsWith(WITHOUT_LEADING_SLASH)
                             ? asVariable(variable.getKey(), value)
                             : format != null && format.withoutLeadingSlash().contains(variable.getKey())
