@@ -38,6 +38,7 @@ class QueryNameFilterIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String KEY = "/doc";
+    private static final String TOO_MANY = "The request has more than 1024 query parameters.";
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -124,12 +125,26 @@ class QueryNameFilterIntegrationTest {
     }
 
     @Test
-    void aSubresourceBehindMoreParametersThanTheServerDecodesIsRefused() {
+    void moreParametersThanTheServerDecodesAreRefusedInTheCallersForm() {
         put("one");
         allow("s3:GetObject");
 
-        s3(accessKeyId, "GET", manyNames() + "&acl").statusCode(414);
-        s3Bucket("GET", manyNames() + "&policy").statusCode(414);
+        s3(accessKeyId, "GET", names(1024) + "&acl").statusCode(414)
+                .body("Error.Code", equalTo("InvalidRequest")).body("Error.Message", equalTo(TOO_MANY));
+        s3Bucket("GET", names(1024) + "&policy").statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
+        efs(accessKeyId).urlEncodingEnabled(false).get("/2015-02-01/file-systems?" + names(1025)).then()
+                .statusCode(414).body("__type", equalTo("InvalidRequest")).body("message", equalTo(TOO_MANY));
+    }
+
+    @Test
+    void asManyParametersAsTheServerDecodesAreChecked() {
+        put("one");
+        allow("s3:GetObject");
+
+        s3(accessKeyId, "GET", names(1023) + "&acl").statusCode(403).body(containsString("s3:GetObjectAcl"));
+
+        allow("s3:GetObjectAcl");
+        s3(accessKeyId, "GET", names(1023) + "&acl").statusCode(200).body(containsString("<AccessControlPolicy"));
     }
 
     @Test
@@ -164,8 +179,8 @@ class QueryNameFilterIntegrationTest {
     }
 
     /** Names of two characters keep the request line under 4,096 bytes. */
-    private static String manyNames() {
-        return IntStream.range(0, 1024).mapToObj(i -> Integer.toString(i + 36, 36)).collect(Collectors.joining("&"));
+    private static String names(int count) {
+        return IntStream.range(0, count).mapToObj(i -> Integer.toString(i + 36, 36)).collect(Collectors.joining("&"));
     }
 
     private String put(String body) {

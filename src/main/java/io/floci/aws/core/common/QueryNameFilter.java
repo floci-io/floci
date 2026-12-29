@@ -15,7 +15,6 @@ import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.resteasy.reactive.common.util.UnmodifiableMultivaluedMap;
@@ -59,11 +58,13 @@ public class QueryNameFilter implements ContainerRequestFilter {
     // Qualified inline, since the JAX-RS annotation of this name is imported. Read on a request, as JAX-RS providers
     // are instantiated before runtime config mappings exist.
     private final jakarta.inject.Provider<EmulatorConfig> config;
+    private final CallerErrorResponses errors;
     private final Map<Method, Set<String>> declaredNames = new ConcurrentHashMap<>();
 
     @Inject
-    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config) {
+    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config, CallerErrorResponses errors) {
         this.config = config;
+        this.errors = errors;
     }
 
     @Override
@@ -73,17 +74,21 @@ public class QueryNameFilter implements ContainerRequestFilter {
         if (routing == null || routing.queryParams().isEmpty()) {
             return;
         }
-        boolean cut = routing.queryParams().entries().size() >= DECODED_PARAMETERS;
+        Map<String, List<String>> all = routing.queryParams().entries().size() < DECODED_PARAMETERS ? Map.of()
+                : decodeAll(request.getUriInfo().getRequestUri().getRawQuery());
+        boolean cut = all.values().stream().mapToInt(List::size).sum() > DECODED_PARAMETERS;
         if (cut) {
             EmulatorConfig.ServicesConfig services = config.get().services();
             if (services.iam().enforcementEnabled() || services.s3().enforceAuth()) {
                 // The filters ahead of the matching have told the caller without the parameters left out.
-                ctx.abortWith(Response.status(Response.Status.REQUEST_URI_TOO_LONG).build());
+                ctx.abortWith(errors.of(ctx, 414, CallerErrorResponses.INVALID_REQUEST,
+                        "The request has more than " + DECODED_PARAMETERS + " query parameters."));
                 return;
             }
-            String query = request.getUriInfo().getRequestUri().getRawQuery();
-            decodeAll(query, routing.queryParams());
-            decodeAll(query, routing.request().params());
+            routing.queryParams().clear();
+            all.forEach(routing.queryParams()::add);
+            routing.request().params().clear();
+            all.forEach(routing.request().params()::add);
         }
         // The map keeps every name as it was sent, since a signature covers those no operation knows too.
         MultivaluedMap<String, String> sent = sentNames(routing.queryParams());
@@ -99,10 +104,8 @@ public class QueryNameFilter implements ContainerRequestFilter {
         dropOtherSpellings(routing.request().params(), declared);
     }
 
-    private static void decodeAll(String query, MultiMap parameters) {
-        parameters.clear();
-        new QueryStringDecoder(query, StandardCharsets.UTF_8, false, Integer.MAX_VALUE).parameters()
-                .forEach(parameters::add);
+    private static Map<String, List<String>> decodeAll(String query) {
+        return new QueryStringDecoder(query, StandardCharsets.UTF_8, false, Integer.MAX_VALUE).parameters();
     }
 
     private static MultivaluedMap<String, String> sentNames(MultiMap query) {

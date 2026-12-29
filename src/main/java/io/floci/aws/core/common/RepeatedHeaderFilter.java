@@ -1,12 +1,10 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.iam.IamActionRegistry;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.container.PreMatching;
-import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
 
@@ -39,13 +37,14 @@ public class RepeatedHeaderFilter implements ContainerRequestFilter {
     private static final List<String> LIST_PREFIXES =
             List.of("x-amz-meta-", "x-amz-grant-", "x-amzn-dataexchange-header-");
 
-    private final ProtocolClaimer claimer;
-    private final ResolvedServiceCatalog catalog;
+    private static final CallerErrorResponses.Codes TWO_SIGNATURES = new CallerErrorResponses.Codes(
+            "AuthorizationHeaderMalformed", "IncompleteSignature", "IncompleteSignatureException");
+
+    private final CallerErrorResponses errors;
 
     @Inject
-    public RepeatedHeaderFilter(ProtocolClaimer claimer, ResolvedServiceCatalog catalog) {
-        this.claimer = claimer;
-        this.catalog = catalog;
+    public RepeatedHeaderFilter(CallerErrorResponses errors) {
+        this.errors = errors;
     }
 
     @Override
@@ -57,39 +56,11 @@ public class RepeatedHeaderFilter implements ContainerRequestFilter {
                     && !(signature && header.getValue().stream().distinct().count() == 1)) {
                 LOG.infov("Refused {0} {1}: {2} is sent {3} times", ctx.getMethod(), ctx.getUriInfo().getPath(),
                         header.getKey(), header.getValue().size());
-                ctx.abortWith(refusal(ctx, signature, "The header " + header.getKey() + " must be sent once."));
+                ctx.abortWith(errors.of(ctx, 400, signature ? TWO_SIGNATURES : CallerErrorResponses.INVALID_REQUEST,
+                        "The header " + header.getKey() + " must be sent once."));
                 return;
             }
         }
-    }
-
-    /**
-     * The refusal in the form the caller reads: S3's, S3 Control's and EC2's own for a request signed for them, the
-     * Query one for a request signed for another REST-XML service, as {@link IamEnforcementFilter} answers it, and
-     * otherwise that of the protocol the request is claimed for. One that repeats what names its protocol is answered
-     * in JSON.
-     */
-    private Response refusal(ContainerRequestContext ctx, boolean signature, String message) {
-        ClaimSignals signals = ClaimSignals.from(ctx);
-        String service = SigV4CredentialScope.serviceName(IamEnforcementFilter.requestAuthorization(
-                signals.authorization(), signals.queryParameters())).orElse(null);
-        if (service != null && AccountContextFilter.S3_SIGNING_NAMES.contains(service)) {
-            String s3Code = signature ? "AuthorizationHeaderMalformed" : "InvalidRequest";
-            return IamActionRegistry.isS3ControlRequest(service, ctx)
-                    ? IamEnforcementFilter.s3ControlXmlError(s3Code, message, 400)
-                    : ProtocolErrorResponses.s3Xml(s3Code, message, null, 400);
-        }
-        String xmlCode = signature ? "IncompleteSignature" : "InvalidRequest";
-        if ("ec2".equals(service)) {
-            return Ec2ErrorResponses.of(xmlCode, message, 400);
-        }
-        WireProtocol protocol = claimer.claim(signals).map(ProtocolClaim::protocol).orElse(null);
-        if (protocol == WireProtocol.AWS_QUERY || catalog.servesRestXml(service)) {
-            return ProtocolErrorResponses.queryXml(xmlCode, message, 400);
-        }
-        String code = signature ? "IncompleteSignatureException" : "InvalidRequest";
-        return ProtocolErrorResponses.isCbor(protocol) ? ProtocolErrorResponses.cbor(ctx, code, message, 400)
-                : AwsProtocolClaimFilter.errorResponse(400, code, message);
     }
 
     static boolean takesOneValue(String name) {
