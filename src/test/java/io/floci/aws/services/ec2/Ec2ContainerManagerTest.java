@@ -55,6 +55,7 @@ import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.core.docker.ContainerDetector;
@@ -78,6 +79,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -441,7 +443,8 @@ class Ec2ContainerManagerTest {
                 docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
+                mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5),
+                Clock.systemUTC());
         Instance instance = new Instance();
         instance.setInstanceId("i-stop-restart");
         instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -690,7 +693,8 @@ class Ec2ContainerManagerTest {
                     docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                     mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                     mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                    mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
+                    mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5),
+                    Clock.systemUTC());
             Instance instance = new Instance();
             instance.setInstanceId("i-full-launch-queue");
             instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -2232,7 +2236,8 @@ class Ec2ContainerManagerTest {
     @Test
     void aFailedRestartThatLeavesTheSameGuestRunningWatchesItAfterTheGracePeriod() throws Exception {
         try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
-            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30));
+            MutableClock clock = new MutableClock();
+            LaunchHarness harness = launchHarness(worker, Duration.ofMinutes(30), namespaceHelper(), clock);
             List<ResultCallback<WaitResponse>> watches = stubExitWatches(harness);
             List<Instance> shutDown = new CopyOnWriteArrayList<>();
             harness.manager.setGuestShutdownHandler(shutDown::add);
@@ -2244,11 +2249,16 @@ class Ec2ContainerManagerTest {
             when(state.getRunning()).thenReturn(true);
             Instance instance = launchRunningInstance(harness, "i-reboot-rejected", watches, response);
 
-            long beforeReboot = System.nanoTime();
             harness.manager.reboot(instance);
-            awaitUntil(() -> watches.size() == 2, Duration.ofSeconds(20));
-            assertTrue(System.nanoTime() - beforeReboot >= TimeUnit.SECONDS.toNanos(10),
-                    "the old guest was watched before Docker's restart grace period elapsed");
+            assertEquals(1, worker.submit(watches::size).get(5, TimeUnit.SECONDS));
+            clock.advance(Duration.ofSeconds(9));
+            clearInvocations(state);
+            // A second inspection means the first poll finished with the clock still before the deadline.
+            verify(state, timeout(5000).atLeast(2)).getStartedAt();
+            assertEquals(1, watches.size());
+
+            clock.advance(Duration.ofSeconds(1));
+            awaitUntil(() -> watches.size() == 2, Duration.ofSeconds(5));
 
             liveness.set(ContainerLiveness.NOT_RUNNING);
             watches.getLast().onNext(exitStatus(0));
@@ -3800,6 +3810,11 @@ class Ec2ContainerManagerTest {
 
     private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
                                                SecurityGroupFirewallManager firewall) {
+        return launchHarness(executor, userDataTimeout, firewall, Clock.systemUTC());
+    }
+
+    private static LaunchHarness launchHarness(ExecutorService executor, Duration userDataTimeout,
+                                               SecurityGroupFirewallManager firewall, Clock clock) {
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder builder = mock(ContainerBuilder.Builder.class, withSettings().defaultAnswer(RETURNS_SELF));
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
@@ -3855,7 +3870,9 @@ class Ec2ContainerManagerTest {
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
                         reachableEndpoint,
-                        firewall)
+                        firewall,
+                        new Ec2InstanceTypeCatalog(),
+                        clock)
                 : new Ec2ContainerManager(
                         containerBuilder,
                         lifecycleManager,
@@ -3873,7 +3890,8 @@ class Ec2ContainerManagerTest {
                         reachableEndpoint,
                         firewall,
                         executor,
-                        userDataTimeout);
+                        userDataTimeout,
+                        clock);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,
                 logStreamer, containerBuilder, builder, portAllocator, portForwardManager, config, vpcNetworkManager,
                 dockerHostResolver, new CopyOnWriteArrayList<>());

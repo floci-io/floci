@@ -507,12 +507,14 @@ public class Ec2ContainerManager {
                         ContainerReachableEndpoint reachableEndpoint,
                         SecurityGroupFirewallManager firewallManager,
                         ExecutorService executor,
-                        Duration userDataExecutionTimeout) {
+                        Duration userDataExecutionTimeout,
+                        Clock clock) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, dockerHostResolver, dockerClient,
                 portAllocator, config, metadataServer, portForwardManager, regionResolver,
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, new Ec2InstanceTypeCatalog(),
                 executor, createRetryExecutor(), userDataExecutionTimeout);
         this.firewallManager = firewallManager;
+        this.clock = clock;
     }
 
     /**
@@ -1040,7 +1042,7 @@ public class Ec2ContainerManager {
             }
         }
 
-        private void recoverAfterRestartError(String previousStart, long graceDeadlineNanos, long delayMillis) {
+        private void recoverAfterRestartError(String previousStart, long graceDeadlineMillis, long delayMillis) {
             if (executor.isShutdown() || !isCurrent()) {
                 return;
             }
@@ -1052,7 +1054,7 @@ public class Ec2ContainerManager {
                     String lastStart = state.getStartedAt();
                     boolean startedAgain = previousStart != null && lastStart != null && !previousStart.equals(lastStart);
                     // A running container with the old start time may still be handling Docker's stop signal.
-                    boolean graceElapsed = graceDeadlineNanos - System.nanoTime() <= 0;
+                    boolean graceElapsed = clock.millis() >= graceDeadlineMillis;
                     ready = startedAgain || (graceElapsed && Boolean.TRUE.equals(state.getRunning()));
                 }
             } catch (NotFoundException gone) {
@@ -1068,14 +1070,11 @@ public class Ec2ContainerManager {
                 arm();
                 return;
             }
-            long delayNanos = TimeUnit.MILLISECONDS.toNanos(delayMillis);
-            long remainingGraceNanos = graceDeadlineNanos - System.nanoTime();
-            if (remainingGraceNanos > 0) {
-                delayNanos = Math.min(delayNanos, remainingGraceNanos);
-            }
+            long remainingGraceMillis = graceDeadlineMillis - clock.millis();
+            long pollDelayMillis = remainingGraceMillis > 0 ? Math.min(delayMillis, remainingGraceMillis) : delayMillis;
             long nextDelayMillis = Math.min(delayMillis * 2, MAX_REBOOT_PROBE_DELAY_MILLIS);
-            CompletableFuture.delayedExecutor(delayNanos, TimeUnit.NANOSECONDS, retryExecutor)
-                    .execute(() -> recoverAfterRestartError(previousStart, graceDeadlineNanos, nextDelayMillis));
+            CompletableFuture.delayedExecutor(pollDelayMillis, TimeUnit.MILLISECONDS, retryExecutor)
+                    .execute(() -> recoverAfterRestartError(previousStart, graceDeadlineMillis, nextDelayMillis));
         }
 
         private void onExit(int exitCode) {
@@ -2566,8 +2565,8 @@ public class Ec2ContainerManager {
             LOG.infov("Rebooted EC2 container {0}", containerId);
         } catch (RuntimeException e) {
             LOG.warnv(e, "Error rebooting EC2 container {0}", containerId);
-            long graceDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(REBOOT_GRACE_SECONDS);
-            watch.recoverAfterRestartError(previousStart, graceDeadlineNanos, EXIT_PROBE_FIRST_RETRY_MILLIS);
+            long graceDeadlineMillis = clock.millis() + TimeUnit.SECONDS.toMillis(REBOOT_GRACE_SECONDS);
+            watch.recoverAfterRestartError(previousStart, graceDeadlineMillis, EXIT_PROBE_FIRST_RETRY_MILLIS);
             return;
         }
         watch.arm();
