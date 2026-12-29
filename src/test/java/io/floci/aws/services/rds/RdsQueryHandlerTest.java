@@ -852,6 +852,8 @@ class RdsQueryHandlerTest {
                 {"custom-oracle-ee", "19.0.0.0.ru-2024-07.rur-2024-07.r1", "default.custom-oracle-ee-19"},
                 {"sqlserver-se", "15.00.4073.23.v1", "default.sqlserver-se-15.0"},
                 {"sqlserver-ee", "16.00.4120.1.v1", "default.sqlserver-ee-16.0"},
+                {"custom-sqlserver-se", "15.00.4073.23.v1", "default.custom-sqlserver-se-15.0"},
+                {"custom-sqlserver-ee", "16.00.4120.1.v1", "default.custom-sqlserver-ee-16.0"},
                 {"db2-ae", "11.5.9.0.sb00000000.r1", "default.db2-ae-11.5"}};
         for (String[] c : cases) {
             DbInstance instance = makeInstance("hyphenated");

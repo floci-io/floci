@@ -3836,8 +3836,7 @@ public class RdsQueryHandler {
         String engine = instanceEngine(instance);
         String version = dbEngineMajorVersion(instance, engine);
         // AWS writes the Oracle, SQL Server and Db2 families with a hyphen: oracle-ee-19, sqlserver-se-15.0
-        boolean hyphenated = !version.isEmpty() && (engine.startsWith("oracle-") || engine.startsWith("sqlserver-")
-                || engine.startsWith("db2-") || engine.startsWith("custom-"));
+        boolean hyphenated = !version.isEmpty() && engine.matches("(?:custom-)?(?:oracle|sqlserver|db2)-.*");
         return "default." + (engine.isEmpty() ? "unknown" : engine) + (hyphenated ? "-" : "") + version;
     }
 
@@ -3864,7 +3863,7 @@ public class RdsQueryHandler {
             return "";
         }
         boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb")
-                || engine.startsWith("sqlserver-") || engine.startsWith("db2-");
+                || engine.contains("sqlserver-") || engine.startsWith("db2-");
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
             return trimmed.substring(0, end);
         }
@@ -3877,7 +3876,7 @@ public class RdsQueryHandler {
         }
         String minor = trimmed.substring(end + 1, minorEnd);
         // SQL Server writes its minor as 00; the family is sqlserver-se-15.0
-        return engine.startsWith("sqlserver-")
+        return engine.contains("sqlserver-")
                 ? trimmed.substring(0, end) + "." + Integer.parseInt(minor) : trimmed.substring(0, minorEnd);
     }
 
