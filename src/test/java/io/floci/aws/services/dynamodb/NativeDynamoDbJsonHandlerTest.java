@@ -1595,15 +1595,7 @@ class NativeDynamoDbJsonHandlerTest {
             {"VectorIndexUpdates":[{"Create":{"IndexName":"vix1","VectorAttribute":{"AttributeName":"v"},"Dimensions":3,"DistanceFunction":"COSINE","Projection":{"ProjectionType":"ALL"},"SearchSchema":[{"AttributeName":"s","SearchSchemaElementType":"HASH"},{"AttributeName":"a","SearchSchemaElementType":"INLINE_FILTER"}]}}],"AttributeDefinitions":[{"AttributeName":"a","AttributeType":"S"},{"AttributeName":"s","AttributeType":"S"}]} | ResourceNotFoundException | Requested resource not found: Table: Missing not found
             """)
     void updateTableChecksVectorIndexUpdatesBeforeTheTable(String changes, String code, String message) {
-        ObjectNode request = (ObjectNode) json(changes);
-        request.put("TableName", "Missing");
-
-        AwsException ex = assertThrows(AwsException.class,
-                () -> handler.handle("UpdateTable", request, "us-east-1"));
-
-        assertEquals(code, ex.getErrorCode());
-        assertEquals(message.replace("OMP", "One or more parameter values were invalid"),
-                Objects.requireNonNullElse(ex.getMessage(), ""));
+        assertUpdateRefusedBeforeTheTable(changes, code, message);
     }
 
     @ParameterizedTest
@@ -1716,6 +1708,10 @@ class NativeDynamoDbJsonHandlerTest {
             {"ReplicaUpdates":[{"Update":{"RegionName":"us-east-1","TableClassOverride":"X"}}],"GlobalTableWitnessUpdates":[null]} | InternalFailure | ``
             """)
     void updateTableChecksReplicaUpdatesBeforeTheTable(String changes, String code, String message) {
+        assertUpdateRefusedBeforeTheTable(changes, code, message);
+    }
+
+    private void assertUpdateRefusedBeforeTheTable(String changes, String code, String message) {
         ObjectNode request = (ObjectNode) json(changes);
         request.put("TableName", "Missing");
 
