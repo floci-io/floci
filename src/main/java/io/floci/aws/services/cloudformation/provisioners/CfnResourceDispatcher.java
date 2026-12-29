@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -63,6 +64,11 @@ public class CfnResourceDispatcher {
      */
     public boolean isCustomResourceType(String resourceType) {
         return registry.isCustomResourceType(resourceType);
+    }
+
+    /** Whether a provisioner serves {@code resourceType}, so a stack's resource of it is created and updated. */
+    public boolean provisions(String resourceType) {
+        return registry.forType(resourceType).isPresent();
     }
 
     public boolean createsInParallel(String resourceType) {
@@ -146,7 +152,20 @@ public class CfnResourceDispatcher {
                                    String callerPrincipalArn) {
         return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
                 existingPhysicalId, existingAttributes, progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, null);
+    }
+
+    /** The same, telling {@code generatedNames} each name the provisioner generates; see {@link ProvisionContext}. */
+    public StackResource provision(String logicalId, String resourceType, JsonNode properties,
+                                   CloudFormationTemplateEngine engine, String region, String accountId,
+                                   String stackName, String existingPhysicalId,
+                                   Map<String, String> existingAttributes, Consumer<StackEvent> progress,
+                                   JsonNode priorProperties, PropertyChanges changes,
+                                   String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
+                                   String callerPrincipalArn, BiConsumer<String, String> generatedNames) {
+        return provision(logicalId, resourceType, properties, engine, region, accountId, stackName,
+                existingPhysicalId, existingAttributes, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, true, generatedNames);
     }
 
     public StackResource provisionPreviousProperties(StackResource previous, JsonNode properties, CloudFormationTemplateEngine engine,
@@ -155,7 +174,7 @@ public class CfnResourceDispatcher {
             String callerPrincipalArn) {
         return provision(previous.getLogicalId(), previous.getResourceType(), properties, engine, region, accountId,
                 stackName, previous.getPhysicalId(), previous.getAttributes(), progress, priorProperties, changes,
-                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, false);
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, false, null);
     }
 
     /**
@@ -168,7 +187,8 @@ public class CfnResourceDispatcher {
                                     Map<String, String> existingAttributes, Consumer<StackEvent> progress,
                                     JsonNode priorProperties, PropertyChanges changes,
                                     String delegatedRoleBoundaryArn, CloudFormationTemplateEngine priorEngine,
-                                    String callerPrincipalArn, boolean inStack) {
+                                    String callerPrincipalArn, boolean inStack,
+                                    BiConsumer<String, String> generatedNames) {
         StackResource resource = new StackResource();
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
@@ -188,7 +208,8 @@ public class CfnResourceDispatcher {
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
-                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn);
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn,
+                        generatedNames);
                 // Read on every provision, before the provisioner runs, so a missing or malformed table
                 // fails ahead of any side effect, on a create as on an update.
                 boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
@@ -367,7 +388,7 @@ public class CfnResourceDispatcher {
                 STANDALONE_STACK, objectMapper,
                 value -> dynamicReferences.resolveDynamicReferences(value, region, false));
         StackResource resource = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
-                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, null, false);
+                STANDALONE_STACK, null, Map.of(), event -> {}, null, null, null, null, null, false, null);
         // No stack wraps a Cloud Control create, so it commits here; its attributes are kept for the
         // DeleteResource that follows, which must delete rather than undo the create.
         if (resource != null && !"CREATE_FAILED".equals(resource.getStatus())) {
@@ -379,6 +400,15 @@ public class CfnResourceDispatcher {
     /** A name of the form {@link #provisionStandalone} generates for a resource whose properties give it none. */
     public String generateStandaloneName(String resourceType, JsonNode properties) {
         String generated = ProvisionContext.generatePhysicalName(STANDALONE_STACK, STANDALONE_RESOURCE, 0, false);
+        return registry.forType(resourceType)
+                .map(owner -> owner.generatedName(resourceType, properties, generated)).orElse(generated);
+    }
+
+    /**
+     * The name a {@code resourceType} resource with {@code properties} gets from {@code generated}, a name
+     * {@link ProvisionContext#generatePhysicalName} generated for it, as a FIFO queue's ends in {@code .fifo}.
+     */
+    public String generatedName(String resourceType, JsonNode properties, String generated) {
         return registry.forType(resourceType)
                 .map(owner -> owner.generatedName(resourceType, properties, generated)).orElse(generated);
     }

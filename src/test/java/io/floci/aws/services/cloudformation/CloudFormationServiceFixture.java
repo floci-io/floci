@@ -52,6 +52,13 @@ public final class CloudFormationServiceFixture {
 
     static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
             StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher) {
+        return create(dispatcher, s3Service, clock, storageFactory, eventPublisher, null);
+    }
+
+    /** As above, with what decides who a stack operation's resource handler calls are made as. */
+    static CloudFormationService create(CfnResourceDispatcher dispatcher, S3Service s3Service, Clock clock,
+            StorageFactory storageFactory, CloudFormationEventPublisher eventPublisher,
+            StackHandlerAuthorizer stackHandlers) {
         ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
@@ -60,7 +67,7 @@ public final class CloudFormationServiceFixture {
         return new CloudFormationService(dispatcher, s3Service, mock(SsmService.class),
                 mock(GetStackOutputRoleAuthorizer.class), new CfnDynamicReferences(null, null, objectMapper),
                 objectMapper, config, regionResolver, clock, storageFactory, eventPublisher,
-                new WaitConditionSignals());
+                new WaitConditionSignals(), stackHandlers);
     }
 
     /** Runs {@code template} as a change set of {@code type}, CREATE or UPDATE, and waits until the operation ends. */
@@ -100,7 +107,7 @@ public final class CloudFormationServiceFixture {
 
     /** What the Query handler answers {@code action} with. */
     static Response query(CloudFormationService service, String action, Map<String, String> params, String region) {
-        return new CloudFormationQueryHandler(service, null, null, null)
+        return new CloudFormationQueryHandler(service, null, null, null, null)
                 .handle(action, new MultivaluedHashMap<>(params), region);
     }
 }
