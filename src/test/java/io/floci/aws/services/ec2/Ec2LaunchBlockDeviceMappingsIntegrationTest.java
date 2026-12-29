@@ -178,17 +178,13 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 .body("DescribeVolumesResponse.volumeSet.item.throughput", equalTo("250"))
                 .body("DescribeVolumesResponse.volumeSet.item.encrypted", equalTo("true"));
 
-        // The new type takes neither of the old one's performance settings, holding gp2's baseline for its 12 GiB;
-        // the rest still apply.
-        String retyped = launch(account, null, "LaunchTemplate.LaunchTemplateId", template,
+        // The device keeps the template's Iops and Throughput under a request entry changing only its type, which gp2
+        // takes neither of: the launch is refused, the Iops first (measured).
+        refused(account, null, "LaunchTemplate.LaunchTemplateId", template,
                 "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
-                "BlockDeviceMapping.1.Ebs.VolumeType", "gp2");
-        XmlPath gp2 = ec2(account, "DescribeVolumes", "VolumeId.1", deviceVolume(account, retyped, "/dev/sdf"));
-        assertEquals("gp2", gp2.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
-        assertEquals("12", gp2.getString("DescribeVolumesResponse.volumeSet.item.size"));
-        assertEquals("true", gp2.getString("DescribeVolumesResponse.volumeSet.item.encrypted"));
-        assertEquals("100", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
-        assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
+                "BlockDeviceMapping.1.Ebs.VolumeType", "gp2")
+                .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                .body("Response.Errors.Error.Message", equalTo("The parameter iops is not supported for gp2 volumes."));
     }
 
     @Test
@@ -594,24 +590,77 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
     })
     void aLaunchRefusesTheMappingsAwsRefusesFromTheRequestAndFromATemplate(String volumeType, String iops,
                                                                           String code, String message) {
-        String account = account();
-        List<String> mapping = new ArrayList<>(List.of("DeviceName", "/dev/sdh", "Ebs.VolumeSize", "10"));
-        if (volumeType != null) {
-            mapping.addAll(List.of("Ebs.VolumeType", volumeType));
+        assertLaunchAnswers(mapping("/dev/sdh", "10", volumeType, iops, null), code, message);
+    }
+
+    /**
+     * Rows measured with dry-run launches on AWS from the request's own mapping: {@code Throughput} on a mapping whose
+     * type isn't gp3, or that names none, is refused naming the device as the request writes it, after the
+     * {@code Iops} check; gp3 takes it. A template version's mapping answers the same (measured for gp2 and no type).
+     */
+    @ParameterizedTest(name = "{0} {1} {2} Iops {3}")
+    @CsvSource(nullValues = "-", value = {
+        "/dev/sdf, -,        10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "xvdf,     -,        10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device 'xvdf'",
+        "/dev/sdf, gp2,      10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, st1,      125, -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, io1,      10,  100,  InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, standard, 10,  -,    InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "/dev/sdf, -,        10,  3000, InvalidParameterCombination, The parameter iops is not supported for "
+                + "standard volumes.",
+        "/dev/sdf, gp3,      10,  -,    DryRunOperation,             -"
+    })
+    void aLaunchRefusesThroughputOnAMappingWhoseTypeTakesNone(String device, String volumeType, String size,
+                                                              String iops, String code, String message) {
+        assertLaunchAnswers(mapping(device, size, volumeType, iops, "200"), code, message);
+    }
+
+    /** One mapping's members, without the {@code BlockDeviceMapping.N.} prefix; a null value leaves its member out. */
+    private static List<String> mapping(String device, String size, String volumeType, String iops,
+                                        String throughput) {
+        List<String> mapping = new ArrayList<>(List.of("DeviceName", device));
+        for (String[] member : new String[][] {{"Ebs.VolumeSize", size}, {"Ebs.VolumeType", volumeType},
+            {"Ebs.Iops", iops}, {"Ebs.Throughput", throughput}}) {
+            if (member[1] != null) {
+                mapping.addAll(List.of(member[0], member[1]));
+            }
         }
-        if (iops != null) {
-            mapping.addAll(List.of("Ebs.Iops", iops));
-        }
-        List<String> fromRequest = new ArrayList<>();
-        List<String> inTemplate = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
-                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
+        return mapping;
+    }
+
+    /** {@code mapping}'s members as one entry under {@code prefix}, such as {@code BlockDeviceMapping.1.}. */
+    private static List<String> entry(String prefix, List<String> mapping) {
+        List<String> params = new ArrayList<>();
         for (int i = 0; i < mapping.size(); i += 2) {
-            fromRequest.addAll(List.of("BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
-            inTemplate.addAll(List.of("LaunchTemplateData.BlockDeviceMapping.1." + mapping.get(i), mapping.get(i + 1)));
+            params.addAll(List.of(prefix + mapping.get(i), mapping.get(i + 1)));
         }
-        // The template stores the mapping unchecked, as AWS's does (measured).
-        String template = ec2(account, "CreateLaunchTemplate", inTemplate.toArray(String[]::new))
+        return params;
+    }
+
+    /** A launch template in {@code account} whose one block device mapping is {@code mapping}, stored unchecked. */
+    private static String templateMapping(String account, List<String> mapping) {
+        List<String> params = new ArrayList<>(List.of("LaunchTemplateName", "mapping-" + account,
+                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890"));
+        params.addAll(entry("LaunchTemplateData.BlockDeviceMapping.1.", mapping));
+        return ec2(account, "CreateLaunchTemplate", params.toArray(String[]::new))
                 .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+    }
+
+    /**
+     * Launches {@code mapping} from the request and from a launch template, as dry runs answering {@code code} and,
+     * for a refusal ({@code message} not null), as real launches that leave nothing behind.
+     */
+    private void assertLaunchAnswers(List<String> mapping, String code, String message) {
+        String account = account();
+        List<String> fromRequest = entry("BlockDeviceMapping.1.", mapping);
+        // The template stores the mapping unchecked, as AWS's does (measured).
+        String template = templateMapping(account, mapping);
         List<RequestSpecification> launches = List.of(
                 launchRequest(account, "ami-0abcdef1234567890", fromRequest.toArray(String[]::new)),
                 launchRequest(account, null, "LaunchTemplate.LaunchTemplateId", template));
@@ -634,25 +683,55 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         }
     }
 
-    @Test
-    void aRequestEntryChangingOnlyTheIopsOfATemplateDeviceLaunches() {
+    /**
+     * Rows measured with dry-run launches on AWS from a template version mapping {@code /dev/sdf} and a request entry
+     * for the same device: the launch checks the device as merged, member by member, so the template's {@code Iops}
+     * and {@code Throughput} stay under an entry changing only the type, and an entry's own count under the template's
+     * type. A refused row launches nothing; an accepted one launches the merged device's volume.
+     */
+    @ParameterizedTest(name = "template {0} Iops {1} Throughput {2}, request {3} Iops {4} Throughput {5}")
+    @CsvSource(nullValues = "-", value = {
+        "gp2, -,    -,   -,   -,   200, InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "gp3, -,    -,   -,   -,   200, -,                           -",
+        "gp2, -,    -,   -,   300, -,   InvalidParameterCombination, The parameter iops is not supported for gp2 "
+                + "volumes.",
+        "io1, 100,  -,   -,   200, -,   -,                           -",
+        "gp3, -,    200, gp2, -,   -,   InvalidBlockDeviceMapping,   throughput cannot be specified with the "
+                + "volumeType of device '/dev/sdf'",
+        "gp3, 4000, -,   gp2, -,   -,   InvalidParameterCombination, The parameter iops is not supported for gp2 "
+                + "volumes.",
+        "gp3, 4000, -,   io1, -,   -,   -,                           -"
+    })
+    void aRequestEntryMergingIntoATemplateDeviceIsCheckedAsMerged(String templateType, String templateIops,
+                                                                 String templateThroughput, String requestType,
+                                                                 String requestIops, String requestThroughput,
+                                                                 String code, String message) {
         String account = account();
-        String template = ec2(account, "CreateLaunchTemplate",
-                "LaunchTemplateName", "iops-" + account,
-                "LaunchTemplateData.ImageId", "ami-0abcdef1234567890",
-                "LaunchTemplateData.BlockDeviceMapping.1.DeviceName", "/dev/sdh",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeSize", "10",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.VolumeType", "io1",
-                "LaunchTemplateData.BlockDeviceMapping.1.Ebs.Iops", "100")
-                .getString("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        String template = templateMapping(account,
+                mapping("/dev/sdf", "10", templateType, templateIops, templateThroughput));
+        List<String> launch = new ArrayList<>(List.of("LaunchTemplate.LaunchTemplateId", template));
+        launch.addAll(entry("BlockDeviceMapping.1.",
+                mapping("/dev/sdf", null, requestType, requestIops, requestThroughput)));
 
-        // The entry names no type of its own: it takes the template's io1, which takes the Iops it sets.
-        String instance = launch(account, null, "LaunchTemplate.LaunchTemplateId", template,
-                "BlockDeviceMapping.1.DeviceName", "/dev/sdh",
-                "BlockDeviceMapping.1.Ebs.Iops", "200");
-        volume(account, deviceVolume(account, instance, "/dev/sdh"))
-                .body("DescribeVolumesResponse.volumeSet.item.volumeType", equalTo("io1"))
-                .body("DescribeVolumesResponse.volumeSet.item.iops", equalTo("200"));
+        if (code == null) {
+            // The volume is the merged device: the entry's members over the template's.
+            String instance = launch(account, null, launch.toArray(String[]::new));
+            XmlPath volume = ec2(account, "DescribeVolumes", "VolumeId.1", deviceVolume(account, instance, "/dev/sdf"));
+            assertEquals(requestType != null ? requestType : templateType,
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
+            assertEquals(requestIops != null ? requestIops : templateIops != null ? templateIops : "3000",
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+            // An io1 volume has no throughput: XmlPath reads the missing element as "".
+            assertEquals(requestThroughput != null ? requestThroughput
+                            : "gp3".equals(templateType) && requestType == null ? "125" : "",
+                    volume.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
+            return;
+        }
+        refused(account, null, launch.toArray(String[]::new))
+                .body("Response.Errors.Error.Code", equalTo(code))
+                .body("Response.Errors.Error.Message", equalTo(message));
+        assertNothingLaunched(account);
     }
 
     @Test
