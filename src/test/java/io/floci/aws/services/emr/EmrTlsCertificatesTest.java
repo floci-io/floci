@@ -63,6 +63,7 @@ class EmrTlsCertificatesTest {
         KeyStore trust = load(stores.trustStore(), server.get("ssl.server.truststore.password"));
         assertEquals(Pem.parseCertificate(CERTIFICATE.certificatePem()), trust.getCertificate("trusted-0"));
         assertNotEquals(server.get("ssl.server.keystore.password"), server.get("ssl.server.truststore.password"));
+        assertEquals(server.get("ssl.server.truststore.password"), stores.trustPassword());
         // Its clients trust the same, with what the cluster's hadoop-ssl-client adds, and show no certificate.
         Map<String, String> client = stores.sslClient();
         assertEquals(EmrTlsCertificates.TRUST_STORE, client.get("ssl.client.truststore.location"));
@@ -85,6 +86,7 @@ class EmrTlsCertificatesTest {
                 Map.of());
 
         assertNull(stores.trustStore());
+        assertNull(stores.trustPassword());
         assertTrue(stores.sslServer().keySet().stream().noneMatch(name -> name.contains("truststore")),
                 stores.sslServer()::toString);
         assertEquals(Map.of(), stores.sslClient());
@@ -304,6 +306,35 @@ class EmrTlsCertificatesTest {
             }
         }
         return entries;
+    }
+
+    @Test
+    void aQueryEnginesContainerGetsTheNodesKeyStoreAndTrustStoreAloneInEmrsFolder() throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writeOnEngine(stores, out);
+
+        Map<String, byte[]> entries = entries(out.toByteArray());
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+                "usr/share/aws/emr/security/conf/keystore.jks", "usr/share/aws/emr/security/conf/truststore.jks"),
+                new ArrayList<>(entries.keySet()));
+        assertArrayEquals(stores.keyStore(), entries.get("usr/share/aws/emr/security/conf/keystore.jks"));
+        assertArrayEquals(stores.trustStore(), entries.get("usr/share/aws/emr/security/conf/truststore.jks"));
+    }
+
+    @Test
+    void aQueryEnginesContainerGetsTheKeyStoreAloneWhereTheCertificatesGiveNoTrustStore() throws Exception {
+        Map<String, String> files = certificateFiles();
+        files.remove(EmrTlsCertificates.TRUSTED_CERTIFICATES);
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, ZipFixtures.zipOf(files), Map.of(),
+                Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writeOnEngine(stores, out);
+
+        assertEquals(List.of("usr/share/aws/emr/security/", "usr/share/aws/emr/security/conf/",
+                "usr/share/aws/emr/security/conf/keystore.jks"), new ArrayList<>(entries(out.toByteArray()).keySet()));
     }
 
     private static String refused(byte[] zip) {

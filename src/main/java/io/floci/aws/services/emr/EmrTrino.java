@@ -1,5 +1,7 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -71,19 +73,35 @@ final class EmrTrino implements EmrQueryEngine {
     static final String COMMAND_NAME = "trino-cli";
     /**
      * EMR's {@code trino-cli}: the CLI on the image's Java 17, which a release whose default is Java 8 has besides, to
-     * the cluster's coordinator, unless the step names a server of its own.
+     * the cluster's coordinator, unless the step names a server of its own. Over HTTPS it trusts the node's trust
+     * store, its path and password read from the Hadoop configuration's ssl-server.xml with the Release Guide's own
+     * commands for a HiveServer2 client on the primary node ("In-transit encryption in HiveServer2"), as the Management
+     * Guide's examples run {@code trino-cli} on a cluster with in-transit encryption naming no server or trust store
+     * ("Using LDAP authentication with Trino"), and its self-signed certificate goes in trustedCertificates.pem for the
+     * cluster's clients to trust ("Using PEM certificates"); where the cluster's certificates give no trust store, it
+     * trusts Java's own authorities, and where the step names a trust store of its own, that one, as the CLI takes
+     * each option once.
      */
     static final String COMMAND = """
             #!/bin/bash
             java=/usr/lib/jvm/jre-17/bin/java
             [ -x "$java" ] || java=java
+            own=
             for argument in "$@"; do
               case "$argument" in
                 --server|--server=*) exec "$java" -jar %1$s "$@" ;;
+                --truststore-*) own=1 ;;
               esac
             done
-            exec "$java" -jar %1$s --server "${%2$s:-localhost:%3$d}" "$@"
-            """.formatted(CLI, SERVER_VARIABLE, PORT);
+            server="${%2$s:-localhost:%3$d}"
+            trust=()
+            if [ -z "$own" ] && [ "${server#https://}" != "$server" ]; then
+              store=$(sed -n '/ssl.server.truststore.location/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
+              password=$(sed -n '/ssl.server.truststore.password/,+2p' %4$s | awk -F "[><]" '/value/{print $3}')
+              [ ! -f "$store" ] || trust=(--truststore-path "$store" --truststore-password "$password")
+            fi
+            exec "$java" -jar %1$s --server "$server" "${trust[@]}" "$@"
+            """.formatted(CLI, SERVER_VARIABLE, PORT, EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml");
     /**
      * The Hadoop configuration Trino's {@code hdfs} exchange manager reads, as EMR's {@code hdfs.config.resources}
      * names "the paths to core-site.xml, hdfs-site.xml files", which the entrypoint writes from the variable after
@@ -238,6 +256,48 @@ final class EmrTrino implements EmrQueryEngine {
     }
 
     /**
+     * Trino's {@code config.properties} settings with in-transit encryption, as EMR "Sets http-server.http.enabled to
+     * false on all nodes, which disables HTTP in favor of HTTPS" and "Sets http-server.https.* values" (Release Guide,
+     * "Using SSL/TLS and configuring LDAPS with Presto"), and its "internal communication between the ... coordinator
+     * and workers uses TLS" (Management Guide, "Understanding in-transit encryption"): HTTPS alone on {@code port},
+     * with the node's key store, and the nodes reaching each other over it with that key store and the node's trust
+     * store, where the cluster's certificates give one, else Java's own authorities, as the node's Hadoop trusts; the
+     * coordinator found at the primary node's name, which the cluster's certificates are for. Trino's automatic
+     * certificates for its internal communication, which it makes where it is given neither store, are for the nodes'
+     * IP addresses, and a node serving the cluster's certificate is not reached with them.
+     */
+    static Map<String, String> tls(String primaryHost, int port, EmrTlsCertificates.Stores stores) {
+        Map<String, String> tls = new LinkedHashMap<>();
+        tls.put("http-server.http.enabled", "false");
+        tls.put("http-server.https.enabled", "true");
+        tls.put("http-server.https.port", String.valueOf(port));
+        tls.put("http-server.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("http-server.https.keystore.key", stores.keyPassword());
+        tls.put("internal-communication.https.required", "true");
+        tls.put("internal-communication.https.keystore.path", EmrTlsCertificates.KEY_STORE);
+        tls.put("internal-communication.https.keystore.key", stores.keyPassword());
+        if (stores.trustStore() != null) {
+            tls.put("internal-communication.https.truststore.path", EmrTlsCertificates.TRUST_STORE);
+            tls.put("internal-communication.https.truststore.key", stores.trustPassword());
+        }
+        tls.put("discovery.uri", EmrQueryEngine.server(primaryHost, port, true));
+        return tls;
+    }
+
+    /**
+     * A node's {@code node.properties}: the address the other nodes, and the node itself, reach it at, its node's
+     * {@code host}, which Trino would otherwise pick from the node's addresses, link-local ones and those of other
+     * networks among them, and IP addresses, which the cluster's certificates are not for; then the cluster's
+     * {@code trino-node}. A worker's ({@link #workerNode}), and the coordinator's with in-transit encryption.
+     */
+    static Map<String, String> addressedNode(Map<String, String> classification, String host) {
+        Map<String, String> node = new LinkedHashMap<>();
+        node.put("node.internal-address", host);
+        node.putAll(classification);
+        return node;
+    }
+
+    /**
      * A worker's {@code config.properties}: no coordinator, on Trino's {@link #PORT}, finding the coordinator on the
      * primary node named {@code primaryHost} at {@code coordinatorPort}; the cluster's {@code secret}; and its node's
      * {@code trino-config} after these, as "configuration properties must be set on the coordinator and all worker
@@ -256,17 +316,13 @@ final class EmrTrino implements EmrQueryEngine {
     }
 
     /**
-     * A worker's {@code node.properties} additions: the address the other nodes reach it at, its node's
-     * {@code host}, which Trino would otherwise pick from the node's addresses, link-local ones and those of other
-     * networks among them; then the cluster's {@code trino-node}, each in its place, but a {@code node.id}, which Trino
-     * needs "unique for every node": that one is the coordinator's, and the entrypoint names a worker after its
-     * node's host, as it does a node given no id.
+     * A worker's {@code node.properties} additions: its {@link #addressedNode}, each of the cluster's
+     * {@code trino-node} in its place, but a {@code node.id}, which Trino needs "unique for every node": that one is
+     * the coordinator's, and the entrypoint names a worker after its node's host, as it does a node given no id.
      */
     @Override
     public Map<String, String> workerNode(Map<String, String> classification, String host) {
-        Map<String, String> node = new LinkedHashMap<>();
-        node.put("node.internal-address", host);
-        node.putAll(classification);
+        Map<String, String> node = addressedNode(classification, host);
         node.remove(NODE_ID);
         return node;
     }
