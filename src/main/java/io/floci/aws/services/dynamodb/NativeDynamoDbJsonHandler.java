@@ -4282,10 +4282,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode ss = attr.get("SS");
             if (ss.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("SS"), 400);
-            if (DynamoDbAttributeValueValidator.holdsNull(ss)) {
-                throw new AwsException("ValidationException",
-                        DynamoDbAttributeValueValidator.nullMemberProblem("SS"), 400);
-            }
+            DynamoDbAttributeValueValidator.requireNoNullMember("SS", ss);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : ss) {
                 if (!seen.add(JsonNodes.asText(e))) throw new AwsException("ValidationException",
@@ -4304,10 +4301,7 @@ public class NativeDynamoDbJsonHandler {
             JsonNode bs = attr.get("BS");
             if (bs.isEmpty()) throw new AwsException("ValidationException",
                     DynamoDbAttributeValueValidator.emptySetProblem("BS"), 400);
-            if (DynamoDbAttributeValueValidator.holdsNull(bs)) {
-                throw new AwsException("ValidationException",
-                        DynamoDbAttributeValueValidator.nullMemberProblem("BS"), 400);
-            }
+            DynamoDbAttributeValueValidator.requireNoNullMember("BS", bs);
             Set<String> seen = new HashSet<>();
             for (JsonNode e : bs) {
                 // A binary set names its type, and AWS leaves out the space before "of".

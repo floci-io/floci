@@ -190,7 +190,13 @@ final class DynamoDbAttributeValueValidator {
         };
     }
 
-    static boolean holdsNull(JsonNode members) {
+    static void requireNoNullMember(String setType, JsonNode members) {
+        if (holdsNull(members)) {
+            throw validationEx(nullMemberProblem(setType));
+        }
+    }
+
+    private static boolean holdsNull(JsonNode members) {
         return members.valueStream().anyMatch(JsonNode::isNull);
     }
 
