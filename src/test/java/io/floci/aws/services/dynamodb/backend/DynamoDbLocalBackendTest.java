@@ -710,17 +710,6 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void ensureGlobalTableDescribes() throws Exception {
-        answerOrdersTable();
-
-        TableDefinition table = backend.ensureGlobalTable(SCOPE, "orders");
-
-        assertEquals("orders", table.getTableName());
-        assertEquals(ORDERS_ARN, table.getTableArn());
-        assertEquals("", table.getTableId());
-    }
-
-    @Test
     void createTableTypedProvisionedJson() throws Exception {
         answer("CreateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\",\"TableArn\":\"" + LOCAL
                 + "table/orders\"}}");

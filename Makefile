@@ -128,6 +128,9 @@
 # operations listing its domains, objectives and common controls, is generated from botocore's Control Catalog model by
 # tools/aws/regen_control_catalog_shapes.py. src/main/resources/aws/control-catalog.json, what those operations list,
 # is copied from answers recorded with AWS by tools/aws/fetch_control_catalog.py (make control-catalog-fetch).
+# src/main/resources/aws/amazonmq-configurations.json, the engine versions Amazon MQ offers and what a broker
+# configuration can hold, is copied from the Amazon MQ developer guide by tools/aws/fetch_amazonmq_configurations.py
+# (make amazonmq-configurations-fetch).
 # src/main/resources/aws/cloudcontrol-request-shapes.json, the Cloud Control API request constraints of the operations
 # that read, list and cancel resource requests, is generated from botocore's Cloud Control model by
 # tools/aws/regen_cloudcontrol_shapes.py.
@@ -191,8 +194,9 @@
 # src/main/resources/aws/emr-serverless-shapes.json, the shapes the Step Functions emr-serverless
 # integrations recase against, is generated from botocore's EMR Serverless model by
 # tools/aws/regen_emr_serverless_shapes.py.
-# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol or REST JSON service is
-# written from, is generated from the botocore model of each such service in the catalog by tools/aws/regen_sdk_models.py.
+# src/main/aws-sdk-models/<service>.json, what a request to an action of an AWS JSON protocol, REST JSON or Query service
+# is written from, is generated from the botocore model of each such service in the catalog by
+# tools/aws/regen_sdk_models.py.
 # src/main/resources/aws/rest-routes.json, the REST routes IamActionRegistry checks a request no rule maps by,
 # and IamRestRouteCoverageTest checks the rules against, is generated from every botocore model that speaks a
 # REST protocol by tools/aws/regen_rest_routes.py. A model it adds also needs make
@@ -330,7 +334,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify iam-access-denied-messages-fetch iam-access-denied-messages-verify iam-quotas-fetch iam-quotas-verify control-catalog-fetch control-catalog-verify memorydb-parameters-fetch memorydb-parameters-verify amazonmq-configurations-fetch amazonmq-configurations-verify tag-policy-resource-types-fetch tag-policy-resource-types-verify sam-policies-fetch sam-policies-verify s3-policy-refusals-fetch s3-policy-refusals-verify codebuild-sharing-actions-fetch codebuild-sharing-actions-verify stepfunctions-sdk-integrations-fetch stepfunctions-sdk-integrations-verify scheduler-templated-targets-fetch scheduler-templated-targets-verify scheduler-unsupported-actions-fetch scheduler-unsupported-actions-verify slr-audit slr-test snapshot-mine snapshot-mine-test dynamodb-stream-view-type-fetch dynamodb-stream-view-type-verify iam-delegation-owner-permissions-fetch iam-delegation-owner-permissions-verify kinesisanalytics-maintenance-windows-fetch kinesisanalytics-maintenance-windows-verify organizations-full-aws-access-fetch organizations-full-aws-access-verify scheduler-role-trust-fetch scheduler-role-trust-verify \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test aws-capture-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -558,11 +562,30 @@ iam-access-denied-messages-verify: ## Fail when the page src/main/resources/aws/
 iam-quotas-fetch: ## Read IAM's quotas and character limits, as the IAM user guide and the General Reference give them, into src/main/resources/aws/iam-quotas.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_iam_quotas.py
 
+# src/main/resources/aws/memorydb-parameters.json, MemoryDB's engine versions, default parameter groups and the
+# parameters of each family, is copied from the MemoryDB developer guide and AWS's recorded answers by
+# tools/aws/fetch_memorydb_parameters.py (make memorydb-parameters-fetch).
+memorydb-parameters-fetch: ## Read MemoryDB's engine versions, default parameter groups and parameters into src/main/resources/aws/memorydb-parameters.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_memorydb_parameters.py
+
+memorydb-parameters-verify: ## Fail when the guide or the recordings src/main/resources/aws/memorydb-parameters.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_memorydb_parameters.py --verify
+
+MEMORYDB_PARAMETERS_PATHS := src/main/resources/aws/memorydb-parameters.json \
+	tools/aws/fetch_memorydb_parameters.py tools/aws/test_fetch_memorydb_parameters.py \
+	tools/aws/fetch_sqs_redrive_permissions.py tools/aws/vendored_sources.py
+
 control-catalog-fetch: ## Read the domains, objectives and common controls of AWS Control Catalog into src/main/resources/aws/control-catalog.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_control_catalog.py
 
 control-catalog-verify: ## Fail when the recorded answers src/main/resources/aws/control-catalog.json vendors no longer say what the file does (network)
 	$(PYTHON) tools/aws/fetch_control_catalog.py --verify
+
+amazonmq-configurations-fetch: ## Read the engine versions Amazon MQ offers and what a broker configuration can hold into src/main/resources/aws/amazonmq-configurations.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_amazonmq_configurations.py
+
+amazonmq-configurations-verify: ## Fail when the guide pages src/main/resources/aws/amazonmq-configurations.json vendors no longer say what the file does (network)
+	$(PYTHON) tools/aws/fetch_amazonmq_configurations.py --verify
 
 kinesisanalytics-maintenance-windows-fetch: ## Read the maintenance window of each Region from the Managed Service for Apache Flink guide into src/main/resources/aws/kinesisanalytics-maintenance-windows.json (network; commit the result)
 	$(PYTHON) tools/aws/fetch_kinesisanalytics_maintenance_windows.py
@@ -1656,6 +1679,8 @@ REQUEST_CONDITION_KEYS_PATHS := src/main/resources/aws/request-condition-keys.js
 	tools/aws/sources/ecs-condition-keys.json tools/aws/fetch_ecs_conditions.py tools/aws/test_fetch_ecs_conditions.py \
 	tools/aws/sources/memorydb-condition-keys.json tools/aws/fetch_memorydb_conditions.py \
 	tools/aws/test_fetch_memorydb_conditions.py \
+	tools/aws/sources/payment-cryptography-condition-keys.json tools/aws/fetch_payment_cryptography_conditions.py \
+	tools/aws/test_fetch_payment_cryptography_conditions.py \
 	tools/aws/sources/elasticbeanstalk-condition-keys.json tools/aws/fetch_elasticbeanstalk_conditions.py \
 	tools/aws/test_fetch_elasticbeanstalk_conditions.py \
 	tools/aws/sources/s3-condition-keys.json tools/aws/fetch_s3_conditions.py tools/aws/test_fetch_s3_conditions.py \
@@ -1906,6 +1931,9 @@ IAM_ACCESS_DENIED_MESSAGES_PATHS := src/main/resources/aws/iam-access-denied-mes
 	tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
 CONTROL_CATALOG_PATHS := src/main/resources/aws/control-catalog.json tools/aws/fetch_control_catalog.py \
 	tools/aws/test_fetch_control_catalog.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py
+AMAZONMQ_CONFIGURATIONS_PATHS := src/main/resources/aws/amazonmq-configurations.json \
+	tools/aws/fetch_amazonmq_configurations.py tools/aws/test_fetch_amazonmq_configurations.py \
+	tools/aws/fetch_sqs_redrive_permissions.py
 KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS := src/main/resources/aws/kinesisanalytics-maintenance-windows.json \
 	tools/aws/fetch_kinesisanalytics_maintenance_windows.py \
 	tools/aws/test_fetch_kinesisanalytics_maintenance_windows.py tools/aws/fetch_sqs_redrive_permissions.py \
@@ -1964,7 +1992,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; flinkwindows=0; \
+	@roletrust=0; taggingapi=0; redshifttrust=0; delegationowner=0; fullawsaccess=0; schedulertrust=0; namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; cloudtrailreadonly=0; otelenrichment=0; elasticacheotel=0; bcmtables=0; apsapis=0; apsquotas=0; apsscraperconfig=0; apseksaccess=0; eksaccesspolicies=0; apsscraperlimits=0; apscwmetrics=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; catokens=0; stslimits=0; slrrecordings=0; slrdocs=0; slrrefusals=0; resourcepolicies=0; accessdenied=0; iamquotas=0; tagpolicytypes=0; streamviewtype=0; s3policyrefusals=0; codebuildsharing=0; sampolicies=0; principaltypes=0; deniedforms=0; sfnintegrations=0; schedulertargets=0; schedulerunsupported=0; snssourceowner=0; lambdaconditions=0; snsdefaultpolicy=0; controlcatalog=0; memorydbparameters=0; amazonmq=0; flinkwindows=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	modules=$$(for path in $$changed; do case "$$path" in */test_*.py) ;; tools/*.py) echo "$$path";; esac; done); \
@@ -2091,6 +2119,12 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(CONTROL_CATALOG_PATHS)" "the domains, objectives and common controls of AWS Control Catalog"; then \
 		$(MAKE) --no-print-directory control-catalog-verify || controlcatalog=$$?; \
 	fi; \
+	if covers "$(AMAZONMQ_CONFIGURATIONS_PATHS)" "what an Amazon MQ broker configuration can hold"; then \
+		$(MAKE) --no-print-directory amazonmq-configurations-verify || amazonmq=$$?; \
+	fi; \
+	if covers "$(MEMORYDB_PARAMETERS_PATHS)" "MemoryDB's engine versions and parameters"; then \
+		$(MAKE) --no-print-directory memorydb-parameters-verify || memorydbparameters=$$?; \
+	fi; \
 	if covers "$(KINESISANALYTICS_MAINTENANCE_WINDOWS_PATHS)" "the maintenance windows of Managed Service for Apache Flink"; then \
 		$(MAKE) --no-print-directory kinesisanalytics-maintenance-windows-verify || flinkwindows=$$?; \
 	fi; \
@@ -2161,7 +2195,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 			|| [ $$kmswindows -ne 0 ] || [ $$catokens -ne 0 ] || [ $$stslimits -ne 0 ] \
 			|| [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
 			|| [ $$slrrefusals -ne 0 ] || [ $$resourcepolicies -ne 0 ] || [ $$accessdenied -ne 0 ] || [ $$iamquotas -ne 0 ] \
-			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] || [ $$flinkwindows -ne 0 ] || [ $$fullawsaccess -ne 0 ] || [ $$schedulertrust -ne 0 ] \
+			|| [ $$tagpolicytypes -ne 0 ] || [ $$controlcatalog -ne 0 ] || [ $$memorydbparameters -ne 0 ] || [ $$amazonmq -ne 0 ] || [ $$redshifttrust -ne 0 ] || [ $$delegationowner -ne 0 ] || [ $$flinkwindows -ne 0 ] || [ $$fullawsaccess -ne 0 ] || [ $$schedulertrust -ne 0 ] \
 			|| [ $$s3policyrefusals -ne 0 ] || [ $$codebuildsharing -ne 0 ] || [ $$sampolicies -ne 0 ] || [ $$streamviewtype -ne 0 ] \
 			|| [ $$principaltypes -ne 0 ] || [ $$deniedforms -ne 0 ] \
 			|| [ $$sfnintegrations -ne 0 ] || [ $$schedulertargets -ne 0 ] || [ $$schedulerunsupported -ne 0 ] || [ $$snssourceowner -ne 0 ] || [ $$lambdaconditions -ne 0 ] \
@@ -2219,7 +2253,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$resourcepolicies -ne 0 ]; then echo "       the resources whose own policy must allow a request, see its message above"; fi; \
 		if [ $$accessdenied -ne 0 ]; then echo "       the policy types an access denied message names, see its message above"; fi; \
 		if [ $$flinkwindows -ne 0 ]; then echo "       the maintenance windows of Managed Service for Apache Flink, see its message above"; fi; \
+		if [ $$amazonmq -ne 0 ]; then echo "       what an Amazon MQ broker configuration can hold, see its message above"; fi; \
 		if [ $$controlcatalog -ne 0 ]; then echo "       the ontology of AWS Control Catalog, see its message above"; fi; \
+		if [ $$memorydbparameters -ne 0 ]; then echo "       MemoryDB's engine versions and parameters, see its message above"; fi; \
 		if [ $$iamquotas -ne 0 ]; then echo "       IAM's quotas and character limits, see its message above"; fi; \
 		if [ $$tagpolicytypes -ne 0 ]; then echo "       the resource types tag policies take, see its message above"; fi; \
 		if [ $$redshifttrust -ne 0 ]; then echo "       what Amazon Redshift assumes a role with, see its message above"; fi; \

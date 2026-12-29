@@ -67,6 +67,14 @@ public class Gen3Site {
             return alias == null ? deployment.accountId() : alias.accountId();
         }
 
+        String appName() {
+            return alias == null ? deployment.appName() : alias.appName();
+        }
+
+        String environmentName() {
+            return alias == null ? deployment.environmentName() : alias.environmentName();
+        }
+
         String region() {
             return alias == null ? deployment.region() : alias.region();
         }
@@ -195,6 +203,33 @@ public class Gen3Site {
         }
     }
 
+    /** The manifest of a deployment with a server. Its deployment fails for one that cannot be applied. */
+    Optional<Gen3Manifest> manifest(String bucket, String folder) {
+        String key = folder + Gen3Manifest.FILE;
+        if (!files.exists(bucket, key)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Gen3Manifest.parse(new String(files.head(bucket, key, Gen3Manifest.MAX_BYTES),
+                    StandardCharsets.UTF_8)));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The file of a path under {@code folder}, or the index of the folder it names. */
+    Optional<String> fileOrIndex(String bucket, String folder, String path) {
+        if (Arrays.asList(path.split("/")).contains("..")) {
+            return Optional.empty();
+        }
+        String key = folder + path.replaceFirst("^/+", "");
+        if (!key.endsWith("/") && files.exists(bucket, key)) {
+            return Optional.of(key);
+        }
+        String index = key + (key.endsWith("/") ? "" : "/") + INDEX;
+        return files.exists(bucket, index) ? Optional.of(index) : Optional.empty();
+    }
+
     /** The file of a path, which for a folder is its index. */
     private Optional<String> file(String bucket, String folder, String path) {
         if (Arrays.asList(path.split("/")).contains("..")) {
@@ -208,7 +243,7 @@ public class Gen3Site {
         return files.exists(bucket, key) ? Optional.of(key) : Optional.empty();
     }
 
-    private static Optional<String> decoded(String rawPath) {
+    static Optional<String> decoded(String rawPath) {
         try {
             return Optional.of(URLDecoder.decode(rawPath.replace("+", "%2B"), StandardCharsets.UTF_8));
         } catch (IllegalArgumentException malformed) {

@@ -888,6 +888,10 @@ public class Route53Controller {
                                            @PathParam("ResourceId") String resourceId,
                                            String body) {
         try {
+            // The extraction keeps the tags read before a parse error, so a cut-off body is refused here.
+            if (body != null && !body.isEmpty() && XmlParser.parseDocumentElementTree(body) == null) {
+                throw Route53RequestShapes.invalidInput("The XML you provided was not well-formed.");
+            }
             List<Map<String, String>> addTags = XmlParser.extractGroups(body, "Tag").stream()
                     .filter(g -> g.containsKey("Key"))
                     .map(g -> Map.of("Key", g.get("Key"), "Value", g.getOrDefault("Value", "")))

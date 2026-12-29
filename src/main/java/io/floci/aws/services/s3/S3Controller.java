@@ -166,6 +166,7 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    private static final String SOURCE_EXPECTED_BUCKET_OWNER = "x-amz-source-expected-bucket-owner";
     private static final String DELETE_OBJECTS = "s3:DeleteObjects";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
@@ -2065,7 +2066,8 @@ public class S3Controller {
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
         String xml = new String(body, StandardCharsets.UTF_8);
         List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        if (entries.isEmpty()) {
+        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
+        if (entries.isEmpty() || XmlParser.parseDocumentElementTree(xml) == null) {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed.", 400);
         }
@@ -2463,11 +2465,15 @@ public class S3Controller {
     private record CompletedPart(int partNumber, String eTag, S3Checksum checksum) {}
 
     private List<CompletedPart> parseCompleteMultipartBody(String xml) {
+        if (xml == null || xml.isEmpty()) {
+            throw emptyCompleteMultipartXml();
+        }
+        // The extraction keeps the parts read before a parse error, so a cut-off body is refused here.
+        if (XmlParser.parseDocumentElementTree(xml) == null) {
+            throw malformedCompleteMultipartXml();
+        }
         List<Map<String, String>> parts = XmlParser.extractGroups(xml, "Part");
         if (parts.isEmpty()) {
-            if (xml == null || xml.isEmpty()) {
-                throw emptyCompleteMultipartXml();
-            }
             if (!"CompleteMultipartUpload".equals(XmlParser.rootElementName(xml))) {
                 throw malformedCompleteMultipartXml();
             }
@@ -5547,7 +5553,9 @@ public class S3Controller {
      * checks the destination. A no-op when IAM enforcement is disabled, matching
      * {@link IamEnforcementFilter}'s own bypass rules. Each companion the generated table gives
      * {@code operation} on the source ({@link IamAuthorizedActions.Companion#source}) that the request sets is
-     * checked on it as well, as the source's version where the copy names one.
+     * checked on it as well, as the source's version where the copy names one. A read that is allowed is still
+     * refused when the bucket's owner is not the one {@code x-amz-source-expected-bucket-owner} names, sent as a
+     * header or in a presigned URL's query.
      */
     private void authorizeCopySourceRead(HttpHeaders httpHeaders, UriInfo uriInfo, String operation,
                                          CopySourceRef source, S3Service.RequestAuthorization authorization) {
@@ -5581,6 +5589,9 @@ public class S3Controller {
             s3Service.authorizeObjectRead(source.bucket(), source.objectKey(), source.versionId(), action,
                     authorization);
         }
+        s3Service.requireExpectedBucketOwner(source.bucket(), source.objectKey(),
+                UrlEncodedTags.headerOrQuery(httpHeaders.getHeaderString(SOURCE_EXPECTED_BUCKET_OWNER),
+                        ResteasyRequests.queryParameters(uriInfo), SOURCE_EXPECTED_BUCKET_OWNER));
     }
 
     /**

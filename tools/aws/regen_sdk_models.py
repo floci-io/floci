@@ -2,9 +2,11 @@
 """Regenerate src/main/aws-sdk-models/<service>.json from botocore's models.
 
 A universal target, `aws-sdk:<service>:<apiAction>`, carries the request of any AWS SDK action. These files hold what
-such a request is written from for a service that speaks an AWS JSON protocol or REST JSON: the protocol, the headers'
-values, each operation's input shape, and for every shape reachable from one its type and members. A REST JSON file
-also gives each operation's method and URI, a structure's payload member, and where a member goes and under what name.
+such a request is written from for a service that speaks an AWS JSON protocol, REST JSON, Query or EC2's form of
+Query: the protocol, the headers' values, each operation's input shape, and for every shape reachable from one its type
+and members. A REST JSON file also gives each operation's method and URI, a structure's payload member, and where a
+member goes and under what name. A Query file gives the API version, and the names of a list's items and of a map's keys
+and values where they are not `member`, `key` and `value`.
 
 A file is written for each such model whose requests are signed with a credential scope Floci's service catalog serves
 (`served_namespaces.credential_scopes` reads them), so a service Floci adds gets its file at the next regeneration and
@@ -39,7 +41,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/aws-sdk-models"
 
 METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingName"),
-            "rest-json": ("endpointPrefix", "signingName")}
+            "rest-json": ("endpointPrefix", "signingName"),
+            "query": ("apiVersion", "endpointPrefix", "signingName"),
+            "ec2": ("apiVersion", "endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
 # AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, measured with CreateSchedule (floci-io/floci#12084).
 ALSO_NAMED = {"NULL": ["Null"]}
@@ -57,6 +61,7 @@ def reduce(model: dict) -> dict:
     shapes = model["shapes"]
     protocol = protocol_of(model)
     rest = protocol == "rest-json"
+    query = protocol in ("query", "ec2")
 
     def plain(name: str) -> bool:
         return shapes[name]["type"] in SCALARS and "timestampFormat" not in shapes[name]
@@ -64,10 +69,16 @@ def reduce(model: dict) -> dict:
     def ref(name: str) -> str:
         return shapes[name]["type"] if plain(name) else name
 
+    def wire_name(key: str, spec: dict) -> str:
+        name = spec.get("locationName", key)
+        return spec.get("queryName", name[:1].upper() + name[1:]) if protocol == "ec2" else name
+
     def named(key: str, spec: dict) -> dict:
         entry = {"shape": ref(spec["shape"])}
         if rest:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
+        if query and wire_name(key, spec) != key:
+            entry["locationName"] = wire_name(key, spec)
         if member_name(key) != key:
             entry["sdkName"] = member_name(key)
         if key in ALSO_NAMED:
@@ -79,14 +90,21 @@ def reduce(model: dict) -> dict:
             raise ValueError(f"the shape {name} is named as a scalar type is")
         shape = shapes[name]
         kept: dict = {"type": shape["type"]}
+        if query and shape.get("flattened"):
+            raise ValueError(f"the shape {name} is flattened, which SdkQueryRequest does not write")
         if shape["type"] == "structure":
             kept["members"] = {key: named(key, spec) for key, spec in shape.get("members", {}).items()}
             if rest and "payload" in shape:
                 kept["payload"] = shape["payload"]
         elif shape["type"] == "list":
             kept["member"] = ref(shape["member"]["shape"])
+            if protocol == "query" and "locationName" in shape["member"]:
+                kept["memberName"] = shape["member"]["locationName"]
         elif shape["type"] == "map":
             kept["value"] = ref(shape["value"]["shape"])
+            if query:
+                kept.update({f"{part}Name": shape[part]["locationName"] for part in ("key", "value")
+                             if "locationName" in shape[part]})
         elif "timestampFormat" in shape:
             kept["timestampFormat"] = shape["timestampFormat"]
         return kept

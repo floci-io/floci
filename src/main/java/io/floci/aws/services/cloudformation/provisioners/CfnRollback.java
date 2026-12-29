@@ -267,6 +267,14 @@ public final class CfnRollback {
      */
     public static final String AMPLIFY_GEN3_UPDATE_SNAPSHOT_ATTR = "__FlociAmplifyGen3UpdateSnapshot";
 
+    /**
+     * Holds what an API Gateway client certificate, documentation part or documentation version carried before an
+     * in-place update changed it, so a failed stack update can put it back. Written by
+     * {@code ApiGatewayDocumentationCfnProvisioner} and {@code ApiGatewayClientCertificateCfnProvisioner} before their
+     * first mutating call and spent by their {@code rollbackUpdate}.
+     */
+    public static final String APIGW_DESCRIPTIVE_UPDATE_SNAPSHOT_ATTR = "__FlociApiGatewayDescriptiveUpdateSnapshot";
+
     public static final String STACK_SET_UPDATE_SNAPSHOT_ATTR = "__FlociStackSetUpdateSnapshot";
 
     /**

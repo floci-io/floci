@@ -48,12 +48,14 @@ class S3SelectStreamingTest {
         service = new S3SelectService(JacksonConfig.jsonMapper(), duck);
     }
 
-    @Test
-    void aCsvSelectStopsReadingAnEndlessObjectAtItsLimit() {
-        InputStream body = endless(i -> i == 0 ? "name,age\n" : "name" + i + "," + i + "\n");
+    @ParameterizedTest
+    @ValueSource(strings = {",", "\t"})
+    void aCsvSelectStopsReadingAnEndlessObjectAtItsLimit(String delimiter) {
+        InputStream body = endless(i -> i == 0 ? "name" + delimiter + "age\n" : "name" + i + delimiter + i + "\n");
 
         List<Message> events = assertTimeoutPreemptively(Duration.ofSeconds(30),
-                () -> select(body, "SELECT name FROM S3Object WHERE age > 5 LIMIT 3", CSV_USE, CSV_OUT));
+                () -> select(body, "SELECT name FROM S3Object WHERE age > 5 LIMIT 3", csvInput("USE", delimiter),
+                        CSV_OUT));
 
         assertEquals("name6\nname7\nname8\n", records(events));
     }
@@ -117,6 +119,27 @@ class S3SelectStreamingTest {
 
         assertEquals(expected, records(select(bytes(csv), expression, CSV_USE, output)));
         assertEquals(expected, records(select(bytes(json), expression, JSON_IN, output)));
+    }
+
+    /**
+     * A tab separated object with a comma and a tab inside its values, an empty last column and a record of empty
+     * fields only, written with another delimiter than it is read with.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '~', value = {
+        "USE | SELECT * FROM S3Object | ~a,b;c\td\ne;\n;\n~",
+        "USE | SELECT s.two FROM S3Object s WHERE s.one = 'a,b' | ~c\td\n~",
+        "IGNORE | SELECT _2, _1 FROM S3Object | ~c\td;a,b\n;e\n;\n~",
+        "NONE | SELECT * FROM S3Object | ~one;two\na,b;c\td\ne;\n;\n~"
+    })
+    void anObjectIsReadWithTheInputsFieldDelimiter(String fileHeaderInfo, String expression, String expected)
+            throws IOException {
+        String object = "one\ttwo\na,b\t\"c\td\"\ne\t\n\t\n";
+        String output = "<CSV><FieldDelimiter>;</FieldDelimiter></CSV>";
+
+        for (String lines : List.of(object, object.replace("\n", "\r\n"))) {
+            assertEquals(expected, records(select(bytes(lines), expression, csvInput(fileHeaderInfo, "\t"), output)));
+        }
     }
 
     @Test
@@ -318,6 +341,11 @@ class S3SelectStreamingTest {
                 CSV_USE, "<JSON/>");
 
         assertOverMaxRecordSizeAfter("", events);
+    }
+
+    private static String csvInput(String fileHeaderInfo, String fieldDelimiter) {
+        return "<CSV><FileHeaderInfo>" + fileHeaderInfo + "</FileHeaderInfo><FieldDelimiter>" + fieldDelimiter
+                + "</FieldDelimiter></CSV>";
     }
 
     private List<Message> select(byte[] object, String expression, String input, String output) throws IOException {

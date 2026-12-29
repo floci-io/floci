@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,6 +53,18 @@ class AmazonMqServiceTest {
         return new CreateBrokerParams(name, "RABBITMQ", null, "SINGLE_INSTANCE",
                 "mq.t3.micro", false, false,
                 List.of(new MqUser("admin", "AdminPass123", true, null)), null);
+    }
+
+    @Test
+    void createBrokerRefusesMoreTagsThanABrokerTakes() {
+        Map<String, String> tags = IntStream.rangeClosed(1, 51).boxed()
+                .collect(Collectors.toMap(i -> "key-" + i, i -> "value"));
+        CreateBrokerParams params = new CreateBrokerParams("tagged", "RABBITMQ", null, "SINGLE_INSTANCE",
+                "mq.t3.micro", false, false, List.of(new MqUser("admin", "AdminPass123", true, null)), tags);
+
+        assertEquals("A broker can have at most 50 tags.",
+                assertThrows(AwsException.class, () -> service.createBroker(params)).getMessage());
+        assertTrue(service.listBrokers().isEmpty());
     }
 
     @Test
@@ -720,7 +734,8 @@ class AmazonMqServiceTest {
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.amazonmq()).thenReturn(mqConfig);
         when(mqConfig.mock()).thenReturn(mock);
-        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager);
+        return new AmazonMqService(storageFactory, config, regionResolver, rabbitMqManager,
+                Mockito.mock(AmazonMqConfigurationService.class));
     }
 
     private void inRegion(String region) {

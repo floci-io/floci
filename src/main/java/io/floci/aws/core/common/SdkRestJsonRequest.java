@@ -7,7 +7,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,8 +30,6 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
 
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
     private static final Pattern LABEL = Pattern.compile("\\{([^}+]+)(\\+?)}");
-    private static final DateTimeFormatter HTTP_DATE =
-            DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).withZone(ZoneOffset.UTC);
 
     static boolean writes(JsonNode model, String action) {
         return "rest-json".equals(model.path("metadata").path("protocol").stringValue(null))
@@ -177,7 +174,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
                 ? SdkJsonRequest.instant(value) : Optional.empty();
         return time.map(instant -> switch (shapes.path(shape).path("timestampFormat").stringValue(timestampFormat)) {
             case "unixTimestamp" -> SdkJsonRequest.epochSeconds(instant).toString();
-            case "rfc822" -> HTTP_DATE.format(instant);
+            case "rfc822" -> HttpDates.FORMAT.format(instant);
             default -> DateTimeFormatter.ISO_INSTANT.format(instant);
         }).orElseGet(() -> plain(value));
     }

@@ -413,6 +413,74 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * The Service Authorization Reference gives {@code eks:kubeApiServerConfig}, {@code eks:kubeControllerManagerConfig}
+     * and {@code eks:kubeSchedulerConfig} as "whether the kube-api-server configuration is present in the create /
+     * update cluster request" and the like: each is true where the request has the configuration of the key's name,
+     * and absent where it has none, or a null one.
+     */
+    @Test
+    void eksClusterRequestIsCheckedWithTheControlPlaneConfigurationsItCarries() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod","kubeApiServerConfig":{"eventTtl":"10m"},"kubeControllerManagerConfig":null}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            Map<String, List<String>> context = resolver.resolve("eks", action, request);
+            assertEquals(List.of("true"), context.get("eks:kubeApiServerConfig"), action);
+            assertFalse(context.containsKey("eks:kubeControllerManagerConfig"), String.valueOf(context));
+            assertFalse(context.containsKey("eks:kubeSchedulerConfig"), String.valueOf(context));
+        }
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"prod",\
+                "kubeSchedulerConfig":{"nodeResourcesFit":{"scoringStrategy":{"type":"LeastAllocated"}}}}"""));
+        for (String action : List.of("eks:CreateCluster", "eks:UpdateClusterConfig")) {
+            assertEquals(Map.of("eks:kubeSchedulerConfig", List.of("true")), resolver.resolve("eks", action, request),
+                    action);
+        }
+    }
+
+    /**
+     * ECS's keys whose members its documentation names: {@code ecs:enable-execute-command}, the ECS Exec page's
+     * {@code --enable-execute-command} flag, as a string; {@code ecs:enable-ecs-managed-tags}, the
+     * {@code enableECSManagedTags} the Service Authorization Reference's row names; and
+     * {@code ecs:fargate-ephemeral-storage-kms-key}, the {@code fargateEphemeralStorageKmsKeyId} the page on Fargate
+     * ephemeral storage names. A request carrying none of them, or a null one, gives none, but for a launch leaving
+     * out ECS Exec, which has it off: botocore models RunTask's {@code enableExecuteCommand} as a boolean that is not
+     * boxed, and UpdateService's as one that is, which keeps the service's value.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void ecsRequestIsCheckedWithTheMembersItsDocumentationNames() {
+        // ECS's cluster key is looked up among the stored resources, of which there are none here.
+        Instance<StoredResourceArns> stored = mock(Instance.class);
+        when(stored.iterator()).thenAnswer(invocation -> List.<StoredResourceArns>of().iterator());
+        IamConditionContextResolver resolver = new IamConditionContextResolver(mock(Instance.class),
+                mock(Instance.class), mock(Instance.class), mock(Instance.class), mock(Instance.class), spellings(),
+                stored, mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"), config,
+                null, serviceCatalog, Clock.systemUTC());
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"cluster":"prod","taskDefinition":"web","enableExecuteCommand":true,"enableECSManagedTags":false}"""));
+        Map<String, List<String>> task = resolver.resolve("ecs", "ecs:RunTask", request);
+        assertEquals(List.of("true"), task.get("ecs:enable-execute-command"));
+        Map<String, List<String>> service = resolver.resolve("ecs", "ecs:CreateService", request);
+        assertEquals(List.of("true"), service.get("ecs:enable-execute-command"));
+        assertEquals(List.of("false"), service.get("ecs:enable-ecs-managed-tags"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"clusterName":"prod","configuration":{"managedStorageConfiguration":\
+                {"fargateEphemeralStorageKmsKeyId":"a1b2c3d4-5678-90ab-cdef-EXAMPLE11111"}}}"""));
+        assertEquals(Map.of("ecs:fargate-ephemeral-storage-kms-key", List.of("a1b2c3d4-5678-90ab-cdef-EXAMPLE11111")),
+                resolver.resolve("ecs", "ecs:CreateCluster", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"clusterName":"prod","configuration":{"managedStorageConfiguration":\
+                {"fargateEphemeralStorageKmsKeyId":null}},"enableExecuteCommand":null}"""));
+        assertNull(resolver.resolve("ecs", "ecs:CreateCluster", request));
+        assertEquals(Map.of("ecs:enable-execute-command", List.of("false")),
+                resolver.resolve("ecs", "ecs:RunTask", request));
+        Map<String, List<String>> kept = resolver.resolve("ecs", "ecs:UpdateService", request);
+        assertTrue(kept == null || !kept.containsKey("ecs:enable-execute-command"), String.valueOf(kept));
+    }
+
+    /**
      * The keys of an attestation document hold what the service's own reader gives of it, asked once for all of them;
      * one it refuses gives none.
      */
@@ -571,6 +639,63 @@ class IamConditionContextResolverTest {
                 {"UserName":"u","AccessString":"on ~* +@all","AuthenticationMode":{"Type":"iam"}}"""));
         assertEquals(Map.of("memorydb:UserAuthenticationMode", List.of("iam")),
                 resolver.resolve("memorydb", "memorydb:CreateUser", request));
+    }
+
+    /**
+     * Payment Cryptography's keys a key exchange carries hold what the Service Authorization Reference's rows say:
+     * {@code payment-cryptography:WrappingKeyIdentifier} and the other identifiers "the <member> specified in the
+     * request", read in whichever member of the request's key material holds one, and
+     * {@code payment-cryptography:ImportKeyMaterial} and {@code ExportKeyMaterial} "the type of key material being
+     * imported [RootCertificatePublicKey, ...]", the name of the member of the key material the request gives.
+     */
+    @Test
+    void paymentCryptographyReadsAKeyExchangesIdentifiersAndTheTypeOfItsKeyMaterial() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"ExportKeyIdentifier":"alias/data",\
+                "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}}}"""));
+        assertEquals(Map.of("payment-cryptography:ExportKeyMaterial", List.of("Tr31KeyBlock"),
+                        "payment-cryptography:WrappingKeyIdentifier", List.of("alias/kek")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ExportKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyMaterial":{"Tr34KeyBlock":{"CertificateAuthorityPublicKeyIdentifier":"alias/ca",\
+                "WrappingKeyIdentifier":"alias/kek","ImportToken":"t","KeyBlockFormat":"X9_TR34_2012"}}}"""));
+        assertEquals(Map.of("payment-cryptography:CertificateAuthorityPublicKeyIdentifier", List.of("alias/ca"),
+                        "payment-cryptography:ImportKeyMaterial", List.of("Tr34KeyBlock"),
+                        "payment-cryptography:WrappingKeyIdentifier", List.of("alias/kek")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ImportKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyMaterial":{"DiffieHellmanTr31KeyBlock":{"PrivateKeyIdentifier":"alias/ecdh",\
+                "CertificateAuthorityPublicKeyIdentifier":"alias/ca"}}}"""));
+        assertEquals(Map.of("payment-cryptography:CertificateAuthorityPublicKeyIdentifier", List.of("alias/ca"),
+                        "payment-cryptography:ImportKeyMaterial", List.of("DiffieHellmanTr31KeyBlock"),
+                        "payment-cryptography:PrivateKeyIdentifier", List.of("alias/ecdh")),
+                resolver.resolve("payment-cryptography", "payment-cryptography:ImportKey", request));
+    }
+
+    /**
+     * Payment Cryptography's ExportDukptInitialKey, "whether the request is to export a DUKPT initial key", is true on
+     * an export carrying the ExportDukptInitialKey of its ExportAttributes, as the user guide's sample of exporting one
+     * does, and holds nothing on an export carrying other attributes, or none.
+     */
+    @Test
+    void paymentCryptographyExportIsOfADukptInitialKeyWhereItCarriesTheAttributesOfOne() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"ExportKeyIdentifier":"alias/bdk",\
+                "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}},\
+                "ExportAttributes":{"ExportDukptInitialKey":{"KeySerialNumber":"12345678901234560001"}}}"""));
+        assertEquals(List.of("true"), resolver.resolve("payment-cryptography", "payment-cryptography:ExportKey",
+                request).get("payment-cryptography:ExportDukptInitialKey"));
+        for (String attributes : List.of(",\"ExportAttributes\":{\"KeyCheckValueAlgorithm\":\"ANSI_X9_24\"}", "")) {
+            when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                    {"ExportKeyIdentifier":"alias/data",\
+                    "KeyMaterial":{"Tr31KeyBlock":{"WrappingKeyIdentifier":"alias/kek"}}%s}""".formatted(attributes)));
+            Map<String, List<String>> context = resolver.resolve("payment-cryptography",
+                    "payment-cryptography:ExportKey", request);
+            assertFalse(context.containsKey("payment-cryptography:ExportDukptInitialKey"), String.valueOf(context));
+            assertEquals(List.of("alias/kek"), context.get("payment-cryptography:WrappingKeyIdentifier"));
+        }
     }
 
     /**
@@ -2563,6 +2688,22 @@ class IamConditionContextResolverTest {
         }
         assertEquals(List.of(prefix + "-west"), stored.resourceTags(
                 "arn:aws:ec2:eu-west-1:" + targetAccount + ":vpc-endpoint/vpce-0123456789").get("aws:ResourceTag/Team"));
+    }
+
+    @Test
+    void anInstancesTagsAreReadUnderTheKeysOfTheActionsService() {
+        AccountAwareStorageBackend<List<Tag>> tags = AccountAwareStorageBackend.inMemory("123456789012");
+        tags.putForAccount("123456789012", "us-east-1::i-0123456789abcdef0", List.of(new Tag("Finance", "WebServer")));
+        IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags);
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/i-0123456789abcdef0";
+        for (String action : List.of("ssm:SendCommand", "ssm:StartSession")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ssm:resourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+        }
+        for (String action : List.of("ec2:StopInstances", "ec2-instance-connect:SendSSHPublicKey")) {
+            assertEquals(Map.of("aws:ResourceTag/Finance", List.of("WebServer"),
+                    "ec2:ResourceTag/Finance", List.of("WebServer")), stored.resourceTags(action, instance), action);
+        }
     }
 
     @Test

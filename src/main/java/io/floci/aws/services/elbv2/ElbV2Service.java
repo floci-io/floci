@@ -285,6 +285,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     private void restoreAccountRuntime()
     {
         refreshCanonicalHostedZones();
+        dropMissingTargets();
         if (healthChecker != null) {
             for (Map<String, TargetGroup> regionTargetGroups : targetGroups.values()) {
                 for (TargetGroup targetGroup : regionTargetGroups.values()) {
@@ -1566,6 +1567,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     // ── Targets ───────────────────────────────────────────────────────────────
 
+    /** Gives the group a new list of its registrations and {@code targets}, one target call at a time per group. */
     public void registerTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
@@ -1575,17 +1577,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 requireNotMetadataAddress(t.getId());
             }
         }
-        List<TargetDescription> existing = tg.getTargets();
-        for (TargetDescription t : targets) {
-            if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
-                t.setPort(tg.getPort());
+        synchronized (tg) {
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            for (TargetDescription t : targets) {
+                if (!"lambda".equals(tg.getTargetType()) && t.getPort() == null && tg.getPort() != null) {
+                    t.setPort(tg.getPort());
+                }
+                // replace if same id+port already registered
+                registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+                registered.add(t);
             }
-            // replace if same id+port already registered
-            existing.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
-            existing.add(t);
+            tg.setTargets(registered);
+            persistRegion(targetGroups, region);
+            healthChecker.addTargets(tgArn, targets, tg);
         }
-        persistRegion(targetGroups, region);
-        healthChecker.addTargets(tgArn, targets, tg);
     }
 
     private static void requireNotMetadataAddress(String targetId) {
@@ -1600,15 +1605,20 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
+    /** Gives the group a new list without {@code targets}, under the lock {@link #registerTargets} takes. */
     public void deregisterTargets(String region, String tgArn, List<TargetDescription> targets) {
         validateTargetPorts(targets);
         TargetGroup tg = requireTargetGroup(region, tgArn);
         validateLambdaTargetPorts(tg, targets);
-        for (TargetDescription t : targets) {
-            tg.getTargets().removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+        synchronized (tg) {
+            List<TargetDescription> registered = new ArrayList<>(tg.getTargets());
+            for (TargetDescription t : targets) {
+                registered.removeIf(e -> ElbV2HealthChecker.sameTarget(e, t, tg));
+            }
+            tg.setTargets(registered);
+            persistRegion(targetGroups, region);
+            healthChecker.removeTargets(tgArn, targets, tg);
         }
-        persistRegion(targetGroups, region);
-        healthChecker.removeTargets(tgArn, targets, tg);
     }
 
     public List<TargetHealth> describeTargetHealth(String region, String tgArn,
@@ -2429,6 +2439,28 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                 lb.setCanonicalHostedZoneId(canonicalHostedZoneId(lbType, region));
             }
             loadBalancers.put(region, regionLoadBalancers);
+        }
+    }
+
+    /** A list saved with a missing entry is restored without it and written back, not left a hole (#12642). */
+    private void dropMissingTargets() {
+        for (String region : List.copyOf(targetGroups.keySet())) {
+            Map<String, TargetGroup> regionTargetGroups = targetGroups.get(region);
+            if (regionTargetGroups == null) {
+                continue;
+            }
+            boolean repaired = false;
+            for (TargetGroup targetGroup : regionTargetGroups.values()) {
+                List<TargetDescription> registered = targetGroup.getTargets();
+                if (registered != null && registered.contains(null)) {
+                    targetGroup.setTargets(registered.stream().filter(Objects::nonNull)
+                            .collect(Collectors.toCollection(ArrayList::new)));
+                    repaired = true;
+                }
+            }
+            if (repaired) {
+                persistRegion(targetGroups, region);
+            }
         }
     }
 

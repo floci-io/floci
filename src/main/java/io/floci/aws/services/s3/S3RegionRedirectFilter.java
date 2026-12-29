@@ -100,7 +100,7 @@ public class S3RegionRedirectFilter implements ContainerRequestFilter {
         if ("GET".equals(method) && query.containsKey("location")) {
             return true;
         }
-        return "PUT".equals(method) && query.keySet().stream().allMatch("x-id"::equals);
+        return S3QueryParams.createsBucket(method, query);
     }
 
     static Response redirect(String method, String bucket, String bucketRegion) {

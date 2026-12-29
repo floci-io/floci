@@ -1,25 +1,14 @@
 package io.floci.aws.services.amplify;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.exception.NotFoundException;
-import com.github.dockerjava.api.exception.NotModifiedException;
-import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountPurgeable;
-import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerCommands;
-import io.floci.aws.core.common.docker.ContainerFiles;
-import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerSpec;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.RunLabelledContainers;
-import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.amplify.AmplifyBuildSpec.Phase;
 import io.floci.aws.services.amplify.AmplifyBuildSpec.Tests;
+import io.floci.aws.services.amplify.BuildContainers.Build;
+import io.floci.aws.services.amplify.BuildContainers.Log;
 import io.floci.aws.services.amplify.model.Job;
-import io.floci.core.docker.ContainerTeardown;
-import io.floci.core.docker.FlociLabels;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -29,15 +18,12 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -46,7 +32,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 /**
@@ -55,15 +40,12 @@ import java.util.function.Predicate;
  * applies to the later ones (Amplify Hosting User Guide, "Setting a command to navigate to a subfolder").
  */
 @ApplicationScoped
-public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
-
-    /** The label naming the Floci process that created a build container. */
-    static final String RUN_LABEL = FlociLabels.key("amplify.run");
+public class AmplifyBuilder implements AccountPurgeable {
 
     private static final Logger LOG = Logger.getLogger(AmplifyBuilder.class);
-    private static final String FOLDER = "/floci-build";
-    private static final String SOURCE = FOLDER + "/source";
-    private static final String OUTPUT = FOLDER + "/output";
+    private static final String FOLDER = BuildContainers.FOLDER;
+    private static final String SOURCE = BuildContainers.SOURCE;
+    private static final String OUTPUT = BuildContainers.OUTPUT;
     private static final String COMMIT = FOLDER + "/commit";
     private static final String SCRIPT = "build.sh";
     private static final String TEST_SCRIPT = "test.sh";
@@ -78,50 +60,24 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     static final String CACHE = "cache.tar";
 
     private static final String TESTED = FOLDER + "/" + TEST_FILES;
-    private static final int MAX_SPEC_BYTES = 1024 * 1024;
-    private static final long MAX_LOG_BYTES = 64L * 1024 * 1024;
 
+    private final BuildContainers containers;
     private final DockerClient dockerClient;
-    /** Carries a build's output, a stream that stays open for as long as the build runs. */
-    private final DockerClient streamingDockerClient;
-    private final ContainerBuilder containerBuilder;
-    private final ContainerLifecycleManager lifecycleManager;
     private final EmulatorConfig config;
-    private final RunLabelledContainers runContainers;
-    private final Map<String, Running> running = new ConcurrentHashMap<>();
     /** What the repositories of apps are read with. In memory alone, since AWS stores no such token either. */
     private final Map<AppKey, RepositoryToken> tokens = new ConcurrentHashMap<>();
 
     @Inject
-    public AmplifyBuilder(DockerClient dockerClient, @StreamingDocker DockerClient streamingDockerClient,
-                          ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                          EmulatorConfig config) {
+    public AmplifyBuilder(BuildContainers containers, DockerClient dockerClient, EmulatorConfig config) {
+        this.containers = containers;
         this.dockerClient = dockerClient;
-        this.streamingDockerClient = streamingDockerClient;
-        this.containerBuilder = containerBuilder;
-        this.lifecycleManager = lifecycleManager;
         this.config = config;
-        this.runContainers = new RunLabelledContainers(lifecycleManager, config, "amplify", RUN_LABEL, LOG);
     }
 
     private record AppKey(String accountId, String region, String appId) {
     }
 
     private record RepositoryToken(String repository, String token) {
-    }
-
-    /** One build, accepted or in progress. {@code containerId} is null until its container runs. */
-    private static final class Running {
-        private final String accountId;
-        private final AtomicBoolean stop = new AtomicBoolean();
-        private volatile String containerId;
-        // Of the worker alone.
-        private Duration timeout;
-        private long deadline;
-
-        private Running(String accountId) {
-            this.accountId = accountId;
-        }
     }
 
     /**
@@ -152,11 +108,11 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
      * accepts a build calls {@link #forget} once its worker is done.
      */
     void accept(Job job) {
-        running.put(job.filesId(), new Running(job.accountId()));
+        containers.accept(job.filesId(), job.accountId());
     }
 
     void forget(Job job) {
-        running.remove(job.filesId());
+        containers.forget(job.filesId());
     }
 
     /**
@@ -168,41 +124,36 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
      * @throws IOException when the build or a test failed or was stopped, with the reason
      */
     void build(Request request, Path work, Progress progress) throws IOException {
-        Running build = running.get(request.job().filesId());
+        Build build = containers.of(request.job().filesId());
         try {
             buildSite(build, request, work, progress);
         } catch (IllegalArgumentException e) {
             throw new IOException(e.getMessage(), e);
         } finally {
             forget(request.job());
-            remove(build);
+            containers.remove(build);
         }
     }
 
-    private void buildSite(Running build, Request request, Path work, Progress progress) throws IOException {
+    private void buildSite(Build build, Request request, Path work, Progress progress) throws IOException {
         AmplifyBuildSpec spec;
         Map<String, String> variables;
-        try (BuildLog output = new BuildLog(work.resolve(LOG_FILE))) {
-            if (build.stop.get()) {
-                throw stopped();
-            }
-            runContainers.removeLeftovers();
-            build.containerId = lifecycleManager.createAndStart(container(request.job())).containerId();
-            // From here on, since pulling the image is no part of the build.
-            build.timeout = request.timeout();
-            build.deadline = System.nanoTime() + build.timeout.toNanos();
+        try (Log output = new Log(work.resolve(LOG_FILE))) {
+            Job job = request.job();
+            containers.start(build, config.services().amplify().defaultBuildImage(),
+                    job.appId() + "/" + job.branchName() + "/" + job.number(), job.region(), request.timeout());
             output.line("Cloning " + request.repository());
-            run(build, "/", cloneVariables(request), cloneScript(FOLDER), output);
-            Commit commit = commit(build.containerId);
+            containers.run(build, "/", cloneVariables(request), cloneScript(FOLDER), output);
+            Commit commit = commit(build.containerId());
             progress.cloned(commit);
             output.line("Building commit " + commit.id());
-            spec = spec(build.containerId, request);
+            spec = spec(build.containerId(), request);
             variables = buildVariables(request, commit, spec);
-            restoreCache(build.containerId, spec, work);
-            runScript(build, SCRIPT, script(spec, OUTPUT, FOLDER + "/" + CACHE), variables, work, output);
-            copyOutput(build.containerId, OUTPUT, Files.createDirectories(work.resolve(SITE)),
+            restoreCache(build.containerId(), spec, work);
+            containers.runScript(build, SCRIPT, script(spec, OUTPUT, FOLDER + "/" + CACHE), variables, work, output);
+            containers.copyOutput(build.containerId(), OUTPUT, Files.createDirectories(work.resolve(SITE)),
                     deployed(spec.files()), spec.discardPaths());
-            keepCache(build.containerId, spec, work, output);
+            keepCache(build.containerId(), spec, work, output);
         }
         Optional<Tests> tests = spec.tests()
                 .filter(any -> !"true".equalsIgnoreCase(variables.getOrDefault(TESTS_DISABLED, "").strip()));
@@ -213,24 +164,17 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     }
 
     /** Runs the tests in a shell of their own, and keeps what they made also when they fail. */
-    private void test(Running build, AmplifyBuildSpec spec, Tests tests, Map<String, String> variables, Path work)
+    private void test(Build build, AmplifyBuildSpec spec, Tests tests, Map<String, String> variables, Path work)
             throws IOException {
-        try (BuildLog output = new BuildLog(work.resolve(TEST_LOG_FILE))) {
+        try (Log output = new Log(work.resolve(TEST_LOG_FILE))) {
             try {
-                runScript(build, TEST_SCRIPT, testScript(spec, tests, TESTED), variables, work, output);
+                containers.runScript(build, TEST_SCRIPT, testScript(spec, tests, TESTED), variables, work, output);
             } finally {
-                if (!build.stop.get()) {
-                    copyTested(build.containerId, tests, work);
+                if (!build.stopped()) {
+                    copyTested(build.containerId(), tests, work);
                 }
             }
         }
-    }
-
-    private void runScript(Running build, String name, String content, Map<String, String> variables, Path work,
-                           BuildLog output) throws IOException {
-        Path script = Files.writeString(work.resolve(name), content);
-        RetryingTarCopier.copyFile(dockerClient, build.containerId, FOLDER, name, script, 0644);
-        run(build, SOURCE, variables, "exec bash -e " + FOLDER + "/" + name, output);
     }
 
     /**
@@ -252,110 +196,17 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
 
     /** Stops the build of the job whose files are {@code filesId}, if it is accepted or running. */
     void stop(String filesId) {
-        Running build = running.get(filesId);
-        if (build != null) {
-            stop(build);
-        }
+        containers.stop(filesId);
     }
 
     void stopAll() {
-        running.values().forEach(this::stop);
+        containers.stopAll();
     }
 
+    /** The builds of the account are stopped by {@link BuildContainers}. */
     @Override
     public void purgeAccount(String accountId) {
-        running.values().stream().filter(build -> build.accountId.equals(accountId)).forEach(this::stop);
         tokens.keySet().removeIf(app -> app.accountId().equals(accountId));
-    }
-
-    @Override
-    public void stopManagedContainers() {
-        for (Running build : List.copyOf(running.values())) {
-            build.stop.set(true);
-            remove(build);
-        }
-    }
-
-    // --------------------------------------------------------------- running
-
-    private void stop(Running build) {
-        build.stop.set(true);
-        // Callers hold a Region's lock, which a call to Docker must not keep.
-        Thread.ofVirtual().start(() -> kill(build));
-    }
-
-    private void kill(Running build) {
-        String containerId = build.containerId;
-        if (containerId == null) {
-            // The build reads its flag before each command, and removes its container on the way out.
-            return;
-        }
-        try {
-            dockerClient.killContainerCmd(containerId).exec();
-        } catch (NotFoundException | NotModifiedException e) {
-            LOG.debugv("The container of a stopped Amplify build is gone already: {0}", e.getMessage());
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not stop the container {0} of an Amplify build: {1}", containerId, e.getMessage());
-        }
-    }
-
-    private void remove(Running build) {
-        if (build.containerId == null) {
-            return;
-        }
-        try {
-            lifecycleManager.stopAndRemove(build.containerId, null);
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not remove the container {0} of an Amplify build: {1}", build.containerId,
-                    e.getMessage());
-        }
-    }
-
-    private ContainerSpec container(Job job) {
-        Map<String, String> labels = new LinkedHashMap<>(ContainerStorageHelper.resourceIdentityLabels("amplify",
-                job.appId() + "/" + job.branchName() + "/" + job.number(), job.accountId(), job.region()));
-        labels.putAll(runContainers.labels());
-        return containerBuilder.newContainer(config.services().amplify().defaultBuildImage())
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("tail -f /dev/null"))
-                .withDockerNetwork(config.services().amplify().dockerNetwork())
-                .withEmbeddedDns()
-                .withHostDockerInternalOnLinux()
-                .withLogRotation()
-                .withLabels(labels)
-                .build();
-    }
-
-    private void run(Running build, String folder, Map<String, String> variables, String script, BuildLog log)
-            throws IOException {
-        Duration left = Duration.ofNanos(build.deadline - System.nanoTime());
-        if (!left.isPositive()) {
-            throw timedOut(build, log);
-        }
-        List<String> env = variables.entrySet().stream().map(entry -> entry.getKey() + "=" + entry.getValue())
-                .toList();
-        ContainerCommands.Result result = ContainerCommands.run(dockerClient, streamingDockerClient,
-                build.containerId, folder, env, List.of(script), left, build.stop, log);
-        if (result.stopped()) {
-            throw stopped();
-        }
-        if (result.timedOut()) {
-            throw timedOut(build, log);
-        }
-        if (result.failed()) {
-            log.line("The build failed: " + result.errorMessage());
-            throw new IOException(result.errorMessage());
-        }
-    }
-
-    private static IOException stopped() {
-        return new IOException("The build was stopped.");
-    }
-
-    private static IOException timedOut(Running build, BuildLog log) {
-        String reason = "The build timed out after " + build.timeout.toMinutes() + " minutes.";
-        log.line(reason);
-        return new IOException(reason);
     }
 
     // --------------------------------------------------------------- the repository
@@ -434,22 +285,18 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     }
 
     private Commit commit(String containerId) throws IOException {
-        String[] lines = read(containerId, COMMIT).orElseThrow(() -> new IOException("The clone has no commit."))
+        String[] lines = containers.read(containerId,
+                COMMIT).orElseThrow(() -> new IOException("The clone has no commit."))
                 .split("\n", 3);
         return new Commit(lines[0], Double.parseDouble(lines[1]), lines[2].strip());
     }
 
     private AmplifyBuildSpec spec(String containerId, Request request) {
-        String content = read(containerId, SOURCE + "/amplify.yml").or(request::buildSpec)
+        String content = containers.read(containerId, SOURCE + "/amplify.yml").or(request::buildSpec)
                 .orElseThrow(() -> new IllegalArgumentException("The repository has no amplify.yml, and neither the "
                         + "branch nor the app has a build specification."));
         return AmplifyBuildSpec.parse(content,
                 Optional.ofNullable(request.variables().get("AMPLIFY_MONOREPO_APP_ROOT")));
-    }
-
-    private Optional<String> read(String containerId, String path) {
-        return ContainerFiles.read(dockerClient, containerId, path, MAX_SPEC_BYTES)
-                .map(content -> new String(content, StandardCharsets.UTF_8));
     }
 
     // --------------------------------------------------------------- the commands
@@ -613,7 +460,7 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     }
 
     /** Fetches what the build keeps. A cache that is too large is left out, since a build works without one. */
-    private void keepCache(String containerId, AmplifyBuildSpec spec, Path work, BuildLog output) throws IOException {
+    private void keepCache(String containerId, AmplifyBuildSpec spec, Path work, Log output) throws IOException {
         if (spec.cached().isEmpty()) {
             return;
         }
@@ -634,7 +481,7 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
     private void copyTested(String containerId, Tests tests, Path work) throws IOException {
         Path all = Files.createDirectories(work.resolve(TEST_FILES + "-all"));
         try {
-            copyOutput(containerId, TESTED, all, path -> true, false);
+            containers.copyOutput(containerId, TESTED, all, path -> true, false);
         } catch (NotFoundException e) {
             LOG.debugv("The tests of an Amplify build have no artifacts: {0}", e.getMessage());
             return;
@@ -652,77 +499,6 @@ public class AmplifyBuilder implements ContainerTeardown, AccountPurgeable {
                 Files.createDirectories(target.getParent());
                 Files.move(file, target);
             }
-        }
-    }
-
-    private void copyOutput(String containerId, String folder, Path target, Predicate<Path> wanted,
-                            boolean discardPaths) throws IOException {
-        try (InputStream archive = dockerClient.copyArchiveFromContainerCmd(containerId, folder).exec();
-             TarArchiveInputStream entries = new TarArchiveInputStream(archive)) {
-            extract(entries, target, wanted, discardPaths);
-        }
-    }
-
-    /**
-     * Writes the files of {@code entries}, whose names start with the copied folder's own, to {@code site}. With
-     * {@code discardPaths} all go to its root, where of two with one name the later stays.
-     */
-    static void extract(TarArchiveInputStream entries, Path site, Predicate<Path> wanted, boolean discardPaths)
-            throws IOException {
-        long left = AmplifySiteFiles.MAX_BYTES;
-        for (TarArchiveEntry entry = entries.getNextEntry(); entry != null; entry = entries.getNextEntry()) {
-            Path name = Path.of(entry.getName());
-            if (!entry.isFile() || name.getNameCount() < 2) {
-                continue;
-            }
-            Path relative = name.subpath(1, name.getNameCount());
-            Path file = AmplifySiteFiles.inside(site,
-                    (discardPaths ? relative.getFileName() : relative).toString());
-            if (!wanted.test(relative)) {
-                continue;
-            }
-            left -= entry.getSize();
-            if (left < 0) {
-                throw new IOException("The files of the build are larger than Amplify allows.");
-            }
-            Files.createDirectories(file.getParent());
-            Files.copy(entries, file, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    /** A build's log file. It stops growing at a size no reader needs more than, so a build cannot fill the disk. */
-    private static final class BuildLog extends ResultCallback.Adapter<Frame> {
-        private final OutputStream out;
-        private long left = MAX_LOG_BYTES;
-
-        private BuildLog(Path file) throws IOException {
-            out = Files.newOutputStream(file);
-        }
-
-        private void line(String text) {
-            write((text + "\n").getBytes(StandardCharsets.UTF_8));
-        }
-
-        @Override
-        public void onNext(Frame frame) {
-            write(frame.getPayload());
-        }
-
-        private synchronized void write(byte[] bytes) {
-            int count = (int) Math.min(left, bytes.length);
-            left -= count;
-            try {
-                out.write(bytes, 0, count);
-            } catch (IOException e) {
-                left = 0;
-                LOG.warnv("Could not write the log of an Amplify build: {0}", e.getMessage());
-            }
-        }
-
-        @Override
-        public synchronized void close() throws IOException {
-            left = 0;
-            out.close();
         }
     }
 }

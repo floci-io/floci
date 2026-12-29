@@ -35,13 +35,16 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1047,7 +1050,37 @@ class ApiGatewayRestApiCfnProvisionerTest {
 
         assertEquals("dep-1", r.getPhysicalId());
         assertEquals("dep-1", r.getAttributes().get("DeploymentId"));
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
+    }
+
+    @Test
+    void theInlineStageOfADeploymentTakesItsCertificateAndDocumentationVersion() throws Exception {
+        when(api.createDeployment(anyString(), anyString(), anyMap()))
+                .thenReturn(new Deployment("dep-1", "", System.currentTimeMillis()));
+        provisioner.provision(resource("AWS::ApiGateway::Deployment", "Deployment"), props("""
+                {"RestApiId": "api-1", "StageName": "prod",
+                 "StageDescription": {"ClientCertificateId": "cert-1", "DocumentationVersion": "v1"}}
+                """), ctx());
+
+        verify(api).createStage(eq("us-east-1"), eq("api-1"),
+                argThat(request -> "v1".equals(request.get("documentationVersion"))), eq("cert-1"));
+    }
+
+    @Test
+    void aDeploymentWhoseInlineStageIsRefusedIsNotKept() throws Exception {
+        when(api.createDeployment(eq("us-east-1"), eq("api-1"), anyMap()))
+                .thenReturn(new Deployment("dep-1", null, 0L));
+        when(api.createStage(anyString(), anyString(), anyMap(), eq("gone")))
+                .thenThrow(new AwsException("BadRequestException", "Invalid client certificate id specified", 400));
+        StackResource r = resource("AWS::ApiGateway::Deployment", "Dep");
+        JsonNode properties = props("""
+                {"RestApiId": "api-1", "StageName": "prod", "StageDescription": {"ClientCertificateId": "gone"}}
+                """);
+
+        assertThrows(AwsException.class, () -> provisioner.provision(r, properties, ctx()));
+
+        verify(api).deleteDeployment("us-east-1", "api-1", "dep-1");
+        assertNull(r.getPhysicalId());
     }
 
     @Test
@@ -1058,7 +1091,7 @@ class ApiGatewayRestApiCfnProvisionerTest {
                 """), ctx());
 
         assertEquals("prod", r.getPhysicalId());
-        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap());
+        verify(api).createStage(eq("us-east-1"), eq("api-1"), anyMap(), isNull());
     }
 
     @Test

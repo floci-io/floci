@@ -450,6 +450,11 @@ lists them among the condition keys of `AssumeRole`, so an identity policy can r
 `"sts:RoleSessionName": "${aws:username}"`, or an external ID, and a `Deny` conditioned on any of them applies only
 when it matches.
 
+The trust policy reads the [global condition keys](iam.md#condition-keys-floci-populates) of the request as
+well, `aws:SourceIp`, `aws:SecureTransport`, `aws:RequestedRegion` and `aws:CurrentTime` among them. The trust
+policy of `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` reads them too, with enforcement off as with it
+on. No AWS credentials sign these two, so they carry no key of a signer, such as `aws:PrincipalIsAWSService`.
+
 The trust policy is the role's resource-based policy, and IAM enforcement evaluates it as it does a bucket or a
 queue policy, with the role as its resource, since a trust policy names no `Resource`. Within the role's account, an
 `Allow` that names the caller grants the call without an identity policy of the caller's: the
@@ -479,8 +484,9 @@ names its session ARN or its role's ARN, path included.
 request context holds `sts:RoleSessionName`, `sts:ExternalId` when the caller passes `ExternalId`,
 `sts:TransitiveTagKeys` when it names transitive tag keys (none for a request naming none, which a `Null` condition
 tells apart), `aws:PrincipalArn` (for a caller using assumed-role credentials, the role's ARN with its path, as on AWS),
-`aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion` and
-`aws:PrincipalIsAWSService`. A trust policy that requires `sts:ExternalId`, the confused-deputy
+`aws:PrincipalAccount`, `aws:ResourceAccount`, `aws:RequestedRegion`,
+`aws:PrincipalIsAWSService` and the request's other global keys, `aws:SourceIp`, `aws:SecureTransport`,
+`aws:UserAgent` and `aws:CurrentTime` among them. A trust policy that requires `sts:ExternalId`, the confused-deputy
 guard, refuses a call that omits it or passes another value, and a conditional `Deny` applies only
 when its condition matches.
 
@@ -543,8 +549,10 @@ A federated trust policy's `Condition` is read by the condition engine every oth
 does not carry. Its context holds the assertion's claims under the Service Authorization Reference's
 `saml:` keys (`saml:aud`, `saml:sub`, `saml:iss`, `saml:namequalifier`), or the token's under its
 issuer's prefix, each read under that prefix alone, `sts:RoleSessionName`, the role's tags, the
-request tags and the source identity. The token's keys are those the IAM User Guide's Default mapping
-gives, which it says to "use ... if your IdP is not listed in the tab options": `<issuer>:sub`,
+request tags, the source identity, and the request's global keys, those of its connection among them
+(`aws:SourceIp`, `aws:SecureTransport`, `aws:UserAgent`, `aws:referer`) and those of a signer left out.
+The token's keys are those the IAM User Guide's Default mapping gives, which it says to "use ... if
+your IdP is not listed in the tab options": `<issuer>:sub`,
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
 guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
 accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS

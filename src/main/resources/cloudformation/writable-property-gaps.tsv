@@ -21,8 +21,6 @@ AWS::ApiGateway::RestApi	Version	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterEnabled	accepted and ignored
 AWS::ApiGateway::Stage	CacheClusterSize	accepted and ignored
 AWS::ApiGateway::Stage	CanarySetting	accepted and ignored
-AWS::ApiGateway::Stage	ClientCertificateId	accepted and ignored
-AWS::ApiGateway::Stage	DocumentationVersion	accepted and ignored
 AWS::ApiGateway::Stage	Tags	accepted and ignored
 AWS::ApiGateway::Stage	TracingEnabled	accepted and ignored
 AWS::ApiGatewayV2::Api	BasePath	accepted and ignored
@@ -231,7 +229,6 @@ AWS::ECS::Cluster	CapacityProviders	accepted and ignored
 AWS::ECS::Cluster	Configuration	accepted and ignored
 AWS::ECS::Cluster	DefaultCapacityProviderStrategy	accepted and ignored
 AWS::ECS::Cluster	ServiceConnectDefaults	accepted and ignored
-AWS::ECS::Cluster	Tags	accepted and ignored
 AWS::ECS::Service	AvailabilityZoneRebalancing	accepted and ignored
 AWS::ECS::Service	DeploymentController	accepted and ignored
 AWS::ECS::Service	ForceNewDeployment	accepted and ignored
@@ -328,7 +325,6 @@ AWS::Events::EventBus	LogConfig	rejected with a ValidationError, not supported b
 AWS::IAM::Role	MaxSigninSessionDuration	accepted and ignored
 AWS::IAM::User	LoginProfile	documented as ignored (docs/services/cloudformation.md, IAM)
 AWS::KMS::Key	BypassPolicyLockoutSafetyCheck	accepted and ignored
-AWS::KMS::Key	PendingWindowInDays	accepted and ignored
 AWS::Kinesis::Stream	DesiredShardLevelMetrics	accepted and ignored
 AWS::Kinesis::Stream	MaxRecordSizeInKiB	accepted and ignored
 AWS::Kinesis::Stream	RecordDistributionStrategy	accepted and ignored
@@ -385,7 +381,6 @@ AWS::Lambda::Version	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::Version	RuntimePolicy	accepted and ignored
 AWS::Logs::LogGroup	BearerTokenAuthenticationEnabled	accepted and ignored
 AWS::Logs::LogGroup	DataProtectionPolicy	accepted and ignored
-AWS::Logs::LogGroup	DeletionProtectionEnabled	accepted and ignored
 AWS::Logs::LogGroup	FieldIndexPolicies	accepted and ignored
 AWS::Logs::LogGroup	ResourcePolicyDocument	accepted and ignored
 AWS::Organizations::Account	RoleName	accepted and ignored
@@ -425,7 +420,6 @@ AWS::RDS::DBCluster	ScalingConfiguration	accepted and ignored
 AWS::RDS::DBCluster	StorageType	accepted and ignored
 AWS::RDS::DBCluster	Tags	accepted and ignored
 AWS::RDS::DBCluster	WithExpressConfiguration	accepted and ignored
-AWS::RDS::DBClusterParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBClusterParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBInstance	AdditionalStorageVolumes	accepted and ignored
 AWS::RDS::DBInstance	AllowMajorVersionUpgrade	accepted and ignored
@@ -492,7 +486,6 @@ AWS::RDS::DBInstance	Tags	accepted and ignored
 AWS::RDS::DBInstance	Timezone	accepted and ignored
 AWS::RDS::DBInstance	UseDefaultProcessorFeatures	accepted and ignored
 AWS::RDS::DBInstance	UseLatestRestorableTime	accepted and ignored
-AWS::RDS::DBParameterGroup	Parameters	accepted and ignored
 AWS::RDS::DBParameterGroup	Tags	accepted and ignored
 AWS::RDS::DBProxyTargetGroup	Tags	accepted and ignored
 AWS::RDS::DBSubnetGroup	Tags	accepted and ignored
@@ -569,6 +562,7 @@ AWS::S3Tables::TableBucket	MetricsConfiguration	accepted and ignored, as the S3T
 AWS::S3Tables::TableBucket	ReplicationConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	StorageClassConfiguration	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
 AWS::S3Tables::TableBucket	UnreferencedFileRemoval	accepted and ignored, as the S3TablesCfnProvisioner javadoc records
+AWS::SES::ConfigurationSet	ContactListOptions	accepted and ignored
 AWS::SNS::Subscription	DeliveryPolicy	accepted and ignored
 AWS::SNS::Subscription	Region	accepted and ignored
 AWS::SNS::Subscription	ReplayPolicy	accepted and ignored

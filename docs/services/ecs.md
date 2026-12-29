@@ -1151,9 +1151,21 @@ resource type in the Service Authorization Reference (`ListClusters`, `ListServi
 `DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
 `iam:PassRole` and the tags it sets as `ecs:TagResource`. A service deployment or revision carries `ecs:cluster` and
 `ecs:service`, the ARNs of the cluster and the service it belongs to, as its record holds them in `clusterArn` and
-`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. The
-same keys of a daemon's deployments and revisions, `ecs:cluster` and `ecs:daemon`, are in the generated table, but
-Floci serves no daemons.
+`serviceArn`, so a grant conditioned on another cluster or service reaches none of its deployments or revisions. A
+daemon deployment's `ecs:cluster` and a daemon revision's `ecs:cluster` and `ecs:daemon` are in the generated table,
+but Floci serves no daemons. A daemon deployment's `ecs:daemon` is not, as ECS's `DaemonDeployment` holds the ARNs of
+its daemon revisions and not the daemon's, and neither is a gateway route's `ecs:gateway`, as ECS's `GatewayRoute`
+holds no gateway's ARN and no source says the key is the gateway holding the route; Floci serves neither.
+
+A request is also checked with the keys whose members AWS's documentation names:
+`ecs:enable-execute-command`, the `enableExecuteCommand` of a `RunTask`, `StartTask`, `CreateService` or
+`UpdateService` (`true` or `false`, the ECS Exec page's `--enable-execute-command` flag, and `false` on a launch or
+a `CreateService` leaving it out, so the page's policy allowing launches "when ECS Exec is turned off" allows them);
+`ecs:enable-ecs-managed-tags`, the `enableECSManagedTags` of a service or daemon request; and
+`ecs:fargate-ephemeral-storage-kms-key`, the `configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId`
+of a `CreateCluster` or `UpdateCluster`. The other keys ECS lists on its requests, such as `ecs:task-cpu`,
+`ecs:task-definition`, `ecs:capacity-provider` and `ecs:propagate-tags`, are not read, as no source names their
+members; see the [IAM page](iam.md).
 
 ## Configuration
 

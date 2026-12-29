@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MessagingIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -1069,9 +1070,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         Queue queue = getQueueByUrl(storageKey, queueUrl).orElseThrow(SqsService::nonExistentQueue);
 
         Map<String, String> attrs = new LinkedHashMap<>(queue.getAttributes());
-        // Add computed attributes. The ARN names the queue's owner, which a caller in another account is not.
-        String owner = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
-        attrs.put("QueueArn", regionResolver.buildArn("sqs", region, owner, queue.getQueueName()));
+        // Add computed attributes.
+        attrs.put("QueueArn", ownedQueueArn(queue, region));
         attrs.put("CreatedTimestamp", String.valueOf(queue.getCreatedTimestamp().getEpochSecond()));
         attrs.put("LastModifiedTimestamp", String.valueOf(queue.getLastModifiedTimestamp().getEpochSecond()));
 
@@ -1223,21 +1223,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         // FIFO queue validation
         if (queue.isFifo()) {
-            if (messageGroupId == null || messageGroupId.isEmpty()) {
-                throw new AwsException("MissingParameter",
-                        "The request must contain the parameter MessageGroupId.", 400);
-            }
-            // Resolve deduplication ID
-            String dedupId = messageDeduplicationId;
-            if (dedupId == null || dedupId.isEmpty()) {
-                if ("true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-                    dedupId = Digests.sha256Hex(body);
-                } else {
-                    throw new AwsException("InvalidParameterValue",
-                            "The queue should either have ContentBasedDeduplication enabled or " +
-                                    "MessageDeduplicationId provided.", 400);
-                }
-            }
+            checkFifoIds(queue, new FifoIds(messageGroupId, messageDeduplicationId), false);
+            String dedupId = messageDeduplicationId != null ? messageDeduplicationId : Digests.sha256Hex(body);
 
             // Check deduplication window — atomic putIfAbsent to avoid race condition.
             // When DeduplicationScope=messageGroup, dedup is scoped per MessageGroupId,
@@ -1677,6 +1664,56 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
+    /** The MessageGroupId and MessageDeduplicationId a send names, null for one it leaves out. */
+    public record FifoIds(String groupId, String deduplicationId) {
+    }
+
+    /**
+     * Refuses a whole {@code SendMessageBatch} to a FIFO queue when an entry's MessageGroupId or MessageDeduplicationId
+     * is missing or invalid. Runs before the first entry is sent, so that a refused batch stores no message and uses
+     * no deduplication ID. A standard queue is not checked.
+     */
+    public void validateBatchFifoIds(String queueUrl, String region, List<FifoIds> entryIds) {
+        Queue queue = getQueueByUrl(regionKey(region, queueUrl), queueUrl).orElseThrow(SqsService::nonExistentQueue);
+        if (queue.isFifo()) {
+            for (FifoIds ids : entryIds) {
+                checkFifoIds(queue, ids, true);
+            }
+        }
+    }
+
+    /**
+     * An empty MessageGroupId counts as missing. An empty MessageDeduplicationId is invalid, also on a queue with
+     * ContentBasedDeduplication, which hashes the body only when the ID is left out.
+     */
+    private static void checkFifoIds(Queue queue, FifoIds ids, boolean inBatch) {
+        if (ids.groupId() == null || ids.groupId().isEmpty()) {
+            throw new AwsException(inBatch ? "InvalidParameterValue" : "MissingParameter",
+                    "The request must contain the parameter MessageGroupId.", 400);
+        }
+        checkFifoId("MessageGroupId", ids.groupId(), inBatch);
+        if (ids.deduplicationId() != null) {
+            checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
+        } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
+            throw new AwsException("InvalidParameterValue",
+                    "The queue should either have ContentBasedDeduplication enabled or "
+                            + "MessageDeduplicationId provided explicitly", 400);
+        }
+    }
+
+    /**
+     * A batch is refused with the bare reason, a single send with the value and parameter in front of it. For a batch
+     * AWS was recorded doing so with an empty MessageDeduplicationId; for the other invalid IDs it is inferred.
+     */
+    private static void checkFifoId(String parameter, String value, boolean inBatch) {
+        if (MessagingIds.isValid(value)) {
+            return;
+        }
+        String reason = parameter + " " + MessagingIds.RULE;
+        throw new AwsException("InvalidParameterValue", inBatch ? reason
+                : "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".", 400);
+    }
+
     static void checkBodyCharacters(String body) {
         if (body == null) {
             return;
@@ -1980,11 +2017,13 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             for (Message msg : dlqCandidates) {
                 msg.setVisibleAt(null);
                 msg.setReceiptHandle(null);
-                // Remember where the message came from so StartMessageMoveTask
-                // with no DestinationArn can put it back.
-                msg.setOriginalSourceQueueUrl(queue.getQueueUrl());
+                msg.setReceiveCountOnArrival(msg.getReceiveCount());
+                // Also where StartMessageMoveTask with no DestinationArn puts the message back.
+                msg.setDeadLetterQueueSourceArn(ownedQueueArn(queue, region));
                 if (queue.isFifo()) {
                     msg.setRetentionStartTimestamp(clock.instant());
+                    // As AWS does, so that messages sent under one deduplication ID stay distinct there.
+                    msg.setMessageDeduplicationId(msg.getMessageId());
                 }
             }
             String dlqStorageKey = regionKey(region, dlqUrl);
@@ -2294,12 +2333,13 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             notifyReceivers(destKey);
             return true;
         }
-        if (msg.getOriginalSourceQueueUrl() != null) {
+        String sourceUrl = deadLetterSourceUrl(msg, region);
+        if (sourceUrl != null) {
             // canDeliverMovedMessage() already confirmed the original source queue exists.
             // The in-memory messagesByQueue map is keyed by the full URL (which carries
             // the account), so addAll on the right storage key lands the message in
             // the queue any future receive will see.
-            String originKey = regionKey(region, msg.getOriginalSourceQueueUrl());
+            String originKey = regionKey(region, sourceUrl);
             getOrCreateQueue(originKey).addAll(List.of(moved));
             notifyReceivers(originKey);
             return true;
@@ -2310,8 +2350,15 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** The move worker runs outside any request scope, so the queue lookup must take the
      *  account from the target URL instead of the (absent) request context. */
     private boolean canDeliverMovedMessage(Message msg, String destUrl, String region) {
-        String targetUrl = destUrl != null ? destUrl : msg.getOriginalSourceQueueUrl();
+        String targetUrl = destUrl != null ? destUrl : deadLetterSourceUrl(msg, region);
         return targetUrl != null && getQueueByUrl(regionKey(region, targetUrl), targetUrl).isPresent();
+    }
+
+    /** The queue {@code msg} was dead-lettered from; null when it was sent straight to the dead-letter queue. */
+    private String deadLetterSourceUrl(Message msg, String region) {
+        return msg.getDeadLetterQueueSourceArn() != null
+                ? queueUrlFromArn(msg.getDeadLetterQueueSourceArn(), region)
+                : msg.getOriginalSourceQueueUrl();
     }
 
     /** Move the head message of {@code sourceQueue}. Returns {@code false} when there is
@@ -2516,6 +2563,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         return getQueueByUrl(regionKey(region, queueUrl), queueUrl).map(queue -> AwsArnUtils.Arn.of("sqs", region,
                 queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId(),
                 queue.getQueueName()).toString());
+    }
+
+    /** The {@code QueueArn} of {@code queue}. It names the queue's owner, which a caller in another account is not. */
+    private String ownedQueueArn(Queue queue, String region) {
+        String owner = queue.getAccountId() != null ? queue.getAccountId() : regionResolver.getAccountId();
+        return regionResolver.buildArn("sqs", region, owner, queue.getQueueName());
     }
 
     /**

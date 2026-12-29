@@ -422,7 +422,8 @@ public class EcsJsonHandler {
         return Response.ok(resp).build();
     }
 
-    private RunTaskRequest parseRunTaskRequest(JsonNode req) {
+    /** Parses a RunTask request. Reused by Scheduler's ECS targets. */
+    public RunTaskRequest parseRunTaskRequest(JsonNode req) {
         RunTaskRequest request = new RunTaskRequest();
         request.setCluster(req.has("cluster") ? JsonNodes.asText(req.path("cluster")) : null);
         request.setTaskDefinition(JsonNodes.asText(req.path("taskDefinition")));
@@ -696,14 +697,21 @@ public class EcsJsonHandler {
         }
         JsonNode awsvpc = node.path("awsvpcConfiguration");
         AwsVpcConfiguration awsvpcConfig = new AwsVpcConfiguration();
-        awsvpcConfig.setSubnets(jsonArrayToList(awsvpc.path("subnets")));
-        awsvpcConfig.setSecurityGroups(jsonArrayToList(awsvpc.path("securityGroups")));
+        awsvpcConfig.setSubnets(networkIds(awsvpc.path("subnets")));
+        awsvpcConfig.setSecurityGroups(networkIds(awsvpc.path("securityGroups")));
         if (awsvpc.hasNonNull("assignPublicIp")) {
             awsvpcConfig.setAssignPublicIp(JsonNodes.asText(awsvpc.path("assignPublicIp")));
         }
         NetworkConfiguration networkConfiguration = new NetworkConfiguration();
         networkConfiguration.setAwsvpcConfiguration(awsvpcConfig);
         return networkConfiguration;
+    }
+
+    /** Keeps a null element, which RunTask refuses. */
+    private static List<String> networkIds(JsonNode node) {
+        List<String> ids = new ArrayList<>();
+        node.forEach(id -> ids.add(JsonNodes.asText(id, null)));
+        return ids;
     }
 
     private Response handleDeleteService(JsonNode req, String region) {
@@ -1454,8 +1462,7 @@ public class EcsJsonHandler {
         return result;
     }
 
-    /** Parses a RunTask {@code overrides} member. Reused by Scheduler's ECS targets. */
-    public TaskOverride parseTaskOverride(JsonNode node) {
+    private TaskOverride parseTaskOverride(JsonNode node) {
         if (node == null || !node.isObject()) {
             return null;
         }

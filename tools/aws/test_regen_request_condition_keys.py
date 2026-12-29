@@ -472,8 +472,7 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
     assert members["kms:CreateGrant"]["kms:GrantOperations"] == ["Operations.*"]
     assert members["kms:CreateGrant"]["kms:GrantConstraintSourceArn"] == ["Constraints.SourceArn"]
     assert members["kms:CreateGrant"]["kms:GrantConstraintType"] == ["Constraints.*()"]
-    assert document["memberNames"] == {"kms:GrantConstraintType": ["EncryptionContextEquals",
-                                                                   "EncryptionContextSubset"]}
+    assert document["memberNames"]["kms:GrantConstraintType"] == ["EncryptionContextEquals", "EncryptionContextSubset"]
     assert document["namePrefixes"] == {"kms:RequestAlias": "alias/"}
     for operation in ("Decrypt", "DescribeKey", "GetPublicKey", "Sign"):
         assert members[f"kms:{operation}"]["kms:RequestAlias"] == ["KeyId"]
@@ -515,6 +514,39 @@ def test_a_page_s_value_on_each_of_some_operations_is_read_from_no_member_on_tho
     reference = {"Actions": [{"Name": "PutObject", "ActionConditionKeys": ["s3:ObjectCreationOperation"]},
                              {"Name": "GetObject", "ActionConditionKeys": []}]}
     assert r.action_keys("s3", reference) == {"s3:PutObject": ["s3:ObjectCreationOperation"]}
+
+
+def test_the_vendored_table_reads_the_payment_cryptography_keys_a_key_exchange_carries():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    # A member the row names is read in each member of the request's key material holding one, a request giving one.
+    assert members["payment-cryptography:ImportKey"]["payment-cryptography:WrappingKeyIdentifier"] == [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier", "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier",
+        "KeyMaterial.Tr34KeyBlock.WrappingKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:WrappingKeyIdentifier"] == [
+        "KeyMaterial.As2805KeyCryptogram.WrappingKeyIdentifier", "KeyMaterial.Tr31KeyBlock.WrappingKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:CertificateAuthorityPublicKeyIdentifier"] \
+        == ["KeyMaterial.DiffieHellmanTr31KeyBlock.CertificateAuthorityPublicKeyIdentifier",
+            "KeyMaterial.KeyCryptogram.CertificateAuthorityPublicKeyIdentifier",
+            "KeyMaterial.Tr34KeyBlock.CertificateAuthorityPublicKeyIdentifier"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:SigningKeyIdentifier"] == [
+        "KeyMaterial.Tr34KeyBlock.SigningKeyIdentifier"]
+    assert members["payment-cryptography:CreateKey"]["payment-cryptography:KeyUsage"] == ["KeyAttributes.KeyUsage"]
+    # A row bracketing the names of the key material's members gives the name of the one a request gives.
+    assert members["payment-cryptography:ImportKey"]["payment-cryptography:ImportKeyMaterial"] == ["KeyMaterial.*()"]
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:ExportKeyMaterial"] == ["KeyMaterial.*()"]
+    assert document["memberNames"]["payment-cryptography:ExportKeyMaterial"] == [
+        "Tr34KeyBlock", "Tr31KeyBlock", "DiffieHellmanTr31KeyBlock", "As2805KeyCryptogram", "KeyCryptogram"]
+    # The key of whether an export is of a DUKPT initial key is true where it carries the member the user guide's
+    # sample of one does, and holds nothing for another member of its export attributes.
+    assert members["payment-cryptography:ExportKey"]["payment-cryptography:ExportDukptInitialKey"] == [
+        "ExportAttributes.*()"]
+    assert document["memberNames"]["payment-cryptography:ExportDukptInitialKey"] == ["ExportDukptInitialKey"]
+    assert document["memberValues"]["payment-cryptography:ExportKey"]["payment-cryptography:ExportDukptInitialKey"] \
+        == {"ExportDukptInitialKey": "true"}
+    # The row naming no member of the request is not read.
+    for action in ("payment-cryptography:EncryptData", "payment-cryptography:ExportKey"):
+        assert "payment-cryptography:RequestAlias" not in members.get(action, {})
 
 
 def test_the_vendored_table_gives_each_s3_object_creation_operation_the_value_the_conditional_writes_page_does():
@@ -711,7 +743,9 @@ def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_
     document = json.loads(OUTPUT.read_text())
     assert "kms:MultiRegionKeyType" in document["actions"]["kms:CreateKey"]
     assert document["members"]["kms:CreateKey"]["kms:MultiRegionKeyType"] == ["MultiRegion"]
-    assert document["memberValues"] == {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}}
+    assert document["memberValues"]["kms:CreateKey"] == {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}
+    assert [action for action, keys in document["memberValues"].items() if "kms:MultiRegionKeyType" in keys] == [
+        "kms:CreateKey"]
     assert not any("kms:MultiRegionKeyType" in keys for action, keys in document["members"].items()
                    if action != "kms:CreateKey")
     assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "True", {"boolean"}) == "true"
@@ -1457,7 +1491,15 @@ def test_eks_cluster_request_members_and_create_only_bootstrap_key():
         "eks:endpointPrivateAccess": ["resourcesVpcConfig.endpointPrivateAccess"],
         "eks:endpointPublicAccess": ["resourcesVpcConfig.endpointPublicAccess"],
         "eks:supportType": ["upgradePolicy.supportType"],
+        # Whether the request has the control plane configuration of the key's name, read from the request's own
+        # members (`*()`), true where it has it.
+        "eks:kubeApiServerConfig": ["*()"],
+        "eks:kubeControllerManagerConfig": ["*()"],
+        "eks:kubeSchedulerConfig": ["*()"],
     }
+    assert document["memberNames"]["eks:kubeSchedulerConfig"] == ["kubeSchedulerConfig"]
+    assert document["memberValues"]["eks:CreateCluster"]["eks:kubeApiServerConfig"] == {"kubeApiServerConfig": "true"}
+    assert document["keyTypes"]["eks:kubeControllerManagerConfig"] == ["Bool"]
     assert document["members"]["eks:UpdateClusterConfig"] == {
         key: paths for key, paths in create.items()
         if key not in ("eks:bootstrapClusterCreatorAdminPermissions", "eks:bootstrapSelfManagedAddons")
@@ -1567,6 +1609,35 @@ def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body
         "eks:CreateAccessEntry": {"eks:kubernetesGroups": ["kubernetesGroups.*"], "eks:principalArn": ["principalArn"]},
         "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]},
         "eks:DisassociateAccessPolicy": {"eks:policyArn": ["/policyArn"]}}
+
+
+def eks_entry_model(type_documentation: str) -> dict:
+    """EKS's model, its CreateAccessEntry carrying the access entry's type, documented as given, and the Kubernetes
+    username, as botocore documents it."""
+    model = json.loads(json.dumps(EKS))
+    model["shapes"]["Create"]["members"].update({
+        "type": {"shape": "String", "documentation": type_documentation},
+        "username": {"shape": "String", "documentation": "<p>The username to authenticate to Kubernetes with.</p>"}})
+    return model
+
+
+def test_a_member_a_page_names_in_words_is_read_where_botocore_documents_it_as_the_words_say():
+    # The Service Authorization Reference gives eks:accessEntryType as "the access entry type" and eks:username as "the
+    # Kubernetes username" present in the access entry requests: the member the last word names, which botocore
+    # documents as "The type of the new access entry" and "The username to authenticate to Kubernetes with".
+    actions = {"eks:CreateAccessEntry": ["eks:accessEntryType", "eks:username"]}
+    assert request_members("eks", eks_entry_model("<p>The type of the new access entry.</p>"), actions) == {
+        "eks:CreateAccessEntry": {"eks:accessEntryType": ["type"], "eks:username": ["username"]}}
+    # A member of the name botocore documents as something else is not the one the page names.
+    with pytest.raises(ValueError, match="as the access entry type, but botocore documents eks:CreateAccessEntry's "
+                                         "type as no access entry's"):
+        request_members("eks", eks_entry_model("<p>The type of the cluster.</p>"), actions)
+    # Words naming a member no request taking the key has name none.
+    model = eks_entry_model("<p>The type of the new access entry.</p>")
+    del model["shapes"]["Create"]["members"]["type"]
+    with pytest.raises(ValueError, match="after 'access entry', which no request of an action taking "
+                                         "eks:accessEntryType has"):
+        request_members("eks", model, actions)
 
 
 BEDROCK = {"metadata": {"protocol": "rest-json"}, "operations": {
@@ -1949,11 +2020,119 @@ def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pai
 def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused():
     document = json.loads(OUTPUT.read_text())
     document["keyTypes"]["codebuild:vpcConfig.vpcId"] = ["Bool"]
-    assert validate(document) == ["a key typed as a boolean is read from a member that holds none: "
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none, nor takes a "
+                                  "boolean for its value: "
                                   "codebuild:CreateFleet codebuild:vpcConfig.vpcId, "
                                   "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
+
+
+def test_a_key_typed_as_a_boolean_may_take_a_boolean_the_table_gives_for_a_member_holding_none():
+    document = json.loads(OUTPUT.read_text())
+    assert validate(document) == []
+    exported = document["memberValues"]["payment-cryptography:ExportKey"]
+    exported["payment-cryptography:ExportDukptInitialKey"] = {"ExportDukptInitialKey": "yes"}
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none, nor takes a "
+                                  "boolean for its value: payment-cryptography:ExportKey "
+                                  "payment-cryptography:ExportDukptInitialKey"]
+
+
+@pytest.mark.parametrize("malformed, key", [
+    ([], "eks:CreateCluster eks:kubeApiServerConfig"),
+    ({"payment-cryptography:ExportKey": None}, "payment-cryptography:ExportDukptInitialKey"),
+    ({"payment-cryptography:ExportKey": {"payment-cryptography:ExportDukptInitialKey": None}},
+     "payment-cryptography:ExportDukptInitialKey")])
+def test_a_table_whose_member_values_are_malformed_is_refused_not_crashed_on(malformed, key):
+    document = json.loads(OUTPUT.read_text())
+    # A malformed table, or one malformed for one action, the other actions' mappings kept.
+    document["memberValues"] = malformed if isinstance(malformed, list) else {**document["memberValues"], **malformed}
+    problems = validate(document)
+    assert "memberValues is not the value each key read from a member takes for a value of it" in problems
+    # The key read through the malformed mapping is checked by its member's type, which holds no boolean.
+    assert any(problem.startswith("a key typed as a boolean is read from a member that holds none")
+               and key in problem for problem in problems)
+
+
+def test_a_page_s_names_may_give_the_key_a_value_where_the_request_has_one_of_them(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    entry = {"key": "payment-cryptography:ExportDukptInitialKey", "names": ["ExportDukptInitialKey"],
+             "given": "ExportDukptInitialKey", "value": "true", "operations": ["ExportKey"]}
+    page.write_text(json.dumps({"keys": [entry]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "payment-cryptography", [{"model": "payment-cryptography",
+                                                                       "source": page}])
+    service = r.vendored_service("payment-cryptography")
+    assert service["names"] == {"payment-cryptography:ExportDukptInitialKey": ["ExportDukptInitialKey"]}
+    assert service["values"] == {"payment-cryptography:ExportDukptInitialKey": {"given": "ExportDukptInitialKey",
+                                                                               "value": "true"}}
+    page.write_text(json.dumps({"keys": [{**entry, "given": "KeyCheckValueAlgorithm"}]}))
+    with pytest.raises(ValueError, match="KeyCheckValueAlgorithm, which is not one of the names"):
+        r.vendored_service("payment-cryptography")
+
+
+def test_the_names_a_request_holds_itself_are_read_from_its_own_members():
+    import regen_request_condition_keys as r
+    model = {"operations": {"CreateCluster": {"input": {"shape": "Create"}},
+                            "ExportKey": {"input": {"shape": "Export"}}},
+             "metadata": {"protocol": "rest-json"},
+             "shapes": {"Create": {"type": "structure", "members": {"name": {"shape": "String"},
+                                                                    "kubeApiServerConfig": {"shape": "Config"}}},
+                        "Export": {"type": "structure", "members": {"ExportAttributes": {"shape": "Attributes"}}},
+                        "Attributes": {"type": "structure", "members": {"ExportDukptInitialKey": {"shape": "Config"}}},
+                        "Config": {"type": "structure", "members": {}}, "String": {"type": "string"}}}
+    # EKS's CreateCluster holds the kubeApiServerConfig eks:kubeApiServerConfig is whether it has, read at the top.
+    assert r.names_member("eks:CreateCluster", model, ["kubeApiServerConfig"]) == ""
+    # Payment Cryptography's ExportKey holds ExportDukptInitialKey in its ExportAttributes.
+    assert r.names_member("payment-cryptography:ExportKey", model, ["ExportDukptInitialKey"]) == "ExportAttributes"
+    with pytest.raises(ValueError, match="has 0 members holding kubeSchedulerConfig, not one"):
+        r.names_member("eks:CreateCluster", model, ["kubeSchedulerConfig"])
+
+
+def test_a_key_a_page_gives_as_an_aws_cli_flag_is_read_from_the_member_the_cli_spells_as_it(monkeypatch):
+    import regen_request_condition_keys as r
+    model = {"operations": {"RunTask": {"input": {"shape": "Run"}}, "StopTask": {"input": {"shape": "Stop"}}},
+             "metadata": {"protocol": "json"},
+             "shapes": {"Run": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"},
+                                                                 "overrides": {"shape": "Overrides"}}},
+                        "Overrides": {"type": "structure", "members": {"enableExecuteCommand": {"shape": "Boolean"}}},
+                        "Stop": {"type": "structure", "members": {"task": {"shape": "String"}}},
+                        "Boolean": {"type": "boolean"}, "String": {"type": "string"}}}
+    # The AWS CLI takes the request's top level as flags, spelled with hyphens: a member deeper down is none.
+    assert r._flagged(model, "Run", "enable-execute-command") == ["enableExecuteCommand"]
+    assert r._flagged(model, "Stop", "enable-execute-command") == []
+    service = {**r.NO_SERVICE, "request": {"ecs:enable-execute-command": {"RunTask": "--enable-execute-command"}},
+               "operations": {"ecs:enable-execute-command": frozenset({"RunTask"})}}
+    monkeypatch.setitem(r.SERVICES, "ecs", service)
+    assert r.request_members("ecs", model, {"ecs:RunTask": ["ecs:enable-execute-command"]}) == {
+        "ecs:RunTask": {"ecs:enable-execute-command": ["enableExecuteCommand"]}}
+    # A request the page names the flag on but botocore gives no member of that spelling is refused.
+    service["request"]["ecs:enable-execute-command"]["StopTask"] = "--enable-execute-command"
+    service["operations"]["ecs:enable-execute-command"] = frozenset({"RunTask", "StopTask"})
+    with pytest.raises(ValueError, match="StopTask takes ecs:enable-execute-command but its request has no "
+                                         "--enable-execute-command member"):
+        r.request_members("ecs", model, {"ecs:StopTask": ["ecs:enable-execute-command"]})
+
+
+def test_the_vendored_table_reads_the_ecs_keys_whose_members_its_sources_name():
+    import regen_request_condition_keys as r
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    members, defaults = table["members"], table["memberDefaults"]
+    for action in ("RunTask", "StartTask", "CreateService", "UpdateService"):
+        assert members[f"ecs:{action}"]["ecs:enable-execute-command"] == ["enableExecuteCommand"]
+    # A request leaving the flag out has ECS Exec off where botocore's member is not boxed, and keeps the service's
+    # value on an UpdateService, whose member is.
+    for action in ("RunTask", "StartTask", "CreateService"):
+        assert defaults[f"ecs:{action}"] == {"ecs:enable-execute-command": "false"}
+    assert "ecs:UpdateService" not in defaults
+    for action in ("CreateService", "UpdateService", "CreateDaemon", "UpdateDaemon"):
+        assert members[f"ecs:{action}"]["ecs:enable-ecs-managed-tags"] == ["enableECSManagedTags"]
+    for action in ("CreateCluster", "UpdateCluster"):
+        assert members[f"ecs:{action}"]["ecs:fargate-ephemeral-storage-kms-key"] == [
+            "configuration.managedStorageConfiguration.fargateEphemeralStorageKmsKeyId"]
+    # The ECS Exec page names no daemon command, and a gateway's request has no enableECSManagedTags.
+    assert "ecs:enable-execute-command" not in members["ecs:CreateDaemon"]
+    assert "ecs:enable-ecs-managed-tags" not in members.get("ecs:CreateGateway", {})
 
 
 FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},

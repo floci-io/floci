@@ -278,14 +278,21 @@ public class IamConditionContextResolver {
     /**
      * The condition keys {@link #resourceTags(String)} gives the resource {@code resource} names, as a request for
      * {@code action} reads them: without the keys the generated IAM condition-key table does not read for the action
-     * (it reads no resource tag for {@code iam:PassRole}). Null when none is left.
+     * (it reads no resource tag for {@code iam:PassRole}). Null when none is left. The tags of another service's
+     * resource are read under the keys the action's own service gives its type: an instance's under
+     * {@code ssm:resourceTag/} for {@code ssm:SendCommand}, under {@code ec2:ResourceTag/} for EC2's own actions.
      */
     public Map<String, List<String>> resourceTags(String action, String resource) {
-        return readTags(action, resourceTags(resource));
+        return readTags(action, resource, resourceTags(resource));
     }
 
-    /** {@code tags} without the keys the generated IAM condition-key table does not read for {@code action}. */
-    private static Map<String, List<String>> readTags(String action, Map<String, List<String>> tags) {
+    /**
+     * {@code stored}, the tags of {@code resource}, as a request for {@code action} reads them: under the keys of
+     * {@link #underKeysOf}, without those the generated IAM condition-key table does not read for the action.
+     */
+    private static Map<String, List<String>> readTags(String action, String resource,
+                                                      Map<String, List<String>> stored) {
+        Map<String, List<String>> tags = underKeysOf(action, resource, stored);
         Set<String> unread = IamConditionKeys.unreadTagPrefixes(action);
         if (tags == null || unread.isEmpty()) {
             return tags;
@@ -320,6 +327,29 @@ public class IamConditionContextResolver {
         tags.forEach((key, value) -> prefixes.forEach(prefix ->
                 conditions.computeIfAbsent(prefix + key, ignored -> new ArrayList<>()).add(value)));
         return conditions;
+    }
+
+    /** {@code tags} of a resource of another service, under the keys the table gives its type for the action's. */
+    private static Map<String, List<String>> underKeysOf(String action, String resource,
+                                                         Map<String, List<String>> tags) {
+        int colon = action == null ? -1 : action.indexOf(':');
+        if (tags == null || colon < 0) {
+            return tags;
+        }
+        String namespace = action.substring(0, colon);
+        List<String> prefixes = namespace.equals(AwsArnUtils.parse(resource).service()) ? List.of()
+                : resourceTagPrefixes(namespace, resource, RequestResourceMembers.table().resourceTagKeys()
+                        .getOrDefault(namespace, Map.of()));
+        if (prefixes.isEmpty()) {
+            return tags;
+        }
+        Map<String, List<String>> read = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        tags.forEach((key, values) -> {
+            if (key.startsWith(RESOURCE_TAG_PREFIX)) {
+                prefixes.forEach(prefix -> read.put(prefix + key.substring(RESOURCE_TAG_PREFIX.length()), values));
+            }
+        });
+        return read;
     }
 
     /**
@@ -701,7 +731,7 @@ public class IamConditionContextResolver {
             Map<String, String> tags = new LinkedHashMap<>(ownTags);
             copy.forEach(elsewhere ? tags::put : tags::putIfAbsent);
             contexts.add(withResourceTags(withResourceTags(context,
-                    readTags(action, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
+                    readTags(action, resource, resourceTags(resource, tags, tagsOf))), resourceKeys(action, resource)));
         }
         return List.copyOf(contexts);
     }
@@ -1794,7 +1824,12 @@ public class IamConditionContextResolver {
                         names.retainAll(named);
                         names.removeIf(name -> pairs.get(name) == null);
                     }
-                    addConditions(conditions, key, names, arns, null, null, true);
+                    // A key the table gives a value for a name takes that value where the request has the member of
+                    // that name, and nothing for another: Payment Cryptography's ExportDukptInitialKey, true where an
+                    // export carries the ExportDukptInitialKey of its ExportAttributes.
+                    Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                    addConditions(conditions, key, taken.isEmpty() ? names
+                            : names.stream().map(taken::get).filter(Objects::nonNull).toList(), arns, null, null, true);
                     continue;
                 }
                 pairs.forEach((variable, found) -> {
@@ -2133,6 +2168,21 @@ public class IamConditionContextResolver {
         // Enforcement evaluates signed IAM credentials, not direct AWS service principals.
         IamGlobalConditionKeys.put(conditions, ValueSource.SERVICE_PRINCIPAL, List.of("false"));
         putRequestTime(conditions);
+        return conditions;
+    }
+
+    /**
+     * The global keys of an AssumeRoleWithSAML or an AssumeRoleWithWebIdentity, which no AWS credentials sign: those
+     * {@link #withGlobalContext} gives a request, without the ones that describe its signer. The IAM user guide has
+     * {@code aws:PrincipalIsAWSService} "present in the request context for all signed API requests that use AWS
+     * credentials" alone, and does not say which account {@code aws:PrincipalAccount} names for an identity an
+     * assertion or a token authenticates, so that key is left out too.
+     */
+    public static Map<String, List<String>> federatedRequestContext(String resourceArn, String region,
+                                                                    String resourceOwnerAccountId, String action) {
+        Map<String, List<String>> conditions = withGlobalContext(null, resourceArn, region, null,
+                resourceOwnerAccountId, action);
+        IamGlobalConditionKeys.keys(ValueSource.SERVICE_PRINCIPAL).forEach(conditions::remove);
         return conditions;
     }
 

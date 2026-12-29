@@ -14,7 +14,10 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                              String arn, String sourceUploadId, String sourceType, String description,
                              Map<String, String> tags, Map<String, Variable> variables, String status, String reason,
                              String reasonCode, double createdAt, Double startedAt, Double endedAt,
-                             Double expiredAt) {
+                             Double expiredAt, Double builtAt) {
+
+    /** The type of a source that Amplify builds. */
+    public static final String SOURCE_CODE = "SOURCE_CODE";
 
     public static final String QUEUED = "QUEUED";
     public static final String IN_PROGRESS = "IN_PROGRESS";
@@ -29,21 +32,35 @@ public record Gen3Deployment(String accountId, String region, String appName, St
 
     public Gen3Deployment started(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null);
+                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null, null);
+    }
+
+    /** A build is done, and its files are deployed from {@code now} on. */
+    public Gen3Deployment built(double now) {
+        return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
+                description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
+                now);
+    }
+
+    public boolean fromSource() {
+        return SOURCE_CODE.equals(sourceType);
     }
 
     public Gen3Deployment ended(String endStatus, String endReason, String endReasonCode, double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null);
+                description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null,
+                builtAt);
     }
 
     public Gen3Deployment expired(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, tags, variables, EXPIRED, reason, reasonCode, createdAt, startedAt, endedAt, now);
+                description, tags, variables, EXPIRED, reason, reasonCode, createdAt, startedAt, endedAt, now,
+                builtAt);
     }
 
     public Gen3Deployment withTags(Map<String, String> changed) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, changed, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt);
+                description, changed, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
+                builtAt);
     }
 }

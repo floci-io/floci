@@ -150,6 +150,10 @@ public class SqsQueryHandler {
             xml.start("Attribute").elem("Name", "AWSTraceHeader")
                     .elem("Value", msg.getAwsTraceHeader()).end("Attribute");
         }
+        if (msg.getDeadLetterQueueSourceArn() != null && (all || requested.contains("DeadLetterQueueSourceArn"))) {
+            xml.start("Attribute").elem("Name", "DeadLetterQueueSourceArn")
+                    .elem("Value", msg.getDeadLetterQueueSourceArn()).end("Attribute");
+        }
     }
 
     private List<String> collectIndexed(MultivaluedMap<String, String> params, String prefix) {
@@ -398,6 +402,7 @@ public class SqsQueryHandler {
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
+        List<SqsService.FifoIds> entryIds = new ArrayList<>();
         int totalSize = 0;
         int systemTotal = 0;
         for (int i = 1; ; i++) {
@@ -408,6 +413,7 @@ public class SqsQueryHandler {
             entryDelays.add(delaySeconds);
             String messageGroupId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageGroupId");
             String messageDeduplicationId = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageDeduplicationId");
+            entryIds.add(new SqsService.FifoIds(messageGroupId, messageDeduplicationId));
 
             String entryPrefix = "SendMessageBatchRequestEntry." + i + ".";
             totalSize += SqsService.computeMessageSize(body, null) + messageAttributesSize(params, entryPrefix);
@@ -436,6 +442,7 @@ public class SqsQueryHandler {
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
         SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
+        sqsService.validateBatchFifoIds(queueUrl, region, entryIds);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
         for (ParsedEntry parsed : parsedEntries) {

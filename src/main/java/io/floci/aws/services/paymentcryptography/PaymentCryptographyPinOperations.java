@@ -2,6 +2,7 @@ package io.floci.aws.services.paymentcryptography;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.SessionDerivation;
 import io.floci.aws.services.paymentcryptography.crypto.BlockMode;
 import io.floci.aws.services.paymentcryptography.crypto.Bytes;
 import io.floci.aws.services.paymentcryptography.crypto.Ciphers;
@@ -22,9 +23,10 @@ import java.util.Map;
 
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.soleVariant;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.text;
-import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.material;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.INTEGRITY_USAGES;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.cardMasterKey;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyEmvKeys.requireIssuerKey;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.materialHex;
-import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireAlgorithm;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireMode;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireUsage;
@@ -64,9 +66,6 @@ public class PaymentCryptographyPinOperations {
     /** The usages a key may have for the Visa PIN verification value. */
     private static final List<String> VISA_VERIFICATION_USAGES = List.of(
             "TR31_V2_VISA_PIN_VERIFICATION_KEY");
-
-    /** The usages a key may have for the MAC of an issuer script. */
-    private static final List<String> INTEGRITY_USAGES = List.of("TR31_E2_EMV_MKEY_INTEGRITY");
 
     /** The usages a key may have for the PIN block of an issuer script. */
     private static final List<String> CONFIDENTIALITY_USAGES = List.of(
@@ -372,35 +371,20 @@ public class PaymentCryptographyPinOperations {
 
     /** The secure messaging session key the method derives from an issuer master key. */
     private static byte[] sessionKey(String method, JsonNode card, PaymentCryptographyKey issuerKey) {
-        byte[] masterKey = cardMasterKey(card, issuerKey);
-        return switch (method) {
-            case "EmvCommon", "Mastercard" -> EmvCrypto.deriveSecureMessagingKey(masterKey,
-                    HEX.parseHex(text(card, "ApplicationCryptogram")));
-            case "Emv2000" -> EmvCrypto.deriveEmv2000SessionKey(masterKey,
-                    HEX.parseHex(text(card, "ApplicationTransactionCounter")));
-            case "Visa", "Amex" -> EmvCrypto.deriveVisaSecureMessagingKey(masterKey,
-                    HEX.parseHex(text(card, "ApplicationTransactionCounter")));
+        SessionDerivation derivation = switch (method) {
+            case "EmvCommon", "Mastercard" -> SessionDerivation.COMMON;
+            case "Emv2000" -> SessionDerivation.EMV2000;
+            case "Visa", "Amex" -> SessionDerivation.VISA;
             default -> throw validation("DerivationMethodAttributes." + method
                     + " is not a recognized variant");
         };
-    }
-
-    /** The card's own master key, derived from the issuer's by the option the request names. */
-    private static byte[] cardMasterKey(JsonNode card, PaymentCryptographyKey issuerKey) {
-        try {
-            return EmvCrypto.deriveIccMasterKey(material(issuerKey), text(card, "PrimaryAccountNumber"),
-                    text(card, "PanSequenceNumber"),
-                    "EMV_OPTION_B".equals(text(card, "MajorKeyDerivationMode")));
-        } catch (IllegalArgumentException e) {
-            throw validation(e.getMessage());
-        }
+        return PaymentCryptographyEmvKeys.sessionKey(derivation, card, issuerKey,
+                HEX.parseHex(text(card, derivation.member)));
     }
 
     private PaymentCryptographyKey emvMasterKey(String identifier, List<String> usages, String region) {
         PaymentCryptographyKey key = requiredKey(service, identifier, region);
-        requireMode(key, "DeriveKey", "derive a card key");
-        requireUsage(key, usages, "derive a card key");
-        requireAlgorithm(key, "TDES_2KEY", "deriving a card key");
+        requireIssuerKey(key, usages);
         return key;
     }
 

@@ -36,12 +36,12 @@ import java.util.Map;
 import java.util.Optional;
 
 /** What ACM reads out of a certificate's X.509 encoding: its names, usages, serial number and validity. */
-final class CertificateDetails {
+public final class CertificateDetails {
 
     private static final Logger LOG = Logger.getLogger(CertificateDetails.class);
 
     /** An extended key usage by ACM's name and its OID, which is empty for a certificate that declares none. */
-    record KeyPurpose(String name, String oid) {}
+    public record KeyPurpose(String name, String oid) {}
 
     /** The {@code DistinguishedName} member each attribute type goes under; any other type is a custom attribute. */
     private static final Map<ASN1ObjectIdentifier, String> NAME_MEMBERS = Map.ofEntries(
@@ -83,7 +83,7 @@ final class CertificateDetails {
         this.x509 = x509;
     }
 
-    static CertificateDetails of(Certificate certificate) {
+    public static CertificateDetails of(Certificate certificate) {
         // A pending record of an earlier release holds a body it was never issued with, but no serial.
         String body = certificate.getSerial() == null ? null : certificate.getCertificateBody();
         return new CertificateDetails(certificate, body == null ? null : parse(certificate.getArn(), body));
@@ -99,7 +99,7 @@ final class CertificateDetails {
     }
 
     /** ACM's names of the key usages, {@code ANY} when an issued certificate restricts none. */
-    List<String> keyUsages() {
+    public List<String> keyUsages() {
         if (x509 == null) {
             return List.of();
         }
@@ -112,7 +112,7 @@ final class CertificateDetails {
     }
 
     /** The extended key usages, a single {@code NONE} when an issued certificate declares none. */
-    List<KeyPurpose> extendedKeyUsages() {
+    public List<KeyPurpose> extendedKeyUsages() {
         if (x509 == null) {
             return List.of();
         }

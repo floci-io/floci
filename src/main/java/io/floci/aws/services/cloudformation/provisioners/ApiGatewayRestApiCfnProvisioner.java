@@ -79,6 +79,9 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     /** Where a {@link Location} names a stage: the stage name in place of the resource id. */
     private static final String STAGE_KIND = "STAGE";
     private static final Map<String, String> ACCESS_LOG_FIELDS = Map.of("DestinationArn", "destinationArn", "Format", "format");
+    /** The stage's properties that name another resource, by the path UpdateStage patches each at. */
+    private static final Map<String, String> STAGE_REFERENCES = Map.of(
+            "ClientCertificateId", "/clientCertificateId", "DocumentationVersion", "/documentationVersion");
     private static final Map<String, String> METHOD_SETTING_FIELDS = Map.of(
             "CacheDataEncrypted", "cacheDataEncrypted", "CacheTtlInSeconds", "cacheTtlInSeconds",
             "CachingEnabled", "cachingEnabled", "DataTraceEnabled", "dataTraceEnabled",
@@ -1238,16 +1241,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         req.put("description", ctx.resolveOptional(props, "Description"));
         // AWS::ApiGateway::Deployment accepts an inline StageName: when present, AWS creates that
         // stage pointing at this deployment, with no separate AWS::ApiGateway::Stage resource.
-        // Its variables are read first, as a deployment is not deleted when they are refused.
         String stageName = ctx.resolveOptional(props, "StageName");
         boolean createsStage = stageName != null && !stageName.isBlank();
         JsonNode stageDescription = props != null ? props.get("StageDescription") : null;
         Map<String, String> variables = createsStage ? stageVariables(stageDescription, ctx) : Map.of();
 
         Deployment deployment = apiGatewayService.createDeployment(region, apiId, req);
-        r.setPhysicalId(deployment.id());
-        r.getAttributes().put("DeploymentId", deployment.id());
-
         if (createsStage) {
             Map<String, Object> stageReq = new HashMap<>();
             stageReq.put("stageName", stageName);
@@ -1258,8 +1257,17 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
             if (!variables.isEmpty()) {
                 stageReq.put("variables", variables);
             }
-            apiGatewayService.createStage(region, apiId, stageReq);
+            stageReq.put("documentationVersion", ctx.resolveOptional(stageDescription, "DocumentationVersion"));
+            try {
+                apiGatewayService.createStage(region, apiId, stageReq,
+                        ctx.resolveOptional(stageDescription, "ClientCertificateId"));
+            } catch (AwsException e) {
+                apiGatewayService.deleteDeployment(region, apiId, deployment.id());
+                throw e;
+            }
         }
+        r.setPhysicalId(deployment.id());
+        r.getAttributes().put("DeploymentId", deployment.id());
     }
 
     /**
@@ -1316,7 +1324,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (!methods.isEmpty()) {
             req.put("methodSettings", methods);
         }
-        apiGatewayService.createStage(region, apiId, req);
+        req.put("documentationVersion", ctx.resolveOptional(props, "DocumentationVersion"));
+        apiGatewayService.createStage(region, apiId, req, ctx.resolveOptional(props, "ClientCertificateId"));
         r.setPhysicalId(stageName);
         recordLocation(r, ctx, new Location(apiId, stageName, STAGE_KIND));
         if (ctx.isUpdate() && !replaces) {
@@ -1348,6 +1357,12 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         if (description != null || ctx.changes(STAGE, props).dropped().contains("Description")) {
             changes.put("/description", "".equals(description) ? null : description);
         }
+        STAGE_REFERENCES.forEach((property, path) -> {
+            String value = ctx.resolveOptional(props, property);
+            if (value != null || ctx.changes(STAGE, props).dropped().contains(property)) {
+                changes.put(path, value == null || value.isEmpty() ? null : value);
+            }
+        });
         Map<String, String> logs = accessLogSettings(props, ctx);
         logs.forEach((field, value) -> changes.put("/accessLogSettings/" + field, value));
         if (logs.size() < ACCESS_LOG_FIELDS.size() && ctx.priorProperties() != null) {

@@ -11,7 +11,10 @@ AWS::ApiGateway::Account	Id	CloudWatchRoleArn
 AWS::ApiGateway::ApiKey	APIKeyId	CustomerId,Description,Enabled,GenerateDistinctId,Name,StageKeys,Tags,Value
 AWS::ApiGateway::Authorizer	AuthorizerId	AuthType,AuthorizerCredentials,AuthorizerResultTtlInSeconds,AuthorizerUri,IdentitySource,IdentityValidationExpression,JwtConfiguration,Name,ProviderARNs,RestApiId,Type
 AWS::ApiGateway::BasePathMapping		BasePath,DomainName,RestApiId,Stage
+AWS::ApiGateway::ClientCertificate	ClientCertificateId	Description,Tags
 AWS::ApiGateway::Deployment	DeploymentId	DeploymentCanarySettings,Description,RestApiId,StageDescription,StageName
+AWS::ApiGateway::DocumentationPart	DocumentationPartId	Location,Properties,RestApiId
+AWS::ApiGateway::DocumentationVersion		Description,DocumentationVersion,RestApiId
 AWS::ApiGateway::DomainName	DistributionDomainName,DistributionHostedZoneId,DomainNameArn,RegionalDomainName,RegionalHostedZoneId	CertificateArn,DomainName,EndpointAccessMode,EndpointConfiguration,MutualTlsAuthentication,OwnershipVerificationCertificateArn,RegionalCertificateArn,RoutingMode,SecurityPolicy,Tags
 AWS::ApiGateway::GatewayResponse	Id	ResponseParameters,ResponseTemplates,ResponseType,RestApiId,StatusCode
 AWS::ApiGateway::Method		ApiKeyRequired,AuthorizationScopes,AuthorizationType,AuthorizerId,HttpMethod,Integration,MethodResponses,OperationName,RequestModels,RequestParameters,RequestValidatorId,ResourceId,RestApiId
@@ -226,7 +229,7 @@ AWS::S3Tables::Namespace		Namespace,TableBucketARN
 AWS::S3Tables::TableBucket	TableBucketARN	EncryptionConfiguration,LoggingConfiguration,MetricsConfiguration,ReplicationConfiguration,StorageClassConfiguration,TableBucketName,Tags,UnreferencedFileRemoval
 AWS::S3Vectors::Index	CreationTime,IndexArn	DataType,Dimension,DistanceMetric,EncryptionConfiguration,IndexName,MetadataConfiguration,Tags,VectorBucketArn,VectorBucketName
 AWS::S3Vectors::VectorBucket	CreationTime,VectorBucketArn	EncryptionConfiguration,LoggingConfiguration,Tags,VectorBucketName
-AWS::SES::ConfigurationSet		ArchivingOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
+AWS::SES::ConfigurationSet		ArchivingOptions,ContactListOptions,DeliveryOptions,Name,ReputationOptions,SendingOptions,SuppressionOptions,Tags,TrackingOptions,VdmOptions
 AWS::SES::ConfigurationSetEventDestination	Id	ConfigurationSetName,EventDestination
 AWS::SES::EmailIdentity	DkimDNSTokenName1,DkimDNSTokenName2,DkimDNSTokenName3,DkimDNSTokenValue1,DkimDNSTokenValue2,DkimDNSTokenValue3	ConfigurationSetAttributes,DkimAttributes,DkimSigningAttributes,EmailIdentity,FeedbackAttributes,MailFromAttributes,Tags
 AWS::SES::ReceiptRule	RuleName	After,Rule,RuleSetName

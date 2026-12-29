@@ -43,7 +43,7 @@ public class ClassicLoadBalancer {
     private List<String> availabilityZones = new ArrayList<>();
     private List<String> subnets = new ArrayList<>();
     private List<String> securityGroups = new ArrayList<>();
-    private List<String> instanceIds = new ArrayList<>();
+    private List<String> instanceIds = new CopyOnWriteArrayList<>();
 
     private String sourceSecurityGroupOwnerAlias;
     private String sourceSecurityGroupName;
@@ -96,7 +96,9 @@ public class ClassicLoadBalancer {
     public void setSecurityGroups(List<String> v) { this.securityGroups = v; }
 
     public List<String> getInstanceIds() { return instanceIds; }
-    public void setInstanceIds(List<String> v) { this.instanceIds = v; }
+    public void setInstanceIds(List<String> v) {
+        this.instanceIds = v == null ? null : new CopyOnWriteArrayList<>(v);
+    }
 
     public String getSourceSecurityGroupOwnerAlias() { return sourceSecurityGroupOwnerAlias; }
     public void setSourceSecurityGroupOwnerAlias(String v) { this.sourceSecurityGroupOwnerAlias = v; }

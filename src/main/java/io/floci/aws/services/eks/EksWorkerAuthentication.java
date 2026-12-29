@@ -81,7 +81,7 @@ class EksWorkerAuthentication {
             if (cluster.isEmpty()) {
                 return Optional.empty();
             }
-            if (entriesApply(cluster.get())) {
+            if (entriesApply(config, cluster.get())) {
                 return entryIdentity(token, cluster.get(), account);
             }
         }
@@ -102,7 +102,7 @@ class EksWorkerAuthentication {
      * Whether {@code cluster}'s access entries decide who its callers are: under IAM enforcement, which decides
      * requests on what policies give, and an authentication mode with access entries.
      */
-    private boolean entriesApply(Cluster cluster) {
+    static boolean entriesApply(EmulatorConfig config, Cluster cluster) {
         return config.services().iam().enforcementEnabled() && cluster.getAccessConfig() != null
                 && !"CONFIG_MAP".equals(cluster.getAccessConfig().authenticationMode());
     }

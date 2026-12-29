@@ -1,6 +1,5 @@
 package io.floci.aws.services.paymentcryptography;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.paymentcryptography.crypto.Bytes;
@@ -23,10 +22,10 @@ import java.util.Map;
 import java.util.Random;
 
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyCrypto.fromHex;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyTestFixtures.assertRefused;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -234,12 +233,6 @@ class PaymentCryptographyPinChangeTest {
         byte[] script = Bytes.concat(fromHex(MESSAGE), fromHex((String) answer.get("EncryptedPinBlock")));
         assertEquals(HexFormat.of().withUpperCase().formatHex(
                 EmvCrypto.retailMac(sessionKey, script, EmvCrypto.Padding.METHOD2)), answer.get("Mac"));
-    }
-
-    private static void assertRefused(String message, Runnable call) {
-        AwsException refused = assertThrows(AwsException.class, call::run);
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 
     private PaymentCryptographyKey key(String algorithm, String usage, String mode, String material) {
