@@ -2988,6 +2988,12 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.". Its launch specification's `KeyName` ("The name of the key
+pair") is not read yet: a field of a top-level structure is read by its documentation only in a launch botocore
+documents as overriding a template or given instead of one, and it documents this one as neither.
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
