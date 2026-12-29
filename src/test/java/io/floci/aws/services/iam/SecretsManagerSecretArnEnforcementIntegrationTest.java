@@ -117,6 +117,22 @@ class SecretsManagerSecretArnEnforcementIntegrationTest {
     }
 
     @Test
+    void aNullSecretIdNamesNoSecret() {
+        createSecret("null");
+        Session session = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"secretsmanager:GetSecretValue","Resource":"*"}]}""");
+
+        // Authorized as a request that names no secret, it is answered as one, not with the secret called "null".
+        Response missing = secretsCall(session, "GetSecretValue", "{}");
+        secretsCall(session, "GetSecretValue", "{\"SecretId\": null}")
+                .then().statusCode(400)
+                .body(equalTo(missing.asString()));
+        secretsCall(session, "GetSecretValue", "{\"SecretId\": \"null\"}")
+                .then().statusCode(200);
+    }
+
+    @Test
     void createSecretIgnoresASecretIdTheHandlerDoesNotRead() {
         String existing = "app-" + UUID.randomUUID().toString().substring(0, 8);
         createSecret(existing);
