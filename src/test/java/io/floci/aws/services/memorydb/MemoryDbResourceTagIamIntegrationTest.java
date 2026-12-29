@@ -63,6 +63,27 @@ class MemoryDbResourceTagIamIntegrationTest {
     }
 
     @Test
+    void aCallerDeletesOnlyInTheRegionItsPolicyNames() {
+        String other = "eu-west-1";
+        String admin = auth(ACCOUNT, other, "memorydb");
+        String user = user(admin, "blue");
+        String name = "region-" + suffix();
+        String iam = auth(ACCOUNT, REGION, "iam");
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, name, "home", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"memorydb:DeleteUser",
+                "Resource":"arn:aws:memorydb:us-east-1:*:user/*"}]}""");
+
+        memorydb("DeleteUser", "{\"UserName\":\"" + user + "\"}", auth(caller.accessKeyId(), other, "memorydb"))
+                .statusCode(400).body(containsString("AccessDenied"));
+        memorydb("DeleteUser", "{\"UserName\":\"" + other + ":" + user + "\"}",
+                auth(caller.accessKeyId(), REGION, "memorydb"))
+                .statusCode(400).body(containsString("UserNotFoundFault"));
+        memorydb("DescribeUsers", "{\"UserName\":\"" + user + "\"}", admin).statusCode(200)
+                .body(containsString("arn:aws:memorydb:eu-west-1:" + ACCOUNT + ":user/" + user));
+    }
+
+    @Test
     void aParameterGroupIsCheckedWithItsTags() {
         String admin = auth(ACCOUNT, REGION, "memorydb");
         String blue = parameterGroup(admin, "blue");

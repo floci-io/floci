@@ -793,7 +793,7 @@ class MemoryDbServiceTest {
                 assertTrue(otherCreateDone.await(5, TimeUnit.SECONDS), "the other create never ended");
             }
             return found;
-        }).when(clusterStore).get(anyString());
+        }).when(clusterStore).getForAccount(anyString(), anyString());
 
         CompletableFuture<Cluster> slow = new CompletableFuture<>();
         Thread slowCreate = new Thread(() -> {

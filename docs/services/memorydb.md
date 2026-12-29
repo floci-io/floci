@@ -159,6 +159,8 @@ Legacy metadata migrates using its stored account and ARN region. Existing scope
 records take precedence. Conflicting legacy records remain in the metadata snapshot
 under the owning account's `legacy-clusters/` keys for manual recovery and are not
 started. Contradictory ownership is reported without allocating a backend.
+Users and ACLs that an older Floci stored under their name alone follow the same rule:
+one is found only under the name, account and Region it was stored for.
 
 ### Docker Compose
 

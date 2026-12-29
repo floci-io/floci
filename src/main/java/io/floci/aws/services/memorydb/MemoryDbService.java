@@ -21,7 +21,6 @@ import io.floci.aws.services.memorydb.model.SubnetGroup;
 import io.floci.aws.services.memorydb.model.User;
 import io.floci.aws.services.memorydb.proxy.MemoryDbAuthProxy;
 import io.floci.aws.services.memorydb.proxy.MemoryDbProxyManager;
-import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -130,7 +129,7 @@ public class MemoryDbService {
         }
 
         try {
-            if (clusters.get(resourceKey).isPresent() || legacyGet(clusters, name, region).isPresent()) {
+            if (taken(clusters, name, region)) {
                 throw new AwsException("ClusterAlreadyExistsFault",
                         "Cluster with specified name already exists.", 400);
             }
@@ -540,8 +539,7 @@ public class MemoryDbService {
                     "UserName must start with a letter and contain only letters, digits and hyphens.", 400);
         }
         String resourceKey = key(region, name);
-        if (DEFAULT_USER.equals(name) || users.get(resourceKey).isPresent()
-                || legacyGet(users, name, region).isPresent()) {
+        if (DEFAULT_USER.equals(name) || taken(users, name, region)) {
             throw new AwsException("UserAlreadyExistsFault",
                     "User with specified name already exists.", 400);
         }
@@ -623,8 +621,7 @@ public class MemoryDbService {
             throw new AwsException("InvalidParameterValueException", "ACLName is required.", 400);
         }
         String resourceKey = key(region, name);
-        if (DEFAULT_ACL.equals(name) || acls.get(resourceKey).isPresent()
-                || legacyGet(acls, name, region).isPresent()) {
+        if (DEFAULT_ACL.equals(name) || taken(acls, name, region)) {
             throw new AwsException("ACLAlreadyExistsFault",
                     "ACL with specified name already exists.", 400);
         }
@@ -946,14 +943,21 @@ public class MemoryDbService {
                 .orElseGet(() -> DEFAULT_USER.equals(name) ? builtinDefaultUser(region) : null);
     }
 
+    /**
+     * The account's resource of this name in the Region. One that an older Floci stored under its name alone is found
+     * only under the name, account and Region it was stored for, and moves to the key it would have now.
+     */
     private <V> Optional<V> ownedResourceGet(AccountAwareStorageBackend<V> store, String accountId,
                                             String name, String region) {
-        if (Objects.equals(accountId, regionResolver.getDefaultAccountId())
-                && Objects.equals(region, regionResolver.getDefaultRegion())) {
-            return store.getForAccountMigratingLegacyKeys(accountId, key(region, name), List.of(name),
-                    value -> true);
+        String key = key(region, name);
+        Optional<V> current = store.getForAccount(accountId, key);
+        if (current.isPresent()) {
+            return current.filter(resource -> name.equals(Identity.of(resource).name()));
         }
-        return store.getForAccount(accountId, key(region, name));
+        Predicate<V> owned = resource -> storedFor(resource, accountId, region, name);
+        store.getForAccountWithLegacyKeys(accountId, key, List.of(name), owned)
+                .ifPresent(resource -> setOwner(resource, accountId, region));
+        return store.getForAccountMigratingLegacyKeys(accountId, key, List.of(name), owned);
     }
 
     private User builtinDefaultUser(String region) {
@@ -1187,97 +1191,85 @@ public class MemoryDbService {
         return accountId + "-" + region + "-" + name;
     }
 
-    private <V> Optional<V> legacyGet(StorageBackend<String, V> store, String name, String region) {
-        String defaultAccount = regionResolver.getDefaultAccountId();
-        String defaultRegion = regionResolver.getDefaultRegion();
-        if ((defaultAccount != null && !Objects.equals(defaultAccount, regionResolver.getAccountId()))
-                || (defaultRegion != null && !Objects.equals(defaultRegion, region))) {
-            return Optional.empty();
-        }
-        return store.get(name);
+    private <V> Optional<V> resourceGet(AccountAwareStorageBackend<V> store, String name, String region) {
+        return ownedResourceGet(store, regionResolver.getAccountId(), name, region);
     }
 
-    private <V> Optional<V> resourceGet(StorageBackend<String, V> store, String name, String region) {
-        Optional<V> result = store.get(key(region, name));
-        if (result.isPresent()) {
-            return result;
-        }
-        Optional<V> legacy = legacyGet(store, name, region);
-        if (legacy.isPresent()) {
-            setOwner(legacy.get(), region);
-            store.put(key(region, name), legacy.get());
-            store.delete(name);
-        }
-        return legacy;
+    /** Whether the caller has one of this name in the Region, or something else under the key a new one would get. */
+    private <V> boolean taken(AccountAwareStorageBackend<V> store, String name, String region) {
+        String accountId = regionResolver.getAccountId();
+        String key = key(region, name);
+        return store.getForAccount(accountId, key).isPresent()
+                || store.getForAccountWithLegacyKeys(accountId, key, List.of(name),
+                        resource -> storedFor(resource, accountId, region, name)).isPresent();
     }
 
     private void migrateLegacyClusters(String region) {
-        migrateLegacy(clusters, region, Cluster.class);
+        migrateLegacy(clusters, region);
     }
 
     private void migrateLegacyUsers(String region) {
-        migrateLegacy(users, region, User.class);
+        migrateLegacy(users, region);
     }
 
     private void migrateLegacyAcls(String region) {
-        migrateLegacy(acls, region, Acl.class);
+        migrateLegacy(acls, region);
     }
 
-    private <V> void migrateLegacy(StorageBackend<String, V> store, String region, Class<V> type) {
-        if (!isDefaultOwner(region) || !(store instanceof AccountAwareStorageBackend<V> aware)) {
-            return;
-        }
+    /** Moves what an older Floci stored for the caller in the Region to its present keys, for a call that lists it. */
+    private <V> void migrateLegacy(AccountAwareStorageBackend<V> store, String region) {
         String accountId = regionResolver.getAccountId();
-        for (V legacy : aware.scanUnscopedLegacy(value -> type.isInstance(value))) {
-            String name = resourceName(legacy);
-            if (name == null || name.isBlank()) {
-                continue;
+        List<String> names = new ArrayList<>();
+        store.scanUnscopedLegacy(resource -> true).forEach(resource -> names.add(Identity.of(resource).name()));
+        for (String storedKey : store.keysForAccount(accountId)) {
+            if (!storedKey.startsWith(region + ":")) {
+                store.getForAccount(accountId, storedKey).map(resource -> Identity.of(resource).name())
+                        .filter(storedKey::equals).ifPresent(names::add);
             }
-            aware.getForAccountMigratingLegacyKeys(accountId, name, List.of(), value -> type.isInstance(value))
-                    .ifPresent(value -> migrateLegacyValue(aware, accountId, value, region));
         }
-        // A named lookup through AccountAwareStorageBackend may have already moved an old
-        // unscoped record to account/name without adding the new region component. Move those
-        // intermediate keys as well so unfiltered operations cannot omit them.
-        for (String legacyKey : aware.keysForAccount(accountId)) {
-            if (legacyKey.contains(":") || legacyKey.startsWith(LEGACY_CLUSTER_BACKUP_PREFIX)) {
-                continue;
+        for (String name : names) {
+            if (name != null && !name.isBlank()) {
+                ownedResourceGet(store, accountId, name, region);
             }
-            aware.getForAccount(accountId, legacyKey)
-                    .filter(type::isInstance)
-                    .ifPresent(value -> migrateLegacyValue(aware, accountId, value, region));
         }
     }
 
-    private <V> void migrateLegacyValue(AccountAwareStorageBackend<V> aware, String accountId,
-                                         V legacy, String region) {
-        String name = resourceName(legacy);
-        if (name == null || name.isBlank()) {
-            return;
+    /**
+     * Whether a resource was stored for this account, Region and name. Its ARN tells for one without an owner, and one
+     * without either is of the default account and Region.
+     */
+    private boolean storedFor(Object resource, String accountId, String region, String name) {
+        Identity stored = Identity.of(resource);
+        String ownerAccount = regionResolver.getDefaultAccountId();
+        String ownerRegion = regionResolver.getDefaultRegion();
+        if (AwsArnUtils.isArn(stored.arn())) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(stored.arn());
+            if (!accountId.equals(arn.accountId()) || !region.equals(arn.region())) {
+                return false;
+            }
+            ownerAccount = accountId;
+            ownerRegion = region;
         }
-        setOwner(legacy, region);
-        aware.putForAccount(accountId, key(region, name), legacy);
-        aware.deleteForAccount(accountId, name);
+        return name.equals(stored.name())
+                && accountId.equals(stored.accountId() != null ? stored.accountId() : ownerAccount)
+                && region.equals(stored.region() != null ? stored.region() : ownerRegion);
     }
 
-    private String resourceName(Object resource) {
-        return switch (resource) {
-            case Cluster cluster -> cluster.getName();
-            case User user -> user.getName();
-            case Acl acl -> acl.getName();
-            default -> null;
-        };
+    /** What a stored cluster, user or ACL says of itself. */
+    private record Identity(String name, String accountId, String region, String arn) {
+
+        static Identity of(Object resource) {
+            return switch (resource) {
+                case Cluster cluster -> new Identity(cluster.getName(), cluster.getAccountId(), cluster.getRegion(),
+                        cluster.getArn());
+                case User user -> new Identity(user.getName(), user.getAccountId(), user.getRegion(), user.getArn());
+                case Acl acl -> new Identity(acl.getName(), acl.getAccountId(), acl.getRegion(), acl.getArn());
+                default -> throw new IllegalArgumentException("Not a MemoryDB resource: " + resource.getClass());
+            };
+        }
     }
 
-    private boolean isDefaultOwner(String region) {
-        String defaultAccount = regionResolver.getDefaultAccountId();
-        String defaultRegion = regionResolver.getDefaultRegion();
-        return (defaultAccount == null || Objects.equals(defaultAccount, regionResolver.getAccountId()))
-                && (defaultRegion == null || Objects.equals(defaultRegion, region));
-    }
-
-    private void setOwner(Object resource, String region) {
-        String accountId = regionResolver.getAccountId();
+    private static void setOwner(Object resource, String accountId, String region) {
         if (resource instanceof Cluster cluster) {
             cluster.setAccountId(accountId);
             cluster.setRegion(region);
