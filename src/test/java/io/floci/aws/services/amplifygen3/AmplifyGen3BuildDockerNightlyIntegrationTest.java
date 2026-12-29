@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.SimpleFileServer;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.builder.RequestSpecBuilder;
@@ -49,6 +50,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
@@ -122,6 +124,9 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    @Inject
+    MutableClock clock;
 
     private final String app = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
 
@@ -278,6 +283,56 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 return true;
             }
         });
+    }
+
+    @Test
+    void productionIsRestoredIntoANewBranch() throws Exception {
+        gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
+        ended("production", deploy("production", Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL)),
+                "SUCCEEDED");
+        String branches = "/apps/" + app + "/environments/production/branches/";
+        try (Connection production = connect(branches + "production");
+             Statement statement = production.createStatement()) {
+            statement.execute("INSERT INTO notes (body) VALUES ('kept')");
+        }
+
+        String arn = gen3().when().get(branches + "production").then().statusCode(200).extract().path("BranchArn");
+        // The window has whole seconds, so it opens within the one after the deployment.
+        clock.advance(Duration.ofSeconds(1));
+        Number time = gen3().queryParam("branchArn", arn).when().get("/branches/restore-window").then().statusCode(200)
+                .body("LatestRestorableTime", notNullValue()).extract().path("LatestRestorableTime");
+        String restored = "production-" + time.longValue();
+        gen3().body("{\"BranchArn\":\"" + arn + "\",\"RestoreToTime\":" + time.longValue() + "}").when()
+                .post("/branches/restore").then().statusCode(200).body("BranchArn", endsWith("/branch/" + restored));
+        await("the restore").atMost(Duration.ofMinutes(3)).until(() -> gen3().when().get(branches + restored).then()
+                .statusCode(200).extract().path("Backend.Status"), equalTo("READY"));
+
+        try (Connection copy = connect(branches + restored); Statement statement = copy.createStatement()) {
+            try (ResultSet notes = statement.executeQuery("SELECT body FROM notes")) {
+                assertTrue(notes.next());
+                assertEquals("kept", notes.getString(1));
+            }
+            // The copy has the owner, the grants and what a new table gets, too.
+            statement.execute("CREATE TABLE later (id int)");
+            try (ResultSet table = statement.executeQuery("SELECT relrowsecurity, "
+                    + "has_table_privilege('authenticated', 'public.notes', 'INSERT'), "
+                    + "(SELECT count(*) FROM amplify.migrations) FROM pg_class WHERE relname = 'later'")) {
+                assertTrue(table.next());
+                assertTrue(table.getBoolean(1));
+                assertTrue(table.getBoolean(2));
+                assertEquals(1, table.getInt(3));
+            }
+        }
+        gen3().when().delete(branches + restored).then().statusCode(200);
+        gen3().when().get(branches + "production").then().statusCode(200).body("Backend.Status", equalTo("READY"));
+    }
+
+    private static Connection connect(String branch) throws SQLException {
+        JsonPath connection = gen3().when().get(branch).then().statusCode(200).extract().jsonPath()
+                .setRootPath("Backend.DatabaseConnection");
+        return JdbcConnections.open(JdbcConnections.postgresUrl(connection.getString("Host"),
+                connection.getInt("Port"), connection.getString("DatabaseName"), null),
+                connection.getString("Username"), "");
     }
 
     /** The first starts the container of the sign-in, which installs Better Auth. */
@@ -485,6 +540,10 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     }
 
     private String deploy(Map<String, String> files) throws Exception {
+        return deploy("preview", files);
+    }
+
+    private String deploy(String environment, Map<String, String> files) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
             for (Map.Entry<String, String> file : files.entrySet()) {
@@ -499,15 +558,20 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .statusCode(200);
         String id = gen3().body("{\"SourceConfig\":{\"ManualUploadSource\":{\"SourceUploadId\":\""
                         + upload.getString("SourceUploadId") + "\",\"SourceType\":\"SOURCE_CODE\"}}}")
-                .when().post(deployments()).then().statusCode(200).extract().path("DeploymentId");
+                .when().post(deployments(environment)).then().statusCode(200).extract().path("DeploymentId");
         gen3().when().delete("/source-uploads/" + upload.getString("SourceUploadId")).then().statusCode(204);
         return id;
     }
 
     private ValidatableResponse ended(String id, String status) {
-        await("the build").atMost(Duration.ofMinutes(10)).until(() -> gen3().when().get(deployments() + "/" + id)
+        return ended("preview", id, status);
+    }
+
+    private ValidatableResponse ended(String environment, String id, String status) {
+        String deployment = deployments(environment) + "/" + id;
+        await("the build").atMost(Duration.ofMinutes(10)).until(() -> gen3().when().get(deployment)
                 .then().statusCode(200).extract().path("EndedAt") != null);
-        return gen3().when().get(deployments() + "/" + id).then().statusCode(200).body("Status", equalTo(status));
+        return gen3().when().get(deployment).then().statusCode(200).body("Status", equalTo(status));
     }
 
     private void logOf(String group, String stream, String text) {
@@ -521,7 +585,11 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
     }
 
     private String deployments() {
-        return "/apps/" + app + "/environments/preview/deployments";
+        return deployments("preview");
+    }
+
+    private String deployments(String environment) {
+        return "/apps/" + app + "/environments/" + environment + "/deployments";
     }
 
     private static RequestSpecification gen3() {

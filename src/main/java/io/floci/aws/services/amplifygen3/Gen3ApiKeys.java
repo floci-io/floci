@@ -60,16 +60,16 @@ public class Gen3ApiKeys {
 
     public Key get(String branchArn, String id, String region) {
         AmplifyGen3RequestShapes.check("GetApiKey", identified(branchArn, id));
-        return require(require(branchArn, region), id);
+        return require(store.require(region, branchArn), id);
     }
 
     public PaginatedResult<Key> list(String branchArn, String status, Integer maxResults, String nextToken,
                                      String region) {
         ObjectNode request = AmplifyGen3Service.object();
-        put(request, "BranchArn", branchArn);
-        put(request, "Status", status);
+        AmplifyGen3Service.putGiven(request, "BranchArn", branchArn);
+        AmplifyGen3Service.putGiven(request, "Status", status);
         AmplifyGen3RequestShapes.check("ListApiKeys", AmplifyGen3Service.paged(request, maxResults, nextToken));
-        List<Key> keys = require(branchArn, region).keys().stream()
+        List<Key> keys = store.require(region, branchArn).keys().stream()
                 .filter(key -> status == null || status.equals(key.status())).toList();
         return AmplifyGen3Service.page(keys, key -> "%019d-%s".formatted(EpochSeconds.toMillis(key.createdAt()),
                 key.id()), maxResults, nextToken);
@@ -79,7 +79,7 @@ public class Gen3ApiKeys {
     public Key revoke(String branchArn, String id, String region) {
         AmplifyGen3RequestShapes.check("RevokeApiKey", identified(branchArn, id));
         synchronized (gen3.lock()) {
-            Gen3Branch branch = require(branchArn, region);
+            Gen3Branch branch = store.require(region, branchArn);
             Key key = require(branch, id);
             if (!key.active()) {
                 return key;
@@ -151,11 +151,6 @@ public class Gen3ApiKeys {
         return made;
     }
 
-    private Gen3Branch require(String branchArn, String region) {
-        return store.byArn(region, branchArn).orElseThrow(() ->
-                AmplifyGen3Service.notFound("Branch '" + branchArn + "' not found"));
-    }
-
     private static Key require(Gen3Branch branch, String id) {
         return branch.keys().stream().filter(key -> key.id().equals(id)).findFirst().orElseThrow(() ->
                 AmplifyGen3Service.notFound("API key with id '" + id + "' not found"));
@@ -163,14 +158,8 @@ public class Gen3ApiKeys {
 
     private static ObjectNode identified(String branchArn, String id) {
         ObjectNode request = AmplifyGen3Service.object();
-        put(request, "BranchArn", branchArn);
+        AmplifyGen3Service.putGiven(request, "BranchArn", branchArn);
         return request.put("ApiKeyId", id);
-    }
-
-    private static void put(ObjectNode request, String name, String value) {
-        if (value != null) {
-            request.put(name, value);
-        }
     }
 
     private double now() {

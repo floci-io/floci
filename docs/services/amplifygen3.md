@@ -43,6 +43,8 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
 | `GetSourceUpload` | Returns an upload, with the size of its zip. |
 | `DeleteSourceUpload` | Deletes an upload and its zip. |
+| `GetRestoreWindow` | Returns the times that the production branch can be restored to. |
+| `RestoreBranch` | Copies the data of the production branch into a new branch. |
 | `ListApiKeys` | Lists the publishable keys of a branch without their values, in pages. |
 | `GetApiKey` | Returns a publishable key with its value. |
 | `RevokeApiKey` | Revokes a publishable key for good. |
@@ -360,6 +362,25 @@ aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-n
 - Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
 - An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
 - The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
+### Restore production
+
+`RestoreBranch` makes the branch `production-<seconds since the epoch>` in the production environment, and leaves
+`production` and its deployments as they are. **The new branch has the data that `production` has when Floci copies it,
+which starts right after the request, not the data of `RestoreToTime`**, because Floci keeps no backups.
+
+```bash
+BRANCH=arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/production/branch/production
+aws amplifygen3 get-restore-window --branch-arn $BRANCH
+aws amplifygen3 restore-branch --branch-arn $BRANCH --restore-to-time 2026-12-29T14:30:00Z
+```
+
+- The window starts at the first deployment to `production` that succeeded, or `BackupRetentionDays` ago (1 day unless a
+  deployment set more) if that is later. It ends now. Without such a deployment there is none, and a restore is refused.
+- `GetBranch` returns `CREATING` until the data is copied, then `READY`, or `FAILED_TO_CREATE`.
+- A restore to the same second returns the same branch. After one that failed, delete its branch first.
+- The new branch has the users, sign-in settings and database settings of `production`, but no publishable key.
+- AWS does not document the messages of the refusals, so those are Floci's own.
 
 ### Publishable keys
 

@@ -57,7 +57,7 @@ class Gen3BackendControllerTest {
 
     private final Gen3Branch branch = new Gen3Branch(ACCOUNT, "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev",
             0, Gen3Branch.READY, null, List.of(new Key("1", "old", Key.INACTIVE, 0, 0),
-                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null, null);
+                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null, null, null);
     private final Gen3Site site = mock(Gen3Site.class);
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
