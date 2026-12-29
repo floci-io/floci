@@ -368,7 +368,11 @@ names the key store, and its passwords, that the primary node's `ssl-server.xml`
 as that topic's script does, before the cluster's `livy-conf`, whose own key store wins. Floci's route to it, Hue's
 Spark notebook and JupyterHub's Sparkmagic kernels reach it over HTTPS, taking its certificate as it is, as AWS
 documents no setting of Hue's or Sparkmagic's for it: Hue's `[spark]` gets `ssl_cert_ca_verify` `false` and Sparkmagic's
-`config.json` `ignore_ssl_errors` `true`, under the cluster's own `hue-ini` and `jupyter-sparkmagic-conf`. Certificates
+`config.json` `ignore_ssl_errors` `true`, under the cluster's own `hue-ini` and `jupyter-sparkmagic-conf`. From
+`emr-7.4.0` the cluster's Hue serves HTTPS on its port too (see **Hue**), as the Management Guide's table lists Hue's
+`http_port` 8888 from that release and "By default, Hue supports TLS when in-transit encryption is enabled": the
+cluster's `hue-ini` gets `desktop` `ssl_certificate` and `ssl_private_key`, the primary node's PEM files, under its own
+`hue-ini`, and Floci's route to it reaches it over HTTPS, taking its certificate as it is. Certificates
 that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
 them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
 them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
@@ -1591,7 +1595,13 @@ holding the driver and its executors, or a command or a script. The cluster itse
   signed in (`hive.server2.proxy.user`, Hue 4.11.0's default with no `hive-site.xml` of its own to turn it off). It
   listens on 8888, or the `http_port` the cluster's `hue-ini` sets in `desktop`, and a browser reaches it at
   `http://<cluster-id>.emr-hue.<floci-host>:<port>/`, which Floci's certificate covers with `*.emr-hue.localhost` and
-  `*.emr-hue.localhost.floci.io`, as for HBase. Until its container runs, the host answers with a `503`, and starts the
+  `*.emr-hue.localhost.floci.io`, as for HBase. From `emr-7.4.0`, with a security configuration's in-transit
+  encryption whose certificates are `PEM`, Hue serves HTTPS on that port with the primary node's PEM files, which its
+  container holds, as on EMR, and Floci reaches it over HTTPS, taking its certificate as it is. Hue then takes a
+  sign-in only from a page served over HTTPS, and refuses one from a page a browser loaded over plain HTTP with its
+  CSRF error (measured on Hue 4.11.0), so a browser signs in through Floci with its TLS on, unless the cluster's
+  `hue-ini` gives `desktop` an empty `ssl_certificate`, which keeps Hue on plain HTTP.
+  Until its container runs, the host answers with a `503`, and starts the
   primary node where none runs. A request through the host waits on Hue as long as Hue itself does, whose server gives
   up a request it has sent nothing for in 900 seconds, where Floci's other hosts give up in a minute, as Hue answers the
   request that opens a Spark notebook session only once Livy has the session idle. As on EMR, whoever signs in to it
@@ -1994,8 +2004,8 @@ holding the driver and its executors, or a command or a script. The cluster itse
   cluster's HiveServer2 serves TLS, in the folder its `hue-ini`'s `beeswax` `hive_conf_dir` names, else
   `/etc/hive/conf`, and none elsewhere, where EMR's reads the primary node's whole, so a cluster's `hive-site` that
   changes HiveServer2's authentication or transport leaves Hue's Hive editor on Hive's defaults. The image is built for
-  amd64 alone, so an arm64 Docker host runs it emulated. It serves plain HTTP, and a browser reaches it over HTTPS only
-  through Floci with its TLS on.
+  amd64 alone, so an arm64 Docker host runs it emulated. Without in-transit encryption from `emr-7.4.0` it serves
+  plain HTTP, as EMR's does, and a browser reaches it over HTTPS only through Floci with its TLS on.
 - **Flink runs only from AWS's EMR on EKS image, and only with `flink.enabled`.** The image is the release's own Flink,
   but a release without one, `emr-5.36.2` and the `emr-spark-*` releases, runs no Flink. Each JobManager takes a
   2048 MB YARN container and YARN gives application masters half of what its NodeManagers offer, so on a cluster of one

@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -25,11 +24,5 @@ public class EmrJupyterHubRoutes extends EmrClusterHostRoutes {
     EmrJupyterHubRoutes(EmrService clusters, Clock clock) {
         super(EmrJupyterHub.HOST_LABEL, EmrJupyterHub.APPLICATION, clusters::jupyterHubCluster,
                 clusters::jupyterHubInterface, clusters::startPrimaryNode, clock);
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        AppUiRoute route = super.route(hostHeader, scheme);
-        return route == null || route.refusal() != null ? route : route.withTls();
     }
 }

@@ -2210,9 +2210,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         if (primaryOf != null) {
             primaryStores.put(primaryOf, stores);
         }
+        return startWithCertificates(spec, tls, out -> EmrTlsCertificates.write(stores, out));
+    }
+
+    // Creates and starts the container spec makes, with the files of the certificates tls that files writes copied in
+    // at its root first.
+    private ContainerLifecycleManager.ContainerInfo startWithCertificates(ContainerSpec spec, ClusterStorage.Tls tls,
+                                                                          RetryingTarCopier.TarWriter files) {
         return lifecycleManager.createAndStart(spec, container -> RetryingTarCopier.copyStreamed(
-                lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(),
-                out -> EmrTlsCertificates.write(stores, out)));
+                lifecycleManager.getDockerClient(), container, "/", "the certificates " + tls.location(), files));
     }
 
     // storage, a run on cluster clusterId holding the certificate files of its primary node where that holds the
@@ -2903,8 +2909,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // applications to allow the new configurations to take effect"; else another starts, on the cluster's volume for
     // it, which keeps what it writes while the cluster lasts, Hue's database and session signing key for one, with a
     // session of the cluster's instance profile's role, as the metastore service has, else its account's credentials,
-    // held until it goes. Nothing waits for it, as no step uses it: its host reaches it once it runs
-    // (sidecarInterface).
+    // held until it goes, and, where it serves HTTPS with them, the PEM certificate files of the primary node, which
+    // holds the cluster's, yarn's (Sidecar#certificates). Nothing waits for it, as no step uses it: its host reaches it
+    // once it runs (sidecarInterface).
     private void startSidecar(String clusterId, String accountId, String region, String primary, String host,
                               String imageId, Sidecar sidecar, Yarn yarn, String endpoint, long teardown,
                               BooleanSupplier stopped) {
@@ -2937,10 +2944,17 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     .withEntrypoint(sidecar.entrypoint());
             sidecar.env(new ClusterStorage.SidecarStart(host, region, endpoint, credentials, yarn))
                     .forEach(spec::withEnv);
-            lifecycleManager.createAndStart(spec
+            ContainerSpec built = spec
                     .withLogRotation()
                     .withLabels(labels(clusterId, accountId, region, kind.component()))
-                    .build());
+                    .build();
+            ClusterStorage.Tls tls = yarn.tls();
+            if (sidecar.certificates() && tls != null) {
+                EmrTlsCertificates.Stores stores = primaryStores(clusterId, accountId, region, tls);
+                startWithCertificates(built, tls, out -> EmrTlsCertificates.writePem(stores, out));
+            } else {
+                lifecycleManager.createAndStart(built);
+            }
         } catch (RuntimeException e) {
             // A start that fails leaves no session.
             releaseSession(name);

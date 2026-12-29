@@ -309,6 +309,24 @@ class EmrTlsCertificatesTest {
     }
 
     @Test
+    void aServerBesideANodeGetsTheZipsPemFilesAloneInEmrsFolderOfThemItsKeyReadableByItsOwnerAlone() throws Exception {
+        EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        EmrTlsCertificates.writePem(stores, out);
+
+        Map<String, byte[]> entries = entries(out.toByteArray());
+        assertEquals(List.of("emr/", "emr/instance-controller/", "emr/instance-controller/emr-encryption/",
+                "emr/instance-controller/emr-encryption/privateKey.pem",
+                "emr/instance-controller/emr-encryption/certificateChain.pem"), new ArrayList<>(entries.keySet()));
+        Map<String, String> files = certificateFiles();
+        assertEquals(files.get(EmrTlsCertificates.PRIVATE_KEY), new String(
+                entries.get("emr/instance-controller/emr-encryption/privateKey.pem"), StandardCharsets.UTF_8));
+        assertEquals(files.get(EmrTlsCertificates.CERTIFICATE_CHAIN), new String(
+                entries.get("emr/instance-controller/emr-encryption/certificateChain.pem"), StandardCharsets.UTF_8));
+    }
+
+    @Test
     void aQueryEnginesContainerGetsTheNodesKeyStoreAndTrustStoreAloneInEmrsFolder() throws Exception {
         EmrTlsCertificates.Stores stores = EmrTlsCertificates.stores(LOCATION, certificatesZip(), Map.of(), Map.of());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
