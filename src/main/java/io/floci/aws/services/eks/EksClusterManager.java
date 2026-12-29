@@ -4561,9 +4561,13 @@ public class EksClusterManager
     /**
      * Whether a running node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
      * file, which names the server's address the node was created with, and the node still resolves through it.
-     * Empty when the container can't be read.
+     * Empty when the container can't be read, or Floci's DNS server isn't up to compare it with.
      */
     private Optional<Boolean> readPodResolver(String containerId) {
+        if (nodeDnsServerIp().isEmpty()) {
+            // Nothing to learn about the container while the server isn't up: no answer is recorded.
+            return Optional.empty();
+        }
         Optional<Boolean> nodeResolves = nodeResolvesThroughFloci(containerId);
         if (nodeResolves.isEmpty() || !nodeResolves.get()) {
             return nodeResolves;
