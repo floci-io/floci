@@ -73,9 +73,9 @@ public final class IamInlinePolicyMock {
     }
 
     /** Runs the changes a provisioner makes to a role as one step, which a plain mock would skip. */
-    public static void runVerifiedRoleChanges(IamService iam) {
-        lenient().when(iam.withVerifiedRole(any(), any(), any())).thenAnswer(call ->
-                call.<Function<IamRole, Object>>getArgument(2).apply(iam.getRole(call.getArgument(0))));
+    public static void runRoleChanges(IamService iam) {
+        lenient().when(iam.withRole(any(), any())).thenAnswer(call ->
+                call.<Function<IamRole, Object>>getArgument(1).apply(iam.getRole(call.getArgument(0))));
     }
 
     private static String userDocument(IamService iam, String principal, String name) {
@@ -95,7 +95,7 @@ public final class IamInlinePolicyMock {
     }
 
     private static InlinePolicyChange change(String previous, Runnable delete, Consumer<String> write) {
-        return new InlinePolicyChange(previous, "principal-id", 0, () -> {
+        return new InlinePolicyChange(previous, 0, () -> {
             if (previous == null) {
                 delete.run();
             } else {

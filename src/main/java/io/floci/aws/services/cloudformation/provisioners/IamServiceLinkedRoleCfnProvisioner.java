@@ -15,8 +15,6 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
 
     private static final String TYPE = "AWS::IAM::ServiceLinkedRole";
 
-    // A replacement can leave both the old and new names awaiting cleanup.
-    private static final String ROLE_ID = "__FlociServiceLinkedRoleId:";
     private static final String PRIOR_DESCRIPTION = "__FlociPriorRoleDescription";
 
     private final IamService iam;
@@ -39,7 +37,7 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
                 && !CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), resource.getAttributes())) {
             String name = ctx.priorPhysicalId();
             String prior = iam.getRole(name).getDescription();
-            iam.updateRole(name, Objects.requireNonNullElse(description, ""), 0, roleId(resource, name));
+            iam.updateRole(name, Objects.requireNonNullElse(description, ""), 0);
             resource.getAttributes().put(PRIOR_DESCRIPTION, Objects.requireNonNullElse(prior, ""));
             return;
         }
@@ -47,37 +45,26 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
                 ctx.resolveOptional(props, "CustomSuffix"), description);
         resource.setPhysicalId(role.getRoleName());
         resource.getAttributes().put("RoleName", role.getRoleName());
-        resource.getAttributes().put(ROLE_ID + role.getRoleName(), role.getRoleId());
     }
 
-    private static String roleId(StackResource resource, String name) {
-        // IAM treats null as an unchecked operation. Missing ownership must never match.
-        return resource.getAttributes().getOrDefault(ROLE_ID + name, "");
-    }
-
+    /**
+     * Deletes the service-linked role the physical id names: a delete handler is given only the schema's
+     * primaryIdentifier (RoleName), so a role created again under the name is the one deleted.
+     */
     @Override
     public void delete(StackResource resource, String region) {
-        // Cloud Control can delete by RoleName without a stack or a prior CreateResource.
-        if (resource.getLogicalId() == null && resource.getAttributes().isEmpty()) {
-            iam.deleteServiceLinkedRoleIfPresent(resource.getPhysicalId());
-            return;
-        }
-        deleteRole(resource, resource.getPhysicalId());
-    }
-
-    private void deleteRole(StackResource resource, String name) {
-        iam.deleteServiceLinkedRoleIfPresent(name, roleId(resource, name));
-        resource.getAttributes().remove(ROLE_ID + name);
+        iam.deleteServiceLinkedRoleIfPresent(resource.getPhysicalId());
     }
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, (type, name, region) -> deleteRole(resource, name));
+        return ReplacementCleanup.complete(resource,
+                (type, name, region) -> iam.deleteServiceLinkedRoleIfPresent(name));
     }
 
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, (type, name, region) -> deleteRole(resource, name))) {
+        if (ReplacementCleanup.rollback(resource, (type, name, region) -> iam.deleteServiceLinkedRoleIfPresent(name))) {
             return true;
         }
         String prior = resource.getAttributes().get(PRIOR_DESCRIPTION);
@@ -85,7 +72,7 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
             return false;
         }
         String name = resource.getPhysicalId();
-        iam.updateRole(name, prior, 0, roleId(resource, name));
+        iam.updateRole(name, prior, 0);
         resource.getAttributes().remove(PRIOR_DESCRIPTION);
         return true;
     }
@@ -94,8 +81,5 @@ public class IamServiceLinkedRoleCfnProvisioner implements CfnResourceProvisione
     public void clearUpdate(StackResource resource) {
         ReplacementCleanup.clear(resource);
         resource.getAttributes().remove(PRIOR_DESCRIPTION);
-        Set<String> owed = ReplacementCleanup.owedPhysicalIds(resource);
-        resource.getAttributes().keySet().removeIf(key -> key.startsWith(ROLE_ID)
-                && !key.equals(ROLE_ID + resource.getPhysicalId()) && !owed.contains(key.substring(ROLE_ID.length())));
     }
 }

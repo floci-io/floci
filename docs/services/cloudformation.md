@@ -47,6 +47,12 @@ previous document as a new default version and restores the attachments the upda
 failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
 update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
 
+The stack acts on the policy its ARN names, the schema's `primaryIdentifier`, and on the roles, users and
+groups by the names the template gives them ("The name (friendly name, not ARN)"). A policy deleted and
+created again under the ARN is the one an update, its rollback or a delete goes to, whatever its `PolicyId`,
+and a principal of a name the update attached to or detached from is the one the rollback detaches or attaches
+again: one renamed since keeps what it has, and one created again under the name gets the policy back.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -62,33 +68,38 @@ of the touched keys back.
 When a later resource fails an update of an `AWS::IAM::Role`, the rollback also puts back
 `ManagedPolicyArns`, `Policies`, `AssumeRolePolicyDocument` and `PermissionsBoundary`. A managed
 policy the update attached is detached, and one it detached is attached again. A policy that was
-attached outside the stack before the update stays, also when the update declared it. If a policy
-to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when a policy
-the update attached was recreated under the same ARN and attached again, or when an inline policy, the
-trust policy or the boundary that the update changed was changed again afterwards: the later change
-stays. An edit to anything the update did not change also stays, and does not fail the rollback.
+attached outside the stack before the update stays, also when the update declared it. A managed policy
+and a boundary go by their ARN, as `ManagedPolicyArns` and `PermissionsBoundary` name them, so one
+deleted and recreated under the ARN in the meantime is the one the rollback detaches or puts back. When
+an inline policy, the trust policy or the boundary that the update changed was changed again afterwards,
+the later change stays and the stack ends in `UPDATE_ROLLBACK_FAILED`. An edit to anything the update did
+not change also stays, and does not fail the rollback.
 
 Policies the update removed or replaced return only once their old permissions boundary is back. A
-boundary the update set stays while a managed policy the update attached, or one recreated under its
-ARN, is still attached, or while an inline policy the update wrote could not be put back.
+boundary the update set stays while a managed policy the update attached is still attached, or while an
+inline policy the update wrote could not be put back.
 `ContinueUpdateRollback` finishes the rollback once the cause is gone.
 
-An update that fails on the role itself is undone in the same way. A role that was deleted and
-recreated under the same name is left alone.
+An update that fails on the role itself is undone in the same way. The stack acts on the role its
+`RoleName` names, the schema's `primaryIdentifier` and all a handler is given, so a role deleted and
+created again under the name is the one an update, its rollback or a delete goes to; the `RoleId` the
+stack recorded has no say. The same holds for an `AWS::IAM::ServiceLinkedRole`.
 
-Deleting the stack, rolling back its creation or dropping the role from the template also leaves such a
-recreated role alone, with its policies, and reports the resource `DELETE_COMPLETE`. A stored stack
-without the role's ID deletes the role by name, and so does Cloud Control's `DeleteResource`.
+Deleting the stack, rolling back its creation or dropping the role from the template detaches the managed
+policies of the role of that name, deletes its inline ones and deletes it, and so does Cloud Control's
+`DeleteResource`.
 
 ## IAM user update rollback
 
 An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
-`PermissionsBoundary`, `Groups`, `Path` and `Tags`. The rollback finds a group by its ID: it follows
-one that was renamed after the update, and does not add the user to one that was recreated under the
-same name. A tag or path that was changed again after the update stays and fails the rollback, like
-an inline policy. `ContinueUpdateRollback` tries again what could not be restored, such as an inline
-policy or tag that had no room under the IAM quota.
+`PermissionsBoundary`, `Groups`, `Path` and `Tags`, on the user its `UserName` names, as the schema
+gives a user no ID at all. A group goes by its name, as `Groups` lists "group names": the rollback adds
+the user back to the group that holds the name, also one recreated under it. A group the update took the
+user out of and that was renamed since is not found under its old name, which fails the rollback, and
+one the update added the user to and that was renamed since keeps the user. A tag or path that was
+changed again after the update stays and fails the rollback, like an inline policy.
+`ContinueUpdateRollback` tries again what could not be restored, such as an inline policy or tag that
+had no room under the IAM quota.
 
 One step that fails does not stop the others, except where the user would end up with more rights.
 Policies and groups the update removed or replaced return only once their old permissions boundary is

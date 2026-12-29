@@ -76,7 +76,6 @@ class ApsScraperServiceTest {
             "global:\n  scrape_interval: 30s\nscrape_configs: []\n".getBytes(StandardCharsets.UTF_8));
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String ROLE_PREFIX = "AWSServiceRoleForAmazonPrometheusScraper_";
-    private static final String ROLE_ID_PREFIX = "AROASCRAPER";
 
     private final FakeCollectors collectors = new FakeCollectors();
     private final ScraperAccessEntries accessEntries = Mockito.mock(ScraperAccessEntries.class);
@@ -99,7 +98,6 @@ class ApsScraperServiceTest {
             IamRole role = new IamRole();
             role.setArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
                     + ROLE_PREFIX + invocation.getArgument(1));
-            role.setRoleId(ROLE_ID_PREFIX + invocation.getArgument(1));
             return role;
         });
         store = new ApsScraperStore(storageFactory);
@@ -240,35 +238,17 @@ class ApsScraperServiceTest {
 
         service.deleteScraper(REGION, scraperId, null);
 
-        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString(), any());
+        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString());
         service.reconcile();
-        // Only the role its create got: one made since under the same name has another id, and IAM leaves it.
-        verify(iam).deleteServiceLinkedRoleIfPresent(roleName(scraperId), ROLE_ID_PREFIX + scraperId.substring(2, 17));
-        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString());
-    }
-
-    @Test
-    void aScraperStoredBeforeItsRolesIdWasKeptLeavesTheRoleAsItIs() {
-        when(iam.ensureServiceLinkedRole(anyString(), anyString(), isNull())).thenAnswer(invocation -> {
-            IamRole role = new IamRole();
-            role.setArn("arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/"
-                    + ROLE_PREFIX + invocation.getArgument(1));
-            return role;
-        });
-        String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
-
-        service.deleteScraper(REGION, scraperId, null);
-
-        assertThrows(AwsException.class, () -> service.describeScraper(REGION, scraperId));
-        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString(), any());
-        verify(iam, never()).deleteServiceLinkedRoleIfPresent(anyString());
+        // The role its ARN names, as AMP describes the scraper's role by roleArn alone.
+        verify(iam).deleteServiceLinkedRoleIfPresent(roleName(scraperId));
     }
 
     @Test
     void aServiceLinkedRoleNotDeletedKeepsTheScraperDeletingUntilTheNextPass() {
         String scraperId = service.createScraper(REGION, request(CLUSTER, WORKSPACE, null)).getScraperId();
         doThrow(new IllegalStateException("storage")).doNothing().when(iam)
-                .deleteServiceLinkedRoleIfPresent(eq(roleName(scraperId)), anyString());
+                .deleteServiceLinkedRoleIfPresent(roleName(scraperId));
 
         service.deleteScraper(REGION, scraperId, null);
 
