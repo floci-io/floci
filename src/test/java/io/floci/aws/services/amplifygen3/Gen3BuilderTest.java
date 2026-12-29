@@ -183,8 +183,7 @@ class Gen3BuilderTest {
     }
 
     private Path buildRepository(String root, List<Commit> cloned) throws IOException {
-        Gen3Deployment fromGit = deployment.cloned(new GitSource("main", "https://git.example.com/shop.git", null, null,
-                null, null));
+        Gen3Deployment fromGit = deployment.withGit(new GitSource("main", "https://git.example.com/shop.git", null));
         return builder.buildRepository(fromGit, new ObjectMapper().createObjectNode()
                 .put("RootDirectory", root), work,
                 cloned::add);

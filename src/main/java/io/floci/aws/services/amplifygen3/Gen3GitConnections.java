@@ -4,10 +4,12 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.amplify.RepositoryClone;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.File;
@@ -27,6 +29,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -65,6 +68,7 @@ public class Gen3GitConnections {
     private final EmulatorConfig config;
     private final RegionResolver regionResolver;
     private final Clock clock;
+    private final SecureRandom random = new SecureRandom();
     private final Map<String, Authorization> begun = new ConcurrentHashMap<>();
 
     /** An authorization that waits for its token. */
@@ -132,9 +136,9 @@ public class Gen3GitConnections {
 
     /**
      * Connects the account {@code token} is of, or {@code organization} when that is not blank, and completes the
-     * authorization. Answers false when it was completed meanwhile.
+     * authorization. Answers nothing when it was completed meanwhile. One that is connected again keeps its webhook.
      */
-    boolean connect(String state, Authorization authorization, String token, String organization)
+    Optional<Gen3GitConnection> connect(String state, Authorization authorization, String token, String organization)
             throws GitProviderException {
         Gen3GitProvider provider = providers.get(authorization.provider());
         String user = provider.user(token);
@@ -144,12 +148,38 @@ public class Gen3GitConnections {
             throw new GitProviderException(Kind.FAILED, "The provider did not name the account.");
         }
         if (!begun.remove(state, authorization)) {
-            return false;
+            return Optional.empty();
         }
-        RequestScopes.runAs(authorization.accountId(), authorization.region(), () -> connections.put(
-                key(authorization.region(), authorization.provider(), owner), new Gen3GitConnection(
-                        authorization.region(), authorization.provider(), owner, !own, token)));
-        return true;
+        return Optional.of(RequestScopes.callAs(authorization.accountId(), authorization.region(), () -> {
+            String key = key(authorization.region(), authorization.provider(), owner);
+            // Connected twice at once, an account still has one webhook.
+            synchronized (connections) {
+                Optional<Gen3GitConnection> before = connections.get(key).filter(found -> found.webhook() != null);
+                Gen3GitConnection connection = new Gen3GitConnection(authorization.region(),
+                        authorization.provider(), owner, !own, token,
+                        before.map(Gen3GitConnection::webhook).orElseGet(this::secret),
+                        before.map(Gen3GitConnection::secret).orElseGet(this::secret));
+                connections.put(key, connection);
+                return connection;
+            }
+        }));
+    }
+
+    private String secret() {
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        return Base64Url.encode(bytes);
+    }
+
+    /** Where the provider delivers the events of the connection's repositories to. */
+    String payloadUrl(Gen3GitConnection connection) {
+        return config.effectiveBaseUrl() + Gen3GitWebhookController.PATH + "?t=" + connection.webhook();
+    }
+
+    /** The connection of a payload URL, with the account it is of. */
+    Optional<AccountEntry<Gen3GitConnection>> ofWebhook(String webhook) {
+        return webhook == null ? Optional.empty() : connections.scanAllAccountEntries(key -> true).stream()
+                .filter(entry -> webhook.equals(entry.value().webhook())).findFirst();
     }
 
     public PaginatedResult<Gen3GitConnection> list(Integer maxResults, String nextToken, String region) {
@@ -333,6 +363,34 @@ public class Gen3GitConnections {
                 throw refusal(e);
             }
         }
+    }
+
+    /** The repository in the source of an app when it is {@code path} and read with {@code connection}. */
+    Optional<GitSource> source(JsonNode source, Gen3GitConnection connection, String path, String branch) {
+        return source.valueStream()
+                .map(connected -> new GitSource(branch, connected.path("RepositoryUrl").stringValue(null),
+                        connected.path("Owner").stringValue(null)))
+                .filter(git -> connected(git.repositoryUrl(), git.owner(), connection.region())
+                        .filter(found -> found.connection().equals(connection)
+                                && found.repository().equalsIgnoreCase(path)).isPresent()).findFirst();
+    }
+
+    /** The message of a commit. A failure fails the delivery, since the message can say not to deploy the commit. */
+    String commitMessage(Gen3GitConnection connection, String repository, String commit) {
+        try {
+            return provider(connection).commitMessage(connection, repository, commit);
+        } catch (GitProviderException e) {
+            throw refusal(e);
+        }
+    }
+
+    /** The reference a provider keeps the commits of a pull request under. Null for a branch or a tag. */
+    String headOf(GitSource git) {
+        if (git.pullRequest() == null) {
+            return null;
+        }
+        return "refs/" + (GITLAB_URL.matcher(git.repositoryUrl()).matches() ? "merge-requests/" : "pull/")
+                + git.pullRequest() + "/head";
     }
 
     /** What Git signs in to the repository of a deployment with. Empty when its owner is not connected. */
