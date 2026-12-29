@@ -66,7 +66,9 @@ rule group.
 
 ## Scope
 
-WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. Pass `--scope` on every call; `CLOUDFRONT`-scoped requests target the partition's CloudFront region (`us-east-1`, or `cn-northwest-1` in China) as on real AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. See [AWS Partitions](../configuration/partitions.md).
+WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. For `aws wafv2 get-web-acl` and `aws wafv2 get-rule-group`, use either `--arn` alone or `--name`, `--scope` and `--id` together. Commands such as `aws wafv2 get-permission-policy` take `--resource-arn` and do not accept `--scope`.
+
+`CLOUDFRONT`-scoped requests target the partition's CloudFront region (`us-east-1`, or `cn-northwest-1` in China) as on real AWS. The `CLOUDFRONT` scope exists only where CloudFront does, the commercial and China partitions; elsewhere it is a `WAFInvalidParameterException`. See [AWS Partitions](../configuration/partitions.md).
 
 An [Amplify app](amplify.md) takes only a `CLOUDFRONT` web ACL, whichever Region the app is in: `AssociateWebACL` refuses a `REGIONAL` one with `WAFInvalidParameterException`.
 
@@ -80,7 +82,7 @@ An [Amplify app](amplify.md) takes only a `CLOUDFRONT` web ACL, whichever Region
 
 ## Resource names
 
-Creating, reading, updating or deleting a web ACL, IP set, regex pattern set or rule group requires a `Name` of 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`.
+When you specify a `Name` for a web ACL, IP set, regex pattern set or rule group, use 1-128 letters, digits, underscores or hyphens. Any other name is rejected with `WAFInvalidParameterException`, its `Field` naming the resource type (`WEB_ACL`, `IP_SET`, `REGEX_PATTERN_SET` or `RULE_GROUP`). The constraint is read from the AWS model, vendored by `tools/aws/regen_wafv2_shapes.py`.
 
 ## Tags
 
