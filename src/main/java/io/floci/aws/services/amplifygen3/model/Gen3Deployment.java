@@ -6,7 +6,8 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.util.Map;
 
 /**
- * A deployment of an uploaded zip to an environment, with the environment's variables as they were when it was made.
+ * A deployment of an uploaded zip or of a Git repository to an environment, with the environment's variables as they
+ * were when it was made. Of a zip {@code git} is null, and of a repository {@code sourceUploadId} is.
  * {@code reason} and {@code reasonCode} are null unless it failed or was cancelled, and the times until they come.
  */
 @RegisterForReflection
@@ -14,7 +15,12 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                              String arn, String sourceUploadId, String sourceType, String description,
                              Map<String, String> tags, Map<String, Variable> variables, String status, String reason,
                              String reasonCode, double createdAt, Double startedAt, Double endedAt,
-                             Double expiredAt, Double builtAt) {
+                             Double expiredAt, Double builtAt, GitSource git) {
+
+    /** The branch or tag to build, and its commit, whose members are null until the repository is cloned. */
+    @RegisterForReflection
+    public record GitSource(String ref, String repositoryUrl, String commitId, String commitMessage, String author) {
+    }
 
     /** The type of a source that Amplify builds. */
     public static final String SOURCE_CODE = "SOURCE_CODE";
@@ -32,14 +38,27 @@ public record Gen3Deployment(String accountId, String region, String appName, St
 
     public Gen3Deployment started(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
-                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null, null);
+                description, tags, variables, IN_PROGRESS, null, null, createdAt, now, null, null, null, git);
     }
 
     /** A build is done, and its files are deployed from {@code now} on. */
     public Gen3Deployment built(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
-                now);
+                now, git);
+    }
+
+    /** The repository is cloned, at {@code commit}. */
+    public Gen3Deployment cloned(GitSource commit) {
+        return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
+                description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
+                builtAt, commit);
+    }
+
+    /** Whether both wait for each other: all uploads are one source, and each branch of a repository is another. */
+    public boolean sameSource(Gen3Deployment other) {
+        return git == null ? other.git == null : other.git != null && git.ref().equals(other.git.ref())
+                && git.repositoryUrl().equals(other.git.repositoryUrl());
     }
 
     public boolean fromSource() {
@@ -49,18 +68,18 @@ public record Gen3Deployment(String accountId, String region, String appName, St
     public Gen3Deployment ended(String endStatus, String endReason, String endReasonCode, double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, endStatus, endReason, endReasonCode, createdAt, startedAt, now, null,
-                builtAt);
+                builtAt, git);
     }
 
     public Gen3Deployment expired(double now) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, tags, variables, EXPIRED, reason, reasonCode, createdAt, startedAt, endedAt, now,
-                builtAt);
+                builtAt, git);
     }
 
     public Gen3Deployment withTags(Map<String, String> changed) {
         return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
                 description, changed, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
-                builtAt);
+                builtAt, git);
     }
 }

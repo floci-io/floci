@@ -8,6 +8,7 @@ import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
@@ -355,8 +356,19 @@ public class AmplifyGen3Controller {
     private ObjectNode deploymentNode(Gen3Deployment deployment) {
         ObjectNode node = object().put("AppName", deployment.appName()).put("DeploymentId", deployment.id())
                 .put("DeploymentArn", deployment.arn()).put("EnvironmentName", deployment.environmentName());
-        node.putObject("SourceConfig").putObject("ManualUploadSource")
-                .put("SourceUploadId", deployment.sourceUploadId()).put("SourceType", deployment.sourceType());
+        ObjectNode source = node.putObject("SourceConfig");
+        if (deployment.git() == null) {
+            source.putObject("ManualUploadSource").put("SourceUploadId", deployment.sourceUploadId())
+                    .put("SourceType", deployment.sourceType());
+        } else {
+            GitSource git = deployment.git();
+            ObjectNode repository = source.putObject("GitSource").put("GitRef", git.ref())
+                    .put("RepositoryUrl", git.repositoryUrl());
+            if (git.commitId() != null) {
+                repository.put("CommitId", git.commitId()).put("CommitMessage", git.commitMessage())
+                        .put("Author", git.author());
+            }
+        }
         if (deployment.description() != null) {
             node.put("Description", deployment.description());
         }

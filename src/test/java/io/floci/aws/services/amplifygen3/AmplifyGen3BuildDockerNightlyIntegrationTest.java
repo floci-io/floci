@@ -1,6 +1,8 @@
 package io.floci.aws.services.amplifygen3;
 
 import com.github.dockerjava.api.DockerClient;
+import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.SimpleFileServer;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
@@ -17,11 +19,17 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -33,7 +41,10 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Builds an uploaded app in a container of the default build image, and serves what it made. */
 @QuarkusTest
@@ -123,6 +134,55 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         given().header("Host", host).redirects().follow(false).when().get("/old").then().statusCode(301);
         await("the server's log").atMost(Duration.ofMinutes(1)).untilAsserted(() ->
                 logOf("/preview/runtime-logs.local", id + "/web", "asked for /blog/1?a=b"));
+    }
+
+    @Test
+    void aBranchOfARepositoryIsBuiltAndServed(@TempDir Path folder) throws Exception {
+        Path work = Files.createDirectories(folder.resolve("work/web"));
+        Files.writeString(work.resolve("amplify.jsonc"), CONFIG);
+        Files.writeString(work.resolve("build.js"), BUILD);
+        for (String command : List.of("init --quiet --initial-branch=main work", "-C work add --all",
+                "-C work -c user.name=Ann -c user.email=t@example.com -c commit.gpgsign=false commit --quiet "
+                        + "--message=Page",
+                "clone --quiet --bare work www/site.git", "-C www/site.git update-server-info")) {
+            git(folder, command);
+        }
+        HttpServer repositories = SimpleFileServer.createFileServer(new InetSocketAddress(0),
+                folder.resolve("www").toRealPath(), SimpleFileServer.OutputLevel.NONE);
+        repositories.start();
+        try {
+            String url = "http://host.docker.internal:" + repositories.getAddress().getPort() + "/site.git";
+            gen3().body("{\"SourceConfig\":{\"GitHubSource\":{\"RepositoryUrl\":\"" + url + "\"}},"
+                    + "\"Web\":{\"BuildConfig\":{\"RootDirectory\":\"web\"}}}").when().patch("/apps/" + app).then()
+                    .statusCode(200);
+
+            String id = deployBranch("main");
+            ended(id, "SUCCEEDED").body("SourceConfig.GitSource.RepositoryUrl", equalTo(url))
+                    .body("SourceConfig.GitSource.CommitId", matchesPattern("[0-9a-f]{40}"))
+                    .body("SourceConfig.GitSource.CommitMessage", equalTo("Page"))
+                    .body("SourceConfig.GitSource.Author", equalTo("Ann"));
+            given().header("Host", id + "--" + app + ".amplify.app").when().get("/").then().statusCode(200)
+                    .body(equalTo("hello world"));
+
+            ended(deployBranch("gone"), "FAILED").body("StatusReasonCode", equalTo("GIT_CLONE_FAILED"));
+        } finally {
+            repositories.stop(0);
+        }
+    }
+
+    private String deployBranch(String branch) {
+        return gen3().body("{\"SourceConfig\":{\"GitSource\":{\"GitRef\":\"" + branch + "\"}}}").when()
+                .post(deployments()).then().statusCode(200).extract().path("DeploymentId");
+    }
+
+    private static void git(Path folder, String arguments) throws Exception {
+        List<String> command = new ArrayList<>(List.of("git"));
+        command.addAll(List.of(arguments.split(" ")));
+        Path log = folder.resolve("git.log");
+        Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true)
+                .redirectOutput(log.toFile()).start();
+        assertTrue(process.waitFor(1, TimeUnit.MINUTES));
+        assertEquals(0, process.exitValue(), Files.readString(log));
     }
 
     @Test

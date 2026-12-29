@@ -112,8 +112,9 @@ public class Gen3Aliases {
     }
 
     /**
-     * Routes the environment to a deployment that has just succeeded, if it follows the latest one. The first one gets
-     * the alias in any case, since a promotion needs an alias to change.
+     * Routes the environment to a deployment that has just succeeded, if it follows the latest one. One that a newer
+     * deployment of another source overtook is not the latest. The first one gets the alias in any case, since a
+     * promotion needs an alias to change.
      */
     void deployed(Gen3Deployment deployment) {
         String region = deployment.region();
@@ -122,10 +123,17 @@ public class Gen3Aliases {
         Optional<Gen3Alias> alias = current(region, deployment.appName(), deployment.environmentName());
         if (alias.isEmpty()) {
             store.putAlias(created(deployment, environment));
-        } else if (followsLatest(environment) && !alias.get().rolling() && !alias.get().serves(deployment.id())) {
+        } else if (followsLatest(environment) && !alias.get().rolling() && !alias.get().serves(deployment.id())
+                && newest(deployment)) {
             store.putAlias(moved(alias.get(), deployment.id(), Gen3Settings.preset(environment.settings()),
                     deployment.endedAt()));
         }
+    }
+
+    private boolean newest(Gen3Deployment succeeded) {
+        return store.ofEnvironment(succeeded.region(), succeeded.appName(), succeeded.environmentName()).stream()
+                .filter(deployment -> Gen3Deployment.SUCCEEDED.equals(deployment.status())).findFirst()
+                .filter(deployment -> deployment.id().equals(succeeded.id())).isPresent();
     }
 
     /**
