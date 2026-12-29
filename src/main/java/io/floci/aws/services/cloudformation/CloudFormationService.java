@@ -3170,13 +3170,10 @@ public class CloudFormationService implements ResourceProvider {
 
     // ── Private ───────────────────────────────────────────────────────────────
 
-    private void removeStackExports(Stack stack, String region) {
-        String accountId = ownerAccount(stack);
-        for (String exportName : stack.exportsSnapshot().keySet()) {
-            String logicalKey = exportKey(region, exportName);
-            exports.remove(accountExportKey(accountId, logicalKey));
-            exportBackend.deleteForAccount(accountId, logicalKey);
-        }
+    private void removeExport(String accountId, String region, String exportName) {
+        String logicalKey = exportKey(region, exportName);
+        exports.remove(accountExportKey(accountId, logicalKey));
+        exportBackend.deleteForAccount(accountId, logicalKey);
     }
 
     private String exportKey(String region, String exportName) {
@@ -3878,19 +3875,22 @@ public class CloudFormationService implements ResourceProvider {
                 }
             });
 
-            removeStackExports(stack, region);
             stack.replaceOutputs(newOutputs);
             stack.replaceExports(newExports);
             stack.replaceOutputExportNames(newOutputExportNames);
             recordDynamicReferenceDigests(stack, template, region);
             newExports.forEach((exportName, value) -> {
-                String logicalKey = region + ":" + exportName;
-                String exportKey = accountExportKey(accountId, logicalKey);
-                exports.put(exportKey, value);
+                String logicalKey = exportKey(region, exportName);
+                exports.put(accountExportKey(accountId, logicalKey), value);
                 exportBackend.putForAccount(accountId, logicalKey, value);
                 LOG.infov("Registered export {0} = {1} from stack {2}",
                         exportName, value, stack.getStackName());
             });
+            for (String exportName : oldExports.keySet()) {
+                if (!newExports.containsKey(exportName)) {
+                    removeExport(accountId, region, exportName);
+                }
+            }
 
             if (isCreate) {
                 stack.replaceTags(operationTags);
@@ -5028,27 +5028,28 @@ public class CloudFormationService implements ResourceProvider {
     private void restoreOutputAndExportState(
             Stack stack, String region, StackUpdateSnapshot previousState) {
         RuntimeException storageFailure = null;
-        for (String exportName : stack.exportsSnapshot().keySet()) {
-            String logicalKey = exportKey(region, exportName);
-            String key = accountExportKey(ownerAccount(stack), logicalKey);
-            exports.remove(key);
-            try {
-                exportBackend.deleteForAccount(ownerAccount(stack), logicalKey);
-            } catch (RuntimeException e) {
-                storageFailure = appendFailure(storageFailure, e);
-            }
-        }
-
+        String accountId = ownerAccount(stack);
+        Set<String> attemptedExports = stack.exportsSnapshot().keySet();
         stack.replaceOutputs(previousState.outputs());
         stack.replaceExports(previousState.exports());
         stack.replaceOutputExportNames(previousState.outputExportNames());
 
         for (Map.Entry<String, String> entry : previousState.exports().entrySet()) {
             String logicalKey = exportKey(region, entry.getKey());
-            String key = accountExportKey(ownerAccount(stack), logicalKey);
+            String key = accountExportKey(accountId, logicalKey);
             exports.put(key, entry.getValue());
             try {
-                exportBackend.putForAccount(ownerAccount(stack), logicalKey, entry.getValue());
+                exportBackend.putForAccount(accountId, logicalKey, entry.getValue());
+            } catch (RuntimeException e) {
+                storageFailure = appendFailure(storageFailure, e);
+            }
+        }
+        for (String exportName : attemptedExports) {
+            if (previousState.exports().containsKey(exportName)) {
+                continue;
+            }
+            try {
+                removeExport(accountId, region, exportName);
             } catch (RuntimeException e) {
                 storageFailure = appendFailure(storageFailure, e);
             }
@@ -5892,7 +5893,9 @@ public class CloudFormationService implements ResourceProvider {
             stack.setStatus("DELETE_COMPLETE");
             addEvent(stack, stack.getStackName(), stack.getStackId(),
                     STACK_TYPE, "DELETE_COMPLETE", null);
-            removeStackExports(stack, region);
+            for (String exportName : stack.exportsSnapshot().keySet()) {
+                removeExport(ownerAccount(stack), region, exportName);
+            }
             // Retained before it leaves the live map, never after: the other order leaves a window
             // in which the stack is in neither, and a ListStacks landing there loses it entirely.
             // Overlapping instead is harmless, since both maps hold this same Stack and listStacks
