@@ -42,6 +42,22 @@ public record RedshiftRoleCaller(String accountId, List<String> associatedRoleAr
         this(accountId, associatedRoleArns, null, null);
     }
 
+    /**
+     * The action the role of {@code command} must be allowed, as the paragraph of the guides giving its permission
+     * names it ({@code commandRoles}): {@code lambda:InvokeFunction} for {@code CREATE EXTERNAL FUNCTION}.
+     *
+     * @throws IllegalStateException when the vendored file gives the command no action, or more than one
+     */
+    public static String commandAction(String command) {
+        List<String> actions = given(TABLE, "commandRoles").valueStream()
+                .filter(entry -> command.equals(entry.path("command").asString()))
+                .map(entry -> entry.path("action").asString()).distinct().toList();
+        if (actions.size() != 1) {
+            throw new IllegalStateException(RESOURCE + " gives " + actions + " for " + command + ", not one action");
+        }
+        return actions.getFirst();
+    }
+
     /** Redshift assuming a role for this caller. */
     public ServiceCaller service() {
         AwsArnUtils.Arn resource = resourceArn == null ? null : AwsArnUtils.parse(resourceArn);
