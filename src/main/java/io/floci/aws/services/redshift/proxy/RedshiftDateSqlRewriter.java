@@ -10,6 +10,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Rewrites Redshift date syntax that PostgreSQL cannot parse directly:
@@ -91,17 +92,17 @@ public final class RedshiftDateSqlRewriter {
             "global", "local", "temp", "temporary", "unlogged"
     );
 
-    private enum RoutineKind {
+    enum RoutineKind {
         NONE,
         CREATE_ROUTINE,
         DO_BLOCK
     }
 
-    private record RoutineContext(RoutineKind kind, boolean isPlpgsql) {
-        private static final RoutineContext NONE = new RoutineContext(RoutineKind.NONE, false);
+    record RoutineContext(RoutineKind kind, boolean isPlpgsql) {
+        static final RoutineContext NONE = new RoutineContext(RoutineKind.NONE, false);
     }
 
-    private record Replacement(int start, int end, String text) {
+    record Replacement(int start, int end, String text) {
     }
 
     private RedshiftDateSqlRewriter() {
@@ -254,21 +255,9 @@ public final class RedshiftDateSqlRewriter {
                     sawRename = true;
                 }
             } else if (depth == 0 && tok.kind() == Kind.STRING) {
-                if (bodyDepth < MAX_ROUTINE_NESTING_DEPTH
-                        && (routineContext.kind() == RoutineKind.DO_BLOCK
-                                || (routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as")))) {
-                    String delimiter = extractDollarDelimiter(tok.text());
-                    if (delimiter != null) {
-                        String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
-                        String rewrittenInner = rewrite(inner, routineContext.isPlpgsql(), bodyDepth + 1);
-                        if (!rewrittenInner.equals(inner)) {
-                            replacements.add(new Replacement(
-                                    tok.start() + delimiter.length(),
-                                    tok.end() - delimiter.length(),
-                                    rewrittenInner));
-                        }
-                    }
-                }
+                boolean isPlpgsql = routineContext.isPlpgsql();
+                maybeRewriteRoutineBody(tok, prev, routineContext, bodyDepth,
+                        inner -> rewrite(inner, isPlpgsql, bodyDepth + 1), replacements);
             } else if (depth == 0 && inInsertInto && tok.kind() == Kind.IDENTIFIER) {
                 if (prev != null && !isSymbol(prev, ".")) {
                     sawInsertTableName = true;
@@ -431,7 +420,7 @@ public final class RedshiftDateSqlRewriter {
         replacements.add(new Replacement(tok.start(), tok.end(), replacement));
     }
 
-    private static RoutineContext detectRoutineContext(List<Token> tokens, int start, int end) {
+    static RoutineContext detectRoutineContext(List<Token> tokens, int start, int end) {
         int idx = start;
         while (idx < end && tokens.get(idx).kind() == Kind.INVALID) {
             idx++;
@@ -517,6 +506,34 @@ public final class RedshiftDateSqlRewriter {
                 && isWord(tokens.get(beforeTarget - 1), "select");
     }
 
+    static void maybeRewriteRoutineBody(
+            Token tok,
+            Token prev,
+            RoutineContext routineContext,
+            int bodyDepth,
+            UnaryOperator<String> rewriter,
+            List<Replacement> replacements) {
+        if (bodyDepth >= MAX_ROUTINE_NESTING_DEPTH) {
+            return;
+        }
+        if (routineContext.kind() != RoutineKind.DO_BLOCK
+                && !(routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as"))) {
+            return;
+        }
+        String delimiter = extractDollarDelimiter(tok.text());
+        if (delimiter == null) {
+            return;
+        }
+        String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
+        String rewrittenInner = rewriter.apply(inner);
+        if (!rewrittenInner.equals(inner)) {
+            replacements.add(new Replacement(
+                    tok.start() + delimiter.length(),
+                    tok.end() - delimiter.length(),
+                    rewrittenInner));
+        }
+    }
+
     private static String extractDollarDelimiter(String text) {
         String delimiter = RedshiftAuditSql.dollarDelimiter(text, 0);
         if (delimiter == null || text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
@@ -525,19 +542,19 @@ public final class RedshiftDateSqlRewriter {
         return delimiter;
     }
 
-    private static boolean isPgCatalogQualified(List<Token> tokens, int i) {
+    static boolean isPgCatalogQualified(List<Token> tokens, int i) {
         if (i < 2) {
             return false;
         }
         Token dot = tokens.get(i - 1);
         Token schema = tokens.get(i - 2);
-        if (!isSymbol(dot, ".") || !isWord(schema, "pg_catalog")) {
+        if (!isSymbol(dot, ".") || !isPgCatalogName(schema)) {
             return false;
         }
         return i < 3 || !isSymbol(tokens.get(i - 3), ".");
     }
 
-    private static int findStatementEnd(List<Token> tokens, int start) {
+    static int findStatementEnd(List<Token> tokens, int start) {
         for (int i = start; i < tokens.size(); i++) {
             if (isSymbol(tokens.get(i), ";")) {
                 return i;
@@ -549,7 +566,7 @@ public final class RedshiftDateSqlRewriter {
     private static boolean hasPgCatalogTableAlias(List<Token> tokens, int start, int end) {
         for (int i = start; i < end; i++) {
             Token tok = tokens.get(i);
-            if (isWord(tok, "as") && i + 1 < end && isWord(tokens.get(i + 1), "pg_catalog")) {
+            if (isWord(tok, "as") && i + 1 < end && isPgCatalogName(tokens.get(i + 1))) {
                 return true;
             }
             if ((isWord(tok, "from") || isWord(tok, "join")) && i + 1 < end) {
@@ -563,7 +580,7 @@ public final class RedshiftDateSqlRewriter {
                             && isIdentToken(tokens.get(cursor + 1))) {
                         cursor += 2;
                     }
-                    if (cursor < end && isWord(tokens.get(cursor), "pg_catalog")) {
+                    if (cursor < end && isPgCatalogName(tokens.get(cursor))) {
                         return true;
                     }
                 }
@@ -572,19 +589,23 @@ public final class RedshiftDateSqlRewriter {
         return false;
     }
 
+    private static boolean isPgCatalogName(Token tok) {
+        return isIdentToken(tok) && "pg_catalog".equals(tok.identifier());
+    }
+
     private static boolean isIdentToken(Token tok) {
         return tok.kind() == Kind.WORD || tok.kind() == Kind.IDENTIFIER;
     }
 
-    private static boolean isSymbol(Token tok, String expected) {
+    static boolean isSymbol(Token tok, String expected) {
         return tok != null && tok.kind() == Kind.SYMBOL && expected.equals(tok.text());
     }
 
-    private static boolean isWord(Token tok, String expectedLower) {
+    static boolean isWord(Token tok, String expectedLower) {
         return tok != null && tok.keyword(expectedLower);
     }
 
-    private static String lower(Token tok) {
+    static String lower(Token tok) {
         return tok.text().toLowerCase(Locale.ROOT);
     }
 
@@ -594,7 +615,7 @@ public final class RedshiftDateSqlRewriter {
                 || containsIgnoreCase(sql, "sysdate");
     }
 
-    private static boolean containsIgnoreCase(String haystack, String needle) {
+    static boolean containsIgnoreCase(String haystack, String needle) {
         int max = haystack.length() - needle.length();
         for (int i = 0; i <= max; i++) {
             if (haystack.regionMatches(true, i, needle, 0, needle.length())) {
@@ -604,7 +625,7 @@ public final class RedshiftDateSqlRewriter {
         return false;
     }
 
-    private static String applyReplacements(String sql, List<Replacement> replacements) {
+    static String applyReplacements(String sql, List<Replacement> replacements) {
         StringBuilder sb = new StringBuilder(sql.length() + replacements.size() * 12);
         int cursor = 0;
         for (Replacement r : replacements) {

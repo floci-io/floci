@@ -1763,3 +1763,13 @@ CREATE OR REPLACE FUNCTION pg_catalog.json_extract_array_element_text(json_strin
 RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT pg_catalog.json_extract_array_element_text(json_string, pos, false)
 $floci$;
+
+-- 23. Conditional expressions
+-- The proxy rewrites DECODE with several search values into a CASE over this lookup. Element 1 is the expression and
+-- the rest are its search values. Returns the subscript of the first match, treating two NULLs as equal, or NULL.
+CREATE OR REPLACE FUNCTION floci_internal.decode_index(candidates anyarray)
+RETURNS integer LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT array_position(candidates, candidates[1], 2)
+$floci$;
+
+GRANT EXECUTE ON FUNCTION floci_internal.decode_index(anyarray) TO PUBLIC;
