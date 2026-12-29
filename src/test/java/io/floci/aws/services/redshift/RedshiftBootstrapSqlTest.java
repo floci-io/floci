@@ -321,8 +321,9 @@ class RedshiftBootstrapSqlTest {
         }
         assertEquals(1, count(sql, "CREATE OR REPLACE AGGREGATE floci_internal.listagg(floci_internal.listagg_item)"));
         for (String helper : List.of("listagg(floci_internal.listagg_item)", "listagg_key(anyelement)",
-                "listagg(text)", "listagg_key(time without time zone)", "listagg_key(double precision)",
+                "listagg(text)", "listagg_key(time without time zone)", "ratio_to_report(double precision)",
                 "listagg_result(floci_internal.listagg_item[])", "ratio_to_report(double precision, double precision)",
+                "ratios(double precision[])", "median_middle(anyarray)",
                 "median_exact(anyarray)", "median_float(double precision[])", "median_date(date[])")) {
             assertEquals(1, count(sql, "GRANT EXECUTE ON FUNCTION floci_internal." + helper + " TO PUBLIC;"), helper);
         }

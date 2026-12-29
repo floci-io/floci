@@ -1831,35 +1831,10 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
     SELECT to_jsonb(value)
 $floci$;
 
+-- For every number type, and for BOOLEAN.
 CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value anyelement)
 RETURNS jsonb LANGUAGE sql STABLE AS $floci$
-    SELECT to_jsonb(value)
-$floci$;
-
-CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value numeric)
-RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
-    SELECT CASE value WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
-$floci$;
-
-CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value double precision)
-RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
-    SELECT CASE value WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
-$floci$;
-
--- Without these, PostgreSQL would take an integer for a double precision and lose the low digits of a BIGINT.
-CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value smallint)
-RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
-    SELECT to_jsonb(value)
-$floci$;
-
-CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value integer)
-RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
-    SELECT to_jsonb(value)
-$floci$;
-
-CREATE OR REPLACE FUNCTION floci_internal.listagg_key(value bigint)
-RETURNS jsonb LANGUAGE sql IMMUTABLE AS $floci$
-    SELECT to_jsonb(value)
+    SELECT CASE value::text WHEN 'NaN' THEN 'true'::jsonb WHEN 'Infinity' THEN 'false'::jsonb ELSE to_jsonb(value) END
 $floci$;
 
 -- A point in time or an interval is its number of seconds, because its text does not always sort as it does.
@@ -1941,54 +1916,61 @@ RETURNS double precision LANGUAGE sql IMMUTABLE STRICT AS $floci$
     SELECT value / nullif(total, 0)
 $floci$;
 
--- percentile_cont is not a window function in PostgreSQL, so MEDIAN is an aggregate of its own.
-CREATE OR REPLACE FUNCTION floci_internal.median_exact(items anyarray)
-RETURNS numeric LANGUAGE sql IMMUTABLE AS $floci$
-    WITH sorted AS (
-        SELECT array_agg(v::text::numeric ORDER BY v) AS v, count(*)::integer AS n
-        FROM unnest(items) AS u(v) WHERE v IS NOT NULL
-    )
-    SELECT v[(n + 1) / 2] + (v[n / 2 + 1] - v[(n + 1) / 2]) * 0.5 FROM sorted
+-- The ratios of a whole window in the order of its rows, for a value that must not be computed twice.
+CREATE OR REPLACE FUNCTION floci_internal.ratios(items double precision[])
+RETURNS double precision[] LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT array_agg(floci_internal.ratio_to_report(i.v, (SELECT sum(u.v) FROM unnest(items) AS u(v))) ORDER BY i.ord)
+    FROM unnest(items) WITH ORDINALITY AS i(v, ord)
 $floci$;
 
+CREATE OR REPLACE AGGREGATE floci_internal.ratio_to_report(double precision) (
+    SFUNC = pg_catalog.array_append, STYPE = double precision[], FINALFUNC = floci_internal.ratios);
+
+-- percentile_cont is not a window function in PostgreSQL, so MEDIAN is an aggregate of its own.
+-- This returns the two middle values, which are the same one when their number is odd. It is PL/pgSQL to keep its plan
+-- between groups: PostgreSQL plans an SQL function called by another again for each group.
+CREATE OR REPLACE FUNCTION floci_internal.median_middle(items anyarray)
+RETURNS anyarray LANGUAGE plpgsql IMMUTABLE AS $floci$
+DECLARE
+    sorted items%TYPE := ARRAY(SELECT u.v FROM unnest(items) AS u(v) WHERE u.v IS NOT NULL ORDER BY u.v);
+    n integer := cardinality(sorted);
+BEGIN
+    RETURN ARRAY[sorted[(n + 1) / 2], sorted[n / 2 + 1]];
+END
+$floci$;
+
+CREATE OR REPLACE FUNCTION floci_internal.median_exact(items anyarray)
+RETURNS numeric LANGUAGE sql IMMUTABLE AS $floci$
+    SELECT low::text::numeric + (high::text::numeric - low::text::numeric) * 0.5
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
+$floci$;
+
+-- The difference of two values with opposite signs can overflow, and the sum of two with the same sign.
 CREATE OR REPLACE FUNCTION floci_internal.median_float(items double precision[])
 RETURNS double precision LANGUAGE sql IMMUTABLE AS $floci$
-    WITH sorted AS (
-        SELECT array_agg(v ORDER BY v) AS v, count(*)::integer AS n FROM unnest(items) AS u(v) WHERE v IS NOT NULL
-    ), middle AS (
-        SELECT v[(n + 1) / 2] AS low, v[n / 2 + 1] AS high FROM sorted
-    )
-    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) * 0.5 END FROM middle
+    SELECT CASE WHEN low = high THEN low
+                WHEN low < 0 AND high > 0 THEN (low + high) * 0.5
+                ELSE low + (high - low) * 0.5 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.median_date(items date[])
 RETURNS date LANGUAGE sql IMMUTABLE AS $floci$
-    WITH sorted AS (
-        SELECT array_agg(v ORDER BY v) AS v, count(*)::integer AS n FROM unnest(items) AS u(v) WHERE v IS NOT NULL
-    ), middle AS (
-        SELECT v[(n + 1) / 2] AS low, v[n / 2 + 1] AS high FROM sorted
-    )
-    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) / 2 END FROM middle
+    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) / 2 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.median_timestamp(items timestamp without time zone[])
 RETURNS timestamp without time zone LANGUAGE sql IMMUTABLE AS $floci$
-    WITH sorted AS (
-        SELECT array_agg(v ORDER BY v) AS v, count(*)::integer AS n FROM unnest(items) AS u(v) WHERE v IS NOT NULL
-    ), middle AS (
-        SELECT v[(n + 1) / 2] AS low, v[n / 2 + 1] AS high FROM sorted
-    )
-    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) * 0.5 END FROM middle
+    SELECT CASE WHEN low = high THEN low ELSE low + (high - low) * 0.5 END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
 $floci$;
 
 CREATE OR REPLACE FUNCTION floci_internal.median_timestamptz(items timestamp with time zone[])
 RETURNS timestamp with time zone LANGUAGE sql STABLE AS $floci$
-    WITH sorted AS (
-        SELECT array_agg(v ORDER BY v) AS v, count(*)::integer AS n FROM unnest(items) AS u(v) WHERE v IS NOT NULL
-    ), middle AS (
-        SELECT v[(n + 1) / 2] AS low, v[n / 2 + 1] AS high FROM sorted
-    )
-    SELECT CASE WHEN low = high THEN low ELSE low + make_interval(secs => extract(epoch FROM high - low)::double precision * 0.5) END FROM middle
+    SELECT CASE WHEN low = high THEN low
+                ELSE low + make_interval(secs => extract(epoch FROM high - low)::double precision * 0.5) END
+    FROM (SELECT m.v[1] AS low, m.v[2] AS high FROM floci_internal.median_middle(items) AS m(v)) AS middle
 $floci$;
 
 CREATE OR REPLACE AGGREGATE pg_catalog.median(smallint) (
@@ -2019,11 +2001,6 @@ GRANT USAGE ON TYPE floci_internal.listagg_item TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(text) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(anyelement) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg(text) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(numeric) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(double precision) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(smallint) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(integer) TO PUBLIC;
-GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(bigint) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(time without time zone) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(date) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(timestamp without time zone) TO PUBLIC;
@@ -2033,6 +2010,9 @@ GRANT EXECUTE ON FUNCTION floci_internal.listagg_key(interval) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg_result(floci_internal.listagg_item[]) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.listagg(floci_internal.listagg_item) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.ratio_to_report(double precision, double precision) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.ratios(double precision[]) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.ratio_to_report(double precision) TO PUBLIC;
+GRANT EXECUTE ON FUNCTION floci_internal.median_middle(anyarray) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.median_exact(anyarray) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.median_float(double precision[]) TO PUBLIC;
 GRANT EXECUTE ON FUNCTION floci_internal.median_date(date[]) TO PUBLIC;

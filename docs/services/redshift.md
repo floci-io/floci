@@ -529,7 +529,9 @@ SELECT APPROXIMATE COUNT(DISTINCT buyerid) FROM sales;
 ```
 
 Floci accepts some queries that Redshift refuses: several of these functions with different `ORDER BY` values in one
-query, together with other `DISTINCT` aggregates, or with an `ORDER BY` in their `OVER` clause. The
+query, together with other `DISTINCT` aggregates, or with an `ORDER BY` in their `OVER` clause. Redshift documents the
+`LISTAGG` delimiter as a string constant; Floci does not check that, and a delimiter that differs per row is used as
+is. The
 `enable_large_strings_opt_in` parameter, which raises the `LISTAGG` limit, is not supported. All of them except
 `MEDIAN` are rewritten by the proxy, which does not read the query of an `UNLOAD` or a string that a procedure runs
 with `EXECUTE`, so they fail there.

@@ -63,6 +63,24 @@ class RedshiftAggregateSqlRewriterTest {
     }
 
     @Test
+    void anArgumentThatOnlyMentionsRatioToReportIsRewritten() {
+        for (String argument : new String[] {"ratio_to_report_amount", "t.ratio_to_report", "\"ratio_to_report\"",
+                "CASE a WHEN 'ratio_to_report(' THEN 1 END", "a /* ratio_to_report(a) */"}) {
+            assertEquals("SELECT floci_internal.ratio_to_report((" + argument + ")::float8, SUM((" + argument
+                    + ")::float8) OVER ()) FROM t", rewrite("SELECT RATIO_TO_REPORT(" + argument + ") OVER () FROM t"));
+        }
+    }
+
+    @Test
+    void aRandomRatioIsWrittenOnce() {
+        assertEquals("SELECT (floci_internal.ratio_to_report((q * RANDOM())::float8) OVER (PARTITION BY s))"
+                        + "[row_number() OVER (PARTITION BY s)] FROM t",
+                rewrite("SELECT RATIO_TO_REPORT(q * RANDOM()) OVER (PARTITION BY s) FROM t"));
+        assertEquals("SELECT floci_internal.ratio_to_report((random)::float8, SUM((random)::float8) OVER ()) FROM t",
+                rewrite("SELECT RATIO_TO_REPORT(random) OVER () FROM t"));
+    }
+
+    @Test
     void countsAnApproximateCountExactly() {
         assertEquals("SELECT COUNT(DISTINCT a), count (distinct b) FROM t",
                 rewrite("SELECT APPROXIMATE COUNT(DISTINCT a), approximate  count (distinct b) FROM t"));

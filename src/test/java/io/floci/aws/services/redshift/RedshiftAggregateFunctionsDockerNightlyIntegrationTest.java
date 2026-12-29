@@ -101,6 +101,29 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
             assertEquals(List.of("0.25", "0.75"), column(statement, "SELECT RATIO_TO_REPORT(v) OVER () "
                     + "FROM (VALUES ('1'::varchar), ('3')) AS t(v) ORDER BY v"));
             assertNull(column(statement, "SELECT RATIO_TO_REPORT(NULL) OVER ()").getFirst());
+            assertEquals(List.of("0.25", "0.75"), column(statement, "SELECT RATIO_TO_REPORT(ratio_to_report_amount) "
+                    + "OVER () FROM (VALUES (1), (3)) AS t(ratio_to_report_amount) ORDER BY 1"));
+        }
+    }
+
+    @Test
+    void ratioToReportReadsARandomValueOncePerRow() throws Exception {
+        try (Connection connection = connect("aggrandom"); Statement statement = connection.createStatement()) {
+            assertEquals(List.of("1.000000", "1.000000"), column(statement, "SELECT ROUND(SUM(r)::numeric, 6) FROM ("
+                    + "SELECT g % 2 AS p, RATIO_TO_REPORT(RANDOM()) OVER (PARTITION BY g % 2) AS r "
+                    + "FROM generate_series(1, 200) AS g) AS t GROUP BY p"));
+        }
+    }
+
+    @Test
+    void medianOfTheLargestDoublesDoesNotOverflow() throws Exception {
+        try (Connection connection = connect("aggmedian"); Statement statement = connection.createStatement()) {
+            for (String[] row : new String[][] {{"-1e308", "1e308", "0.0"}, {"1e308", "1.5e308", "1.25E308"},
+                    {"-1.5e308", "-1e308", "-1.25E308"}, {"-1", "2", "0.5"}, {"5", "Infinity", "Infinity"},
+                    {"-Infinity", "5", "-Infinity"}, {"-Infinity", "Infinity", "NaN"}}) {
+                assertEquals(Double.valueOf(row[2]), Double.valueOf(column(statement, "SELECT MEDIAN(v) FROM (VALUES ('"
+                        + row[0] + "'::float8), ('" + row[1] + "')) AS t(v)").getFirst()), row[0] + ", " + row[1]);
+            }
         }
     }
 

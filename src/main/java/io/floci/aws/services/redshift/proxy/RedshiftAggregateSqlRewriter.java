@@ -22,7 +22,9 @@ import java.util.Set;
  *       deduplicates its rows itself, because PostgreSQL takes neither {@code ORDER BY} nor {@code DISTINCT} in a
  *       window aggregate. The {@code OVER} clause stays after it as written.</li>
  *   <li>{@code RATIO_TO_REPORT(x) OVER (...)} passes {@code x} and {@code SUM(x) OVER (...)}, both as
- *       {@code DOUBLE PRECISION}, since a {@code SUM} of {@code REAL} would lose small values.</li>
+ *       {@code DOUBLE PRECISION}, since a {@code SUM} of {@code REAL} would lose small values. When {@code x} calls
+ *       {@code RANDOM}, which would give the two a different value, an aggregate returns the ratios of all rows and
+ *       {@code row_number()} picks the one of the current row.</li>
  *   <li>{@code APPROXIMATE COUNT(DISTINCT x)} is counted exactly.</li>
  * </ul>
  *
@@ -199,8 +201,7 @@ final class RedshiftAggregateSqlRewriter {
                                                   int expressionDepth) {
         ParsedCall call = RedshiftConditionalSqlRewriter.parseCall(sql, tokens, name + 1);
         // The argument is written twice, so a nested call, which no window function takes, would grow exponentially.
-        if (call == null || call.args().size() != 1
-                || RedshiftDateSqlRewriter.containsIgnoreCase(call.args().getFirst(), "ratio_to_report")) {
+        if (call == null || call.args().size() != 1 || hasCall(call.args().getFirst(), "ratio_to_report")) {
             return null;
         }
         int over = call.closeParenIndex() + 1;
@@ -214,7 +215,22 @@ final class RedshiftAggregateSqlRewriter {
         String value = "(" + rewrite(call.args().getFirst(), bodyDepth, expressionDepth + 1) + ")::float8";
         String window = rewrite(sql.substring(tokens.get(over).start(), tokens.get(last).end()), bodyDepth,
                 expressionDepth + 1);
+        if (hasCall(call.args().getFirst(), "random")) {
+            // Only here, because the array of ratios is slow to carry through a query with several windows.
+            return new Rewritten(last, "(floci_internal.ratio_to_report(" + value + ") " + window
+                    + ")[row_number() " + window + "]");
+        }
         return new Rewritten(last, "floci_internal.ratio_to_report(" + value + ", SUM(" + value + ") " + window + ")");
+    }
+
+    private static boolean hasCall(String sql, String function) {
+        List<Token> tokens = RedshiftAuditSql.tokens(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (isWordAt(tokens, i, function) && isSymbolAt(tokens, i + 1, "(")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The index of the parenthesis closing the one at {@code open}, or -1 when the statement ends before it. */
