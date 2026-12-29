@@ -377,7 +377,13 @@ cluster's Zeppelin serves HTTPS alone (see **Zeppelin**), as the Management Guid
 `zeppelin.server.ssl.port` 8890 from that release and "By default, Zeppelin supports TLS when you enable in-transit
 encryption in your EMR cluster": its `zeppelin-site.xml` gets `zeppelin.ssl` `true` and the key store, its type and
 its passwords, that the primary node's `ssl-server.xml` names, read as for Livy, before the cluster's `zeppelin-site`,
-and Floci's route to it reaches it over HTTPS, taking its certificate as it is. Certificates
+and Floci's route to it reaches it over HTTPS, taking its certificate as it is. From `emr-7.3.0` the cluster's Oozie
+serves HTTPS too (see **Oozie**), as the Management Guide's table lists `oozie.https.port` 11443 from that release:
+its `oozie-site.xml` gets `oozie.https.enabled` `true` and the key store and its password that the primary node's
+`ssl-server.xml` names, read as for Livy, before the cluster's `oozie-site`; Floci's route to it and Hue's Oozie editor
+reach it over HTTPS on that port, taking its certificate as it is, Hue's `[liboozie]` getting `ssl_cert_ca_verify`
+`false` under the cluster's own `hue-ini`, and its launchers still call it back over HTTP, as their callback URLs, "by
+default, they are over HTTP, even with In-Transit Encryption enabled" (Release Guide). Certificates
 that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
 them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
 them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
@@ -1569,10 +1575,17 @@ holding the driver and its executors, or a command or a script. The cluster itse
   name, as
   `ListInstances` gives it, as on EMR: its name node `hdfs://<name>:8020`, its resource manager `<name>:8032`. It
   listens on 11000, or the `oozie.http.port` the cluster's `oozie-site` names. A step reaches its web services API at
-  `http://<name>:<port>/oozie`. Clients outside the cluster reach it, which the `oozie` command's `-oozie` URL and
+  `http://<name>:<port>/oozie`. From `emr-7.3.0`, with a security configuration's in-transit encryption whose
+  certificates are `PEM`, it serves HTTPS too, as on EMR, on 11443, or the `oozie.https.port` the cluster's `oozie-site`
+  names, with the primary node's key store, whose key it opens with the store's password, which Floci's key store
+  shares; its HTTP port then takes only its launchers' callbacks, which stay on HTTP, and answers its web services API
+  with a `403` (measured on Bigtop's Oozie 5.2.1). A step then reaches that API at `https://<name>:<port>/oozie`, and
+  Floci reaches it over HTTPS, taking its certificate as it is; an `oozie.https.enabled` the cluster's `oozie-site` sets
+  turns HTTPS on or off over that, as "you can disable SSL for Oozie by setting the oozie.https.enabled property to
+  false in cluster configuration". Clients outside the cluster reach it, which the `oozie` command's `-oozie` URL and
   `OOZIE_URL` take, at `http://<cluster-id>.emr-oozie.<floci-host>:<port>/oozie`, which Floci's certificate covers with
-  `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is
-  not supported on Amazon EMR", and Floci's Oozie has none either.
+  `*.emr-oozie.localhost` and `*.emr-oozie.localhost.floci.io`, as for HBase. "The Oozie native web interface is not
+  supported on Amazon EMR", and Floci's Oozie has none either.
   Until the server answers, the host answers with a `503`. A server that ends while its cluster runs does not start
   again until a reconfiguration of its master group changes its settings, and the host then answers with a `403` saying
   how it ended. The server takes no credentials, and on AWS only those who reach the primary node's network reach it, so
@@ -1996,16 +2009,22 @@ holding the driver and its executors, or a command or a script. The cluster itse
   server sends nothing back to for a minute with a `502`, as for the other application interfaces it carries, so a
   paragraph run with `POST /api/notebook/run/<note>/<paragraph>`, which answers once the paragraph has ended, is cut off
   when it runs longer; `POST /api/notebook/job/<note>/<paragraph>` runs it without waiting.
-- **Oozie is Apache Bigtop's 5.2.1 build, on Java 8, in a container of its own, and only with `oozie.enabled`.**
-  Floci downloads Bigtop's Oozie for every release (see **Oozie**), where EMR ships each release's own build, and runs
-  it on Java 8, so an `oozie-env` that exports a Java 17 `JAVA_HOME`, as EMR's own runs on, stops the server. Its
-  container shares the primary node's network, so a step reaches it at the primary node's name and port 11000, but not
-  at `localhost`, as a Floci step runs in a container of its own rather than on the node. Its database is Derby in the
-  server's container, and goes with its workflows' records when the server stops, with its cluster's end or Floci's; the
-  sharelib stays in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of Bigtop's Oozie,
-  built for Spark 3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars where its image
-  has them. The server serves plain HTTP, and a client reaches it over HTTPS only through Floci with its TLS on. An
-  `emr-5.36.2` cluster runs none, its Hadoop 2.10.1 being older than Bigtop's Oozie runs on.
+- **Oozie is Apache Bigtop's 5.2.1 build, on Java 8, in a container of its own, and only with `oozie.enabled`.** Floci
+  downloads Bigtop's Oozie for every release (see **Oozie**), where EMR ships each release's own build, and runs it on
+  Java 8, so an `oozie-env` that exports a Java 17 `JAVA_HOME`, as EMR's own runs on, stops the server. Its container
+  shares the primary node's network, so a step reaches it at the primary node's name and port 11000, or 11443 over
+  HTTPS, but not at `localhost`, as a Floci step runs in a container of its own rather than on the node. Its database is
+  Derby in the server's container, and goes with its workflows' records when the server stops, with its cluster's end or
+  Floci's; the sharelib stays in the cluster's HDFS. Its sharelib's Spark is the cluster's, which the Spark action of
+  Bigtop's Oozie, built for Spark 3.2, runs; the Hive, Hive 2, HCatalog, Pig and Sqoop actions have the cluster's jars
+  where its image has them. Without in-transit encryption from `emr-7.3.0` the server serves plain HTTP, as EMR's does,
+  so a client reaches it over HTTPS only through Floci with its TLS on. Over HTTPS, Bigtop's `oozie` command has no
+  `--insecure`, which EMR's client has from `emr-7.3.0` (OOZIE-3674), so a step's `oozie` command trusts the cluster's
+  certificate through Java's own settings, an `OOZIE_CLIENT_OPTS` whose `-Djavax.net.ssl.trustStore` and
+  `-Djavax.net.ssl.trustStorePassword` name the trust store and its password the node's `ssl-client.xml` names; and the
+  server reads no `oozie.https.keystore.type` or `oozie.https.truststore.type`, which EMR's reads from that release
+  (OOZIE-3677), so a key store of the cluster's own is a JKS one. An `emr-5.36.2` cluster runs none, its Hadoop 2.10.1
+  being older than Bigtop's Oozie runs on.
 - **Hue runs from the Hue project's image, beside the primary node, and only with `hue.enabled`.** Its database is
   SQLite, in a volume of the cluster's, where EMR's is MySQL on the primary node, so its users and saved documents
   stay while the cluster does and go when it ends. Its container starts as root, to give that volume to the image's

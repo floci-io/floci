@@ -148,8 +148,9 @@ final class EmrHue {
      * for Hue's Spark notebook, its Oozie server, for Hue's Oozie editor, and its HiveServer2, for Hue's Hive editor,
      * on that node at {@code livyPort}, {@code ooziePort} and {@code hiveServerPort}, each where it is not 0, as "To
      * use the Hue Notebook for Spark, you must install Hue with Livy and Spark", the first over HTTPS where {@code
-     * livyTls} ({@link EmrLivy#TLS_VARIABLE}) and the last over TLS where {@code hiveServerTls} ({@link #hiveSite}),
-     * their certificates taken as they are, as those below; and its S3 browser on Floci's S3 where {@code s3} is not
+     * livyTls} ({@link EmrLivy#TLS_VARIABLE}), the second where {@code oozieTls} ({@link EmrOozie#https}) and the
+     * last over TLS where {@code hiveServerTls} ({@link #hiveSite}), their certificates taken as they are, as those
+     * below; and its S3 browser on Floci's S3 where {@code s3} is not
      * null ({@link S3}). Its ResourceManager is reached over HTTPS where {@code yarnHttps}, its JobHistory server on
      * its HTTPS port where {@code jobHistoryHttps} and its Spark History Server on its own where {@code
      * sparkHistoryHttps} ({@link EmrClusterStorage#yarnHttps}, {@link EmrClusterStorage#jobHistoryHttps}, {@link
@@ -157,8 +158,8 @@ final class EmrHue {
      * for them, and the cluster's certificates need not name the primary node.
      */
     static String flociIni(String host, boolean sparkHistory, boolean sparkHistoryHttps, boolean yarnHttps,
-                           boolean jobHistoryHttps, int livyPort, boolean livyTls, int ooziePort, int hiveServerPort,
-                           boolean hiveServerTls, S3 s3) {
+                           boolean jobHistoryHttps, int livyPort, boolean livyTls, int ooziePort, boolean oozieTls,
+                           int hiveServerPort, boolean hiveServerTls, S3 s3) {
         String yarn = (yarnHttps ? "https://" : "http://") + host + ":" + EmrClusterStorage.RESOURCE_MANAGER_WEB_PORT;
         // The image's key emptied, as Hue reads the script's only where no key is set.
         StringBuilder ini = new StringBuilder()
@@ -198,7 +199,11 @@ final class EmrHue {
             }
         }
         if (ooziePort > 0) {
-            ini.append("[liboozie]\noozie_url=http://").append(host).append(':').append(ooziePort).append("/oozie\n");
+            ini.append("[liboozie]\noozie_url=").append(oozieTls ? "https://" : "http://").append(host).append(':')
+                    .append(ooziePort).append("/oozie\n");
+            if (oozieTls) {
+                ini.append("ssl_cert_ca_verify=false\n");
+            }
         }
         if (hiveServerPort > 0) {
             ini.append("[beeswax]\nhive_server_host=").append(host).append("\nhive_server_port=").append(hiveServerPort)
