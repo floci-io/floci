@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
@@ -21,16 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies GetAccountAuthorizationDetails against the real wire shape (UserDetail, GroupDetail,
- * RoleDetail, ManagedPolicyDetail). IAM state is shared across the whole test suite and the action
- * lists every account's entities, so every assertion locates its own entities by name or ARN, with
- * a Groovy {@code find} or through {@link #detailNames}, rather than asserting on the response as a
- * whole.
+ * RoleDetail, ManagedPolicyDetail). A dedicated account keeps fixtures from other suites
+ * from filling the first page of unfiltered results.
  */
 @QuarkusTest
 class GetAccountAuthorizationDetailsIntegrationTest {
 
     private static final String IAM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + TestAccounts.randomId() + "/20260227/us-east-1/iam/aws4_request";
 
     private static final String TRUST_POLICY =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
