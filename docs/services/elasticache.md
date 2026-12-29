@@ -88,6 +88,23 @@ check, is refused the same way. The client's password or token never reaches the
 relays the command with the backend user's private credentials instead. A cache
 without authentication relays these commands to the engine as sent.
 
+## Changing the AUTH token
+
+`ModifyReplicationGroup` with an `AuthToken` changes the token of a replication group, as `AuthTokenUpdateStrategy`
+says:
+
+- `ROTATE`, the default: the new token is taken beside the newest one before it, any older one no more. A group that
+  asked for no token stays open to clients without one, whatever they give, until a `SET`.
+- `SET`: only the token of the last `ROTATE` is taken, and every new connection needs it. The request gives that token;
+  it is refused with another one (`InvalidParameterValue`) and without a `ROTATE` before.
+- `DELETE`, without a token: both go, as the group moves to a user group in the same request.
+
+The change takes effect at once, also without `ApplyImmediately`, and connections that are open stay open. From a
+`ROTATE` to its `SET` the group answers with `PendingModifiedValues.AuthTokenStatus` as `ROTATING`. The group has
+to require encryption in transit and run Valkey 7.2, Redis 5.0.6 or newer, and a token has 16 to 128 printable
+characters without `/`, `"`, `@` and `%`. AWS documents these conditions but not the error codes of all of them; Floci
+answers `InvalidParameterCombination` or `InvalidParameterValue`.
+
 ## Supported Management Actions
 
 <!-- floci:actions:start -->
@@ -96,7 +113,7 @@ without authentication relays these commands to the engine as sent.
 | `ValidateIamAuthToken` | Validate an IAM auth token (data-plane auth) |
 | `CreateReplicationGroup` | Start a new Redis/Valkey cluster; `AtRestEncryptionEnabled`, `KmsKeyId` (resolved to the key ARN), `SnapshotRetentionLimit`, `SnapshotWindow`, `Tags`, `UserGroupIds` and `LogDeliveryConfigurations` are kept and returned, with the group `ARN`. Each enabled log delivery configuration reads back as `active`, or as `error` with a `Message` when it names a CloudWatch Logs group that does not exist (the group is not created); Floci delivers no logs. `UserGroupIds` needs `TransitEncryptionEnabled` or an `AuthToken` |
 | `DescribeReplicationGroups` | List clusters and their connection info |
-| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. Changing the AUTH token (`ROTATE`, `SET`) is not supported |
+| `ModifyReplicationGroup` | Modify `SnapshotRetentionLimit` and `SnapshotWindow`, and the associated user groups (`UserGroupIdsToAdd`, `UserGroupIdsToRemove`, `RemoveUserGroups`). A cache with user groups no longer takes its AUTH token, `AuthTokenUpdateStrategy=DELETE` removes the token when adding a user group, and removing the last user group leaves the cache without access control. `AuthToken` changes the AUTH token, see [Changing the AUTH token](#changing-the-auth-token) |
 | `IncreaseReplicaCount` | Raise a cluster-mode-disabled group's replicas to `NewReplicaCount` (up to 5), with `ApplyImmediately=true`. See [Replicas and failover](#replicas-and-failover) |
 | `DecreaseReplicaCount` | Lower a cluster-mode-disabled group's replicas to `NewReplicaCount`, with `ApplyImmediately=true`; `ReplicasToRemove` is not supported |
 | `TestFailover` | Promote the next member of node group `0001` of a cluster-mode-disabled group with automatic failover enabled |

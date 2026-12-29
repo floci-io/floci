@@ -11,6 +11,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elasticache.model.AuthMode;
+import io.floci.aws.services.elasticache.model.AuthTokenUpdate;
 import io.floci.aws.services.elasticache.model.CacheCluster;
 import io.floci.aws.services.elasticache.model.CacheParameterGroup;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
@@ -293,12 +294,11 @@ public class ElastiCacheQueryHandler {
                     params.getFirst("TransitEncryptionMode"),
                     params.containsKey("TransitEncryptionEnabled")
                             ? Boolean.parseBoolean(params.getFirst("TransitEncryptionEnabled")) : null);
-            // AuthToken with ROTATE or SET is not modelled yet; DELETE moves the cache to user groups
             ReplicationGroup group = service.modifyReplicationGroup(groupId,
                     userGroupIdsToAdd.isEmpty() ? null : userGroupIdsToAdd,
                     userGroupIdsToRemove.isEmpty() ? null : userGroupIdsToRemove,
                     Boolean.parseBoolean(params.getFirst("RemoveUserGroups")),
-                    "DELETE".equals(params.getFirst("AuthTokenUpdateStrategy")),
+                    AuthTokenUpdate.of(params.getFirst("AuthToken"), params.getFirst("AuthTokenUpdateStrategy")),
                     settings,
                     optionalSecurityGroupIds(params));
             String result = replicationGroupXml(group);
@@ -1337,7 +1337,7 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
 
     // a cache uses either AUTH or user groups (RBAC), so attaching a user group turns the token off
     private static boolean authTokenEnabled(ReplicationGroup g) {
-        return g.getAuthMode() == AuthMode.PASSWORD && g.getUserGroupIds().isEmpty();
+        return (g.getAuthMode() == AuthMode.PASSWORD || g.getAuthToken() != null) && g.getUserGroupIds().isEmpty();
     }
 
     private static String logDeliveryConfigurationsXml(List<LogDeliveryConfiguration> configurations) {
@@ -1380,6 +1380,9 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                   .elem("MultiAZ", g.isMultiAzEnabled() ? "enabled" : "disabled")
                   .elem("AutomaticFailover", g.isAutomaticFailoverEnabled() ? "enabled" : "disabled")
                   .elem("SnapshotRetentionLimit", (long) g.getSnapshotRetentionLimit());
+        if (authTokenEnabled && g.rotatesAuthToken()) {
+            xml.start("PendingModifiedValues").elem("AuthTokenStatus", "ROTATING").end("PendingModifiedValues");
+        }
         if (g.getTransitEncryptionMode() != null) {
             xml.elem("TransitEncryptionMode", g.getTransitEncryptionMode());
         }
