@@ -10,6 +10,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * Rewrites Redshift date syntax that PostgreSQL cannot parse directly:
@@ -73,7 +74,7 @@ public final class RedshiftDateSqlRewriter {
             "greatest", "least", "coalesce", "nullif", "check"
     );
 
-    static final int MAX_ROUTINE_NESTING_DEPTH = 16;
+    private static final int MAX_ROUTINE_NESTING_DEPTH = 16;
 
     private static final Set<String> PLPGSQL_EXPRESSION_LEADING_KEYWORDS = Set.of(
             "if", "elsif", "elseif", "while", "perform", "assert"
@@ -254,21 +255,9 @@ public final class RedshiftDateSqlRewriter {
                     sawRename = true;
                 }
             } else if (depth == 0 && tok.kind() == Kind.STRING) {
-                if (bodyDepth < MAX_ROUTINE_NESTING_DEPTH
-                        && (routineContext.kind() == RoutineKind.DO_BLOCK
-                                || (routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as")))) {
-                    String delimiter = extractDollarDelimiter(tok.text());
-                    if (delimiter != null) {
-                        String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
-                        String rewrittenInner = rewrite(inner, routineContext.isPlpgsql(), bodyDepth + 1);
-                        if (!rewrittenInner.equals(inner)) {
-                            replacements.add(new Replacement(
-                                    tok.start() + delimiter.length(),
-                                    tok.end() - delimiter.length(),
-                                    rewrittenInner));
-                        }
-                    }
-                }
+                boolean isPlpgsql = routineContext.isPlpgsql();
+                maybeRewriteRoutineBody(tok, prev, routineContext, bodyDepth,
+                        inner -> rewrite(inner, isPlpgsql, bodyDepth + 1), replacements);
             } else if (depth == 0 && inInsertInto && tok.kind() == Kind.IDENTIFIER) {
                 if (prev != null && !isSymbol(prev, ".")) {
                     sawInsertTableName = true;
@@ -517,7 +506,35 @@ public final class RedshiftDateSqlRewriter {
                 && isWord(tokens.get(beforeTarget - 1), "select");
     }
 
-    static String extractDollarDelimiter(String text) {
+    static void maybeRewriteRoutineBody(
+            Token tok,
+            Token prev,
+            RoutineContext routineContext,
+            int bodyDepth,
+            UnaryOperator<String> rewriter,
+            List<Replacement> replacements) {
+        if (bodyDepth >= MAX_ROUTINE_NESTING_DEPTH) {
+            return;
+        }
+        if (routineContext.kind() != RoutineKind.DO_BLOCK
+                && !(routineContext.kind() == RoutineKind.CREATE_ROUTINE && isWord(prev, "as"))) {
+            return;
+        }
+        String delimiter = extractDollarDelimiter(tok.text());
+        if (delimiter == null) {
+            return;
+        }
+        String inner = tok.text().substring(delimiter.length(), tok.text().length() - delimiter.length());
+        String rewrittenInner = rewriter.apply(inner);
+        if (!rewrittenInner.equals(inner)) {
+            replacements.add(new Replacement(
+                    tok.start() + delimiter.length(),
+                    tok.end() - delimiter.length(),
+                    rewrittenInner));
+        }
+    }
+
+    private static String extractDollarDelimiter(String text) {
         String delimiter = RedshiftAuditSql.dollarDelimiter(text, 0);
         if (delimiter == null || text.length() < delimiter.length() * 2 || !text.endsWith(delimiter)) {
             return null;

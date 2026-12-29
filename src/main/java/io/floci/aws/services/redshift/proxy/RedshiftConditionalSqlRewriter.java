@@ -5,7 +5,6 @@ import io.floci.aws.services.redshift.RedshiftAuditSql.Kind;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Token;
 import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.Replacement;
 import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineContext;
-import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineKind;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -80,23 +79,8 @@ final class RedshiftConditionalSqlRewriter {
             }
 
             if (depth == 0 && tok.kind() == Kind.STRING) {
-                if (bodyDepth < RedshiftDateSqlRewriter.MAX_ROUTINE_NESTING_DEPTH
-                        && (routineContext.kind() == RoutineKind.DO_BLOCK
-                                || (routineContext.kind() == RoutineKind.CREATE_ROUTINE
-                                        && RedshiftDateSqlRewriter.isWord(prev, "as")))) {
-                    String delimiter = RedshiftDateSqlRewriter.extractDollarDelimiter(tok.text());
-                    if (delimiter != null) {
-                        String inner = tok.text().substring(delimiter.length(),
-                                tok.text().length() - delimiter.length());
-                        String rewrittenInner = rewrite(inner, bodyDepth + 1, expressionDepth);
-                        if (!rewrittenInner.equals(inner)) {
-                            replacements.add(new Replacement(
-                                    tok.start() + delimiter.length(),
-                                    tok.end() - delimiter.length(),
-                                    rewrittenInner));
-                        }
-                    }
-                }
+                RedshiftDateSqlRewriter.maybeRewriteRoutineBody(tok, prev, routineContext, bodyDepth,
+                        inner -> rewrite(inner, bodyDepth + 1, expressionDepth), replacements);
                 continue;
             }
 

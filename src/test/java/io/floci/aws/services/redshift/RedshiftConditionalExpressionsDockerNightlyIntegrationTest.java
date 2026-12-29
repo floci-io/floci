@@ -1,12 +1,6 @@
 package io.floci.aws.services.redshift;
 
-import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.RedshiftTestCluster;
 import io.quarkus.test.junit.QuarkusTest;
-import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
@@ -22,36 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** End-to-end checks for NVL, NVL2, and DECODE rewritten through the Redshift proxy on PostgreSQL 15. */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-class RedshiftConditionalExpressionsDockerNightlyIntegrationTest {
-
-    @Inject
-    RedshiftService service;
-
-    private RedshiftTestCluster cluster;
-
-    @BeforeAll
-    static void requireDocker() throws InterruptedException {
-        Assumptions.assumeTrue(DockerAvailability.isAvailable(),
-                "Docker daemon must be available for Redshift integration tests");
-    }
-
-    @AfterEach
-    void cleanUp() {
-        if (cluster != null) {
-            cluster.close();
-        }
-    }
+class RedshiftConditionalExpressionsDockerNightlyIntegrationTest extends RedshiftSqlFunctionsTestSupport {
 
     private Connection connect() throws SQLException {
-        cluster = RedshiftTestCluster.create(service, "condexpr");
-        return cluster.connect(RedshiftTestCluster.MASTER_USER);
-    }
-
-    private static String text(Statement statement, String expression) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT (" + expression + ")::varchar")) {
-            assertTrue(rows.next(), expression);
-            return rows.getString(1);
-        }
+        return connect("condexpr");
     }
 
     @Test
