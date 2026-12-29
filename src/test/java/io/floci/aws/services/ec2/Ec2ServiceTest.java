@@ -2211,6 +2211,36 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void networkInterfaceFiltersReadTheStoredAttachmentAttributes() {
+        String interfaceOwner = "000000000000";
+        String instanceOwner = "111111111111";
+        String region = "us-east-1";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(interfaceOwner);
+        Ec2Service service = new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class),
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaces)));
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-11111111");
+        eni.setOwnerId(interfaceOwner);
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setInstanceOwnerId(instanceOwner);
+        attachment.setDeviceIndex(2);
+        attachment.setDeleteOnTermination(false);
+        eni.setAttachment(attachment);
+        interfaces.putForAccount(interfaceOwner, region + "::" + eni.getNetworkInterfaceId(), eni);
+
+        Map<String, List<String>> filters = Map.of("attachment.instance-owner-id", List.of(instanceOwner),
+                "attachment.device-index", List.of("2"), "attachment.delete-on-termination", List.of("false"));
+        assertEquals(List.of(eni.getNetworkInterfaceId()), service.describeNetworkInterfaces(region, List.of(), filters)
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.instance-owner-id", List.of(interfaceOwner))).networkInterfaces().isEmpty());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.attach-time", List.of("*"))).networkInterfaces().isEmpty());
+    }
+
+    @Test
     void describeNetworkInterfacesGroupIdFilterSkipsNullGroupEntry() {
         Ec2Service service = mockModeService();
         Reservation reservation = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
