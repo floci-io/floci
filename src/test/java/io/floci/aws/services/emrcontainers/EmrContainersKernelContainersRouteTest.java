@@ -114,9 +114,9 @@ class EmrContainersKernelContainersRouteTest {
             options.addHeader(EmrContainersGateways.SECRET_HEADER, secret);
         }
         return await(client.request(options)
-                .compose(request -> body == null ? request.send() : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body()
-                        .map(read -> new Answer(response.statusCode(), read.toString()))));
+                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
+                        .compose(response -> response.body()
+                                .map(read -> new Answer(response.statusCode(), read.toString())))));
     }
 
     private static <T> T await(Future<T> future) throws Exception {

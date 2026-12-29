@@ -2328,13 +2328,12 @@ class CodeArtifactNpmDataPlaneTest {
                         req.putHeader("Authorization", "Bearer " + bearerToken);
                     }
                     requestHeaders.forEach(req::putHeader);
-                    return body != null ? req.send(body) : req.send();
-                })
-                .compose(resp -> resp.body().map(buffer -> {
-                    Map<String, String> headers = new HashMap<>();
-                    resp.headers().forEach(h -> headers.put(h.getKey().toLowerCase(), h.getValue()));
-                    return new HttpResponse(resp.statusCode(), buffer.toString(StandardCharsets.UTF_8), headers);
-                }));
+                    return (body != null ? req.send(body) : req.send()).compose(resp -> resp.body().map(buffer -> {
+                        Map<String, String> headers = new HashMap<>();
+                        resp.headers().forEach(h -> headers.put(h.getKey().toLowerCase(), h.getValue()));
+                        return new HttpResponse(resp.statusCode(), buffer.toString(StandardCharsets.UTF_8), headers);
+                    }));
+                });
         // Bound the complete request chain, including sending and reading the response body.
         return responseFuture.toCompletionStage().toCompletableFuture().get(timeoutSeconds, TimeUnit.SECONDS);
     }

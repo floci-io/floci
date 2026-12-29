@@ -94,10 +94,9 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list"));
+                        return request.send(Buffer.buffer("dags list")).compose(response -> response.body()
+                                .map(body -> new ProxyResponse(response.statusCode(), body.toString())));
                     })
-                    .compose(response -> response.body()
-                            .map(body -> new ProxyResponse(response.statusCode(), body.toString())))
                     .toCompletionStage().toCompletableFuture();
 
             assertTrue(cliStarted.await(2, TimeUnit.SECONDS), "CLI executor was never invoked");
@@ -111,9 +110,8 @@ class MwaaWebProxyCliOffloadTest {
                             .setPort(proxyPort)
                             .setMethod(HttpMethod.GET)
                             .setURI("/"))
-                    .compose(request -> request.send())
-                    .compose(response -> response.body()
-                            .map(body -> new ProxyResponse(response.statusCode(), body.toString())))
+                    .compose(request -> request.send().compose(response -> response.body()
+                            .map(body -> new ProxyResponse(response.statusCode(), body.toString()))))
                     .toCompletionStage().toCompletableFuture()
                     .get(3, TimeUnit.SECONDS);
 
@@ -212,9 +210,9 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list"));
+                        return request.send(Buffer.buffer("dags list")).compose(resp -> resp.body()
+                                .map(body -> new ProxyResponse(resp.statusCode(), body.toString())));
                     })
-                    .compose(resp -> resp.body().map(body -> new ProxyResponse(resp.statusCode(), body.toString())))
                     .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
 
             assertEquals(500, response.statusCode());

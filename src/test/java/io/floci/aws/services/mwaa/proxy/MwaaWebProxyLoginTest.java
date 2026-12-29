@@ -152,10 +152,10 @@ class MwaaWebProxyLoginTest {
                         .setURI(path))
                 .compose(request -> {
                     request.putHeader("Content-Type", contentType);
-                    return request.send(Buffer.buffer(body));
+                    return request.send(Buffer.buffer(body)).compose(response -> response.body()
+                            .map(responseBody -> new LoginResponse(response.statusCode(),
+                                    response.getHeader("Location"), response.cookies(), responseBody.toString())));
                 })
-                .compose(response -> response.body().map(responseBody -> new LoginResponse(response.statusCode(),
-                        response.getHeader("Location"), response.cookies(), responseBody.toString())))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
@@ -249,8 +249,7 @@ class MwaaWebProxyLoginTest {
 
         String body = client.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
                         .setMethod(HttpMethod.GET).setURI("/aws_mwaa/login"))
-                .compose(request -> request.send())
-                .compose(response -> response.body())
+                .compose(request -> request.send().compose(response -> response.body()))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).toString();
 
         assertEquals("forwarded /aws_mwaa/login", body);

@@ -243,9 +243,9 @@ class EmrContainersGatewayProxyTest {
         }
         // The answer's body is read as its head arrives, on the event loop: asked for later, it may have gone by.
         return await(client.request(options)
-                .compose(request -> body == null ? request.send() : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body()
-                        .map(read -> new Answer(response.statusCode(), read.toString()))));
+                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
+                        .compose(response -> response.body()
+                                .map(read -> new Answer(response.statusCode(), read.toString())))));
     }
 
     // Awaitility's, by name: this class's own await takes a Future.

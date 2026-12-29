@@ -204,12 +204,11 @@ class EcrTlsDataPlaneDockerIntegrationTest {
                     }
                     if (body != null) {
                         request.putHeader("Content-Length", String.valueOf(body.length()));
-                        return request.send(body);
                     }
-                    return request.send();
+                    return (body == null ? request.send() : request.send(body))
+                            .compose(response -> response.body().map(responseBody ->
+                                    new SimpleResponse(response.statusCode(), response.headers(), responseBody)));
                 })
-                .compose(response -> response.body().map(responseBody ->
-                        new SimpleResponse(response.statusCode(), response.headers(), responseBody)))
                 .toCompletionStage().toCompletableFuture().get(15, TimeUnit.SECONDS);
     }
 

@@ -193,10 +193,9 @@ class OpenSearchSecurityFrontTest {
                         .setURI(uri))
                 .compose(request -> {
                     headers.forEach(request::putHeader);
-                    return request.send(Buffer.buffer(body));
+                    return request.send(Buffer.buffer(body)).compose((HttpClientResponse response) -> response.body()
+                            .map(answer -> new Answered(response.statusCode(), answer.toString())));
                 })
-                .compose((HttpClientResponse response) -> response.body()
-                        .map(answer -> new Answered(response.statusCode(), answer.toString())))
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 

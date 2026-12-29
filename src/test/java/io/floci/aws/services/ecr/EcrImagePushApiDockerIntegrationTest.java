@@ -525,13 +525,11 @@ class EcrImagePushApiDockerIntegrationTest {
                     if (accept != null) {
                         request.putHeader("Accept", accept);
                     }
-                    if (manifestBody != null) {
-                        return request.putHeader("Content-Type", DOCKER_MANIFEST).send(manifestBody);
-                    }
-                    return request.send();
+                    return (manifestBody == null ? request.send()
+                            : request.putHeader("Content-Type", DOCKER_MANIFEST).send(manifestBody))
+                            .compose(response -> response.body().map(body -> new Fetched(
+                                    response.statusCode(), response.getHeader("Docker-Content-Digest"), body)));
                 })
-                .compose(response -> response.body().map(body -> new Fetched(
-                        response.statusCode(), response.getHeader("Docker-Content-Digest"), body)))
                 .onComplete(ignored -> client.close())
                 .toCompletionStage().toCompletableFuture().get(30, TimeUnit.SECONDS);
     }

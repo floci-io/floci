@@ -174,9 +174,8 @@ class EcrTlsUriIntegrationTest {
                 .setMethod(method)
                 .setURI(path);
         return client.request(options)
-                .compose(request -> request.send())
-                .compose(response -> response.body().map(body -> new RegistryResponse(
-                        response.statusCode(), body.toString(), response.getHeader("Docker-Content-Digest"))))
+                .compose(request -> request.send().compose(response -> response.body().map(body -> new RegistryResponse(
+                        response.statusCode(), body.toString(), response.getHeader("Docker-Content-Digest")))))
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 

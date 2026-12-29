@@ -76,8 +76,7 @@ class MwaaProxyManagerTlsTest {
                 .setVerifyHost(false));
         return client.request(new RequestOptions().setHost("127.0.0.1").setPort(port)
                         .setMethod(HttpMethod.GET).setURI("/home"))
-                .compose(request -> request.send())
-                .compose(response -> response.body())
+                .compose(request -> request.send().compose(response -> response.body()))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).toString();
     }
 

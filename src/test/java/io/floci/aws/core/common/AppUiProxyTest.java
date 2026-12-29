@@ -490,9 +490,9 @@ class AppUiProxyTest {
                 .setServer(SocketAddress.inetSocketAddress(floci.actualPort(), "127.0.0.1"))
                 .setHost(host).setPort(4566).setURI(uri);
         headers.forEach(options::putHeader);
-        return await(client.request(options).compose(request -> body == null ? request.send()
-                : request.send(Buffer.buffer(body)))
-                .compose(response -> response.body().map(read -> new Answered(response, read))));
+        return await(client.request(options)
+                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
+                        .compose(response -> response.body().map(read -> new Answered(response, read)))));
     }
 
     // A WebSocket's handshake to the interface's host, through Floci.

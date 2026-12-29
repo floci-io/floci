@@ -205,9 +205,8 @@ class TlsHttp2HostRoutingIntegrationTest {
                     .setMethod(HttpMethod.GET)
                     .setURI(pathAndQuery);
             return client.request(options)
-                    .compose(request -> request.send())
-                    .compose(response -> response.body().map(body ->
-                            new Http2Response(response.version(), response.statusCode(), body.toString())))
+                    .compose(request -> request.send().compose(response -> response.body().map(body ->
+                            new Http2Response(response.version(), response.statusCode(), body.toString()))))
                     .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
         } finally {
             client.close();

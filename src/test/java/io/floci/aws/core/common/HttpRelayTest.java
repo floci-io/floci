@@ -124,9 +124,9 @@ class HttpRelayTest {
         return client.request(new RequestOptions().setHost("127.0.0.1").setPort(port).setMethod(method).setURI(uri))
                 .compose(request -> {
                     headers.forEach(request::putHeader);
-                    return request.send(Buffer.buffer(body));
+                    return request.send(Buffer.buffer(body)).compose(response -> response.body()
+                            .map(answer -> new Answered(response, answer.toString())));
                 })
-                .compose(response -> response.body().map(answer -> new Answered(response, answer.toString())))
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 }

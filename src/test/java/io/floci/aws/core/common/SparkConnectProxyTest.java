@@ -183,17 +183,17 @@ class SparkConnectProxyTest {
                 .compose(request -> {
                     request.setChunked(true);
                     request.write(Buffer.buffer(message));
-                    return request.end().compose(ended -> request.response());
-                })
-                .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
-                        response.headers(), received.toString(), response.trailers()))));
+                    return request.end().compose(ended -> request.response())
+                            .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
+                                    response.headers(), received.toString(), response.trailers())));
+                }));
     }
 
     private Answer send(RequestOptions options, String body) throws Exception {
         return await(client.request(options)
-                .compose(request -> request.send(Buffer.buffer(body)))
-                .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
-                        response.headers(), received.toString(), response.trailers()))));
+                .compose(request -> request.send(Buffer.buffer(body))
+                        .compose(response -> response.body().map(received -> new Answer(response.statusCode(),
+                                response.headers(), received.toString(), response.trailers())))));
     }
 
     private static void awaitCount(AtomicInteger count, int expected) throws InterruptedException {
