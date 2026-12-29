@@ -423,11 +423,11 @@ public interface ClusterStorage {
      * it takes, {@code port}, which the cluster's {@code hue-ini} may move ({@link EmrHue#port}), that {@code hue-ini}
      * as an {@code .ini} file, which Hue reads after Floci's ({@link EmrHue#clusterIni}), the ports of the cluster's
      * Livy and Oozie servers and HiveServer2 on that node, which its Spark notebook, Oozie editor and Hive editor
-     * reach, 0 where it runs none, whether that HiveServer2 serves TLS, the folder Hue reads the {@code hive-site.xml}
-     * that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2 instance profile, whose session
-     * its S3 browser reaches Floci's S3 with, null where IAM holds none.
+     * reach, 0 where it runs none, whether that Livy serves HTTPS and that HiveServer2 TLS, the folder Hue reads the
+     * {@code hive-site.xml} that says so from ({@link EmrHue#hiveConf}), and the role of the cluster's EC2 instance
+     * profile, whose session its S3 browser reaches Floci's S3 with, null where IAM holds none.
      */
-    record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, int ooziePort,
+    record Hue(String image, int memoryMb, int port, String clusterIni, int livyPort, boolean livyTls, int ooziePort,
                int hiveServerPort, boolean hiveServerTls, String hiveConf, String role) implements Sidecar {
 
         @Override
@@ -446,7 +446,7 @@ public interface ClusterStorage {
             Map<String, String> env = new LinkedHashMap<>();
             env.put(EmrHue.FLOCI_INI_VARIABLE, EmrHue.flociIni(start.host(), start.yarn().sparkHistory(),
                     start.yarn().sparkHistoryHttps(), EmrClusterStorage.yarnHttps(start.yarn()),
-                    EmrClusterStorage.jobHistoryHttps(start.yarn()), livyPort, ooziePort, hiveServerPort,
+                    EmrClusterStorage.jobHistoryHttps(start.yarn()), livyPort, livyTls, ooziePort, hiveServerPort,
                     hiveServerTls, new EmrHue.S3(start.region(), start.endpoint(), start.credentials())));
             env.put(EmrHue.CLUSTER_INI_VARIABLE, clusterIni);
             if (hiveServerTls) {

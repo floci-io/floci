@@ -360,11 +360,18 @@ the cluster's certificate served the nodes would not reach each other (measured 
 on that port over HTTPS, taking the certificate as it is, and a step's `trino-cli` or `presto-cli` at
 `https://<primary node>:8446`, trusting the trust store the node's `ssl-server.xml` names, read with the Release Guide's
 commands for HiveServer2, unless the step names a trust store of its own, as the Management Guide's LDAP examples run
-`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**),
-and PrestoDB still takes none (see **Presto**). Certificates that EMR makes itself (`EMR`) or that a Java class of the
-customer's provides (`Custom`) are not made, so a cluster with them has Spark's AES and no TLS. The TLS of the other
-endpoints certificates are for, Spark's own UI on port 4440 among them, is not applied; the endpoints that use SASL also
-need Kerberos, which Floci does not run.
+`trino-cli` with no server or trust store; Trino then takes the password a step's `trino-cli` sends (see **Trino**), and
+PrestoDB still takes none (see **Presto**). From `emr-7.4.0` the cluster's Livy serves HTTPS alone on its port (see
+**Livy**), as the Management Guide's table lists `livy.server.port` 8998 from that release and "Beginning with release
+7.4.0, HTTPS is enabled with Apache Livy by default" (Release Guide, "Enabling HTTPS with Apache Livy"): its `livy.conf`
+names the key store, and its passwords, that the primary node's `ssl-server.xml` names, read as the trust store above,
+as that topic's script does, before the cluster's `livy-conf`, whose own key store wins. Floci's route to it, Hue's
+Spark notebook and JupyterHub's Sparkmagic kernels reach it over HTTPS, taking its certificate as it is, as AWS
+documents no setting of Hue's or Sparkmagic's for it: Hue's `[spark]` gets `ssl_cert_ca_verify` `false` and Sparkmagic's
+`config.json` `ignore_ssl_errors` `true`, under the cluster's own `hue-ini` and `jupyter-sparkmagic-conf`. Certificates
+that EMR makes itself (`EMR`) or that a Java class of the customer's provides (`Custom`) are not made, so a cluster with
+them has Spark's AES and no TLS. The TLS of the other endpoints certificates are for, Spark's own UI on port 4440 among
+them, is not applied; the endpoints that use SASL also need Kerberos, which Floci does not run.
 A cluster made with `RunJobFlow`'s uniform form, `MasterInstanceType`, `SlaveInstanceType` and `InstanceCount` in place
 of `InstanceGroups` or `InstanceFleets`, gets the instance groups that form describes: "If the value is 1, the same
 instance serves as both the master and core and task node. If the value is greater than 1, one instance is the master
@@ -1464,13 +1471,15 @@ holding the driver and its executors, or a command or a script. The cluster itse
   off the steps' network (see **Storage**), the server reaches Floci at Floci's address on the cluster's network, as the
   node's executors do. It runs on Java 8, as from `emr-7.0.0` EMR runs its applications on
   Corretto 17 "with the exception of Apache Livy". Floci starts it as the cluster becomes ready, and its `livy.conf` is
-  Floci's, YARN as its Spark's master, then the cluster's `livy-conf`, then the address and port it listens on; its
-  `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its `log4j.properties` the cluster's
-  `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
+  Floci's, YARN as its Spark's master and, where it serves HTTPS, the key store, then the cluster's `livy-conf`, then
+  the address and port it listens on; its `livy-env.sh` takes the variables the cluster's `livy-env` exports, and its
+  `log4j.properties` the cluster's `livy-log4j` properties after Livy's own. It listens on 8998, the Management Guide's
   `http://master-public-dns-name:8998/`, or the `livy.server.port` the cluster's `livy-conf` names; a value that is not
-  a port from 1 to 65535 gives way to 8998. Livy's own YARN client, which looks its sessions' applications up, gets the
-  cluster's `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and
-  its sessions would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
+  a port from 1 to 65535 gives way to 8998. From `emr-7.4.0`, with a security configuration's in-transit encryption
+  whose certificates are `PEM`, it serves HTTPS alone there, as on EMR, and Floci reaches it over HTTPS, taking its
+  certificate as it is. Livy's own YARN client, which looks its sessions' applications up, gets the cluster's
+  `yarn-site.xml` with the timeline service's client off, as Livy's Hadoop 2.7.3 client cannot make one and its sessions
+  would stay `starting` (measured on Livy 0.8.0). Clients outside the cluster reach the server at
   `http://<cluster-id>.emr-livy.<floci-host>:<port>`, a REST client's `POST /sessions` or `POST /batches` included,
   which Floci's certificate covers with `*.emr-livy.localhost` and `*.emr-livy.localhost.floci.io`, as for HBase; until
   the server answers, the host answers with a `503`. A server that ends while its cluster runs, as a `livy-conf` setting
@@ -1953,9 +1962,7 @@ holding the driver and its executors, or a command or a script. The cluster itse
   release of the AWS runtime for Apache Spark, whose Spark's Scala this build is not for. Its container shares the
   primary node's network, so a step reaches it at the primary node's name and port 8998, but not at `localhost`, as a
   Floci step runs in a container of its own rather than on the node. `livy-log4j2` is not applied, as Apache's Livy logs
-  through Log4j 1, where `livy-log4j` is. The server serves plain HTTP: EMR serves it over HTTPS from `emr-7.4.0` with a
-  security configuration's in-transit encryption, which Floci does not apply, so a client reaches it over HTTPS only
-  through Floci with its TLS on.
+  through Log4j 1, where `livy-log4j` is.
 - **Zeppelin is Apache's 0.11.1 build, in a container of its own, and only with `zeppelin.enabled`.** Floci downloads
   Apache's Zeppelin 0.11.1 for every release (see **Zeppelin**), where EMR ships each release's own, and runs none on
   a release of the AWS runtime for Apache Spark, whose applications do not include Zeppelin. Its container shares the

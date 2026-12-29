@@ -523,9 +523,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.flinkEnabled = config.services().emr().flink().enabled();
         this.flinkImageTemplate = config.services().emr().flink().imageTemplate();
         this.serverProbes = livyEnabled || zeppelinEnabled || oozieEnabled
-                ? HttpClient.newBuilder().connectTimeout(SERVER_PROBE_TIMEOUT).build() : null;
+                ? HttpProbes.client(SERVER_PROBE_TIMEOUT) : null;
         this.livyServers = new ClusterServers(EmrLivy.APPLICATION, "livy", "/version", this::withLivy,
-                this::livyLaunch);
+                this::livyLaunch, this::livyTls);
         this.zeppelinServers = new ClusterServers(EmrZeppelin.APPLICATION, "zeppelin", EmrZeppelin.PROBE_PATH,
                 this::withZeppelin, this::zeppelinLaunch);
         this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie,
@@ -1571,8 +1571,17 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         Map<String, String> livyConf = EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER);
         return new ServerLaunch(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME),
                 EmrLivy.environment(livyConf, EmrSparkSteps.livyEnvironment(configurations, SNAPSHOT_MAPPER),
-                        EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER), masterPrivateDnsName(cluster)),
+                        EmrSparkSteps.livyLog4j(configurations, SNAPSHOT_MAPPER), masterPrivateDnsName(cluster),
+                        livyTls(cluster)),
                 EmrLivy.port(livyConf));
+    }
+
+    // Whether a cluster's Livy server serves HTTPS alone (EmrLivy.TLS_VARIABLE): it runs Floci's Livy, on a cluster
+    // with YARN (withLivy), whose primary node, which the server runs on, holds the certificate files, whose key store
+    // it serves with, and its in-transit encryption has PEM certificates, from emr-7.4.0.
+    private boolean livyTls(EmrCluster cluster) {
+        return withLivy(cluster) && cluster.getTlsCertificates() != null
+                && releaseAtLeast(cluster.getReleaseLabel(), 7, 4, 0);
     }
 
     /**
@@ -1707,6 +1716,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
         private final String runId;
         private volatile int port;
+        private volatile boolean tls;
         private volatile ContainerLifecycleManager.EndpointInfo endpoint;
         private volatile ServerLaunch launch;
         private volatile boolean replaced;
@@ -1733,21 +1743,30 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         private final String probePath;
         private final Predicate<EmrCluster> runs;
         private final Function<EmrCluster, ServerLaunch> launch;
+        private final Predicate<EmrCluster> tls;
         private final Map<String, ClusterServer> servers = new ConcurrentHashMap<>();
         private final AtomicLong count = new AtomicLong();
         private final Map<String, Ended> ends = new ConcurrentHashMap<>();
 
         private ClusterServers(String application, String runPrefix, String probePath, Predicate<EmrCluster> runs,
                                Function<EmrCluster, ServerLaunch> launch) {
+            this(application, runPrefix, probePath, runs, launch, cluster -> false);
+        }
+
+        // One whose server serves HTTPS on a cluster where tls says so, which Floci takes the certificate of as it is.
+        private ClusterServers(String application, String runPrefix, String probePath, Predicate<EmrCluster> runs,
+                               Function<EmrCluster, ServerLaunch> launch, Predicate<EmrCluster> tls) {
             this.application = application;
             this.runPrefix = runPrefix;
             this.probePath = probePath;
             this.runs = runs;
             this.launch = launch;
+            this.tls = tls;
         }
 
-        // The cluster of that id, whichever account and Region holds it, at the port its server listens on, refused
-        // with IAM enforcement on, and, while it runs, where its server has ended, saying how.
+        // The cluster of that id, whichever account and Region holds it, at the port its server listens on, over HTTPS
+        // where it serves it, refused with IAM enforcement on, and, while it runs, where its server has ended, saying
+        // how.
         Optional<EmrClusterHostRoutes.HostedCluster> hostedCluster(String clusterId, String refused,
                                                                    ToIntFunction<EmrCluster> port) {
             return locatedCluster(clusterId)
@@ -1758,7 +1777,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                                 || EmrClusterLifecycle.WAITING.equals(cluster.getState())
                                 ? ends.get(key(located.accountId(), cluster.getId())) : null;
                         return new EmrClusterHostRoutes.HostedCluster(located.accountId(), located.region(),
-                                cluster.getId(), cluster.getState(), port.applyAsInt(cluster),
+                                cluster.getId(), cluster.getState(), port.applyAsInt(cluster), tls.test(cluster),
                                 iamEnforced ? String.format(refused, cluster.getId())
                                         : ended != null ? String.format(EmrClusterHostRoutes.NOT_RUN,
                                                 cluster.getId(), application, ended.how()) : null);
@@ -1777,9 +1796,9 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             ContainerLifecycleManager.EndpointInfo endpoint = clusterStorage.webInterface(clusterId, server.port)
                     .orElse(listening);
+            String scheme = server.tls ? "https://" : "http://";
             String unanswered = HttpProbes.unanswered(serverProbes,
-                    URI.create("http://" + endpoint.host() + ":" + endpoint.port() + probePath),
-                    SERVER_PROBE_TIMEOUT);
+                    URI.create(scheme + endpoint.host() + ":" + endpoint.port() + probePath), SERVER_PROBE_TIMEOUT);
             if (unanswered != null) {
                 LOG.debugv("The {0} server of EMR cluster {1} does not answer yet: {2}", application, clusterId,
                         unanswered);
@@ -1815,6 +1834,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
             }
             ServerLaunch command = launch.apply(cluster);
             server.port = command.port();
+            server.tls = tls.test(cluster);
             server.launch = command;
             String region = regionOf(cluster);
             runOnCluster(clusterId, server.runId, null, command.engine(), command.command(), command.arguments(),
@@ -5455,8 +5475,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrHue.APPLICATION)
                 .orElseThrow();
         return new ClusterStorage.Hue(EmrHue.image(hueImage, version), hueMemoryMb, EmrHue.port(ini),
-                EmrHue.clusterIni(ini), livyPort(cluster), ooziePort(cluster), hiveServerPort(cluster),
-                hiveServerTls(cluster), EmrHue.hiveConf(ini),
+                EmrHue.clusterIni(ini), livyPort(cluster), livyTls(cluster), ooziePort(cluster),
+                hiveServerPort(cluster), hiveServerTls(cluster), EmrHue.hiveConf(ini),
                 instanceProfileRole(cluster, regionResolver.getAccountId()));
     }
 
@@ -5475,10 +5495,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     }
 
     // The primary node's JupyterHub: the release's image, its container's memory, Sparkmagic's config.json, pointing
-    // its kernels at the cluster's Livy on that node, at the port its livy-conf gives, then the cluster's
-    // jupyter-sparkmagic-conf, the bucket its jupyter-s3-conf saves notebooks in, the instance profile's role, and
-    // Floci's install of Sparkmagic and s3contents, where the image is Floci's default, which lacks them; an image of
-    // the user's own is run as it is.
+    // its kernels at the cluster's Livy on that node, at the port its livy-conf gives, over HTTPS where it serves it
+    // (livyTls), then the cluster's jupyter-sparkmagic-conf, the bucket its jupyter-s3-conf saves notebooks in, the
+    // instance profile's role, and Floci's install of Sparkmagic and s3contents, where the image is Floci's default,
+    // which lacks them; an image of the user's own is run as it is.
     private ClusterStorage.JupyterHub jupyterHubOf(EmrCluster cluster) {
         String version = EmrReleaseCatalog.applicationVersion(cluster.getReleaseLabel(), EmrJupyterHub.APPLICATION)
                 .orElseThrow();
@@ -5486,7 +5506,8 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         return new ClusterStorage.JupyterHub(EmrJupyterHub.image(jupyterHubImage, version), jupyterHubMemoryMb,
                 EmrJupyterHub.sparkmagicConfig(masterPrivateDnsName(cluster),
                         EmrLivy.port(EmrSparkSteps.livyConf(configurations, SNAPSHOT_MAPPER)),
-                        EmrSparkSteps.sparkmagicConf(configurations, SNAPSHOT_MAPPER), SNAPSHOT_MAPPER),
+                        livyTls(cluster), EmrSparkSteps.sparkmagicConf(configurations, SNAPSHOT_MAPPER),
+                        SNAPSHOT_MAPPER),
                 EmrJupyterHub.s3Bucket(EmrSparkSteps.jupyterS3Conf(configurations, SNAPSHOT_MAPPER)),
                 instanceProfileRole(cluster, regionResolver.getAccountId()),
                 EmrJupyterHub.DEFAULT_IMAGE.equals(jupyterHubImage) ? EmrJupyterHub.INSTALL : null);
