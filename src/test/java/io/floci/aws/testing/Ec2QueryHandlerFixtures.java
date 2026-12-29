@@ -13,7 +13,10 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -71,6 +74,20 @@ public final class Ec2QueryHandlerFixtures {
         String body = String.valueOf(response.getEntity());
         assertEquals(412, response.getStatus(), body);
         assertEquals("DryRunOperation", XmlParser.extractFirst(body, "Code", null), body);
+    }
+
+    /** Creates an EBS volume through the Query handler and returns its ID. */
+    public static String createVolume(Ec2QueryHandler handler, String zone, String volumeType, int size) {
+        List<String> params = new ArrayList<>(List.of("AvailabilityZone", zone, "VolumeType", volumeType,
+                "Size", Integer.toString(size)));
+        if (volumeType.toLowerCase(Locale.ROOT).startsWith("io")) {
+            params.addAll(List.of("Iops", "100"));
+        }
+        return volumeId(send(handler, "CreateVolume", params.toArray(String[]::new)));
+    }
+
+    public static List<String> sorted(String... ids) {
+        return Arrays.stream(ids).sorted().toList();
     }
 
     /** The ids of the volumes DescribeVolumes lists in the handler's Region, sorted. */

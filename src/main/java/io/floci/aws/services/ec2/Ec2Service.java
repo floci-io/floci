@@ -20970,6 +20970,57 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    private static final Set<String> VOLUME_STATUS_FILTERS = Set.of(
+            "action.code", "action.description", "action.event-id", "attachment-status.instance-id",
+            "attachment-status.io-performance", "availability-zone", "event.description", "event.event-id",
+            "event.event-type", "event.not-after", "event.not-before", "volume-status.details-name",
+            "volume-status.details-status", "volume-status.status");
+
+    PaginatedResult<Volume> describeVolumeStatus(String region, List<String> ids,
+                                                 List<Map.Entry<String, List<String>>> filters,
+                                                 Integer maxResults, String nextToken) {
+        requireSupportedFilters(filterNames(filters), VOLUME_STATUS_FILTERS);
+        if (maxResults != null && ids != null && !ids.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "VolumeId cannot be used with MaxResults", 400);
+        }
+        if (maxResults != null && maxResults < 5) {
+            throw new AwsException("InvalidMaxResults", "MaxResults must be at least 5", 400);
+        }
+        int pageSize = maxResults == null ? Integer.MAX_VALUE : Math.min(maxResults, 1000);
+        List<Volume> matching = describeVolumes(region, ids, List.of()).stream()
+                .filter(volume -> filters.stream().allMatch(filter -> matchesVolumeStatusFilter(volume, filter)))
+                .toList();
+        return Pagination.paginate(matching, Volume::getVolumeId, pageSize, nextToken, "ec2-volume-status",
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken", 400));
+    }
+
+    private boolean matchesVolumeStatusFilter(Volume volume, Map.Entry<String, List<String>> filter) {
+        List<String> values = filter.getValue();
+        return switch (filter.getKey()) {
+            case "availability-zone" -> matchesValue(values, volume.getAvailabilityZone());
+            case "attachment-status.instance-id" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> matchesValue(values, attachment.getInstanceId()));
+            case "volume-status.status" -> matchesValue(values, "ok");
+            case "volume-status.details-name" -> volumeStatusDetails(volume).keySet().stream()
+                    .anyMatch(name -> matchesValue(values, name));
+            case "volume-status.details-status" -> volumeStatusDetails(volume).values().stream()
+                    .anyMatch(status -> matchesValue(values, status));
+            default -> false;
+        };
+    }
+
+    static Map<String, String> volumeStatusDetails(Volume volume) {
+        Map<String, String> details = new LinkedHashMap<>();
+        details.put("io-enabled", "passed");
+        boolean measuresPerformance = switch (volumeTypeOrGp2(volume.getVolumeType())) {
+            case "gp3", "io1", "io2" -> volume.getAttachments().stream()
+                    .anyMatch(attachment -> "attached".equals(attachment.getState()));
+            default -> false;
+        };
+        details.put("io-performance", measuresPerformance ? "normal" : "not-applicable");
+        return details;
+    }
+
     public void deleteVolume(String region, String volumeId) {
         deleteVolume(region, volumeId, false);
     }
