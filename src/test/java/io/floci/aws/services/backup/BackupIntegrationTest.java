@@ -123,7 +123,7 @@ class BackupIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(16)
     void listBackupVaultsRejectsOutOfRangePageSizes() {
         for (int maxResults : new int[] {0, 1001}) {
             given()

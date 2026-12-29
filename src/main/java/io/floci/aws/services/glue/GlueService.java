@@ -1418,7 +1418,7 @@ public class GlueService {
         String databaseNameFilter = databaseName == null ? null : getDatabase(databaseName).getName();
         Pattern compiledPattern = compileFunctionPattern(pattern);
         int offset = decodeFunctionNextToken(nextToken);
-        int requestedLimit = Pagination.validatePageSize(maxResults, 0, MAX_FUNCTION_RESULTS,
+        Pagination.validatePageSize(maxResults, MAX_FUNCTION_RESULTS, MAX_FUNCTION_RESULTS,
                 "InvalidInputException", "MaxResults must be between 1 and 100");
         List<UserDefinedFunction> functions = functionStore.scan(k -> true).stream()
                 .filter(function -> databaseNameFilter == null || databaseNameFilter.equals(function.getDatabaseName()))
@@ -1430,10 +1430,10 @@ public class GlueService {
                                 Comparator.nullsFirst(String::compareTo))
                         .thenComparing(UserDefinedFunction::getFunctionName, Comparator.nullsFirst(String::compareTo)))
                 .toList();
+        int limit = maxResults == null ? functions.size() : maxResults;
         if (offset > functions.size()) {
             throw new AwsException("InvalidInputException", "Invalid NextToken", 400);
         }
-        int limit = maxResults == null ? functions.size() : requestedLimit;
         int end = Math.min(functions.size(), offset + limit);
         String newNextToken = end < functions.size() ? Integer.toString(end) : null;
         return new UserDefinedFunctionPage(functions.subList(offset, end), newNextToken);

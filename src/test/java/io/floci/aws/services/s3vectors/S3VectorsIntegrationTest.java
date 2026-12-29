@@ -29,7 +29,7 @@ class S3VectorsIntegrationTest {
     private static final String INDEX_NAME = "my-vector-index";
 
     @RegisterExtension
-    final PartitionCleanup cleanup = new PartitionCleanup();
+    final PartitionCleanup cleanup = PartitionCleanup.strict();
 
     @BeforeAll
     static void configureRestAssured() {
