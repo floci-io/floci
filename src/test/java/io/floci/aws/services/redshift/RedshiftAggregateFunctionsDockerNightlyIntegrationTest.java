@@ -160,6 +160,30 @@ class RedshiftAggregateFunctionsDockerNightlyIntegrationTest extends RedshiftSql
     }
 
     @Test
+    void listaggRefusesADelimiterThatDiffersBetweenRows() throws Exception {
+        try (Connection connection = connect("aggdelimiter"); Statement statement = connection.createStatement()) {
+            String from = " FROM (VALUES (1, ','), (2, '-'), (3, NULL)) AS t(v, d)";
+            for (String call : List.of("LISTAGG(v, d)", "LISTAGG(DISTINCT v, d)", "LISTAGG(v, d) OVER ()",
+                    "LISTAGG(v, d) WITHIN GROUP (ORDER BY v)")) {
+                SQLException error = assertThrows(SQLException.class, () -> column(statement, "SELECT " + call + from));
+                assertThat(call, error.getMessage(), containsString("LISTAGG delimiter must be a constant"));
+            }
+            assertEquals(List.of("1\n2\n3"), column(statement,
+                    "SELECT LISTAGG(v, CHR(10)) WITHIN GROUP (ORDER BY v)" + from));
+            assertEquals(List.of("3, 2, 1"), column(statement,
+                    "SELECT LISTAGG(v, ',' || ' ') WITHIN GROUP (ORDER BY v DESC)" + from));
+            assertEquals(List.of("123"), column(statement,
+                    "SELECT LISTAGG(v, NULL) WITHIN GROUP (ORDER BY v)" + from));
+            statement.execute("CREATE TABLE joined (l varchar(100))");
+            statement.execute("CREATE PROCEDURE join_with(sep varchar) AS $$ BEGIN INSERT INTO joined "
+                    + "SELECT LISTAGG(v, sep) WITHIN GROUP (ORDER BY v) FROM (SELECT 1 AS v UNION SELECT 2) AS t; "
+                    + "END; $$ LANGUAGE plpgsql");
+            statement.execute("CALL join_with('|')");
+            assertEquals(List.of("1|2"), column(statement, "SELECT l FROM joined"));
+        }
+    }
+
+    @Test
     void listaggFailsPastTheMaximumVarcharSize() throws Exception {
         try (Connection connection = connect("agglimit"); Statement statement = connection.createStatement()) {
             assertEquals(List.of("65535"), column(statement,

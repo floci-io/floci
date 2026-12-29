@@ -29,6 +29,17 @@ class RedshiftAggregateSqlRewriterTest {
     }
 
     @Test
+    void onlyAStringOrParameterDelimiterGoesToStringAgg() {
+        for (String delimiter : new String[] {"', '", "$1", " $12 "}) {
+            assertTrue(rewrite("SELECT LISTAGG(a," + delimiter + ") FROM t").contains("string_agg("), delimiter);
+        }
+        assertEquals("SELECT floci_internal.listagg(ROW((a), (d), false, '{}', '{}'" + ITEM + " FROM t",
+                rewrite("SELECT LISTAGG(a, d) FROM t"));
+        assertEquals("SELECT floci_internal.listagg(ROW((a), (CHR(10)), false, '{}', '{}'" + ITEM + " FROM t",
+                rewrite("SELECT LISTAGG(a, CHR(10)) FROM t"));
+    }
+
+    @Test
     void rewritesWithinGroupAndKeepsTheOverClause() {
         assertEquals("SELECT floci_internal.listagg(ROW((a), (','), false, "
                         + "ARRAY[floci_internal.listagg_key(b), floci_internal.listagg_key(f(c, 1))], ARRAY[true, false]"

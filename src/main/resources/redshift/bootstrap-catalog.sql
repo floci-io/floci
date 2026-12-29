@@ -1872,7 +1872,12 @@ CREATE OR REPLACE FUNCTION floci_internal.listagg_result(items floci_internal.li
 RETURNS character varying LANGUAGE plpgsql STABLE AS $floci$
 DECLARE
     result text;
+    first_delimiter text := (items[1]).delimiter;
 BEGIN
+    -- Redshift documents the delimiter as a constant.
+    IF EXISTS (SELECT FROM unnest(items) AS i WHERE i.delimiter IS DISTINCT FROM first_delimiter) THEN
+        RAISE EXCEPTION 'LISTAGG delimiter must be a constant' USING ERRCODE = 'invalid_parameter_value';
+    END IF;
     WITH item AS MATERIALIZED (
         -- Equal rows of a DISTINCT list are merged before the sort, which is the slow part.
         SELECT i.value, i.delimiter, i.is_distinct, i.keys, i.descending, min(i.ord) AS ord

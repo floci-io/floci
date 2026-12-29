@@ -10,6 +10,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineConte
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Rewrites the aggregate syntax of Redshift that no PostgreSQL function can take, into the helpers of the bootstrap
@@ -20,7 +21,8 @@ import java.util.Set;
  *       size by {@code floci_internal.listagg}.</li>
  *   <li>With {@code DISTINCT} or {@code OVER} it becomes the aggregate {@code floci_internal.listagg}, which orders and
  *       deduplicates its rows itself, because PostgreSQL takes neither {@code ORDER BY} nor {@code DISTINCT} in a
- *       window aggregate. The {@code OVER} clause stays after it as written.</li>
+ *       window aggregate. The {@code OVER} clause stays after it as written. A delimiter that is not a plain string or
+ *       a bound parameter goes there too, because that aggregate refuses one that differs between rows.</li>
  *   <li>{@code RATIO_TO_REPORT(x) OVER (...)} passes {@code x} and {@code SUM(x) OVER (...)}, both as
  *       {@code DOUBLE PRECISION}, since a {@code SUM} of {@code REAL} would lose small values. When {@code x} calls
  *       {@code RANDOM}, which would give the two a different value, an aggregate returns the ratios of all rows and
@@ -34,6 +36,8 @@ final class RedshiftAggregateSqlRewriter {
 
     /** Calls nested deeper than this are left as written, so SQL input cannot exhaust the proxy's stack. */
     private static final int MAX_EXPRESSION_NESTING_DEPTH = 100;
+
+    private static final Pattern BOUND_PARAMETER = Pattern.compile("\\$\\d+");
 
     private static final Set<String> NAMES = Set.of("listagg", "ratio_to_report", "approximate");
 
@@ -140,7 +144,8 @@ final class RedshiftAggregateSqlRewriter {
         String rewrittenValue = "(" + rewrite(value, bodyDepth, expressionDepth + 1) + ")";
         String delimiter = call.args().size() == 2
                 ? "(" + rewrite(call.args().get(1), bodyDepth, expressionDepth + 1) + ")" : "NULL";
-        if (!distinct && !isWordAt(tokens, last + 1, "over")) {
+        boolean fixedDelimiter = call.args().size() < 2 || isStringOrParameter(call.args().get(1));
+        if (!distinct && fixedDelimiter && !isWordAt(tokens, last + 1, "over")) {
             return new Rewritten(last, "floci_internal.listagg(string_agg(NULLIF(" + rewrittenValue + "::text, ''), "
                     + delimiter + "::text" + orderBy + "))");
         }
@@ -149,6 +154,12 @@ final class RedshiftAggregateSqlRewriter {
         List<String> directions = keys.stream().map(key -> String.valueOf(key.descending())).toList();
         return new Rewritten(last, "floci_internal.listagg(ROW(" + rewrittenValue + ", " + delimiter + ", "
                 + distinct + ", " + array(expressions) + ", " + array(directions) + ")::floci_internal.listagg_item)");
+    }
+
+    private static boolean isStringOrParameter(String expression) {
+        List<Token> tokens = RedshiftAuditSql.tokens(expression);
+        return tokens.size() == 1 && tokens.getFirst().kind() == Kind.STRING
+                || BOUND_PARAMETER.matcher(expression.strip()).matches();
     }
 
     /** Whether what looks like a call is the name and column list of a common table expression. */
