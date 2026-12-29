@@ -1857,6 +1857,44 @@ class NativeDynamoDbJsonHandlerTest {
         assertFalse(describedTable("Tbl").has("Replicas"));
     }
 
+    @Test
+    void tableWithItemsCanBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("PutItem", json("{\"TableName\":\"Tbl\",\"Item\":{\"pk\":{\"S\":\"a\"}}}"), "eu-west-1");
+        updateTable(STRONG_WITH_WITNESS);
+
+        assertEquals("STRONG", describedTable("Tbl").get("MultiRegionConsistency").asString());
+    }
+
+    @Test
+    void tableWithLocalIndexCannotBecomeStronglyConsistent() throws Exception {
+        handler.handle("CreateTable", json("""
+                {"TableName":"Tbl","BillingMode":"PAY_PER_REQUEST","AttributeDefinitions":[
+                    {"AttributeName":"pk","AttributeType":"S"},{"AttributeName":"sk","AttributeType":"S"},
+                    {"AttributeName":"a","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"sk","KeyType":"RANGE"}],
+                 "LocalSecondaryIndexes":[{"IndexName":"byA","Projection":{"ProjectionType":"ALL"},
+                    "KeySchema":[{"AttributeName":"pk","KeyType":"HASH"},{"AttributeName":"a","KeyType":"RANGE"}]}]}
+                """), "eu-west-1");
+
+        assertStrongConsistencyRefused("local secondary indexes");
+    }
+
+    @Test
+    void tableWithTimeToLiveCannotBecomeStronglyConsistent() throws Exception {
+        createOnDemandTable("Tbl");
+        handler.handle("UpdateTimeToLive", json("""
+                {"TableName":"Tbl","TimeToLiveSpecification":{"AttributeName":"ttl","Enabled":true}}"""), "eu-west-1");
+
+        assertStrongConsistencyRefused("TimeToLive");
+    }
+
+    private void assertStrongConsistencyRefused(String feature) throws Exception {
+        assertEquals("Unsupported " + feature + " for global tables with MultiRegionConsistency set to STRONG.",
+                expectValidationException("UpdateTable", json(STRONG_WITH_WITNESS)).getMessage());
+        assertFalse(describedTable("Tbl").has("Replicas"));
+    }
+
     private static final String DISASSOCIATE = """
             {"TableName":"%s","ReplicaUpdates":[{"Disassociate":{"RegionName":"eu-west-1",
                 "DisassociationMode":"WAIT_FOR_REPLICATION"}}]}""";

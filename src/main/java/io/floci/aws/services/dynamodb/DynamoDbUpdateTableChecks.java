@@ -3,6 +3,7 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
@@ -12,7 +13,7 @@ import java.util.Set;
 
 import static io.floci.aws.services.dynamodb.DynamoDbService.invalidParameter;
 
-/** What DynamoDB refuses in an UpdateTable request before it looks the table up. */
+/** What DynamoDB refuses in an UpdateTable request. */
 final class DynamoDbUpdateTableChecks {
 
     static final String INDEX_CHANGE_DURING_IOPS_UPDATE =
@@ -282,6 +283,23 @@ final class DynamoDbUpdateTableChecks {
     static AwsException unsupportedStrongReplicaCount() {
         return invalidReplicaUpdate(
                 "Unsupported replica count for global tables with MultiRegionConsistency set to STRONG.");
+    }
+
+    static void requireStrongConsistencyToFit(TableDefinition table, String region, String witnessRegion) {
+        if (table.getGlobalTableHomeRegion() != null || region.equals(witnessRegion)) {
+            throw unsupportedStrongReplicaCount();
+        }
+        if (!table.getLocalSecondaryIndexes().isEmpty()) {
+            throw unsupportedWithStrongConsistency("local secondary indexes");
+        }
+        if (table.isTtlEnabled()) {
+            throw unsupportedWithStrongConsistency("TimeToLive");
+        }
+    }
+
+    private static AwsException unsupportedWithStrongConsistency(String feature) {
+        return invalidReplicaUpdate("Unsupported " + feature
+                + " for global tables with MultiRegionConsistency set to STRONG.");
     }
 
     // DynamoDB lists the Regions in the order of a HashSet.
