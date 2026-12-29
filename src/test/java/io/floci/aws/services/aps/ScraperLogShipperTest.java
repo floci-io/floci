@@ -55,7 +55,7 @@ class ScraperLogShipperTest {
     private static final String STARTED = "{\"time\":\"2026-12-20T02:02:12Z\",\"level\":\"INFO\","
             + "\"msg\":\"Starting Prometheus Agent\"}";
 
-    // Lines as public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0 logs them at debug level in JSON.
+    // Lines as amazon/aws-otel-collector:v0.51.0 logs them at debug level in JSON.
     private static final String OTEL_RESOURCE = "\"resource\":{\"service.instance.id\":\"a443a505\","
             + "\"service.name\":\"aws-otel-collector\",\"service.version\":\"v0.51.0\"}";
     private static final String OTEL_SCRAPE_FAILED = "{\"level\":\"debug\",\"ts\":\"2026-12-21T17:50:37.510Z\","

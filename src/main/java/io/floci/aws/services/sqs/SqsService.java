@@ -1692,15 +1692,18 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
      */
     private static void checkFifoIds(Queue queue, FifoIds ids, boolean inBatch) {
         if (ids.groupId() == null || ids.groupId().isEmpty()) {
-            throw new AwsException(inBatch ? "InvalidParameterValue" : "MissingParameter",
-                    "The request must contain the parameter MessageGroupId.", 400);
+            String message = "The request must contain the parameter MessageGroupId.";
+            if (!inBatch && ids.groupId() == null) {
+                throw new MissingGroupIdException(message);
+            }
+            throw new AwsException(inBatch ? "InvalidParameterValue" : "MissingParameter", message, 400);
         }
         checkFifoId("MessageGroupId", ids.groupId(), inBatch);
         if (ids.deduplicationId() != null) {
             checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
         } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-            throw invalidFifoSendParameter("The queue should either have ContentBasedDeduplication enabled or "
-                    + "MessageDeduplicationId provided explicitly", inBatch);
+            throw new InvalidSendParameterException("The queue should either have ContentBasedDeduplication enabled or "
+                    + "MessageDeduplicationId provided explicitly");
         }
     }
 
@@ -1737,6 +1740,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     }
 
     private static final String WRONG_QUEUE_TYPE = "The request include parameter that is not valid for this queue type";
+
+    private static final class MissingGroupIdException extends AwsException {
+        private MissingGroupIdException(String message) {
+            super("MissingParameter", message, 400);
+        }
+
+        @Override
+        public String jsonType() {
+            return "com.amazon.coral.service#MissingRequiredParameterException";
+        }
+    }
 
     private static class InvalidSendParameterException extends AwsException {
         private InvalidSendParameterException(String message) {

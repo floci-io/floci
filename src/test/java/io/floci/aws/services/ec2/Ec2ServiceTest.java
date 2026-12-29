@@ -5066,11 +5066,11 @@ class Ec2ServiceTest {
     }
 
     /**
-     * A launch's gp3 root, which names no IOPS, is stored with AWS's 3000 baseline, while the volume its IAM check
-     * plans keeps none, so its {@code ec2:VolumeIops} stays the request's, as CreateVolume's does.
+     * A launch's gp3 root, which names no IOPS, is stored with AWS's 3000 baseline, and the volume its IAM check plans
+     * holds it too, so its {@code ec2:VolumeIops} is what the volume will hold.
      */
     @Test
-    void aLaunchedGp3RootGetsTheBaselineButItsPlannedVolumeNamesNoIops() {
+    void aLaunchedGp3RootAndItsPlannedVolumeBothHoldTheBaseline() {
         Ec2Service service = realCatalogService();
 
         Instance launched = service.runInstances("us-east-1", "ami-ubuntu2404-amd64", "t3.micro",
@@ -5080,7 +5080,53 @@ class Ec2ServiceTest {
         assertEquals(3000, service.describeVolumes("us-east-1", List.of(launched.getRootVolumeId()), Map.of())
                 .getFirst().getIops());
         assertEquals("gp3", planned.getVolumeType());
-        assertEquals(0, planned.getIops());
+        assertEquals(3000, planned.getIops());
+        assertEquals(125, planned.getThroughput());
+    }
+
+    /**
+     * The volume a CreateVolume's authorization checks is the one it makes, as EC2 will hold it, without an id: of the
+     * size and type it asks, gp2 for none, in the zone it names, encrypted under the region's default key where it asks
+     * to be, and not where it does not, of the IOPS it asks, raised to its type's baseline (a gp2 volume's for its
+     * size, a gp3 volume's 3000 for 100 asked). One from a snapshot is at least the snapshot's size, a larger size
+     * asked kept, encrypted where the snapshot is, and names it; one naming a snapshot the region does not hold is
+     * none, as CreateVolume refuses it.
+     */
+    @Test
+    void aCreateVolumesCheckedVolumeIsTheOneItMakes() {
+        Ec2Service service = mockModeService();
+
+        Volume small = service.createdVolume("us-east-1",
+                new Ec2CreateVolumeInputs("us-east-1b", null, "10", 10, true, null, null, null, null)).orElseThrow();
+        assertNull(small.getVolumeId());
+        assertEquals(10, small.getSize());
+        assertEquals("gp2", small.getVolumeType());
+        assertEquals("us-east-1b", small.getAvailabilityZone());
+        assertTrue(small.isEncrypted());
+        assertEquals(Ec2EbsEncryptionService.AWS_MANAGED_KEY_ALIAS, small.getKmsKeyId());
+        assertEquals(100, small.getIops());
+        Volume plain = service.createdVolume("us-east-1",
+                new Ec2CreateVolumeInputs(null, "gp3", "30", 30, null, 4000, null, null, null)).orElseThrow();
+        assertFalse(plain.isEncrypted());
+        assertNull(plain.getKmsKeyId());
+        assertEquals(4000, plain.getIops());
+        assertEquals(3000, service.createdVolume("us-east-1",
+                new Ec2CreateVolumeInputs(null, "gp3", "30", 30, null, 100, null, null, null)).orElseThrow().getIops());
+
+        Volume source = service.createVolume("us-east-1", "us-east-1a", "gp3", 30, true, 0, null, null, List.of());
+        String snapshotId = service.createSnapshot("us-east-1", source.getVolumeId(), null, List.of(), false)
+                .getSnapshotId();
+        Volume restored = service.createdVolume("us-east-1",
+                new Ec2CreateVolumeInputs(null, null, null, 0, null, null, null, snapshotId, null)).orElseThrow();
+        assertEquals(30, restored.getSize());
+        assertTrue(restored.isEncrypted());
+        assertEquals(snapshotId, restored.getSnapshotId());
+        assertEquals(40, service.createdVolume("us-east-1", new Ec2CreateVolumeInputs(null, null, "40", 40, null, null,
+                null, snapshotId, null)).orElseThrow().getSize());
+        assertEquals(30, service.createdVolume("us-east-1", new Ec2CreateVolumeInputs(null, null, "10", 10, null, null,
+                null, snapshotId, null)).orElseThrow().getSize());
+        assertTrue(service.createdVolume("us-east-1", new Ec2CreateVolumeInputs(null, null, null, 0, null, null, null,
+                "snap-0123456789abcdef0", null)).isEmpty());
     }
 
     @Test

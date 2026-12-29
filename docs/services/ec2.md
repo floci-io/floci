@@ -1327,6 +1327,7 @@ A repeated `ClientToken` returns the endpoint the first call created (`Idempoten
 |--------|-------------|
 | CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers and dates parse; as on AWS, the instance type, count and Availability Zone aren't checked first. |
 | DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
+| GetCapacityReservationUsage | Returns the state, instance type, total and available capacity, and the owner's current instance count for an unshared reservation. The single owner entry fits on one page. Shared and interruptible reservation usage are outside Floci's current capacity model. |
 | ModifyCapacityReservation | Updates `InstanceCount`, `EndDate`, `EndDateType` or `InstanceMatchCriteria` in place. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
 | CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `CapacityReservationId` is given; as on AWS, the reservation isn't looked up first. |
 

@@ -696,7 +696,7 @@ These services spawn Docker containers. They require access to the Docker socket
 | `FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish AMP's `AWS/Prometheus` metrics to CloudWatch once a minute: the anomaly detectors' and those Cortex counts for each workspace |
 | `FLOCI_SERVICES_APS_CORTEX_IMAGE` | `quay.io/cortexproject/cortex:v1.22.0` | Docker image of the Cortex that serves the workspaces' Prometheus-compatible APIs |
 | `FLOCI_SERVICES_APS_SCRAPER_IMAGE` | `prom/prometheus:v3.17.0` | Docker image of the Prometheus agent each scraper's collector runs |
-| `FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE` | `public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` | Docker image of the OpenTelemetry collector (AWS's ADOT build) a scraper writing to a CloudWatch dataset runs |
+| `FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE` | `amazon/aws-otel-collector:v0.51.0` | Docker image of the OpenTelemetry collector (AWS's ADOT build) a scraper writing to a CloudWatch dataset runs |
 | `FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE` | `danielqsj/kafka-exporter:v1.12.0` | Docker image of the kafka_exporter a scraper's managed Kafka exporter runs |
 | `FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE` | `prometheuscommunity/elasticsearch-exporter:v1.11.0` | Docker image of the elasticsearch_exporter a scraper's managed OpenSearch exporter runs |
 | `FLOCI_SERVICES_APS_CORTEX_URL` | _(none)_ | URL of an existing Cortex, run with `-auth.enabled=true`. When set, Floci skips managing the container |

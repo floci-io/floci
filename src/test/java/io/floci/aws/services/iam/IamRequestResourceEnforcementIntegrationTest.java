@@ -1814,8 +1814,9 @@ class IamRequestResourceEnforcementIntegrationTest {
 
     /**
      * A grant on the volumes a launch makes conditioned on their IOPS, throughput or parent snapshot, which the Service
-     * Reference also gives a launch's volumes: each volume is checked on what it will hold, and one made with none of
-     * the key's value carries no key, so the grant refuses it.
+     * Reference also gives a launch's volumes: each volume is checked on what it will hold, its type's baseline
+     * included (the image's gp2 root holds 100 IOPS for its 8 GiB), and one made with none of the key's value (an st1
+     * volume's IOPS, a gp2 volume's throughput) carries no key, so the grant refuses it.
      */
     @Test
     void eachVolumeTheLaunchMakesIsCheckedOnItsIopsThroughputAndParentSnapshot() {
@@ -1835,7 +1836,10 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
         refused(rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "4000", "VolumeSize", "100"))
                 .post("/").then(), "ec2:RunInstances");
-        refused(runInstancesDryRun(iops).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(iops).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(iops).formParam("BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeType", "st1")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "125").post("/").then(), "ec2:RunInstances");
 
         User throughput = volumesOnlyIf("res-made-throughput",
                 "{\"NumericLessThanEquals\":{\"ec2:VolumeThroughput\":\"250\"}}");
