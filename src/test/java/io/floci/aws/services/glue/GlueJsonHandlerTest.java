@@ -183,11 +183,12 @@ class GlueJsonHandlerTest {
     @ParameterizedTest
     @ValueSource(strings = {"[\"NAME\"]", "[\"NAME\",\"NAME\"]", "[\"NAME\",\"TARGET_DATABASE\"]",
             "[\"TARGET_DATABASE\",\"NAME\"]"})
-    void getDatabasesReturnsOnlyTheNameAndItsCatalog(String attributes) throws Exception {
+    void getDatabasesReturnsTheNameCatalogAndEmptyDefaultPermissions(String attributes) throws Exception {
         createDescribedDatabase();
 
         assertEquals(mapper.createArrayNode().add(mapper.createObjectNode().put("Name", "described_db")
-                .put("CatalogId", ACCOUNT_ID)), responseWith("GetDatabases", attributes).get("DatabaseList"));
+                .put("CatalogId", ACCOUNT_ID).set("CreateTableDefaultPermissions", mapper.createArrayNode())),
+                responseWith("GetDatabases", attributes).get("DatabaseList"));
     }
 
     @Test
@@ -206,7 +207,7 @@ class GlueJsonHandlerTest {
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             GetTables    | TableList    | untyped       | TABLE_TYPE      | {"Name":"view","DatabaseName":"attributes_db","Retention":0,"IsRegisteredWithLakeFormation":false,"TableType":"VIRTUAL_VIEW"}
-            GetDatabases | DatabaseList | attributes_db | TARGET_DATABASE | {"Name":"described_db","CatalogId":"000000000000"}
+            GetDatabases | DatabaseList | attributes_db | TARGET_DATABASE | {"Name":"described_db","CatalogId":"000000000000","CreateTableDefaultPermissions":[]}
             """)
     void aTokenContinuesWithOtherAttributes(String action, String list, String first, String addedAttribute,
                                             String last) throws Exception {

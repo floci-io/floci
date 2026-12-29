@@ -514,7 +514,7 @@ public class GlueService {
 
     /** Refuses an AttributesToGet without {@code NAME}, for Glue and for Athena, which relays GetTables' refusal. */
     public static void requireNameAttribute(Collection<String> attributesToGet) {
-        if (!attributesToGet.contains("NAME")) {
+        if (!attributesToGet.contains(GlueAttributesToGet.NAME)) {
             throw GlueErrors.attributesToGetWithoutName();
         }
     }

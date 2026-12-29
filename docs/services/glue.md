@@ -461,9 +461,9 @@ A `*` or `|` that is escaped or in a character class is literal. AWS's reading o
 
 ## Database attributes
 
-The `AttributesToGet` of `GetDatabases` selects what is returned of each database. `NAME` returns `Name` with `CatalogId`. `NAME` with `TARGET_DATABASE` returns the same: Floci does not model resource links, so its databases have no `TargetDatabase`.
+With `AttributesToGet` set to `["NAME"]`, `GetDatabases` returns `Name`, `CatalogId` and an empty `CreateTableDefaultPermissions` list for each database.
 
-With `NAME`, AWS also returns `CreateTableDefaultPermissions` as an empty list. Floci's databases do not have that member. What AWS returns for `TARGET_DATABASE` is not known.
+Adding `TARGET_DATABASE` gives the same result in Floci. Floci does not model resource links, so its databases have no `TargetDatabase`. What AWS returns for `TARGET_DATABASE` is not known.
 
 An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. The API reference rules out the empty list and the list without `NAME`; that AWS answers all three with the messages of `GetTables` is inferred. A `NextToken` continues the listing whatever attributes the next request asks for.
 

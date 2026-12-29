@@ -194,6 +194,8 @@ class GlueCatalogTest {
                 .satisfies(database -> {
                     assertThat(database.catalogId()).isNotNull();
                     assertThat(database.description()).isNull();
+                    assertThat(database.hasCreateTableDefaultPermissions()).isTrue();
+                    assertThat(database.createTableDefaultPermissions()).isEmpty();
                 });
 
         glue.createTable(CreateTableRequest.builder()

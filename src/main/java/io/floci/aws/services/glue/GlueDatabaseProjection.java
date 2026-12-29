@@ -25,9 +25,8 @@ enum GlueDatabaseProjection {
     }
 
     /**
-     * The database as GetDatabases returns it. AWS was recorded keeping CatalogId next to Name, and an empty
-     * CreateTableDefaultPermissions, which Floci's databases do not have. The recorded database had a name only, so
-     * that its Description, LocationUri and Parameters are left out is inferred.
+     * AWS returns Name, CatalogId and an empty CreateTableDefaultPermissions list for NAME.
+     * The recorded database had only a name. Omitting Description, LocationUri and Parameters is inferred.
      */
     Object apply(Database database) {
         if (this == WHOLE_DATABASE) {
@@ -36,6 +35,7 @@ enum GlueDatabaseProjection {
         Map<String, Object> projected = new LinkedHashMap<>();
         projected.put("Name", database.getName());
         projected.put("CatalogId", database.getCatalogId());
+        projected.put("CreateTableDefaultPermissions", List.of());
         return projected;
     }
 }

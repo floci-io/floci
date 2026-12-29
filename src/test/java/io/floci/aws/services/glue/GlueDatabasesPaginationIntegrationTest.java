@@ -70,7 +70,8 @@ class GlueDatabasesPaginationIntegrationTest {
                 GlueCatalogFixtures.withCatalog(account, "attributes_b_", (sameAccount, second) -> {
                     client.updateDatabase(request -> request.name(second).databaseInput(input -> input.name(second)
                             .description("left out").parameters(Map.of("left", "out"))));
-                    Database named = Database.builder().catalogId(account).build();
+                    Database named = Database.builder().catalogId(account)
+                            .createTableDefaultPermissions(List.of()).build();
 
                     GetDatabasesResponse firstPage = client.getDatabases(request -> request.maxResults(1)
                             .attributesToGet(DatabaseAttributes.NAME));
