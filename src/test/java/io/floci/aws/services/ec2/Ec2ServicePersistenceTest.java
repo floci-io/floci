@@ -894,6 +894,48 @@ class Ec2ServicePersistenceTest {
         assertEquals(List.of(), XmlParser.extractAll(described, "kmsKeyId"), described);
     }
 
+    /**
+     * Volumes stored before a gp2 volume held its baseline IOPS, and a gp3 one its 3000 IOPS and 125 MiB/s, hold 0:
+     * once Floci starts, each holds its type's baseline at its size, as a new one does, and a volume naming its own
+     * keeps them.
+     */
+    @Test
+    void volumesStoredWithoutTheirBaselineGetItOnStart(@TempDir Path dir) throws IOException {
+        String legacyJson = """
+                {
+                  "us-east-1::vol-0cccccccccccccccc" : {
+                    "volumeId" : "vol-0cccccccccccccccc", "volumeType" : "gp2", "size" : 40,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 0,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  },
+                  "us-east-1::vol-0dddddddddddddddd" : {
+                    "volumeId" : "vol-0dddddddddddddddd", "volumeType" : "gp3", "size" : 8,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 0,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  },
+                  "us-east-1::vol-0eeeeeeeeeeeeeeee" : {
+                    "volumeId" : "vol-0eeeeeeeeeeeeeeee", "volumeType" : "io1", "size" : 8,
+                    "state" : "available", "availabilityZone" : "us-east-1a", "iops" : 400,
+                    "region" : "us-east-1", "tags" : [ ], "attachments" : [ ]
+                  }
+                }
+                """;
+        Files.writeString(dir.resolve("ec2-volumes.json"), legacyJson);
+
+        Ec2Service restarted = newService(dir);
+        restarted.restoreMetadataRegistrations();
+
+        Map<String, Volume> restored = new HashMap<>();
+        for (Volume volume : restarted.describeVolumes(REGION, List.of(), Map.of())) {
+            restored.put(volume.getVolumeId(), volume);
+        }
+        assertEquals(120, restored.get("vol-0cccccccccccccccc").getIops());
+        assertEquals(3000, restored.get("vol-0dddddddddddddddd").getIops());
+        assertEquals(125, restored.get("vol-0dddddddddddddddd").getThroughput());
+        assertEquals(400, restored.get("vol-0eeeeeeeeeeeeeeee").getIops());
+        assertTrue(Files.readString(dir.resolve("ec2-volumes.json")).contains("\"iops\" : 120"));
+    }
+
     private static String query(Ec2Service service, String action, String... params) {
         return ok(queryHandler(service), action, params);
     }

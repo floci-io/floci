@@ -178,7 +178,8 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
                 .body("DescribeVolumesResponse.volumeSet.item.throughput", equalTo("250"))
                 .body("DescribeVolumesResponse.volumeSet.item.encrypted", equalTo("true"));
 
-        // The new type takes neither of the old one's performance settings; the rest still apply.
+        // The new type takes neither of the old one's performance settings, holding gp2's baseline for its 12 GiB;
+        // the rest still apply.
         String retyped = launch(account, null, "LaunchTemplate.LaunchTemplateId", template,
                 "BlockDeviceMapping.1.DeviceName", "/dev/sdf",
                 "BlockDeviceMapping.1.Ebs.VolumeType", "gp2");
@@ -186,7 +187,7 @@ class Ec2LaunchBlockDeviceMappingsIntegrationTest {
         assertEquals("gp2", gp2.getString("DescribeVolumesResponse.volumeSet.item.volumeType"));
         assertEquals("12", gp2.getString("DescribeVolumesResponse.volumeSet.item.size"));
         assertEquals("true", gp2.getString("DescribeVolumesResponse.volumeSet.item.encrypted"));
-        assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
+        assertEquals("100", gp2.getString("DescribeVolumesResponse.volumeSet.item.iops"));
         assertEquals("", gp2.getString("DescribeVolumesResponse.volumeSet.item.throughput"));
     }
 
