@@ -4,12 +4,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -22,6 +24,7 @@ import static org.hamcrest.Matchers.equalTo;
 class S3DeleteRefusalsIntegrationTest {
 
     private static final String KEY = "kept.txt";
+    private static final String OTHER = "other.txt";
     private static final String CONTENT = "hello";
     private static final String E_TAG = "\"5d41402abc4b2a76b9719d911017c592\"";
     private static final String BYPASS = "x-amz-bypass-governance-retention";
@@ -36,6 +39,14 @@ class S3DeleteRefusalsIntegrationTest {
         bucket = "delete-refusals-" + UUID.randomUUID().toString().substring(0, 8);
         given().when().put("/" + bucket).then().statusCode(200);
         given().body(CONTENT).when().put("/" + bucket + "/" + KEY).then().statusCode(200).header("ETag", E_TAG);
+    }
+
+    @AfterEach
+    void deleteTheBucket() {
+        for (String key : List.of(KEY, OTHER)) {
+            given().when().delete("/" + bucket + "/" + key).then().statusCode(204);
+        }
+        given().when().delete("/" + bucket).then().statusCode(204);
     }
 
     @ParameterizedTest
@@ -99,7 +110,9 @@ class S3DeleteRefusalsIntegrationTest {
     @ValueSource(strings = {
             "<Key>kept.txt</Key><Size>5</Size>",
             "<Key>kept.txt</Key><LastModifiedTime>2020-01-01T00:00:00.000Z</LastModifiedTime>",
-            "<Key>kept.txt</Key></Object><Object><VersionId>null</VersionId>"})
+            "<Key>kept.txt</Key></Object><Object><VersionId>null</VersionId>",
+            "<Key>kept.txt</Key></Object><Object><Key>other<b/>.txt</Key>",
+            "<Key>kept.txt</Key></Object><Object><Key>other&unknown;.txt</Key>"})
     void aBatchWithAnEntryS3DoesNotTakeDeletesNothing(String entry) {
         assertBatchRefused(given(), batch(entry), "MalformedXML", MALFORMED);
     }
@@ -112,6 +125,12 @@ class S3DeleteRefusalsIntegrationTest {
     }
 
     @Test
+    void aBatchNestedThousandsOfElementsDeepDeletesNothing() {
+        String nested = "<a>".repeat(20_000) + "</a>".repeat(20_000);
+        assertBatchRefused(given(), batch("<Key>" + KEY + "</Key>" + nested), "MalformedXML", MALFORMED);
+    }
+
+    @Test
     void aBatchWithAnEmptyKeyDeletesNothing() {
         assertBatchRefused(given(), batch("<Key>" + KEY + "</Key></Object><Object><Key></Key>"),
                 "UserKeyMustBeSpecified", "User key must be specified.");
@@ -119,10 +138,10 @@ class S3DeleteRefusalsIntegrationTest {
 
     @Test
     void anEntryNamingAVersionAndItsETagIsRefusedAlone() {
-        given().body(CONTENT).when().put("/" + bucket + "/other.txt").then().statusCode(200);
+        given().body(CONTENT).when().put("/" + bucket + "/" + OTHER).then().statusCode(200);
         given().contentType("application/xml")
                 .body(batch("<Key>" + KEY + "</Key><VersionId>null</VersionId><ETag>" + E_TAG
-                        + "</ETag></Object><Object><Key>other.txt</Key>"))
+                        + "</ETag></Object><Object><Key>" + OTHER + "</Key>"))
                 .when().post("/" + bucket + "?delete")
                 .then().statusCode(200)
                 .body("DeleteResult.Error.Key", equalTo(KEY))
@@ -130,9 +149,9 @@ class S3DeleteRefusalsIntegrationTest {
                 .body("DeleteResult.Error.Code", equalTo("NotImplemented"))
                 .body("DeleteResult.Error.Message",
                         equalTo("A form field you provided implies functionality that is not implemented"))
-                .body("DeleteResult.Deleted.Key", equalTo("other.txt"));
+                .body("DeleteResult.Deleted.Key", equalTo(OTHER));
         assertKept();
-        given().when().get("/" + bucket + "/other.txt").then().statusCode(404);
+        given().when().get("/" + bucket + "/" + OTHER).then().statusCode(404);
     }
 
     private ValidatableResponse assertRefused(RequestSpecification request, String path, int status, String code,

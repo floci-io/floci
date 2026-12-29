@@ -64,23 +64,27 @@ final class S3DeleteRefusals {
         }
     }
 
-    /** Refuses a DeleteObjects document as a whole: with too many entries, or with one S3 doesn't take. */
-    static void requireBatch(String xml) {
-        XmlParser.XmlElement document = XmlParser.parseDocumentElementTree(xml);
-        if (document == null || document.count("Object") > MAX_BATCH_ENTRIES) {
+    /**
+     * The entries of a DeleteObjects document, which is refused as a whole where it is null for not being well-formed,
+     * has no entry or too many, or has one S3 doesn't take.
+     */
+    static List<XmlParser.KeyVersion> requireBatch(XmlParser.XmlElement document) {
+        long count = document == null ? 0 : document.count("Object");
+        if (count == 0 || count > MAX_BATCH_ENTRIES || document.children().stream()
+                .anyMatch(entry -> "Object".equals(entry.name()) && !isEntry(entry))) {
             throw S3Controller.malformedXml();
         }
-        for (XmlParser.XmlElement entry : document.children()) {
-            if ("Object".equals(entry.name()) && (entry.child("Key") == null
-                    || DIRECTORY_BUCKET_ELEMENTS.stream().anyMatch(name -> entry.child(name) != null))) {
-                throw S3Controller.malformedXml();
-            }
+        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(document);
+        if (entries.stream().anyMatch(entry -> entry.key().isEmpty())) {
+            throw new AwsException("UserKeyMustBeSpecified", "User key must be specified.", 400);
         }
-        for (XmlParser.XmlElement entry : document.children()) {
-            if ("Object".equals(entry.name()) && entry.child("Key").rawText().isEmpty()) {
-                throw new AwsException("UserKeyMustBeSpecified", "User key must be specified.", 400);
-            }
-        }
+        return entries;
+    }
+
+    /** Whether the element has a key, nothing only directory buckets take, and text alone in what it has. */
+    private static boolean isEntry(XmlParser.XmlElement entry) {
+        return entry.child("Key") != null && entry.children().stream().allMatch(member ->
+                member.children().isEmpty() && !DIRECTORY_BUCKET_ELEMENTS.contains(member.name()));
     }
 
     /** Refuses the entry of a DeleteObjects document that names a version and the ETag its object must have. */

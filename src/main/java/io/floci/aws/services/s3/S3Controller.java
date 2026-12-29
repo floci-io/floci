@@ -2069,14 +2069,11 @@ public class S3Controller {
     }
 
     private Response handleDeleteObjects(String bucket, byte[] body, HttpHeaders httpHeaders, UriInfo uriInfo) {
-        String xml = new String(body, StandardCharsets.UTF_8);
-        List<XmlParser.KeyVersion> entries = XmlParser.extractDeleteObjectEntries(xml);
-        // The extraction keeps the entries read before a parse error, so a cut-off body is refused here.
-        if (entries.isEmpty() || XmlBodies.isMalformed(xml)) {
-            throw malformedXml();
-        }
-        S3DeleteRefusals.requireBatch(xml);
-        boolean quiet = XmlParser.containsValue(xml, "Quiet", "true");
+        XmlParser.XmlElement document =
+                XmlParser.parseDocumentElementTree(new String(body, StandardCharsets.UTF_8));
+        List<XmlParser.KeyVersion> entries = S3DeleteRefusals.requireBatch(document);
+        XmlParser.XmlElement quietElement = document.child("Quiet");
+        boolean quiet = quietElement != null && "true".equals(quietElement.rawText());
 
         boolean bypass = "true".equalsIgnoreCase(
                 httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
