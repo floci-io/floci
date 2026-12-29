@@ -7,6 +7,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
@@ -2289,17 +2290,6 @@ class CodeArtifactNpmDataPlaneTest {
         return request(HttpMethod.PUT, path, bearerToken, body);
     }
 
-    /**
-     * Composes request, send and body-read into one Vert.x future chain rather than blocking with
-     * {@code .get()} between each step: blocking to obtain the response and only then calling
-     * {@link HttpClientResponse#body()} leaves a window, between the response arriving on the
-     * event loop and this JUnit thread waking back up and attaching to it, where a small, fast
-     * local response (this fake upstream's whole body arrives in one write) can finish delivering
-     * before anything is listening for it, so {@code body()} sees an already-ended stream with
-     * nothing left to replay. Chaining with {@code compose} attaches the body read from inside the
-     * same event-loop callback that receives the response, before that window can ever open, and
-     * leaves exactly one blocking {@code .get()} at the very end.
-     */
     private HttpResponse request(HttpMethod method, String path, String bearerToken, String body) throws Exception {
         return request(method, path, bearerToken, body, null);
     }
@@ -2328,7 +2318,7 @@ class CodeArtifactNpmDataPlaneTest {
                         req.putHeader("Authorization", "Bearer " + bearerToken);
                     }
                     requestHeaders.forEach(req::putHeader);
-                    return (body != null ? req.send(body) : req.send()).compose(resp -> resp.body().map(buffer -> {
+                    return ClientAnswers.answer(req, body, resp -> resp.body().map(buffer -> {
                         Map<String, String> headers = new HashMap<>();
                         resp.headers().forEach(h -> headers.put(h.getKey().toLowerCase(), h.getValue()));
                         return new HttpResponse(resp.statusCode(), buffer.toString(StandardCharsets.UTF_8), headers);

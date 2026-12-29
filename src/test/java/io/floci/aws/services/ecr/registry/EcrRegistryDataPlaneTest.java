@@ -3,6 +3,7 @@ package io.floci.aws.services.ecr.registry;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ecr.EcrService;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Context;
@@ -1351,10 +1352,7 @@ class EcrRegistryDataPlaneTest {
                 .compose(request -> {
                     request.putHeader("Host", host);
                     request.setChunked(true);
-                    // Ask for the body on the event loop, as the response's head arrives. A body() registered
-                    // from the test thread races the event loop, which may already have delivered the whole
-                    // response, and then yields an empty buffer.
-                    return request.send(Buffer.buffer("{}")).compose(response -> response.body()
+                    return ClientAnswers.answer(request, "{}", response -> response.body()
                             .map(body -> new ManifestResponse(response.statusCode(), body.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
@@ -1373,9 +1371,10 @@ class EcrRegistryDataPlaneTest {
                     if (authorization != null) {
                         request.putHeader("Authorization", authorization);
                     }
-                    return request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send()
-                            .compose(response -> response.body().map(body -> new RegistryResponse(
-                                    response.statusCode(), response.getHeader("Content-Type"),
+                    request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566");
+                    return ClientAnswers.answer(request, response -> response.body()
+                            .map(body -> new RegistryResponse(response.statusCode(),
+                                    response.getHeader("Content-Type"),
                                     response.getHeader("Docker-Distribution-API-Version"), body.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);

@@ -3,6 +3,7 @@ package io.floci.aws.config;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -174,8 +175,9 @@ class EcrTlsUriIntegrationTest {
                 .setMethod(method)
                 .setURI(path);
         return client.request(options)
-                .compose(request -> request.send().compose(response -> response.body().map(body -> new RegistryResponse(
-                        response.statusCode(), body.toString(), response.getHeader("Docker-Content-Digest")))))
+                .compose(request -> ClientAnswers.answer(request, response -> response.body()
+                        .map(body -> new RegistryResponse(response.statusCode(), body.toString(),
+                                response.getHeader("Docker-Content-Digest")))))
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
     }
 

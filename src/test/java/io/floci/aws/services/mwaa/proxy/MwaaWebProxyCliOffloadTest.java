@@ -1,12 +1,15 @@
 package io.floci.aws.services.mwaa.proxy;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerExec;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.RequestOptions;
@@ -94,8 +97,7 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list")).compose(response -> response.body()
-                                .map(body -> new ProxyResponse(response.statusCode(), body.toString())));
+                        return ClientAnswers.answer(request, "dags list", MwaaWebProxyCliOffloadTest::read);
                     })
                     .toCompletionStage().toCompletableFuture();
 
@@ -110,8 +112,7 @@ class MwaaWebProxyCliOffloadTest {
                             .setPort(proxyPort)
                             .setMethod(HttpMethod.GET)
                             .setURI("/"))
-                    .compose(request -> request.send().compose(response -> response.body()
-                            .map(body -> new ProxyResponse(response.statusCode(), body.toString()))))
+                    .compose(request -> ClientAnswers.answer(request, MwaaWebProxyCliOffloadTest::read))
                     .toCompletionStage().toCompletableFuture()
                     .get(3, TimeUnit.SECONDS);
 
@@ -210,8 +211,7 @@ class MwaaWebProxyCliOffloadTest {
                     .compose(request -> {
                         request.putHeader("Authorization", "Bearer test-token");
                         request.putHeader("Content-Type", "text/plain");
-                        return request.send(Buffer.buffer("dags list")).compose(resp -> resp.body()
-                                .map(body -> new ProxyResponse(resp.statusCode(), body.toString())));
+                        return ClientAnswers.answer(request, "dags list", MwaaWebProxyCliOffloadTest::read);
                     })
                     .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
 
@@ -221,6 +221,10 @@ class MwaaWebProxyCliOffloadTest {
         } finally {
             proxy.stop();
         }
+    }
+
+    private static Future<ProxyResponse> read(HttpClientResponse response) {
+        return response.body().map(body -> new ProxyResponse(response.statusCode(), body.toString()));
     }
 
     private record ProxyResponse(int statusCode, String body) {

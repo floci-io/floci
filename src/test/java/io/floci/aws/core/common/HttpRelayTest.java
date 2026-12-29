@@ -1,9 +1,9 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
@@ -124,7 +124,7 @@ class HttpRelayTest {
         return client.request(new RequestOptions().setHost("127.0.0.1").setPort(port).setMethod(method).setURI(uri))
                 .compose(request -> {
                     headers.forEach(request::putHeader);
-                    return request.send(Buffer.buffer(body)).compose(response -> response.body()
+                    return ClientAnswers.answer(request, body, response -> response.body()
                             .map(answer -> new Answered(response, answer.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);

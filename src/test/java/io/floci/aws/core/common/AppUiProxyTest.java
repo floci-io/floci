@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
@@ -491,8 +492,8 @@ class AppUiProxyTest {
                 .setHost(host).setPort(4566).setURI(uri);
         headers.forEach(options::putHeader);
         return await(client.request(options)
-                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
-                        .compose(response -> response.body().map(read -> new Answered(response, read)))));
+                .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
+                        .map(read -> new Answered(response, read)))));
     }
 
     // A WebSocket's handshake to the interface's host, through Floci.

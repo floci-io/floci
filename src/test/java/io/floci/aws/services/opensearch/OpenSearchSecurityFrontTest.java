@@ -4,13 +4,12 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.iam.IamService.OwnedSecretKey;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.AwsRequestSigner;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
-import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.RequestOptions;
 import org.junit.jupiter.api.AfterEach;
@@ -193,7 +192,7 @@ class OpenSearchSecurityFrontTest {
                         .setURI(uri))
                 .compose(request -> {
                     headers.forEach(request::putHeader);
-                    return request.send(Buffer.buffer(body)).compose((HttpClientResponse response) -> response.body()
+                    return ClientAnswers.answer(request, body, response -> response.body()
                             .map(answer -> new Answered(response.statusCode(), answer.toString())));
                 })
                 .toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);

@@ -1,6 +1,7 @@
 package io.floci.aws.config;
 
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -205,9 +206,8 @@ class EcrTlsDataPlaneDockerIntegrationTest {
                     if (body != null) {
                         request.putHeader("Content-Length", String.valueOf(body.length()));
                     }
-                    return (body == null ? request.send() : request.send(body))
-                            .compose(response -> response.body().map(responseBody ->
-                                    new SimpleResponse(response.statusCode(), response.headers(), responseBody)));
+                    return ClientAnswers.answer(request, body, response -> response.body().map(responseBody ->
+                            new SimpleResponse(response.statusCode(), response.headers(), responseBody)));
                 })
                 .toCompletionStage().toCompletableFuture().get(15, TimeUnit.SECONDS);
     }

@@ -4,10 +4,10 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.common.WebSocketUpgrades;
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
@@ -241,11 +241,9 @@ class EmrContainersGatewayProxyTest {
         if (session != null) {
             options.addHeader(EmrContainersGateways.SESSION_HEADER, session);
         }
-        // The answer's body is read as its head arrives, on the event loop: asked for later, it may have gone by.
         return await(client.request(options)
-                .compose(request -> (body == null ? request.send() : request.send(Buffer.buffer(body)))
-                        .compose(response -> response.body()
-                                .map(read -> new Answer(response.statusCode(), read.toString())))));
+                .compose(request -> ClientAnswers.answer(request, body, response -> response.body()
+                        .map(read -> new Answer(response.statusCode(), read.toString())))));
     }
 
     // Awaitility's, by name: this class's own await takes a Future.

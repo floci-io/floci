@@ -1,5 +1,6 @@
 package io.floci.aws.services.mwaa.proxy;
 
+import io.floci.aws.testing.ClientAnswers;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.core.docker.ContainerExec;
@@ -7,6 +8,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
+import io.vertx.core.http.HttpClientResponse;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerRequest;
@@ -152,7 +154,7 @@ class MwaaWebProxyLoginTest {
                         .setURI(path))
                 .compose(request -> {
                     request.putHeader("Content-Type", contentType);
-                    return request.send(Buffer.buffer(body)).compose(response -> response.body()
+                    return ClientAnswers.answer(request, body, response -> response.body()
                             .map(responseBody -> new LoginResponse(response.statusCode(),
                                     response.getHeader("Location"), response.cookies(), responseBody.toString())));
                 })
@@ -249,7 +251,7 @@ class MwaaWebProxyLoginTest {
 
         String body = client.request(new RequestOptions().setHost("127.0.0.1").setPort(proxyPort)
                         .setMethod(HttpMethod.GET).setURI("/aws_mwaa/login"))
-                .compose(request -> request.send().compose(response -> response.body()))
+                .compose(request -> ClientAnswers.answer(request, HttpClientResponse::body))
                 .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS).toString();
 
         assertEquals("forwarded /aws_mwaa/login", body);
