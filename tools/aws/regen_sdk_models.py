@@ -2,11 +2,12 @@
 """Regenerate src/main/aws-sdk-models/<service>.json from botocore's models.
 
 A universal target, `aws-sdk:<service>:<apiAction>`, carries the request of any AWS SDK action. These files hold what
-such a request is written from for a service that speaks an AWS JSON protocol, REST JSON, Query or EC2's form of
-Query: the protocol, the headers' values, each operation's input shape, and for every shape reachable from one its type
-and members. A REST JSON file also gives each operation's method and URI, a structure's payload member, and where a
-member goes and under what name. A Query file gives the API version, and the names of a list's items and of a map's keys
-and values where they are not `member`, `key` and `value`.
+such a request is written from for a service that speaks an AWS JSON protocol, REST JSON, Query, EC2's form of Query or
+REST XML: the protocol, the headers' values, each operation's input shape, and for every shape reachable from one its
+type and members. A REST file also gives each operation's method and URI, a structure's payload member, and where a
+member goes and under what name. A Query file gives the API version. A Query or REST XML file gives the names of a
+list's items and of a map's keys and values where they are not `member`, `key` and `value`. A REST XML file also gives
+the element that holds an operation's body, the namespaces, the attributes and the flattened lists.
 
 A file is written for each such model whose requests are signed with a credential scope Floci's service catalog serves
 (`served_namespaces.credential_scopes` reads them), so a service Floci adds gets its file at the next regeneration and
@@ -43,10 +44,14 @@ OUTPUT = REPO_ROOT / "src/main/aws-sdk-models"
 METADATA = {"json": ("jsonVersion", "targetPrefix", "endpointPrefix", "signingName"),
             "rest-json": ("endpointPrefix", "signingName"),
             "query": ("apiVersion", "endpointPrefix", "signingName"),
-            "ec2": ("apiVersion", "endpointPrefix", "signingName")}
+            "ec2": ("apiVersion", "endpointPrefix", "signingName"),
+            "rest-xml": ("endpointPrefix", "signingName")}
 REST_MEMBER = ("location", "locationName", "jsonvalue")
-# AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, measured with CreateSchedule (floci-io/floci#12084).
-ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"]}
+# AWS takes `Null` for DynamoDB's NULL beside the SDK's `Nul`, and the SDK's new names of S3's copy requests beside
+# `Bucket` and `Key`, measured with CreateSchedule (floci-io/floci#12084, floci-io/floci#12755).
+ALSO_NAMED = {("dynamodb", "AttributeValue", "NULL"): ["Null"],
+              **{("s3", request, key): [f"Destination{key}"]
+                 for request in ("CopyObjectRequest", "UploadPartCopyRequest") for key in ("Bucket", "Key")}}
 SCALARS = ("string", "integer", "long", "boolean", "timestamp", "blob", "double", "float")
 
 
@@ -61,8 +66,9 @@ def reduce(model: dict) -> dict:
     service = service_name(model["metadata"].get("serviceId", ""))
     shapes = model["shapes"]
     protocol = protocol_of(model)
-    rest = protocol == "rest-json"
+    rest = protocol in ("rest-json", "rest-xml")
     query = protocol in ("query", "ec2")
+    xml = protocol == "rest-xml"
 
     def plain(name: str) -> bool:
         return shapes[name]["type"] in SCALARS and "timestampFormat" not in shapes[name]
@@ -74,8 +80,22 @@ def reduce(model: dict) -> dict:
         name = spec.get("locationName", key)
         return spec.get("queryName", name[:1].upper() + name[1:]) if protocol == "ec2" else name
 
+    def namespace(spec: dict) -> dict:
+        """The attribute that declares the namespace of `spec`, if it has one."""
+        if "xmlNamespace" not in spec:
+            return {}
+        prefix = spec["xmlNamespace"].get("prefix")
+        return {"xmlNamespace": {f"xmlns:{prefix}" if prefix else "xmlns": spec["xmlNamespace"]["uri"]}}
+
+    def traits(spec: dict) -> dict:
+        """A reference to a shape has the shape's own traits where it gives none."""
+        return {**shapes[spec["shape"]], **spec} if xml else spec
+
     def named(owner: str, key: str, spec: dict) -> dict:
         entry = {"shape": ref(spec["shape"])}
+        if xml:
+            spec = traits(spec)
+            entry.update({trait: True for trait in ("flattened", "xmlAttribute") if spec.get(trait)}, **namespace(spec))
         if rest:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
         if query and wire_name(key, spec) != key:
@@ -92,16 +112,16 @@ def reduce(model: dict) -> dict:
             raise ValueError(f"the shape {name} is named as a scalar type is")
         shape = shapes[name]
         kept: dict = {"type": shape["type"]}
-        if query and shape.get("flattened"):
-            raise ValueError(f"the shape {name} is flattened, which SdkQueryRequest does not write")
+        if shape.get("flattened") and (query or xml and shape["type"] == "map"):
+            raise ValueError(f"the {shape['type']} {name} is flattened, which the writer of {protocol} does not write")
         if shape["type"] == "structure":
             kept["members"] = {key: named(name, key, spec) for key, spec in shape.get("members", {}).items()}
             if rest and "payload" in shape:
                 kept["payload"] = shape["payload"]
         elif shape["type"] == "list":
             kept["member"] = ref(shape["member"]["shape"])
-            if protocol == "query" and "locationName" in shape["member"]:
-                kept["memberName"] = shape["member"]["locationName"]
+            if protocol in ("query", "rest-xml") and "locationName" in traits(shape["member"]):
+                kept["memberName"] = traits(shape["member"])["locationName"]
         elif shape["type"] == "map":
             kept["value"] = ref(shape["value"]["shape"])
             if query:
@@ -125,6 +145,10 @@ def reduce(model: dict) -> dict:
         call = {"method": operation["http"]["method"], "uri": operation["http"]["requestUri"]} if rest else {}
         if "input" in operation:
             call["input"] = operation["input"]["shape"]
+            if xml:
+                call.update(namespace(operation["input"]))
+                if "locationName" in operation["input"]:
+                    call["locationName"] = operation["input"]["locationName"]
         operations[action_name(name)] = call
     inputs = [operation["input"] for operation in operations.values() if "input" in operation]
     kept = {name: entry(name)
