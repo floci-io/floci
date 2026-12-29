@@ -96,7 +96,8 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              List<DynamoDbReplicaSettings> replicaSettings, TableSettings settings,
+                              WarmThroughput warmThroughput, boolean indexWindows,
                               ConsistencyChange consistency) {}
 
     /** What an UpdateTable changes about multi-Region strong consistency, beside its replicas. */
@@ -463,8 +464,8 @@ public class NativeDynamoDbTableService {
                 throughput(spec.capacity()), null, warm(spec.warm()))));
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
-                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm()), false, ConsistencyChange.NONE), region);
+                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                settings, warm(change.table().warm()), false, ConsistencyChange.NONE), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -484,7 +485,7 @@ public class NativeDynamoDbTableService {
     /** An UpdateTable that carries only {@code settings}. */
     private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
                 ConsistencyChange.NONE), region);
     }
 
@@ -526,6 +527,7 @@ public class NativeDynamoDbTableService {
             }
             DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
                     request.consistency().witnessRemove());
+            request.replicaSettings().forEach(replica -> replica.requireToFit(current));
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -618,6 +620,7 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(false);
                 table.setSseType(null);
                 table.setKmsMasterKeyArn(null);
+                table.getReplicaKmsKeys().clear();
             }
         }
 
@@ -636,6 +639,10 @@ public class NativeDynamoDbTableService {
 
         if (replicaUpdates) {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
+            if (!request.replicaSettings().isEmpty()) {
+                table = dynamoDbService.updateReplicaSettings(tableName, region, stored ->
+                        request.replicaSettings().forEach(replica -> applyReplicaSettings(replica, stored)));
+            }
         }
         return table;
     }
@@ -949,10 +956,25 @@ public class NativeDynamoDbTableService {
         if (kmsMasterKeyId == null) {
             return defaultKmsMasterKeyArn(tableArn);
         }
-        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return namedKmsKeyArn(kmsMasterKeyId, tableArn, AwsArnUtils.parse(tableArn).region());
+    }
+
+    private String namedKmsKeyArn(String kmsMasterKeyId, String tableArn, String region) {
         return Optional.ofNullable(kmsService)
-                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, AwsArnUtils.parse(tableArn).accountId(),
+                        region))
                 .orElse(kmsMasterKeyId);
+    }
+
+    private void applyReplicaSettings(DynamoDbReplicaSettings settings, TableDefinition table) {
+        String key = settings.kmsMasterKeyId();
+        DynamoDbReplicaSettings resolved = key == null ? settings
+                : settings.withKey(namedKmsKeyArn(key, table.getTableArn(), settings.region()));
+        resolved.applyTo(table, homeKey -> {
+            table.setSseEnabled(true);
+            table.setSseType(SSE_TYPE_KMS);
+            table.setKmsMasterKeyArn(homeKey);
+        });
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

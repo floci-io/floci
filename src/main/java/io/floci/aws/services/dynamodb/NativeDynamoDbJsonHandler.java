@@ -425,7 +425,7 @@ public class NativeDynamoDbJsonHandler {
                 streamEnabled, streamViewType, sseEnabled, sseType, kmsMasterKeyId);
     }
 
-    private static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
+    static OnDemandThroughput parseOnDemandThroughput(JsonNode onDemand) {
         if (!onDemand.isObject()) {
             return null;
         }
@@ -2292,11 +2292,13 @@ public class NativeDynamoDbJsonHandler {
         List<String> addRegions = new ArrayList<>();
         List<String> removeRegions = new ArrayList<>();
         List<String> updateRegions = new ArrayList<>();
+        List<DynamoDbReplicaSettings> replicaSettings = new ArrayList<>();
         if (replicaUpdates.isArray()) {
             for (JsonNode update : replicaUpdates) {
                 JsonNode create = update.path("Create");
                 if (create.isObject()) {
                     addRegions.add(JsonNodes.asText(create.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(create));
                 }
                 JsonNode delete = update.path("Delete");
                 if (delete.isObject()) {
@@ -2305,6 +2307,7 @@ public class NativeDynamoDbJsonHandler {
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     updateRegions.add(JsonNodes.asText(updateNode.get("RegionName")));
+                    replicaSettings.add(DynamoDbReplicaSettings.of(updateNode));
                 }
             }
         }
@@ -2433,8 +2436,8 @@ public class NativeDynamoDbJsonHandler {
         }
 
         UpdateTableRequest update = new UpdateTableRequest(tableName, throughput, newAttrDefs, gsiCreates, gsiDeletes,
-                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                parseWarmThroughput(request.path("WarmThroughput")), true,
+                gsiThroughputUpdates, vectorCreates, vectorDeletes, addRegions, removeRegions, updateRegions,
+                replicaSettings, settings, parseWarmThroughput(request.path("WarmThroughput")), true,
                 new ConsistencyChange(DynamoDbUpdateTableChecks.isStrong(request),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Create"),
                         DynamoDbUpdateTableChecks.witnessRegion(request, "Delete")));
@@ -2444,8 +2447,16 @@ public class NativeDynamoDbJsonHandler {
         // The windows' timers take this lock too, so none can end a window before the answer is built.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
             requireIndexUpdatesToFitTable(update, region);
+            List<Consumer<TableDefinition>> replacedSettings = !fromApi ? List.of()
+                    : dynamoDbService.findTable(tableName, region)
+                            .filter(current -> current.getGlobalTableHomeRegion() != null)
+                            .map(current -> DynamoDbReplicaSettings.replacedBy(update, current)).orElse(List.of());
             try {
                 TableDefinition table = tableService.updateTable(update, region);
+                if (!replacedSettings.isEmpty()) {
+                    table = dynamoDbService.updateReplicaSettings(tableName, region,
+                            stored -> replacedSettings.forEach(change -> change.accept(stored)));
+                }
                 if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
                 }
@@ -4682,6 +4693,7 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode replica = objectMapper.createObjectNode();
                 replica.put("RegionName", replicaRegion);
                 replica.put("ReplicaStatus", "ACTIVE");
+                DynamoDbReplicaSettings.describe(table, replicaRegion, replica);
                 replicas.add(replica);
             }
             node.set("Replicas", replicas);

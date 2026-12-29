@@ -67,6 +67,9 @@ public class TableDefinition {
     private Map<String, Long> replicaReadCapacity = new LinkedHashMap<>();
     private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
     private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
+    private Map<String, String> replicaKmsKeys = new LinkedHashMap<>();
+    private Map<String, Integer> replicaOnDemandReadLimits = new LinkedHashMap<>();
+    private Map<String, Integer> replicaIndexOnDemandReadLimits = new LinkedHashMap<>();
     private boolean stronglyConsistent;
     private String witnessRegion;
     private String globalTableHomeRegion;
@@ -349,6 +352,21 @@ public class TableDefinition {
     public Map<String, String> getReplicaTableClasses() { return replicaTableClasses; }
     public void setReplicaTableClasses(Map<String, String> replicaTableClasses) {
         this.replicaTableClasses = replicaTableClasses != null ? replicaTableClasses : new LinkedHashMap<>();
+    }
+
+    public Map<String, String> getReplicaKmsKeys() { return replicaKmsKeys; }
+    public void setReplicaKmsKeys(Map<String, String> replicaKmsKeys) {
+        this.replicaKmsKeys = replicaKmsKeys != null ? replicaKmsKeys : new LinkedHashMap<>();
+    }
+
+    public Map<String, Integer> getReplicaOnDemandReadLimits() { return replicaOnDemandReadLimits; }
+    public void setReplicaOnDemandReadLimits(Map<String, Integer> replicaOnDemandReadLimits) {
+        this.replicaOnDemandReadLimits = replicaOnDemandReadLimits != null ? replicaOnDemandReadLimits : new LinkedHashMap<>();
+    }
+
+    public Map<String, Integer> getReplicaIndexOnDemandReadLimits() { return replicaIndexOnDemandReadLimits; }
+    public void setReplicaIndexOnDemandReadLimits(Map<String, Integer> replicaIndexOnDemandReadLimits) {
+        this.replicaIndexOnDemandReadLimits = replicaIndexOnDemandReadLimits != null ? replicaIndexOnDemandReadLimits : new LinkedHashMap<>();
     }
 
     // The region that owns the table once it has become a global table. On AWS a global table lists
