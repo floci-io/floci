@@ -1024,7 +1024,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
      * {@code appconfigdata} is signed {@code appconfig}. A service registers none where another one holds its signing
      * name, and then its name is the namespace of its key: {@code eventsv2} is signed {@code events}.
      */
-    Set<String> signingNames(ServiceDescriptor service) {
+    public Set<String> signingNames(ServiceDescriptor service) {
         if (service.credentialScopes().isEmpty()) {
             return Set.of(canonicalCredentialScope(service.externalKey()));
         }
