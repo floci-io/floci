@@ -15,7 +15,7 @@ import java.util.concurrent.Executors;
 import java.util.function.UnaryOperator;
 
 /**
- * A fake SageMaker {@code /invocations} container on the loopback address for unit tests that call
+ * A fake SageMaker {@code /invocations} container on the loopback address for tests that call
  * {@link io.floci.aws.services.sagemaker.SageMakerRuntimeInvoker}.
  */
 public final class FakeSageMakerContainer implements AutoCloseable {
