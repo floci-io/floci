@@ -1033,7 +1033,8 @@ public class CloudFormationService implements ResourceProvider {
                     stack.getStackName(), stack.getStackId());
             if (samTransformProcessor.hasSamTransform(template)) {
                 return samTransformProcessor.expandSamTemplate(template,
-                        samTransformParameters(template, parameters, region));
+                        samTransformParameters(template, parameters, region),
+                        regionResolver.partitionForRegion(region));
             }
             return template;
         } catch (AwsException e) {
@@ -1208,7 +1209,8 @@ public class CloudFormationService implements ResourceProvider {
         }
         JsonNode expanded;
         try {
-            expanded = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, parameters, region));
+            expanded = samTransformProcessor.expandSamTemplate(template,
+                    samTransformParameters(template, parameters, region), regionResolver.partitionForRegion(region));
         } catch (AwsException e) {
             return new SamPreflight("Transform AWS::Serverless-2016-10-31 failed with: Invalid Serverless "
                     + "Application Specification document. Number of errors found: 1. "
@@ -1278,7 +1280,8 @@ public class CloudFormationService implements ResourceProvider {
                 // executeTemplate); comparing the change set's raw SAM source against it would
                 // report every SAM-generated resource as Add/Remove even on a no-op update.
                 newTemplate = samTransformProcessor.expandSamTemplate(newTemplate,
-                        samTransformParameters(newTemplate, cs.getParameters(), region));
+                        samTransformParameters(newTemplate, cs.getParameters(), region),
+                        regionResolver.partitionForRegion(region));
             }
             JsonNode newResources = newTemplate.path("Resources");
             boolean createType = "CREATE".equalsIgnoreCase(cs.getChangeSetType())
@@ -3436,7 +3439,8 @@ public class CloudFormationService implements ResourceProvider {
             boolean hasSamTransform = samTransformProcessor.hasSamTransform(template);
             if (hasSamTransform) {
                 LOG.infov("Applying SAM transform for stack {0}", stack.getStackName());
-                template = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, params, region));
+                template = samTransformProcessor.expandSamTemplate(template,
+                        samTransformParameters(template, params, region), regionResolver.partitionForRegion(region));
             }
 
             // Persist the merged/expanded tree, not the raw submitted body, whenever either
