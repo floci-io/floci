@@ -164,6 +164,8 @@ class AmplifyGen3IntegrationTest {
                     .header("Accept", "text/html").when().get("/").then().statusCode(200)
                     .cookie("amplify-deployment", id);
             given().when().get("/_amplifygen3-site").then().statusCode(404);
+            customDomainsServeAndRedirect(name, gen3().when().get(aliases + "/preview").then().extract()
+                    .path("AliasArn"));
             visitsAreLogged(name, host, digest);
             visitsAreDeliveredToABucket(name, host);
             gen3().body("{\"AppName\":\"" + name + "\",\"EnvironmentName\":\"preview\",\"DeploymentId\":\"" + id
@@ -175,6 +177,43 @@ class AmplifyGen3IntegrationTest {
         } finally {
             gen3().when().delete("/apps/" + name).then().statusCode(200);
         }
+    }
+
+    private static void customDomainsServeAndRedirect(String name, String alias) {
+        String domains = "/apps/" + name + "/domains";
+        String www = "www." + name + ".test";
+        String root = name + ".test";
+        String body = "{\"DomainName\":\"%s\",\"DnsManagementType\":\"MANUAL\",\"Routing\":%s}";
+        String arn = gen3().body(body.formatted(www, "{\"alias\":{\"AliasArn\":\"" + alias + "\"}}")).when()
+                .post(domains).then().statusCode(201).body("DomainStatus", equalTo("CREATING"))
+                .body("DnsRecords.Purpose", contains("CERTIFICATE_VALIDATION", "DNS_VALIDATION"))
+                .body("DnsRecords[1].Value", equalTo(name + ".amplify.app.")).extract().path("DomainAssociationArn");
+        gen3().body(body.formatted(root, "{\"redirect\":{\"TargetUrl\":\"https://" + www
+                + "\",\"StatusCode\":\"HTTP_301\"}}")).when().post(domains).then().statusCode(201);
+
+        gen3().when().get(domains + "/" + www).then().statusCode(200).body("DomainStatus", equalTo("ACTIVE"))
+                .body("DomainAssociationArn", equalTo(arn)).body("Routing.alias.AliasArn", equalTo(alias))
+                .body("CertificateStatus", equalTo("ISSUED")).body("OwnershipVerificationStatus", equalTo("VERIFIED"));
+        gen3().when().get(domains).then().statusCode(200).body("DomainAssociations.DomainName", contains(root, www));
+        gen3().when().get("/domains").then().statusCode(200).body("DomainAssociations.DomainName", hasItem(www));
+        gen3().when().get(domains + "/" + www + "/domain-connect").then().statusCode(200)
+                .body("Status", equalTo("UNSUPPORTED"));
+        given().header("Host", www).when().get("/").then().statusCode(200).body(equalTo("<h1>hi</h1>"));
+        given().header("Host", root).redirects().follow(false).when().get("/a?b=c").then().statusCode(301)
+                .header("x-amz-cf-id", notNullValue())
+                .header("Location", equalTo("https://" + www + "/a?b=c"));
+
+        gen3().body("{\"Routing\":{\"redirect\":{\"TargetUrl\":\"https://other.test/x\",\"StatusCode\":"
+                        + "\"HTTP_302\"}}}").when().patch(domains + "/" + root).then().statusCode(202)
+                .body("DomainStatus", equalTo("UPDATING"));
+        given().header("Host", root).redirects().follow(false).when().get("/a").then().statusCode(302)
+                .header("Location", equalTo("https://other.test/x"));
+        for (String domain : List.of(root, www)) {
+            gen3().when().delete(domains + "/" + domain).then().statusCode(202)
+                    .body("DomainStatus", equalTo("DELETING"));
+        }
+        refused(gen3().when().get(domains + "/" + www).then(), 404, "ResourceNotFoundException",
+                "Domain '" + www + "' not found in app '" + name + "'");
     }
 
     private static void visitsAreLogged(String name, String host, String digest) {

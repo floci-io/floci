@@ -121,12 +121,22 @@ public class Gen3SiteController {
         if (visit == null) {
             return Response.status(404).build();
         }
-        logWhenAnswered(visit, currentVertxRequest.getCurrent());
+        String id = UUID.randomUUID().toString();
+        currentVertxRequest.getCurrent().response().putHeader(REQUEST_ID_HEADER, id);
+        Hosted hosted = visit.hosted();
+        if (hosted.redirect() != null) {
+            return Response.status(hosted.redirect().status()).header(HttpHeaders.LOCATION,
+                    hosted.redirect().location(visit.rawPath(), visit.rawQuery())).build();
+        }
+        if (hosted.alias() == null && hosted.deployment() == null) {
+            return Response.status(404).build();
+        }
+        logWhenAnswered(visit, id, currentVertxRequest.getCurrent());
         // Passing it on to a server closes it, after which its rest could not be read.
         InputStream body = CloseShieldInputStream.wrap(sent);
-        return RequestScopes.callAs(visit.hosted().accountId(), visit.hosted().region(), () -> {
+        return RequestScopes.callAs(hosted.accountId(), hosted.region(), () -> {
             Cookie cookie = headers.getCookies().get(COOKIE);
-            Optional<Chosen> chosen = site.choose(visit.hosted(), isPage(headers),
+            Optional<Chosen> chosen = site.choose(hosted, isPage(headers),
                     cookie == null ? null : cookie.getValue());
             Response response = chosen.map(found -> respond(found, visit, headers, body))
                     .orElseGet(() -> Response.status(404).build());
@@ -136,9 +146,7 @@ public class Gen3SiteController {
     }
 
     /** Logs the visit once its answer is sent, so with the time and the size of the whole of it. */
-    private void logWhenAnswered(Visit visit, RoutingContext routing) {
-        String id = UUID.randomUUID().toString();
-        routing.response().putHeader(REQUEST_ID_HEADER, id);
+    private void logWhenAnswered(Visit visit, String id, RoutingContext routing) {
         routing.addEndHandler(ended -> {
             Visited visited = visited(visit, id, routing);
             Hosted hosted = visit.hosted();

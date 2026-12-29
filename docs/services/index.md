@@ -139,7 +139,7 @@ Operation counts are exact. For dispatch-table services (Query and JSON 1.1) eac
 | [CodePipeline](codepipeline.md) | `POST /` + `X-Amz-Target: CodePipeline_20150709.*` | JSON 1.1 | 44 |
 | [AWS Amplify](amplify.md) | `/apps`, `/webhooks`, `/artifacts`, `/tags/{resourceArn}` | REST JSON | 37 |
 | [AWS Amplify Backend](amplifybackend.md) | `/backend`, `/s3Buckets` | REST JSON | 31 |
-| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/source-uploads`, `/runtime`, `/violations` | REST JSON | 30 |
+| [AWS Amplify Gen 3](amplifygen3.md) | `/apps`, `/domains`, `/source-uploads`, `/runtime`, `/violations` | REST JSON | 37 |
 | [AWS Amplify UI Builder](amplifyuibuilder.md) | `/app/{appId}/environment/{environmentName}`, `/export/app`, `/tokens/{provider}`, `/tags/{resourceArn}` | REST JSON | 28 |
 | [AWS Signer](signer.md) | `/signing-profiles`, `/signing-jobs`, `/signing-platforms`, `/revocations` | REST JSON | 19 |
 | [IAM Roles Anywhere](rolesanywhere.md) | `/trustanchors`, `/profiles`, `/crls`, `/subjects`, `/put-notifications-settings`, `/reset-notifications-settings` | REST JSON | 30 |

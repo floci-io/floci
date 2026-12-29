@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class Route53Service implements Resettable, RequestConditionSpelling {
@@ -1109,6 +1110,20 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
     /** Whether a public hosted zone is authoritative for {@code name}: the zone {@link #publicRecordSets} reads. */
     public boolean hasAuthoritativePublicZone(String name) {
         return authoritativePublicZone(name).isPresent();
+    }
+
+    /**
+     * The name servers that the closest public hosted zone above {@code name} delegates it to, none when it does not.
+     * Empty when no public zone is authoritative there.
+     */
+    public Optional<List<String>> delegatedNameServers(String name) {
+        String normalized = normalizeName(name).toLowerCase(Locale.ROOT);
+        return authoritativePublicZone(normalized.substring(normalized.indexOf('.') + 1))
+                .map(zone -> zone.records().stream()
+                        .filter(record -> "NS".equals(record.getType())
+                                && normalizeName(record.getName()).equalsIgnoreCase(normalized))
+                        .flatMap(record -> Stream.ofNullable(record.getRecords()).flatMap(List::stream))
+                        .map(ResourceRecord::getValue).toList());
     }
 
     private Optional<PublicDnsZone> authoritativePublicZone(String name) {

@@ -16,6 +16,11 @@
     "SourceConfig/GitHubSource/ProductionBranch",
     "SourceConfig/GitLabSource/ProductionBranch"
   ],
+  "AWS::AmplifyGen3::DomainAssociation": [
+    "AppName",
+    "DomainName",
+    "DnsManagementType"
+  ],
   "AWS::AmplifyGen3::Environment": [
     "AppName",
     "EnvironmentName"

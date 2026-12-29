@@ -4,11 +4,14 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.amplify.DomainDns;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Rollout;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain;
+import io.floci.aws.services.amplifygen3.model.Gen3Domain.Failure;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment.Variable;
 import io.floci.aws.services.amplifygen3.model.Gen3SourceUpload;
@@ -46,17 +49,19 @@ public class AmplifyGen3Controller {
     private final Gen3SourceUploads uploads;
     private final Gen3Deployments deployments;
     private final Gen3Aliases aliases;
+    private final Gen3Domains domains;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
-                                 Gen3Deployments deployments, Gen3Aliases aliases,
+                                 Gen3Deployments deployments, Gen3Aliases aliases, Gen3Domains domains,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.service = service;
         this.uploads = uploads;
         this.deployments = deployments;
         this.aliases = aliases;
+        this.domains = domains;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -313,6 +318,66 @@ public class AmplifyGen3Controller {
     }
 
     @POST
+    @Path("/apps/{appName}/domains")
+    public Response createDomainAssociation(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                            String body) {
+        Gen3Domain domain = domains.create(appName, members(body), region(headers));
+        ObjectNode answer = object().put("DomainAssociationArn", domain.arn()).put("DomainStatus", domain.status());
+        answer.set("DnsRecords", recordsNode(domain));
+        return Response.status(201).entity(answer).build();
+    }
+
+    @GET
+    @Path("/apps/{appName}/domains")
+    public Response listDomainAssociationsForApp(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                                 @QueryParam("maxResults") String maxResults,
+                                                 @QueryParam("nextToken") String nextToken) {
+        return page("DomainAssociations", domains.list(appName, size(maxResults), nextToken, region(headers)),
+                this::domainSummaryNode);
+    }
+
+    @GET
+    @Path("/domains")
+    public Response listDomainAssociationsForAccount(@Context HttpHeaders headers,
+                                                     @QueryParam("maxResults") String maxResults,
+                                                     @QueryParam("nextToken") String nextToken) {
+        return page("DomainAssociations", domains.list(size(maxResults), nextToken, region(headers)),
+                this::domainSummaryNode);
+    }
+
+    @GET
+    @Path("/apps/{appName}/domains/{domainName}")
+    public Response getDomainAssociation(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                         @PathParam("domainName") String name) {
+        return ok(domainNode(domains.get(appName, name, region(headers))));
+    }
+
+    @PATCH
+    @Path("/apps/{appName}/domains/{domainName}")
+    public Response updateDomainAssociation(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                            @PathParam("domainName") String name, String body) {
+        domains.update(appName, name, members(body), region(headers));
+        return Response.accepted(object().put("DomainStatus", "UPDATING")).build();
+    }
+
+    @DELETE
+    @Path("/apps/{appName}/domains/{domainName}")
+    public Response deleteDomainAssociation(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                            @PathParam("domainName") String name) {
+        domains.delete(appName, name, region(headers));
+        return Response.accepted(object().put("DomainStatus", "DELETING")).build();
+    }
+
+    @GET
+    @Path("/apps/{appName}/domains/{domainName}/domain-connect")
+    public Response getDomainConnectUrl(@Context HttpHeaders headers, @PathParam("appName") String appName,
+                                        @PathParam("domainName") String name,
+                                        @QueryParam("callbackUrl") String callbackUrl) {
+        domains.checkDomainConnect(appName, name, callbackUrl, region(headers));
+        return ok(object().put("Status", "UNSUPPORTED"));
+    }
+
+    @POST
     @Path("/runtime/reset-cache")
     public Response resetCache(@Context HttpHeaders headers, String body) {
         deployments.checkCacheRequest("ResetCache", members(body), region(headers));
@@ -324,6 +389,69 @@ public class AmplifyGen3Controller {
     public Response startCacheRevalidation(@Context HttpHeaders headers, String body) {
         deployments.checkCacheRequest("StartCacheRevalidation", members(body), region(headers));
         return Response.accepted(object()).build();
+    }
+
+    private ObjectNode domainSummaryNode(Gen3Domain domain) {
+        ObjectNode node = object().put("DomainAssociationArn", domain.arn()).put("DomainName", domain.domainName())
+                .put("DomainStatus", domain.status());
+        ObjectNode routing = node.putObject("Routing");
+        if (domain.routing().aliasArn() != null) {
+            routing.putObject("alias").put("AliasArn", domain.routing().aliasArn());
+        } else {
+            routing.putObject("redirect").put("TargetUrl", domain.routing().targetUrl())
+                    .put("StatusCode", "HTTP_" + domain.routing().redirectStatus());
+        }
+        return node;
+    }
+
+    private ObjectNode domainNode(Gen3Domain domain) {
+        ObjectNode node = domainSummaryNode(domain).put("AppName", domain.appName())
+                .put("DnsManagementType", domain.management());
+        Failure failure = domain.failure();
+        if (failure != null) {
+            if (failure.code() != null) {
+                node.put("StatusReasonCode", failure.code());
+            }
+            node.put("StatusMessage", failure.message());
+        }
+        node.put("OwnershipVerificationStatus", ownership(domain));
+        node.put("CertificateStatus", domain.issued() ? "ISSUED" : failure == null ? "PENDING_VERIFICATION" : "FAILED");
+        node.set("DnsRecords", recordsNode(domain));
+        return node.put("CreatedAt", domain.createdAt()).put("UpdatedAt", domain.updatedAt());
+    }
+
+    /** The owner is looked at once the certificate is there, and the routing after that. */
+    private static String ownership(Gen3Domain domain) {
+        if (domain.challenge() == null) {
+            return "VERIFIED";
+        }
+        if (domain.failure() != null && Gen3DomainStore.OWNERSHIP_TIMEOUT.equals(domain.failure().code())) {
+            return "FAILED";
+        }
+        return domain.issued() && !Gen3Domain.PENDING_OWNERSHIP_VALIDATION.equals(domain.status())
+                ? "VERIFIED" : "PENDING_VERIFICATION";
+    }
+
+    private ArrayNode recordsNode(Gen3Domain domain) {
+        ArrayNode records = objectMapper.createArrayNode();
+        String name = DomainDns.absolute(domain.domainName());
+        if (Gen3Domain.NS_DELEGATION.equals(domain.management())) {
+            domain.zone().nameServers().forEach(server ->
+                    addRecord(records, "NS", name, DomainDns.absolute(server), "NAMESERVER_DELEGATION"));
+        }
+        if (domain.validation() != null) {
+            addRecord(records, "CNAME", domain.validation().name(), domain.validation().target(),
+                    "CERTIFICATE_VALIDATION");
+        }
+        Gen3DomainStore.challengeRecord(domain).ifPresent(record ->
+                addRecord(records, record.getType(), record.getName(), domain.challenge(), "OWNERSHIP_VERIFICATION"));
+        addRecord(records, Gen3DomainStore.routingRecord(domain).getType(), name, DomainDns.absolute(domain.target()),
+                "DNS_VALIDATION");
+        return records;
+    }
+
+    private static void addRecord(ArrayNode records, String type, String name, String value, String purpose) {
+        records.addObject().put("Type", type).put("Name", name).put("Value", value).put("Purpose", purpose);
     }
 
     private ObjectNode aliasNode(Gen3Alias alias) {

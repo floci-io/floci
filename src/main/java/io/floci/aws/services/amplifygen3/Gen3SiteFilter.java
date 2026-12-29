@@ -45,7 +45,7 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         String host = RequestHost.of(request);
-        if (host == null || !Gen3Site.isSiteHost(host) || AmplifySiteFilter.isRouted(request)) {
+        if (host == null || AmplifySiteFilter.isRouted(request)) {
             return;
         }
         Optional<Hosted> hosted = site.get().hosted(host);

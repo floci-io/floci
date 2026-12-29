@@ -3,6 +3,7 @@ AWS::Amplify::Branch	AmplifyCfnProvisioner
 AWS::Amplify::Domain	AmplifyCfnProvisioner
 AWS::Amplify::Webhook	AmplifyCfnProvisioner
 AWS::AmplifyGen3::App	AmplifyGen3CfnProvisioner
+AWS::AmplifyGen3::DomainAssociation	AmplifyGen3DomainCfnProvisioner
 AWS::AmplifyGen3::Environment	AmplifyGen3CfnProvisioner
 AWS::AmplifyUIBuilder::Component	AmplifyUiBuilderCfnProvisioner
 AWS::AmplifyUIBuilder::Form	AmplifyUiBuilderCfnProvisioner
