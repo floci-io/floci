@@ -360,27 +360,48 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void itemsAtLatestRestoresAheadOfTheClockWhenTheHistoryHoldsLessThanASecond() {
+    void itemsAtLatestRestoresTheOldestChangeKeptWhenTheHistoryHoldsLessThanASecond() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
-        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
         live.put("k", item("A"));
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        Instant oldestKept = store.get(TABLE_KEY + "#1").orElseThrow().getTime();
         live.put("k", item("B"));
 
         DynamoDbPointInTimeRecovery.PointInTime latest =
                 capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, live, (itemKey, read) -> read.get());
+        Instant after = clock.instant();
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
         live.put("k", item("C"));
 
-        assertEquals(secondAfter(firstWrite), latest.time());
-        assertTrue(clock.instant().isBefore(latest.time()));
+        assertEquals(oldestKept, latest.time());
+        assertTrue(latest.time().isBefore(after));
         assertEquals(List.of(item("B")), latest.items());
         assertTrue(store.get(TABLE_KEY + "#2").orElseThrow().getTime().isAfter(latest.time()));
         assertEquals(latest.items(), capped.itemsAt(ACCOUNT, TABLE_KEY, live, latest.time(),
                 (itemKey, read) -> read.get()));
+    }
+
+    @Test
+    void itemsAtLatestNeverPassesTheClockWhileWritesKeepTrimmingTheHistory() {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 2);
+        for (int round = 0; round < 50; round++) {
+            for (int i = 0; i < 3; i++) {
+                capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+            }
+
+            DynamoDbPointInTimeRecovery.PointInTime latest =
+                    capped.itemsAtLatest(ACCOUNT, TABLE_KEY, table, live, (itemKey, read) -> read.get());
+            Instant now = clock.instant();
+            DynamoDbPointInTimeRecovery.RestoreWindow window = capped.window(ACCOUNT, TABLE_KEY, table);
+
+            assertTrue(latest.time().isBefore(now), "round " + round + ": " + latest.time() + " at " + now);
+            assertTrue(window.latest().isBefore(clock.instant()), "round " + round + ": " + window);
+        }
     }
 
     @Test
@@ -459,10 +480,12 @@ class DynamoDbPointInTimeRecoveryTest {
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
         live.put("k", item("A"));
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        Instant oldestKept = store.get(TABLE_KEY + "#1").orElseThrow().getTime();
         live.put("k", item("B"));
         Instant now = clock.instant();
 
-        assertTrue(now.isBefore(capped.window(ACCOUNT, TABLE_KEY, table).earliest()));
+        assertEquals(oldestKept, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        assertTrue(oldestKept.isBefore(now));
         assertEquals(List.of(item("B")), capped.itemsAt(ACCOUNT, TABLE_KEY, live, now, (itemKey, read) -> read.get()));
     }
 
@@ -500,16 +523,16 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery capped = cappedRecovery(store, 1);
         clock.advance(Duration.ofSeconds(5));
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", null);
-        Instant firstWrite = store.get(TABLE_KEY + "#0").orElseThrow().getTime();
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
-        assertEquals(secondAfter(firstWrite), capped.window(ACCOUNT, TABLE_KEY, table).earliest());
+        Instant trimmedEarliest = capped.window(ACCOUNT, TABLE_KEY, table).earliest();
+        assertEquals(store.get(TABLE_KEY + "#1").orElseThrow().getTime(), trimmedEarliest);
 
         capped.drop(ACCOUNT, TABLE_KEY);
         Instant enabledAgain = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         table.setPointInTimeRecoveryStartDateTime(enabledAgain);
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
 
-        assertTrue(enabledAgain.isBefore(secondAfter(firstWrite)));
+        assertTrue(enabledAgain.isBefore(trimmedEarliest));
         assertEquals(enabledAgain, capped.window(ACCOUNT, TABLE_KEY, table).earliest());
         assertEquals(Set.of(TABLE_KEY + "#0"), store.keys());
     }

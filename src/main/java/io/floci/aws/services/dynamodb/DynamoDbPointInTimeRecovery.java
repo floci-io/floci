@@ -200,25 +200,38 @@ final class DynamoDbPointInTimeRecovery {
 
     RestoreWindow window(String accountId, String storageKey, TableDefinition table) {
         Changes changes = changesByTable.get(key(accountId, storageKey));
-        Instant historyStart = null;
-        if (changes != null) {
-            synchronized (changes) {
-                historyStart = changes.historyStart;
-            }
+        if (changes == null) {
+            return window(table, null);
         }
-        return window(table, historyStart);
+        synchronized (changes) {
+            return window(table, changes);
+        }
     }
 
-    private RestoreWindow window(TableDefinition table, Instant historyStart) {
+    /** Call it under the history lock of {@code changes}. */
+    private RestoreWindow window(TableDefinition table, Changes changes) {
         Instant now = clock.instant();
         Instant earliest = later(table.getPointInTimeRecoveryStartDateTime(), now.minus(recoveryPeriod(table)));
-        if (historyStart != null) {
-            earliest = later(earliest, wholeSecondFrom(historyStart));
+        if (changes != null && changes.historyStart != null) {
+            earliest = later(earliest, trimmedStart(changes, now));
+        }
+        // Never after the clock: the writes after a restore are recorded after its time, so a restore ahead of the
+        // clock would move the history, and with it this window, further ahead.
+        if (earliest.isAfter(now)) {
+            earliest = now;
         }
         return new RestoreWindow(earliest, later(earliest, now.minus(latestLag)));
     }
 
-    /** AWS gives EarliestRestorableDateTime in whole seconds, so a trimmed history is restorable from the next one. */
+    /**
+     * When a trimmed history is restorable from. AWS gives EarliestRestorableDateTime in whole seconds, so it is the
+     * next whole second, unless that is still ahead of the clock: then it is the time of the oldest change kept.
+     */
+    private static Instant trimmedStart(Changes changes, Instant now) {
+        Instant second = wholeSecondFrom(changes.historyStart);
+        return second.isAfter(now) ? changes.list.getFirst().getTime() : second;
+    }
+
     private static Instant wholeSecondFrom(Instant time) {
         Instant second = time.truncatedTo(ChronoUnit.SECONDS);
         return second.equals(time) ? time : second.plusSeconds(1);
@@ -242,8 +255,7 @@ final class DynamoDbPointInTimeRecovery {
     PointInTime itemsAtLatest(String accountId, String storageKey, TableDefinition table,
                               Map<String, JsonNode> liveItems,
                               BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
-        return itemsAt(accountId, storageKey, liveItems, changes -> window(table, changes.historyStart).latest(),
-                underItemLock);
+        return itemsAt(accountId, storageKey, liveItems, changes -> window(table, changes).latest(), underItemLock);
     }
 
     private PointInTime itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems,
@@ -259,7 +271,9 @@ final class DynamoDbPointInTimeRecovery {
         try {
             synchronized (changes) {
                 time = timeOf.apply(changes);
-                if (changes.historyStart != null && time.isBefore(changes.historyStart)) {
+                // A restore needs only the changes after its time, so it may start at the time of the last change
+                // dropped, 1 ms before historyStart.
+                if (changes.historyStart != null && time.isBefore(changes.historyStart.minusMillis(1))) {
                     throw new HistoryUnavailableException(changes.historyStart);
                 }
                 changes.activeReaders++;

@@ -45,11 +45,13 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -64,6 +66,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -91,6 +97,7 @@ class DynamoDbServiceTest {
     private static final DynamoDbCallerAccess.Caller UNCHECKED_CALLER = DynamoDbCallerAccess.Caller.UNCHECKED;
 
     private static final String USERS_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";
+    private static final String LARGE_VALUE = "x".repeat(399_000);
 
     private DynamoDbService service;
     private ObjectMapper mapper;
@@ -6148,22 +6155,153 @@ class DynamoDbServiceTest {
     }
 
     @Test
-    void pointInTimeRestoreToTheLatestTimeWhenTheHistoryHoldsLessThanASecond() {
+    void pointInTimeWindowStaysAtTheClockWhenTheHistoryHoldsLessThanASecond() {
         String region = "us-east-1";
         StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
         StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
-        Instant firstWrite = trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
+        trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
+        Instant oldestKept = changes.get("us-east-1::Users#1").orElseThrow().getTime();
 
         DynamoDbService trimmed = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
         DynamoDbPointInTimeRecovery.RestoreWindow window =
                 trimmed.describeContinuousBackups("Users", region).window();
         DynamoDbService.PointInTimeState latest = trimmed.pointInTimeState("Users", region, region, true, null);
 
-        assertEquals(firstWrite.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), window.latest());
-        assertTrue(clock.instant().isBefore(window.latest()));
+        assertEquals(oldestKept, window.earliest());
+        assertEquals(window.earliest(), window.latest());
+        assertTrue(window.latest().isBefore(clock.instant()));
         assertEquals(window.latest(), latest.restoreDateTime());
-        assertEquals(List.of("u1", "u2", "u3"), userIds(latest));
+        assertEquals(List.of("u1", "u2"), userIds(latest));
+        assertEquals(List.of("u1", "u2"), userIds(trimmed.pointInTimeState("Users", region, region, false,
+                window.earliest())));
+        for (Instant refused : List.of(window.earliest().minusMillis(1), clock.instant().plusSeconds(1))) {
+            AwsException e = assertThrows(AwsException.class,
+                    () -> trimmed.pointInTimeState("Users", region, region, false, refused));
+            assertRefusedOutsideTheWindowItNames(e, refused);
+        }
+    }
+
+    @Test
+    void pointInTimeRecoveryPeriodChangedAfterATrimStoresNoStartAfterTheClock() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
+        DynamoDbService trimmed = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300);
+        Instant earliest = trimmed.describeContinuousBackups("Users", region).window().earliest();
+
+        DynamoDbPointInTimeRecovery.RestoreWindow week =
+                trimmed.updateContinuousBackups("Users", true, 7, region).window();
+        Instant stored = tables.get("us-east-1::Users").orElseThrow().getPointInTimeRecoveryStartDateTime();
+
+        assertTrue(stored.isBefore(clock.instant()), "stored start " + stored);
+        assertEquals(earliest, week.earliest());
+        assertEquals(earliest, trimmed.updateContinuousBackups("Users", true, 35, region).window().earliest());
+        assertEquals(earliest, pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 300)
+                .describeContinuousBackups("Users", region).window().earliest());
+    }
+
+    @Test
+    void pointInTimeLatestRestoresBetweenTrimmingWritesNeverMoveTheWindowPastTheClock() {
+        String region = "us-east-1";
+        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300, clock,
+                Runnable::run);
+        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        svc.updateContinuousBackups("Users", true, null, region);
+
+        for (int round = 0; round < 6; round++) {
+            for (int i = 0; i < 45; i++) {
+                svc.putItem("Users", largeUser("u1", round * 100 + i), null, null, null, region, null);
+            }
+            DynamoDbService.PointInTimeState latest = svc.pointInTimeState("Users", region, region, true, null);
+            Instant now = clock.instant();
+            DynamoDbPointInTimeRecovery.RestoreWindow window = svc.describeContinuousBackups("Users", region).window();
+
+            assertTrue(latest.restoreDateTime().isBefore(now), "round " + round + ": restored at "
+                    + latest.restoreDateTime() + ", clock " + now);
+            assertTrue(window.latest().isBefore(clock.instant()), "round " + round + ": " + window);
+        }
+        String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null, region,
+                UNCHECKED_CALLER).getExportArn();
+        assertEquals("COMPLETED", svc.describeExport(exportArn).getExportStatus());
+        assertEquals(1, svc.pointInTimeState("Users", region, region, false, clock.instant()).items().size());
+    }
+
+    @Test
+    void pointInTimeLatestRestoresAndExportsBesideASteadyWriterStayAtTheClock() throws InterruptedException {
+        String region = "us-east-1";
+        Clock wallClock = Clock.systemUTC();
+        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300, wallClock,
+                Runnable::run);
+        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        svc.updateContinuousBackups("Users", true, null, region);
+        for (int i = 0; i < 45; i++) {
+            svc.putItem("Users", largeUser("u" + i % 5, i), null, null, null, region, null);
+        }
+        AtomicBoolean stop = new AtomicBoolean();
+        AtomicReference<Throwable> writerError = new AtomicReference<>();
+        Thread writer = Thread.ofPlatform().start(() -> {
+            try {
+                for (int n = 0; !stop.get(); n++) {
+                    svc.putItem("Users", largeUser("u" + n % 5, n), null, null, null, region, null);
+                }
+            } catch (RuntimeException e) {
+                writerError.set(e);
+            }
+        });
+        List<String> aheadOfTheClock = new ArrayList<>();
+        List<String> exportStatuses = new ArrayList<>();
+        try {
+            for (int i = 0; i < 60; i++) {
+                Instant restored = svc.pointInTimeState("Users", region, region, true, null).restoreDateTime();
+                Instant afterRestore = wallClock.instant();
+                if (restored.isAfter(afterRestore)) {
+                    aheadOfTheClock.add("restored at " + restored + ", clock " + afterRestore);
+                }
+                DynamoDbPointInTimeRecovery.RestoreWindow window =
+                        svc.describeContinuousBackups("Users", region).window();
+                Instant afterDescribe = wallClock.instant();
+                if (window.latest().isAfter(afterDescribe)) {
+                    aheadOfTheClock.add(window + ", clock " + afterDescribe);
+                }
+                String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null,
+                        region, UNCHECKED_CALLER).getExportArn();
+                exportStatuses.add(svc.describeExport(exportArn).getExportStatus());
+            }
+        } finally {
+            stop.set(true);
+            writer.join();
+        }
+
+        assertNull(writerError.get());
+        assertEquals(List.of(), aheadOfTheClock);
+        assertEquals(Collections.nCopies(60, "COMPLETED"), exportStatuses);
+    }
+
+    /** A refused restore names a window that does not hold the time it refused. */
+    private static void assertRefusedOutsideTheWindowItNames(AwsException e, Instant refused) {
+        assertEquals("InvalidRestoreTimeException", e.getErrorCode());
+        Matcher window = Pattern.compile("EarliestRestorableDateTime '([^']+)' and LatestRestorableDateTime '([^']+)'")
+                .matcher(e.getMessage());
+        assertTrue(window.find(), e.getMessage());
+        assertTrue(refused.isBefore(Instant.parse(window.group(1))) || refused.isAfter(Instant.parse(window.group(2))),
+                e.getMessage());
+    }
+
+    /** About 400 KB, so that 41 of its changes fill the 16 MiB a table's history keeps. */
+    private ObjectNode largeUser(String userId, int version) {
+        ObjectNode user = item("userId", userId);
+        user.set("v", attributeValue("S", LARGE_VALUE));
+        user.set("n", attributeValue("N", Integer.toString(version)));
+        return user;
     }
 
     @Test
@@ -6200,7 +6338,9 @@ class DynamoDbServiceTest {
                 new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
                 mapper, 0, 0, 0, clock, Runnable::run);
 
-        assertTrue(clock.instant().isBefore(svc.describeContinuousBackups("Users", "us-east-1").window().earliest()));
+        DynamoDbPointInTimeRecovery.RestoreWindow window = svc.describeContinuousBackups("Users", "us-east-1").window();
+        assertEquals(changes.get("us-east-1::Users#1").orElseThrow().getTime(), window.earliest());
+        assertTrue(window.latest().isBefore(clock.instant()));
         String exportArn = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null,
                 "us-east-1", UNCHECKED_CALLER).getExportArn();
         ExportDescription described = svc.describeExport(exportArn);
