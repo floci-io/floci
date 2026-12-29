@@ -28,6 +28,12 @@ public final class SdkModels {
         return SERVICES.computeIfAbsent(service, SdkModels::read);
     }
 
+    /** The service name of the credential scope a request to the service of {@code model} is signed with. */
+    static String signingName(JsonNode model) {
+        JsonNode metadata = model.path("metadata");
+        return metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue());
+    }
+
     private static Optional<JsonNode> read(String service) {
         String entryName = service + ".json";
         return VendoredResources.read(RESOURCE_NAME, "AWS SDK models", in -> {
