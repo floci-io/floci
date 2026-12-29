@@ -317,7 +317,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void describeInstanceHealthRejectsAnUnknownInstance() {
         given()
                 .formParam("Action", "DescribeInstanceHealth")
@@ -333,7 +333,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(11)
+    @Order(12)
     void modifyAndDescribeAttributesRoundTrip() {
         given()
                 .formParam("Action", "ModifyLoadBalancerAttributes")
@@ -376,7 +376,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(12)
+    @Order(13)
     void listenersCanBeAddedAndRemoved() {
         given()
                 .formParam("Action", "CreateLoadBalancerListeners")
@@ -424,7 +424,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(13)
+    @Order(14)
     void tagsRoundTripByLoadBalancerName() {
         given()
                 .formParam("Action", "DescribeTags")
@@ -471,7 +471,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(15)
     void subnetAndSecurityGroupChangesRoundTrip() {
         given()
                 .formParam("Action", "AttachLoadBalancerToSubnets")
@@ -516,7 +516,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(15)
+    @Order(16)
     void unimplementedClassicPolicyOperationsSaySoInTheClassicNamespace() {
         String body = given()
                 .formParam("Action", "CreateLBCookieStickinessPolicy")
@@ -534,7 +534,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(16)
+    @Order(17)
     void aRequestWithoutAVersionRoutesOnItsParameterShape() {
         // A hand-rolled client that omitted Version but named a load balancer is Classic.
         given()
@@ -550,7 +550,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(17)
+    @Order(18)
     void elbV2RequestsStillReachTheV2Handler() {
         String body = given()
                 .formParam("Action", "CreateLoadBalancer")
@@ -582,7 +582,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(18)
+    @Order(19)
     void deleteRemovesTheClassicLoadBalancerAndIsIdempotent() {
         given()
                 .formParam("Action", "DeleteLoadBalancer")
@@ -612,7 +612,7 @@ class ElbClassicIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(20)
     void describeIncludesTheAttachedSecurityGroupsOwnerAndName() {
         String groupId = given()
                 .formParam("Action", "CreateSecurityGroup")
@@ -660,7 +660,7 @@ class ElbClassicIntegrationTest {
                         equalTo("elb-source-sg"));
     }
     @Test
-    @Order(20)
+    @Order(21)
     void vpcLoadBalancerCreatedWithoutSecurityGroupsGetsTheVpcDefaultGroup() {
         String account = "444444444444";
         String ec2Auth = "AWS4-HMAC-SHA256 Credential=" + account
