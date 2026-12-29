@@ -3939,6 +3939,37 @@ class IamConditionContextResolverTest {
     }
 
     @Test
+    void anEc2ActionCarriesTheRegionItIsCalledInUnderTheKeyItsGuideEquatesWithTheGlobalOne() {
+        // "All Amazon EC2 actions support the aws:RequestedRegion and ec2:Region condition keys."
+        String instance = "arn:aws:ec2:eu-central-1:000000000000:instance/i-1";
+        Map<String, List<String>> frankfurt = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-central-1", "000000000000", "000000000000", "ec2:TerminateInstances");
+        Map<String, List<String>> london = IamConditionContextResolver.withGlobalContext(
+                null, instance, "eu-west-2", "000000000000", "000000000000", "ec2:TerminateInstances");
+
+        assertEquals(List.of("eu-central-1"), frankfurt.get("ec2:Region"));
+        assertEquals(List.of("eu-west-2"), london.get("ec2:Region"));
+        // The guide's example, with ec2:Region in place of aws:RequestedRegion.
+        String policy = """
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Action":"ec2:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"ec2:*","Resource":"*",
+                  "Condition":{"StringNotEquals":{"ec2:Region":"eu-central-1"}}}]}""";
+        assertEquals(Decision.ALLOW, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, frankfurt));
+        assertEquals(Decision.DENY, evaluator.simulateCustomPolicy(List.of(policy), "ec2:TerminateInstances",
+                instance, london));
+        // An action of another service does not take it, nor does a context built for no action or no Region.
+        String function = "arn:aws:lambda:eu-west-2:000000000000:function:f";
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, function, "eu-west-2", "000000000000",
+                "000000000000", "lambda:InvokeFunction").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, "eu-west-2", "000000000000",
+                "000000000000").containsKey("ec2:Region"));
+        assertFalse(IamConditionContextResolver.withGlobalContext(null, instance, null, "000000000000",
+                "000000000000", "ec2:TerminateInstances").containsKey("ec2:Region"));
+    }
+
+    @Test
     void resourceAccountComesFromTheResourceArnWhenItCarriesOne() {
         Map<String, List<String>> conditions = IamConditionContextResolver.withGlobalContext(
                 Map.of("service:key", List.of("value")),

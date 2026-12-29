@@ -50,6 +50,7 @@ and deleting the interface removes its indexed tags.
 A batch containing an unauthorized instance is denied in full, including when another instance in that batch is allowed.
 These checks also apply in EC2 mock mode.
 Target members and resource-tag condition keys come from generated AWS model and Service Reference data.
+Every EC2 action carries `ec2:Region`, the Region the request is made in, as `aws:RequestedRegion` does, so a policy can restrict EC2 to a Region with either key, as the [EC2 User Guide's example](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html#iam-example-region) does.
 Malformed percent escapes in a form body are rejected with a client error before authorization uses any partially decoded parameters.
 See the [AWS EC2 authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html) for supported resource types and condition keys.
 
