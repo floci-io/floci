@@ -487,6 +487,7 @@ public class Ec2QueryHandler {
                 // Volumes
                 case "CreateVolume" -> handleCreateVolume(params, region);
                 case "DescribeVolumes" -> handleDescribeVolumes(params, region);
+                case "DescribeVolumeStatus" -> handleDescribeVolumeStatus(params, region);
                 case "DeleteVolume" -> handleDeleteVolume(params, region);
                 case "ModifyVolume" -> handleModifyVolume(params, region);
                 case "DescribeVolumesModifications" -> handleDescribeVolumesModifications(params, region);
@@ -7689,6 +7690,33 @@ public class Ec2QueryHandler {
                 .elem("nextToken", "")
                 .end("DescribeVolumesResponse");
         return xmlResponse(xml.build());
+    }
+
+    private Response handleDescribeVolumeStatus(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
+        PaginatedResult<Volume> result = service.describeVolumeStatus(region, getList(p, "VolumeId"), getFiltersList(p),
+                optionalMaxResults(p), p.getFirst("NextToken"));
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeVolumeStatusResponse", AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("volumeStatusSet");
+        for (Volume vol : result.items()) {
+            xml.start("item")
+                    .elem("volumeId", vol.getVolumeId())
+                    .elem("availabilityZone", vol.getAvailabilityZone())
+                    .start("volumeStatus").elem("status", "ok").start("details");
+            Ec2Service.volumeStatusDetails(vol).forEach((name, status) ->
+                    xml.start("item").elem("name", name).elem("status", status).end("item"));
+            xml.end("details").end("volumeStatus")
+                    .start("eventsSet").end("eventsSet")
+                    .start("actionsSet").end("actionsSet")
+                    .end("item");
+        }
+        xml.end("volumeStatusSet");
+        if (result.nextToken() != null) {
+            xml.elem("nextToken", result.nextToken());
+        }
+        return xmlResponse(xml.end("DescribeVolumeStatusResponse").build());
     }
 
     private Response handleDeleteVolume(MultivaluedMap<String, String> p, String region) {
