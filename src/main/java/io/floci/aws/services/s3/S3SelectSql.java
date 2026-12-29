@@ -87,6 +87,9 @@ final class S3SelectSql {
             Map.entry("IncorrectSqlFunctionArgumentType",
                     "An incorrect argument type was specified in a function call in the SQL expression."),
             Map.entry("IntegerOverflow", "An integer overflow or underflow occurred in the SQL expression."),
+            Map.entry("InvalidCompressionFormat",
+                    "The file is not in a supported compression format. Only GZIP and BZIP2 are supported."),
+            Map.entry("InvalidTextEncoding", "The encoding type is not valid. Only UTF-8 encoding is supported."),
             Map.entry("JSONParsingError",
                     "An error occurred while parsing the JSON file. Check the file and try again."),
             Map.entry("LexerInvalidChar", "The SQL expression contains a character that is not valid."),
@@ -128,7 +131,10 @@ final class S3SelectSql {
                     "Only COUNT with (*) as a parameter is supported in the SQL expression."),
             Map.entry("ParseUnsupportedSelect", "The SQL expression contains an unsupported use of SELECT."),
             Map.entry("ParseUnsupportedSyntax", "The SQL expression contains unsupported syntax."),
+            Map.entry("TruncatedInput", "Object decompression failed. Check that the object is properly compressed using "
+                    + "the format specified in the request."),
             Map.entry("UnsupportedFunction", "We encountered an unsupported SQL function."),
+            Map.entry("UnsupportedScanRangeInput", "Scan range queries are not supported on this type of object."),
             Map.entry("UnsupportedSqlOperation", "We encountered an unsupported SQL operation."));
 
     private S3SelectSql() {

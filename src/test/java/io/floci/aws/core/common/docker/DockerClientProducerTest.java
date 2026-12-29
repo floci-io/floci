@@ -762,6 +762,20 @@ class DockerClientProducerTest {
     }
 
     @Test
+    void launchWait_isItsOwnSettingOrElseTheConnectionRequestTimeout() {
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
+        when(docker.connectionRequestTimeoutSeconds()).thenReturn(30);
+        when(docker.launchSlotTimeoutSeconds()).thenReturn(Optional.empty(), Optional.of(300), Optional.of(0));
+
+        assertEquals(Duration.ofSeconds(30), DockerClientProducer.launchWait(docker));
+        assertEquals(Duration.ofSeconds(300), DockerClientProducer.launchWait(docker));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> DockerClientProducer.launchWait(docker));
+        assertThat(e.getMessage(), containsString("floci.docker.launch-slot-timeout-seconds"));
+        assertThat(e.getMessage(), containsString("FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS"));
+    }
+
+    @Test
     void validateMaxConcurrentLaunches_zeroOrPositive_returnsItUnchanged() {
         assertEquals(0, DockerClientProducer.validateMaxConcurrentLaunches(0));
         assertEquals(8, DockerClientProducer.validateMaxConcurrentLaunches(8));
