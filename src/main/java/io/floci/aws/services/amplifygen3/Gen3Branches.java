@@ -188,7 +188,7 @@ public class Gen3Branches {
                 .map(Gen3Branches::again).orElseGet(() -> new Gen3Branch(deployment.accountId(), deployment.region(),
                         deployment.appName(), environment.name(), name, arn(deployment, name),
                         UUID.randomUUID().toString(), gitBranch, EpochSeconds.fromInstant(clock.instant()),
-                        Gen3Branch.CREATING, null, List.of(), null, null));
+                        Gen3Branch.CREATING, null, List.of(), null, null, null));
     }
 
     static String arn(Gen3Deployment deployment, String name) {
@@ -254,7 +254,8 @@ public class Gen3Branches {
         }
         store.find(deployment.region(), deployment.appName(), deployment.environmentName(),
                 deployment.backend().branchName()).ifPresent(branch -> {
-                    Gen3Branch changed = auth == null ? branch : branch.withAuth(auth.stringValue(null));
+                    Gen3Branch changed = auth == null ? branch : branch.withAuth(auth.stringValue(null),
+                            Gen3AuthSettings.secrets(auth.stringValue(null), deployment.variables()));
                     store.put(emails == null ? changed : changed.withEmailTemplates(emails));
                 });
     }

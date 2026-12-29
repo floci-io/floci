@@ -977,6 +977,11 @@ final class TagOnCreate {
         return requestTagContext(List.of(), TagOnCreateMembers.RequestTagNames.AWS, new TagSet(null, tags));
     }
 
+    /** The keys of the tags a request removes, as {@code aws:TagKeys}: the names most operations give them under. */
+    static Map<String, List<String>> removedTagContext(Collection<String> keys) {
+        return new HashMap<>(Map.of(TagOnCreateMembers.RequestTagNames.AWS.keys(), List.copyOf(keys)));
+    }
+
     private static Map<String, List<String>> requestTagContext(Tagging tagging, List<String> actionKeys, TagSet set) {
         List<String> keys = new ArrayList<>(tagging.requestTagKeys());
         keys.addAll(actionKeys);

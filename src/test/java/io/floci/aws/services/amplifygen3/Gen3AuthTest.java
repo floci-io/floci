@@ -49,12 +49,14 @@ class Gen3AuthTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null, null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
     private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
+    private final Gen3AuthProviders providers = mock(Gen3AuthProviders.class);
     private final Gen3Auth auth = new Gen3Auth(sidecar, databases, mock(Gen3BranchStore.class), host,
-            new SiteServerProxy(), new Gen3AuthEmails(mock(SesService.class), mapper), mapper);
+            new SiteServerProxy(), new Gen3AuthEmails(mock(SesService.class), mapper),
+            providers, mapper);
 
     private record Asked(String request, Map<String, List<String>> headers, String body) {
     }
@@ -128,10 +130,22 @@ class Gen3AuthTest {
     @Test
     void newSettingsSetTheInstanceUpAgain() {
         ask(branch, Map.of());
-        ask(branch.withAuth("{\"appName\":\"Shop\"}"), Map.of());
+        ask(branch.withAuth("{\"appName\":\"Shop\"}", Map.of()), Map.of());
 
         assertEquals("PUT /instances/b1", requests().get(2));
         assertEquals("Shop", mapper.readTree(asked.get(2).body()).at("/options/appName").stringValue());
+
+        ask(branch.withAuth("{\"appName\":\"Shop\"}", Map.of("SECRET", "new")), Map.of());
+        assertEquals("PUT /instances/b1", requests().get(4));
+    }
+
+    @Test
+    void aUserPoolMadeAfterwardsSetsTheInstanceUpAgain() {
+        ask(branch, Map.of());
+        when(providers.haveOwnPool(any())).thenReturn(true);
+        ask(branch, Map.of());
+
+        assertEquals(2, requests().stream().filter(request -> request.startsWith("PUT")).count());
     }
 
     @Test

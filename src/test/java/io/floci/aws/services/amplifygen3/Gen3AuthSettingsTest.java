@@ -19,6 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Gen3AuthSettingsTest {
 
+    private static final String SSO = "{\"providerId\":\"acme-sso\",\"name\":\"Acme SSO\",\"clientId\":\"a\","
+            + "\"clientSecret\":\"${env:SECRET}\",\"discoveryUrl\":\"https://a.test/config\"}";
+    private static final Map<String, Variable> VARIABLES = Map.of(
+            "SECRET", new Variable("s", "SENSITIVE", "BACKEND", null),
+            "PLAIN", new Variable("p", "PLAINTEXT", "BACKEND", null));
     private static final JsonNode STORED = StringNode.valueOf("{\"appName\":\"Stored\"}");
 
     @Test
@@ -56,7 +61,10 @@ class Gen3AuthSettingsTest {
                 + "\"emailVerification\":{\"sendOnSignUp\":false,\"sendOnSignIn\":false}}",
         "{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"plain\"}}}",
         "{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"${env:PLAIN}\"}}}",
-        "{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"${env:NONE}\"}}}"})
+        "{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"${env:NONE}\"}}}",
+        "{\"plugins\":{\"genericOAuth\":{\"providers\":[{\"providerId\":\"a\",\"clientId\":\"a\","
+                + "\"clientSecret\":\"${env:SECRET}\",\"tokenUrl\":\"https://a.test/token\"}]}}}",
+        "{\"plugins\":{\"genericOAuth\":{\"providers\":[" + SSO + "," + SSO + "]}}}"})
     void settingsThatCannotBeUsedAreRefused(String auth) {
         assertThrows(IllegalArgumentException.class, () -> check(auth));
     }
@@ -71,6 +79,29 @@ class Gen3AuthSettingsTest {
     @Test
     void aSecretIsAReferenceToASecretVariable() {
         check("{\"socialProviders\":{\"google\":{\"clientId\":\"a\",\"clientSecret\":\"${env:SECRET}\"}}}");
+    }
+
+    @Test
+    void theProvidersAreNamedAndTheirSecretsTakenFromTheDeployment() {
+        String auth = "{\"socialProviders\":{\"twitter\":{\"clientId\":\"a\",\"clientSecret\":\"${env:SECRET}\"}},"
+                + "\"plugins\":{\"genericOAuth\":{\"providers\":[" + SSO + "]}}}";
+        check(auth);
+        JsonNode methods = Gen3AuthSettings.methods(Gen3AuthSettings.of(auth));
+        assertEquals("[{\"id\":\"twitter\",\"name\":\"X (Twitter)\"}]", methods.path("social").toString());
+        assertEquals("[{\"id\":\"acme-sso\",\"name\":\"Acme SSO\"}]", methods.path("oauth").toString());
+        assertEquals(Map.of("SECRET", "s"), Gen3AuthSettings.secrets(auth, VARIABLES));
+        assertEquals(Map.of(), Gen3AuthSettings.secrets("{}", VARIABLES));
+    }
+
+    @Test
+    void accountsAreLinkedOnlyWhenTheSettingsSaySo() {
+        assertEquals("{\"accountLinking\":{\"enabled\":false}}", accounts("{}"));
+        assertEquals("{\"accountLinking\":{\"enabled\":true,\"trustedProviders\":[\"google\"]}}", accounts(
+                "{\"account\":{\"accountLinking\":{\"enabled\":true,\"trustedProviders\":[\"google\"]}}}"));
+    }
+
+    private static String accounts(String auth) {
+        return Gen3AuthSettings.options(Gen3AuthSettings.of(auth), "http://b.test").path("account").toString();
     }
 
     @ParameterizedTest
@@ -157,7 +188,6 @@ class Gen3AuthSettingsTest {
 
     private static void check(String auth) {
         Gen3AuthSettings.sent(Optional.of("{\"backend\":{\"auth\":" + auth + "}}"), "preview", null,
-                Map.of("SECRET", new Variable("s", "SENSITIVE", "BACKEND", null),
-                        "PLAIN", new Variable("p", "PLAINTEXT", "BACKEND", null)));
+                VARIABLES);
     }
 }

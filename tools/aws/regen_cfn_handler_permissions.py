@@ -12,12 +12,14 @@ The file holds, for every resource type AWS publishes a schema of, whether Floci
 
     "<resource type>": {
       "handlers": {"<create, read, update, delete or list>": ["<action>", ...], ...},
-      "tagging": {"property": "<JSON pointer>", "permissions": ["<action>", ...]}
+      "tagging": {"property": "<JSON pointer>", "permissions": ["<action>", ...], "updatable": false}
     }
 
 `handlers` has the handlers the schema declares and is empty when it declares none. `tagging` is there
 when the schema names tagging permissions, and has `property` when the schema names the property
-holding the tags. Each list is what the schema gives, in its order and spelling: AWS writes some
+holding the tags. `updatable` is there, false, for a type whose schema says `tagUpdatable` is false:
+"Whether this resource type supports updating tags during resource update operations. The default
+is true." Each list is what the schema gives, in its order and spelling: AWS writes some
 services in upper case (`Batch:TagResource`), which IAM reads without regard to case, and a few
 entries name no IAM action (`s3:REST.PUT.OBJECT`). An empty string is left out. A handler makes some of these calls only for some requests, and the
 schema does not say which.
@@ -100,9 +102,13 @@ def entry(schema: dict) -> dict:
     found: dict = {"handlers": {handler: permissions(f"{resource_type}'s {handler} handler", declared[handler])
                                 for handler in HANDLERS if handler in declared}}
     if "permissions" in tagging:
+        updatable = tagging.get("tagUpdatable", True)
+        if not isinstance(updatable, bool):
+            raise ValueError(f"{resource_type}'s tagUpdatable is not a boolean")
         found["tagging"] = {
             **({"property": tagging["tagProperty"]} if "tagProperty" in tagging else {}),
-            "permissions": permissions(f"{resource_type}'s tagging", tagging)}
+            "permissions": permissions(f"{resource_type}'s tagging", tagging),
+            **({} if updatable else {"updatable": False})}
     return found
 
 
@@ -159,12 +165,15 @@ def validate(document: object, provisioned: list[str]) -> list[str]:
             if not _are_actions(listed):
                 problems.append(f"{resource_type}'s {handler} handler does not list actions")
         if "tagging" in found and not _is_tagging(found["tagging"]):
-            problems.append(f"{resource_type}'s tagging does not have a property and a list of actions")
+            problems.append(f"{resource_type}'s tagging does not have a property, a list of actions and at most "
+                            "updatable false")
     return problems
 
 
 def _is_tagging(tagging: object) -> bool:
-    if not isinstance(tagging, dict) or set(tagging) - {"property", "permissions"}:
+    if not isinstance(tagging, dict) or set(tagging) - {"property", "permissions", "updatable"}:
+        return False
+    if tagging.get("updatable", False) is not False:
         return False
     named = tagging.get("property", TAG_PROPERTY_PREFIX)
     return isinstance(named, str) and named.startswith(TAG_PROPERTY_PREFIX) and _are_actions(tagging.get("permissions"))

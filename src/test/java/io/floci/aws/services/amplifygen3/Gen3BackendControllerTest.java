@@ -53,7 +53,7 @@ class Gen3BackendControllerTest {
 
     private final Gen3Branch branch = new Gen3Branch(ACCOUNT, "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev",
             0, Gen3Branch.READY, null, List.of(new Key("1", "old", Key.INACTIVE, 0, 0),
-                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null);
+                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null, null);
     private final Gen3Site site = mock(Gen3Site.class);
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
@@ -116,8 +116,9 @@ class Gen3BackendControllerTest {
     @ParameterizedTest
     @CsvSource({"GET, /auth/verify-email?token=t, 200", "GET, /auth/magic-link/verify?token=t, 200",
         "GET, /auth/reset-password/t?callbackURL=u, 200", "GET, /auth/delete-user/callback?token=t, 200",
+        "GET, /auth/callback/google?code=c, 200", "POST, /auth/callback/apple, 200", "POST, /auth/opened, 401",
         "POST, /auth/reset-password/t, 401", "GET, /auth/get-session, 401"})
-    void aLinkOfAnEmailNeedsNoKey(String method, String uri, int status) {
+    void whatABrowserIsSentToNeedsNoKey(String method, String uri, int status) {
         when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
 
         assertEquals(status, ask(method, uri, Map.of()).getStatus());
@@ -147,7 +148,7 @@ class Gen3BackendControllerTest {
     @Test
     void aTrustedOriginMayAskFromABrowser() {
         when(routing.get(Gen3BackendFilter.BRANCH_KEY))
-                .thenReturn(branch.withAuth("{\"trustedOrigins\":[\"http://dev.test\"]}"));
+                .thenReturn(branch.withAuth("{\"trustedOrigins\":[\"http://dev.test\"]}", Map.of()));
 
         assertEquals("http://dev.test", ask("GET", "/health", Map.of("Origin", "http://dev.test"))
                 .getHeaderString("Access-Control-Allow-Origin"));

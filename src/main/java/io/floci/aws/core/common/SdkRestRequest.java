@@ -115,7 +115,7 @@ record SdkRestRequest(String method, String target, Map<String, List<String>> he
             headers.putIfAbsent("content-type", List.of(contentType));
         }
         headers.remove("content-length");
-        String signingName = metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue());
+        String signingName = SdkModels.signingName(model);
         if ("s3".equals(signingName)) {
             headers.put("x-amz-content-sha256", List.of(Digests.sha256Hex(bytes)));
         }

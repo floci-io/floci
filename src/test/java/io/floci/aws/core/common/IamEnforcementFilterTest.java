@@ -168,6 +168,7 @@ class IamEnforcementFilterTest {
         when(arnBuilder.build(any(), any(), any(), any())).thenReturn("*");
         // Default: scopes are already canonical. Alias handling is asserted explicitly below.
         when(catalog.canonicalCredentialScope(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(catalog.servesRestXml(any())).thenCallRealMethod();
         when(evaluator.evaluateResourcePolicyFor(any(), any(), any(), any(), any()))
                 .thenReturn(ResourcePolicyDecision.NEUTRAL);
     }

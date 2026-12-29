@@ -31,7 +31,7 @@ descriptor keeps the `AdditionalLocations`, `BucketColumns`, `SortColumns`, `Ske
 |--------|-------------|
 | CreateDatabase | Creates a database in the local Glue Data Catalog. |
 | GetDatabase | Returns a stored Data Catalog database. |
-| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`. |
+| GetDatabases | Lists databases in pages using `MaxResults` and `NextToken`, cut down by [`AttributesToGet`](#database-attributes). |
 | DeleteDatabase | Deletes a database from the local Glue Data Catalog. |
 
 #### Tables
@@ -458,6 +458,14 @@ The `Expression` of `GetTables` is a pattern for the whole table name, in its ca
 - The rest is a regular expression. `.` is one character, so `sales.*` needs at least one after `sales`, and `sales?` finds `sale` as well as `sales`.
 
 A `*` or `|` that is escaped or in a character class is literal. AWS's reading of those is not known. A malformed pattern fails with `InvalidInputException`. Floci matches with RE2, so lookarounds, backreferences and possessive quantifiers are refused, and so is an expression that compiles too large. For a [federated S3 Tables catalog](#catalogs-and-amazon-s3-tables), `Expression` is not applied.
+
+## Database attributes
+
+With `AttributesToGet` set to `["NAME"]`, `GetDatabases` returns `Name`, `CatalogId` and an empty `CreateTableDefaultPermissions` list for each database.
+
+Adding `TARGET_DATABASE` gives the same result in Floci. Floci does not model resource links, so its databases have no `TargetDatabase`. What AWS returns for `TARGET_DATABASE` is not known.
+
+An empty list, an unknown attribute and a list without `NAME` fail with `InvalidInputException`. The API reference rules out the empty list and the list without `NAME`; that AWS answers all three with the messages of `GetTables` is inferred. A `NextToken` continues the listing whatever attributes the next request asks for.
 
 ## Table attributes
 

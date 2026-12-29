@@ -1281,7 +1281,8 @@ class IamPassRoleEnforcementIntegrationTest {
 
     @Test
     void aStackNeedsPassRoleOnAServiceRoleTheRequestNames() {
-        String role = role("cloudformation");
+        // A stack refuses a role CloudFormation cannot assume.
+        String role = roleTrusting("cloudformation.amazonaws.com", "cloudformation");
         User user = user("passrole-stack");
         String stack = "passrole-stack-" + suffix();
         String stacks = allow("cloudformation:CreateStack", "*") + "," + allow("cloudformation:DeleteStack", "*");
@@ -1302,7 +1303,8 @@ class IamPassRoleEnforcementIntegrationTest {
     @Test
     void aSelfManagedStackSetPassesTheAdministrationRoleItNamesOrTheDefaultOne() {
         String defaultRole = "arn:aws:iam::" + ACCOUNT + ":role/AWSCloudFormationStackSetAdministrationRole";
-        String custom = role("stackset-admin");
+        // An administration role has to trust CloudFormation, or the operation naming it is refused.
+        String custom = roleTrusting("cloudformation.amazonaws.com", "stackset-admin");
         User user = user("passrole-stackset");
         String name = "passrole-stackset-" + suffix();
         String stackSets = allow("cloudformation:CreateStackSet", "*") + ","

@@ -1073,6 +1073,14 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The keys of the tags a request removes as the key it carries them as, {@code aws:TagKeys}, as
+     * {@link #requestTagKeys} writes the keys of those it passes. Empty for no keys.
+     */
+    public static Map<String, List<String>> removedTagKeys(Collection<String> keys) {
+        return keys == null || keys.isEmpty() ? Map.of() : TagOnCreate.removedTagContext(keys);
+    }
+
+    /**
      * The tagging actions the generated tag-on-create table gives {@code operation} for the tags its request passes,
      * every one of which it needs ({@code sts:TagSession} for an AssumeRole), or none for an operation it gives none.
      */

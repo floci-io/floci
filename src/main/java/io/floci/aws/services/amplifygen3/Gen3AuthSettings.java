@@ -18,10 +18,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -33,7 +36,8 @@ import java.util.stream.Collectors;
 final class Gen3AuthSettings {
 
     private static final String SCHEMA = "amplifygen3/auth-config.schema.json";
-    private static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
+    /** A secret variable of the environment, the only form a secret has. */
+    static final Pattern REFERENCE = Pattern.compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)}");
     private static final Pattern WILDCARD_ORIGIN = Pattern.compile("[^:]+://([^/:]*\\*[^/:]*)(?::[^/]*)?(?:/.*)?");
     /** The sites of one app, the only wildcard over the domain that all apps share. */
     private static final Pattern OWN_SITES = Pattern.compile("\\*--[a-z0-9-]+\\.amplify\\.app");
@@ -42,6 +46,12 @@ final class Gen3AuthSettings {
     /** The name of an app that has set none. */
     static final String APP_NAME = "App";
     private static final String COOKIE_PREFIX = "amplifygen3";
+    /** The names of the social providers by their keys (Amplify User Guide, "Provider settings"). */
+    private static final Map<String, String> SOCIAL = Map.ofEntries(Map.entry("cognito", "Amazon Cognito"),
+            Map.entry("apple", "Apple"), Map.entry("microsoft", "Microsoft"), Map.entry("discord", "Discord"),
+            Map.entry("facebook", "Facebook"), Map.entry("github", "GitHub"), Map.entry("google", "Google"),
+            Map.entry("linkedin", "LinkedIn"), Map.entry("slack", "Slack"), Map.entry("spotify", "Spotify"),
+            Map.entry("twitter", "X (Twitter)"));
 
     private Gen3AuthSettings() {
     }
@@ -94,6 +104,7 @@ final class Gen3AuthSettings {
         }
         checkOrigins("trustedOrigins", auth.path("trustedOrigins"));
         checkOrigins("plugins.passkey.origins", auth.path("plugins").path("passkey").path("origins"));
+        checkProviders(auth.path("plugins").path("genericOAuth").path("providers"));
         Matcher reference = REFERENCE.matcher(auth.toString());
         while (reference.find()) {
             Variable variable = variables.get(reference.group(1));
@@ -122,6 +133,35 @@ final class Gen3AuthSettings {
                 throw invalid(setting + ": " + origin + " trusts hosts of others");
             }
         }
+    }
+
+    private static void checkProviders(JsonNode providers) {
+        Set<String> ids = new HashSet<>();
+        for (JsonNode provider : providers) {
+            String id = provider.path("providerId").stringValue("");
+            if (!ids.add(id)) {
+                throw invalid("plugins.genericOAuth has two providers " + id);
+            }
+            if (!provider.has("discoveryUrl") && !(provider.has("authorizationUrl") && provider.has("tokenUrl"))) {
+                throw invalid("the provider " + id + " has neither a discoveryUrl nor both an authorizationUrl"
+                        + " and a tokenUrl");
+            }
+        }
+    }
+
+    /** The values of the variables that the providers of {@code document} name as their secrets, by their keys. */
+    static Map<String, String> secrets(String document, Map<String, Variable> variables) {
+        JsonNode settings = of(document);
+        Map<String, String> secrets = new HashMap<>();
+        Matcher reference = REFERENCE.matcher(settings.path("socialProviders").toString()
+                + settings.path("plugins").path("genericOAuth"));
+        while (reference.find()) {
+            Variable variable = variables.get(reference.group(1));
+            if (variable != null && variable.value() != null) {
+                secrets.put(reference.group(1), variable.value());
+            }
+        }
+        return secrets;
     }
 
     private static IllegalArgumentException invalid(String problem) {
@@ -158,8 +198,8 @@ final class Gen3AuthSettings {
     }
 
     /**
-     * The options of Better Auth for the settings, most of which have its names. What needs a provider is left out, as
-     * Floci has none yet.
+     * The options of Better Auth for the settings, most of which have its names, without the providers, which
+     * {@link Gen3AuthProviders} adds.
      *
      * @param url that of the backend
      */
@@ -176,6 +216,12 @@ final class Gen3AuthSettings {
         ObjectNode verification = options.withObjectProperty("emailVerification");
         if (!verification.has("sendOnSignIn")) {
             verification.put("sendOnSignIn", required);
+        }
+        JsonNode linking = settings.path("account").path("accountLinking");
+        ObjectNode accounts = options.putObject("account").putObject("accountLinking");
+        accounts.put("enabled", linking.path("enabled").asBoolean(false));
+        if (linking.has("trustedProviders")) {
+            accounts.set("trustedProviders", linking.get("trustedProviders").deepCopy());
         }
         boolean secure = url.startsWith("https:");
         JsonNode sent = settings.path("advanced");
@@ -215,8 +261,14 @@ final class Gen3AuthSettings {
                         && settings.path("emailVerification").path("sendOnSignUp").asBoolean(required))
                 .put("passwordReset", enabled);
         JsonNode plugins = plugins(settings);
-        methods.putArray("social");
-        methods.putArray("oauth");
+        ArrayNode social = methods.putArray("social");
+        settings.path("socialProviders").propertyNames().forEach(id -> social.addObject().put("id", id)
+                .put("name", SOCIAL.getOrDefault(id, id)));
+        ArrayNode oauth = methods.putArray("oauth");
+        for (JsonNode provider : settings.path("plugins").path("genericOAuth").path("providers")) {
+            String id = provider.path("providerId").stringValue("");
+            oauth.addObject().put("id", id).put("name", provider.path("name").stringValue(id));
+        }
         methods.put("magicLink", plugins.has("magicLink")).put("emailOtp", plugins.has("emailOtp"))
                 .put("passkey", false).putNull("passkeyRelyingParty");
         methods.putObject("twoFactor").put("totp", false).put("emailOtp", false);
