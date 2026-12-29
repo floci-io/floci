@@ -16,6 +16,11 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `GetApp` | Returns an app. |
 | `UpdateApp` | Changes the repository, build settings or backend settings of an app. |
 | `DeleteApp` | Deletes an app and its environments. |
+| `DeleteBackendFromApp` | Deletes the backend of an app, with the data of every branch. |
+| `ResumeBackend` | Refuses the request, since Floci never pauses a backend. |
+| `ListBranches` | Lists the branches of an environment, in pages. |
+| `GetBranch` | Returns a branch and where its database answers. |
+| `DeleteBranch` | Deletes a branch and its data. |
 | `CreateEnvironment` | Creates a custom environment. |
 | `ListEnvironments` | Lists the environments of an app, in pages. |
 | `GetEnvironment` | Returns an environment. |
@@ -109,7 +114,7 @@ aws amplifygen3 get-environment --app-name shop --environment-name production
   deleted.
 - An update changes only the settings it names.
 - The value of a `SENSITIVE` variable is not returned. The variables of an environment can have 4 KB together.
-- Backend settings are stored, with no backend behind them yet, so an app reports no backend `Status`.
+- An app with a `Backend` has a [database for each branch](#backend).
 - The `Digest` of an upload is the SHA-256 of its zip in base64. The request to its URL carries it as
   `x-amz-checksum-sha256`, and another zip is refused. The URL lasts an hour, which is Floci's own choice.
 - `CreateDeployment` deploys an upload in the background. The deployment has its own copy of the zip, so the upload can
@@ -320,9 +325,42 @@ the ID of a connection.
 - An update that drops the `Backend` of an app, the `SourceConfig` of an `Environment` or the environment variables
   removes them. Another setting that is dropped keeps its value.
 
+## Backend
+
+`UpdateApp` or `CreateApp` with a `Backend` gives the app a backend. Each of its branches is a PostgreSQL 17 database in
+a container of its own, which needs Docker.
+
+```bash
+aws amplifygen3 update-app --app-name shop --backend '{}'
+# After the first deployment to preview:
+aws amplifygen3 get-branch --app-name shop --environment-name preview --branch-name source-upload
+```
+
+- The first deployment that needs a branch creates it, empty. `production` has the branch `production`. In every other
+  environment, uploads share `source-upload`, and each Git branch has one named after it, which its pull requests use
+  too. `CreateDeployment` can name another branch of the same environment with `BranchArn`.
+- A database that does not start fails the deployment with `INTERNAL_SERVICE_ERROR`, and the next one tries again.
+- `GetBranch` returns where the database answers, and starts it if it is not running, as after a restart of Floci. The
+  user `amplify_admin` owns the tables of the app. Floci does not check its password, and the connection has no TLS. The
+  port is open on the loopback address only. Containers on the same Docker network can connect too, so keep no data in it
+  that the code you build must not see.
+- The roles `anon`, `authenticated` and `service_role` and the schemas `auth`, `amplify` and `extensions` exist from the
+  start. Migrations, API keys, the Data API and sign-in do not run yet, and deployments get no variables for them.
+- `GetBranch` returns the database settings that deployments applied from the environment, with a maximum of 1 capacity
+  unit until one sets it. They do not limit the container, and the `backend` block of `amplify.jsonc` is not read yet.
+- `DeleteBranch` deletes a branch, except that of `production`. `DeleteBackendFromApp` deletes those of every
+  environment, and an app without a backend is left as it is. A new branch of the same name starts empty.
+- The Docker volume of a deleted branch goes with in-memory storage or `prune-volumes-on-delete`. Otherwise it stays, and
+  the log has the command that removes it. A directory under the
+  [host persistent path](../configuration/storage.md) always stays.
+- Floci never pauses a backend, so `ResumeBackend` answers with a `ConflictException`.
+- An app with a backend cannot deploy pull requests from forks. Turn off `FORK_PULL_REQUEST` before you add one.
+- The data survives a restart of Floci when its [storage](../configuration/storage.md) does.
+
 ## Configuration
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FLOCI_SERVICES_AMPLIFYGEN3_ENABLED` | `true` | Enable the service |
 | `FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE` | `node:24` | Docker image the builds and servers run in |
+| `FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE` | `postgres:17-alpine` | PostgreSQL image of the databases of a backend |

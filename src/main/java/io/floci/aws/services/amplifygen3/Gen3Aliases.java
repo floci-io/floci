@@ -250,8 +250,7 @@ public class Gen3Aliases {
     /** AWS documents neither name. Floci's have the branch or the number in them, as far as a host name has room. */
     private Gen3Alias created(Gen3Deployment deployment, Gen3Environment environment, Preview preview) {
         boolean branch = Preview.BRANCH.equals(preview.type());
-        String label = (branch ? preview.source() : "pr-" + preview.source()).toLowerCase(Locale.ROOT)
-                .replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+        String label = label(branch ? preview.source() : "pr-" + preview.source());
         String name = branch ? "branch-" + shortened(label, MAX_NAME) : label;
         while (name.endsWith("-") || named(deployment.region(), deployment.appName(), environment.name(), name)
                 .isPresent()) {
@@ -267,7 +266,12 @@ public class Gen3Aliases {
                 deployment.endedAt(), deployment.endedAt(), preview);
     }
 
-    private static String shortened(String text, int length) {
+    /** What of the name of a Git branch can be part of a host name or of an ARN. */
+    static String label(String source) {
+        return source.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+    }
+
+    static String shortened(String text, int length) {
         return text.length() <= length ? text : text.substring(0, length).replaceAll("-$", "");
     }
 

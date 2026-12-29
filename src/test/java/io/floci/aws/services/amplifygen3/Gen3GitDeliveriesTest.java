@@ -62,7 +62,7 @@ class Gen3GitDeliveriesTest {
             Map.of("GITHUB", provider, "GITLAB", provider), mock(EmulatorConfig.class), regions, clock);
     private final Gen3DeploymentStore store = new Gen3DeploymentStore(AccountAwareStorageBackend.inMemory(ACCOUNT),
             AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
-            mock(S3Service.class), mock(BuildContainers.class), mock(Gen3Servers.class));
+            mock(Gen3BranchStore.class), mock(S3Service.class), mock(BuildContainers.class), mock(Gen3Servers.class));
     private final AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(ACCOUNT), store,
             mock(Gen3DomainStore.class), mock(Gen3AccessStore.class), new Gen3ConnectStore(
                     AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
@@ -71,8 +71,9 @@ class Gen3GitDeliveriesTest {
     private final Gen3Aliases aliases = new Gen3Aliases(gen3, store, clock);
     private final AmplifySiteFiles files = mock(AmplifySiteFiles.class);
     private final Gen3Site site = new Gen3Site(gen3, aliases, store, mock(Gen3DomainStore.class), files);
-    private final Gen3Deployments deployments = new Gen3Deployments(gen3, store, aliases, site,
-            mock(TlsCertificateManager.class), mock(Gen3SourceUploads.class), mock(Gen3Builder.class),
+    private final Gen3Deployments deployments = new Gen3Deployments(gen3, store, aliases,
+            mock(Gen3Branches.class), site, mock(TlsCertificateManager.class),
+            mock(Gen3SourceUploads.class), mock(Gen3Builder.class),
             mock(BuildContainers.class), mock(Gen3Servers.class), mock(AmplifyJobStore.class), files, regions, clock,
             workers::add);
     private final Gen3GitDeliveries deliveries = new Gen3GitDeliveries(gen3, connections, store, deployments);
