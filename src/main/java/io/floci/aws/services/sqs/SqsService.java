@@ -1715,7 +1715,11 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
         String reason = parameter + " " + MessagingIds.RULE;
         throw new AwsException("InvalidParameterValue", inBatch ? reason
-                : "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".", 400);
+                : invalidSendParameter(parameter, value, reason), 400);
+    }
+
+    private static String invalidSendParameter(String parameter, String value, String reason) {
+        return "Value " + value + " for parameter " + parameter + " is invalid. Reason: " + reason + ".";
     }
 
     static void checkBodyCharacters(String body) {
@@ -1734,8 +1738,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static final class StandardQueueDeduplicationIdException extends AwsException {
         private StandardQueueDeduplicationIdException(String id) {
-            super("InvalidParameterValue", "Value " + id + " for parameter MessageDeduplicationId is invalid. Reason: "
-                    + WRONG_QUEUE_TYPE + ".", 400);
+            super("InvalidParameterValue", invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE), 400);
         }
 
         @Override
@@ -1751,8 +1754,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
     private static void rejectFifoMessageDelay(Queue queue, Integer delaySeconds) {
         if (queue.isFifo() && delaySeconds != null && delaySeconds != 0) {
             throw new AwsException("InvalidParameterValue",
-                    "Value " + delaySeconds + " for parameter DelaySeconds is invalid. "
-                            + "Reason: " + WRONG_QUEUE_TYPE + ".", 400);
+                    invalidSendParameter("DelaySeconds", delaySeconds.toString(), WRONG_QUEUE_TYPE), 400);
         }
     }
 
