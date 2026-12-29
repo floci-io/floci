@@ -4,11 +4,10 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonCborController;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolErrorResponses;
-import io.floci.aws.core.common.QueryFormDecoder;
+import io.floci.aws.core.common.QueryForm;
 import io.floci.aws.core.common.ResteasyRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -17,7 +16,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.function.Supplier;
@@ -65,25 +63,7 @@ public final class RequestBodyReader {
         if ("GET".equalsIgnoreCase(ctx.getMethod()) && IamActionRegistry.isQueryRequest(ctx)) {
             return ctx.getUriInfo().getQueryParameters().getFirst(key);
         }
-        MediaType mt = ResteasyRequests.mediaType(ctx);
-        if (!ProtocolErrorResponses.isFormEncoded(mt)) {
-            return null;
-        }
-        byte[] body = buffer(ctx);
-        if (body.length == 0) {
-            return null;
-        }
-        Charset charset = resolveCharset(mt);
-        String form = new String(body, charset);
-        for (String pair : form.split("&")) {
-            int eq = pair.indexOf('=');
-            String pairKey = eq < 0 ? pair : pair.substring(0, eq);
-            if (!key.equals(QueryFormDecoder.decode(pairKey, charset, ctx))) {
-                continue;
-            }
-            return eq < 0 ? "" : QueryFormDecoder.decode(pair.substring(eq + 1), charset, ctx);
-        }
-        return null;
+        return isForm(ctx) ? QueryForm.first(buffer(ctx), key, ctx) : null;
     }
 
     /**
@@ -134,18 +114,6 @@ public final class RequestBodyReader {
         } catch (JacksonException e) {
             LOG.debugv(e, "Request body is no document");
             return null;
-        }
-    }
-
-    private static Charset resolveCharset(MediaType mt) {
-        String name = mt.getParameters().get("charset");
-        if (name == null || name.isBlank()) {
-            return StandardCharsets.UTF_8;
-        }
-        try {
-            return Charset.forName(name);
-        } catch (RuntimeException e) {
-            return StandardCharsets.UTF_8;
         }
     }
 }
