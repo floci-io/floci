@@ -277,6 +277,10 @@ public class DynamoDbService implements AccountPurgeable {
         this.unknownRegionsAllowed = allowed;
     }
 
+    boolean unknownRegionsAllowed() {
+        return unknownRegionsAllowed;
+    }
+
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
         return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
     }
@@ -3986,9 +3990,13 @@ public class DynamoDbService implements AccountPurgeable {
 
     private static void requireReplicas(List<String> regions, TableDefinition table) {
         if (regions != null && !currentReplicaRegions(table).containsAll(regions)) {
-            throw new AwsException("ValidationException", "Replica specified in the Replica Update or Replica Delete "
-                    + "action of the request was not found.", 400);
+            throw replicaNotFound();
         }
+    }
+
+    static AwsException replicaNotFound() {
+        return new AwsException("ValidationException", "Replica specified in the Replica Update or Replica Delete "
+                + "action of the request was not found.", 400);
     }
 
     private static void validateReplicaRegions(List<String> replicaRegions, String localRegion) {

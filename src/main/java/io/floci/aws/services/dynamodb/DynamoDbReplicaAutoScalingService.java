@@ -122,7 +122,7 @@ public class DynamoDbReplicaAutoScalingService {
             String replicaRegion = JsonNodes.asText(update.path("RegionName"));
             if (!replicaRegions.contains(replicaRegion)) {
                 // The answer UpdateTable gives for a ReplicaUpdates entry naming no replica of the table.
-                throw new AwsException("ValidationException", "Replica " + replicaRegion + " does not exist", 400);
+                throw DynamoDbService.replicaNotFound();
             }
             addChange(changes, replicaRegion, tableResource, TABLE_READ, READ_METRIC,
                     update.path("ReplicaProvisionedReadCapacityAutoScalingUpdate"));

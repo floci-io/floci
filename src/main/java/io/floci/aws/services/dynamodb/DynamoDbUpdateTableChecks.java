@@ -154,7 +154,7 @@ final class DynamoDbUpdateTableChecks {
         requireOnlyChange(request, "GlobalTableSettingsReplicationMode", "GlobalTableSettingsReplicationMode");
     }
 
-    static void requireReplicaActionsToCombine(JsonNode request, String region) {
+    static void requireReplicaActionsToCombine(JsonNode request, String region, boolean unknownRegionsAllowed) {
         if (request.path("ReplicaUpdates").isEmpty()) {
             return;
         }
@@ -208,6 +208,9 @@ final class DynamoDbUpdateTableChecks {
             throw invalidReplicaUpdate(DynamoDbService.LOCAL_REPLICA_UPDATE_ERROR);
         }
         regions.addAll(witnesses);
+        if (unknownRegionsAllowed) {
+            regions.removeIf(named -> !named.isBlank());
+        }
         requireSupportedRegions(regions, region, strong);
         if (disassociate) {
             requireLocalDisassociation(request, region);

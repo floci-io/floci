@@ -2387,7 +2387,8 @@ public class NativeDynamoDbJsonHandler {
                         .filter(table -> !"PAY_PER_REQUEST".equals(table.getBillingMode())).isPresent()) {
             throw invalidParameterValues(DynamoDbUpdateTableChecks.INDEX_CHANGE_DURING_IOPS_UPDATE);
         }
-        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region);
+        DynamoDbUpdateTableChecks.requireReplicaActionsToCombine(request, region,
+                dynamoDbService.unknownRegionsAllowed());
         if (request.hasNonNull("DisassociationProtectionEnabled")) {
             boolean enabled = request.get("DisassociationProtectionEnabled").asBoolean();
             return updatedGlobalTable(tableName, region,
@@ -3063,10 +3064,13 @@ public class NativeDynamoDbJsonHandler {
 
     private static void addReadCapacityOverrideError(JsonNode owner, String path, List<String> violations) {
         JsonNode units = owner.path("ProvisionedThroughputOverride").path("ReadCapacityUnits");
-        if (!units.isMissingNode() && !units.isNull() && capacityUnits(units, 0) < 1) {
-            violations.add("Value '" + capacityUnits(units, 0) + "' at '" + path
-                    + ".provisionedThroughputOverride.readCapacityUnits' failed to satisfy constraint: "
-                    + "Member must have value greater than or equal to 1");
+        if (units.isMissingNode() || units.isNull()) {
+            return;
+        }
+        long value = capacityUnits(units, 0);
+        if (value < 1) {
+            violations.add(SmithyValidationErrors.valueTooSmall(
+                    path + ".provisionedThroughputOverride.readCapacityUnits", String.valueOf(value), 1));
         }
     }
 
