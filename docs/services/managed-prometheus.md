@@ -458,7 +458,7 @@ each scraper's collector as a Prometheus agent container (`FLOCI_SERVICES_APS_SC
 `prom/prometheus:v3.17.0` by default), so what a scraper collects can be queried from the workspace
 like any other samples. A scraper writing to CloudWatch runs an OpenTelemetry collector instead,
 AWS's ADOT build (`FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE`,
-`public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0` by default); see
+`amazon/aws-otel-collector:v0.51.0` by default); see
 [CloudWatch destination](#cloudwatch-destination). A managed Kafka or OpenSearch exporter runs
 beside the collector; see [VPC source and the managed Kafka exporter](#vpc-source-and-the-managed-kafka-exporter)
 and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
