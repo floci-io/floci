@@ -57,7 +57,7 @@ public class SdkActionCaller {
 
     private static Optional<JsonNode> written(String service, String action) {
         return SdkModels.service(service).filter(model -> SdkJsonRequest.writes(model, action)
-                || SdkRestJsonRequest.writes(model, action) || SdkQueryRequest.writes(model, action));
+                || SdkRestRequest.writes(model, action) || SdkQueryRequest.writes(model, action));
     }
 
     /**
@@ -84,7 +84,7 @@ public class SdkActionCaller {
             response = send("POST", listener.resolve("/"), call.body(), call.headers(), region, call.signingName(),
                     caller);
         } else {
-            SdkRestJsonRequest call = SdkRestJsonRequest.of(model, action, request);
+            SdkRestRequest call = SdkRestRequest.of(model, action, request);
             response = send(call.method(), listener.resolve(call.target()), call.body(), call.headers(), region,
                     call.signingName(), caller);
         }

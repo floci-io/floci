@@ -17,26 +17,28 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * The call a REST JSON service takes for an SDK action: its method, its path with the query, its headers and its body,
- * written from a request whose members are named as the AWS SDK for Java names them.
+ * The call a REST JSON or REST XML service takes for an SDK action: its method, its path with the query, its headers and
+ * its body, written from a request whose members are named as the AWS SDK for Java names them.
  */
-record SdkRestJsonRequest(String method, String target, Map<String, List<String>> headers, byte[] body,
-                          String signingName) {
+record SdkRestRequest(String method, String target, Map<String, List<String>> headers, byte[] body,
+                      String signingName) {
 
     private static final JsonNodeFactory NODES = JsonNodeFactory.instance;
+    private static final Set<String> PROTOCOLS = Set.of("rest-json", "rest-xml");
     private static final Pattern LABEL = Pattern.compile("\\{([^}+]+)(\\+?)}");
 
     static boolean writes(JsonNode model, String action) {
-        return "rest-json".equals(model.path("metadata").path("protocol").stringValue(null))
+        return PROTOCOLS.contains(model.path("metadata").path("protocol").stringValue(""))
                 && model.path("operations").has(action);
     }
 
-    static SdkRestJsonRequest of(JsonNode model, String action, JsonNode request) {
+    static SdkRestRequest of(JsonNode model, String action, JsonNode request) {
         JsonNode metadata = model.path("metadata");
         JsonNode operation = model.path("operations").path(action);
         JsonNode shapes = model.path("shapes");
@@ -44,6 +46,7 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
         JsonNode members = input.path("members");
         String payloadMember = input.path("payload").stringValue(null);
         Map<String, String> modelNames = SdkJsonRequest.modelNames(input);
+        boolean xml = "rest-xml".equals(metadata.path("protocol").stringValue());
 
         Map<String, String> labels = new HashMap<>();
         List<String> query = new ArrayList<>();
@@ -54,7 +57,9 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
             String name = modelNames.get(given.getKey());
             JsonNode value = given.getValue();
             if (name == null) {
-                body.set(given.getKey(), value);
+                if (!xml) {
+                    body.set(given.getKey(), value);
+                }
                 continue;
             }
             JsonNode member = members.path(name);
@@ -64,7 +69,11 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
             if (name.equals(payloadMember)) {
                 payload = value;
             } else if (location.isEmpty()) {
-                body.set(wireName, SdkJsonRequest.wire(shapes, shape, value));
+                if (xml) {
+                    body.set(given.getKey(), value);
+                } else {
+                    body.set(wireName, SdkJsonRequest.wire(shapes, shape, value));
+                }
             } else if (!value.isNull()) {
                 switch (location) {
                     case "uri" -> labels.put(wireName, text(shapes, shape, value, "iso8601"));
@@ -77,27 +86,41 @@ record SdkRestJsonRequest(String method, String target, Map<String, List<String>
             }
         }
 
-        String contentType = "application/json";
-        byte[] bytes;
+        String contentType = xml ? "application/xml" : "application/json";
+        String text;
         if (payloadMember == null) {
-            bytes = body.isEmpty() && !hasBodyMember(members) ? new byte[0] : utf8(body.toString());
-        } else {
-            String shape = members.path(payloadMember).path("shape").stringValue();
-            String type = type(shapes, shape);
-            if ("blob".equals(type) || "string".equals(type)) {
-                bytes = payload == null || payload.isNull() ? new byte[0] : utf8(plain(payload));
-                contentType = "blob".equals(type) ? "application/octet-stream" : "text/plain";
+            if (xml) {
+                text = body.isEmpty() ? "" : SdkXmlBody.of(shapes, operation.path("locationName").stringValue(),
+                        operation, operation.path("input").stringValue(), body);
             } else {
-                bytes = utf8(payload == null || payload.isNull()
-                        ? "{}" : SdkJsonRequest.wire(shapes, shape, payload).toString());
+                text = body.isEmpty() && !hasBodyMember(members) ? "" : body.toString();
+            }
+        } else {
+            JsonNode member = members.path(payloadMember);
+            String shape = member.path("shape").stringValue();
+            String type = type(shapes, shape);
+            boolean absent = payload == null || payload.isNull();
+            if ("blob".equals(type) || "string".equals(type)) {
+                text = absent ? "" : plain(payload);
+                contentType = "blob".equals(type) ? "application/octet-stream" : "text/plain";
+            } else if (xml) {
+                text = absent ? "" : SdkXmlBody.of(shapes, member.path("locationName").stringValue(payloadMember),
+                        member, shape, payload);
+            } else {
+                text = absent ? "{}" : SdkJsonRequest.wire(shapes, shape, payload).toString();
             }
         }
+        byte[] bytes = utf8(text);
         if (bytes.length > 0) {
             headers.putIfAbsent("content-type", List.of(contentType));
         }
-        return new SdkRestJsonRequest(operation.path("method").stringValue(),
-                target(operation.path("uri").stringValue(), labels, query), headers, bytes,
-                metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
+        headers.remove("content-length");
+        String signingName = metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue());
+        if ("s3".equals(signingName)) {
+            headers.put("x-amz-content-sha256", List.of(Digests.sha256Hex(bytes)));
+        }
+        return new SdkRestRequest(operation.path("method").stringValue(),
+                target(operation.path("uri").stringValue(), labels, query), headers, bytes, signingName);
     }
 
     private static boolean hasBodyMember(JsonNode members) {
