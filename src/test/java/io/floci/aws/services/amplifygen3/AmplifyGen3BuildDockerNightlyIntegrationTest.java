@@ -110,6 +110,7 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             create policy "notes_select_own" on public.notes for select
               to authenticated using ((select auth.uid()) = owner_id);
             create table public.products (id int primary key, name text not null);
+            create table public.orders (buyer_id text references auth."user"(id));
             create policy "products_select" on public.products for select to anon using (id < 3);
             grant select, insert on public.products to anon;
             create function public.product_count() returns bigint language sql stable set search_path = ''
@@ -252,6 +253,7 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         dataApiAnswers(backend, value);
         usersSignIn(backend, value);
         aUserOfAPoolSignsIn(backend, value);
+        anAdminManagesUsers(backend, value, url, connection.getString("Username"));
 
         ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
                 "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
@@ -364,6 +366,49 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
             given().spec(page).redirects().follow(false).when().get("/auth/ui/return").then().statusCode(302)
                     .header("Location", startsWith("/auth/ui/sign-in?key="));
         }
+    }
+
+    private void anAdminManagesUsers(String url, String key, String database, String username) throws SQLException {
+        RequestSpecification admin = new RequestSpecBuilder().addRequestSpecification(gen3())
+                .addHeader("Host", URI.create(url).getAuthority()).build();
+        String id = given().spec(admin)
+                .body("{\"email\":\"Eve@example.com\",\"password\":\"password123\",\"name\":\"Eve\"}").when()
+                .post("/auth/admin/create-user").then().statusCode(200)
+                .body("user.email", equalTo("eve@example.com")).extract().path("user.id");
+        String user = "{\"userId\":\"" + id + "\"}";
+        given().header("Host", URI.create(url).getAuthority()).header("apikey", key).contentType(ContentType.JSON)
+                .body(user).when().post("/auth/admin/remove-user").then().statusCode(401);
+        given().spec(admin).queryParam("searchValue", "EVE@").when().get("/auth/admin/list-users").then()
+                .statusCode(200).body("total", equalTo(1));
+
+        refused(admin, "create-user", "{\"email\":\"mallory\",\"name\":\"M\"}", "INVALID_EMAIL");
+        refused(admin, "create-user", "{\"email\":\"m@example.com\",\"name\":\"M\",\"password\":\"short\"}",
+                "PASSWORD_TOO_SHORT");
+        refused(admin, "update-user", "{\"userId\":\"" + id + "\",\"data\":{\"name\":\"M\",\"banned\":true}}",
+                "VALIDATION_ERROR");
+        given().spec(admin).queryParam("limit", "many").when().get("/auth/admin/list-users").then().statusCode(400)
+                .body("code", equalTo("VALIDATION_ERROR"));
+        given().spec(admin).queryParam("searchOperator", "ends_with").when().get("/auth/admin/list-users").then()
+                .statusCode(400).body("code", equalTo("VALIDATION_ERROR"));
+        given().spec(admin).queryParam("searchValue", "m@example.com").when().get("/auth/admin/list-users").then()
+                .statusCode(200).body("total", equalTo(0));
+        given().spec(admin).queryParam("id", id).when().get("/auth/admin/get-user").then().statusCode(200)
+                .body("user.name", equalTo("Eve")).body("user.banned", equalTo(false));
+
+        try (Connection open = JdbcConnections.open(database, username, "");
+             Statement statement = open.createStatement()) {
+            statement.execute("INSERT INTO orders VALUES ('" + id + "')");
+            given().spec(admin).body(user).when().post("/auth/admin/remove-user").then().statusCode(409)
+                    .body("code", equalTo("USER_HAS_DEPENDENT_ROWS")).body("message", containsString("public.orders"));
+            statement.execute("DELETE FROM orders");
+        }
+        given().spec(admin).body(user).when().post("/auth/admin/remove-user").then().statusCode(200);
+        given().spec(admin).queryParam("id", id).when().get("/auth/admin/get-user").then().statusCode(404);
+    }
+
+    private static void refused(RequestSpecification admin, String action, String body, String code) {
+        given().spec(admin).body(body).when().post("/auth/admin/" + action).then().statusCode(400)
+                .body("code", equalTo(code));
     }
 
     /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */
