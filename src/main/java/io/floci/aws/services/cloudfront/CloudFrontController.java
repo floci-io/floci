@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudfront;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -4474,7 +4475,7 @@ public class CloudFrontController {
 
     /** Refuses a cut-off body, of which the parsers would keep what they read before the error; an empty one passes. */
     private static void requireWellFormed(String body) {
-        if (body != null && !body.isBlank() && XmlParser.parseDocumentElementTree(body) == null) {
+        if (XmlBodies.isMalformed(body)) {
             throw invalidRequestXml();
         }
     }

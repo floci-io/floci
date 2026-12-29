@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -570,7 +571,7 @@ public class S3ControlController {
             Optional<S3AccessPoint> accessPoint = taggedAccessPoint(resourceArn);
             String xml = new String(body, StandardCharsets.UTF_8);
             // The tags read before a parse error would be added, so a cut-off body is refused here.
-            if (!xml.isBlank() && XmlParser.parseDocumentElementTree(xml) == null) {
+            if (XmlBodies.isMalformed(xml)) {
                 throw malformedXml();
             }
             // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.

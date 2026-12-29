@@ -29,6 +29,7 @@ import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
@@ -1071,9 +1072,10 @@ public class S3Controller {
             }
             if (params.has("retention")) {
                 checkVersionId(bucket, versionId);
-                String retention = xmlBody(readWholeBody(body));
+                byte[] retentionBody = readWholeBody(body);
                 s3Service.authorizeObjectWrite(bucket, key, null, IamAuthorizedActions.actionFor("s3",
                         "PutObjectRetention"), authorization, null);
+                String retention = xmlBody(retentionBody);
                 // The bypass is needed only for a change that shortens or removes a governance lock.
                 boolean bypass = "true".equalsIgnoreCase(
                         httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
@@ -6381,7 +6383,7 @@ public class S3Controller {
      */
     private static String xmlBody(byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        if (!xml.isBlank() && XmlParser.parseDocumentElementTree(xml) == null) {
+        if (XmlBodies.isMalformed(xml)) {
             throw malformedXml();
         }
         return xml;

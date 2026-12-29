@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBodies;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.route53.Route53Service.CreateZoneResult;
@@ -1160,7 +1161,7 @@ public class Route53Controller {
 
     /** Refuses a cut-off body, of which the parsers would keep what they read before the error; an empty one passes. */
     private static void requireWellFormed(String body) {
-        if (body != null && !body.isEmpty() && XmlParser.parseDocumentElementTree(body) == null) {
+        if (XmlBodies.isMalformed(body)) {
             throw Route53RequestShapes.invalidInput("The XML you provided was not well-formed.");
         }
     }

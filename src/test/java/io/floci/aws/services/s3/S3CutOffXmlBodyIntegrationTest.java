@@ -3,11 +3,15 @@ package io.floci.aws.services.s3;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
@@ -26,6 +30,13 @@ class S3CutOffXmlBodyIntegrationTest {
     private static final String GRANTS = "<AccessControlPolicy><Owner><ID>o</ID></Owner><AccessControlList><Grant>"
             + "<Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"CanonicalUser\">"
             + "<ID>%s</ID></Grantee><Permission>READ</Permission></Grant></AccessControlList></AccessControlPolicy>";
+
+    private final Deque<String> buckets = new ArrayDeque<>();
+
+    @AfterEach
+    void deleteBuckets() {
+        buckets.forEach(bucket -> given().when().delete("/" + bucket).then().statusCode(204));
+    }
 
     static Stream<Arguments> bucketConfigurations() {
         return Stream.of(
@@ -62,8 +73,8 @@ class S3CutOffXmlBodyIntegrationTest {
     @Test
     void aCutOffVersioningConfigurationIsRefusedAndVersioningStaysOn() {
         // Without Object Lock, under which versioning cannot be suspended at all.
-        given().when().put("/cut-off-versioning").then().statusCode(200);
-        assertRefusedAndUnchanged(given(), "/cut-off-versioning?versioning", status("VersioningConfiguration", "Enabled"),
+        String bucket = createBucket("cut-off-versioning", false);
+        assertRefusedAndUnchanged(given(), "/" + bucket + "?versioning", status("VersioningConfiguration", "Enabled"),
                 status("VersioningConfiguration", "Suspended"));
     }
 
@@ -90,15 +101,23 @@ class S3CutOffXmlBodyIntegrationTest {
     @MethodSource("objectConfigurations")
     void aCutOffObjectConfigurationIsRefusedAndChangesNothing(String subresource, String stored, String next) {
         String bucket = createBucket("cut-off-object-" + subresource);
-        given().body("data").when().put("/" + bucket + "/key").then().statusCode(200);
-        assertRefusedAndUnchanged(given(), "/" + bucket + "/key?" + subresource, stored, next);
+        String version = given().body("data").when().put("/" + bucket + "/key").then().statusCode(200)
+                .extract().header("x-amz-version-id");
+        try {
+            assertRefusedAndUnchanged(given(), "/" + bucket + "/key?" + subresource, stored, next);
+        } finally {
+            given().body(status("LegalHold", "OFF")).when().put("/" + bucket + "/key?legal-hold");
+            given().header("x-amz-bypass-governance-retention", "true").when()
+                    .delete("/" + bucket + "/key?versionId=" + version).then().statusCode(204);
+        }
     }
 
     @Test
     void aCutOffCreateBucketConfigurationCreatesNoBucket() {
+        String bucket = "cut-off-create-" + UUID.randomUUID();
         assertMalformed(given().body("<CreateBucketConfiguration><LocationConstraint>eu-west-1</LocationConstraint>")
-                .when().put("/cut-off-create"));
-        given().when().head("/cut-off-create").then().statusCode(404);
+                .when().put("/" + bucket));
+        given().when().head("/" + bucket).then().statusCode(404);
     }
 
     @Test
@@ -114,7 +133,8 @@ class S3CutOffXmlBodyIntegrationTest {
     void aCutOffAccessPointRequestIsRefusedAndChangesNothing() {
         String bucket = createBucket("cut-off-access-point");
         String create = "<CreateAccessPointRequest><Bucket>" + bucket + "</Bucket></CreateAccessPointRequest>";
-        String path = "/v20180820/accesspoint/cut-off-ap";
+        String name = "cut-off-" + UUID.randomUUID();
+        String path = "/v20180820/accesspoint/" + name;
         assertMalformed(control().body(cutOff(create)).when().put(path));
         control().when().get(path).then().statusCode(404);
 
@@ -122,8 +142,12 @@ class S3CutOffXmlBodyIntegrationTest {
         String policy = "<PutAccessPointPolicyRequest><Policy>{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"%s\","
                 + "\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"},"
                 + "\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:us-east-1:" + ACCOUNT
-                + ":accesspoint/cut-off-ap/object/*\"}]}</Policy></PutAccessPointPolicyRequest>";
-        assertRefusedAndUnchanged(control(), path + "/policy", policy.formatted("a"), policy.formatted("b"));
+                + ":accesspoint/" + name + "/object/*\"}]}</Policy></PutAccessPointPolicyRequest>";
+        try {
+            assertRefusedAndUnchanged(control(), path + "/policy", policy.formatted("a"), policy.formatted("b"));
+        } finally {
+            control().when().delete(path).then().statusCode(200);
+        }
     }
 
     @Test
@@ -158,9 +182,16 @@ class S3CutOffXmlBodyIntegrationTest {
         return given().header("x-amz-account-id", ACCOUNT);
     }
 
-    private static String createBucket(String name) {
-        given().header("x-amz-bucket-object-lock-enabled", "true").header("x-amz-object-ownership", "ObjectWriter")
+    private String createBucket(String prefix) {
+        return createBucket(prefix, true);
+    }
+
+    private String createBucket(String prefix, boolean objectLock) {
+        // A whole UUID after the longest prefix would pass the 63 characters a bucket name may have.
+        String name = prefix + "-" + UUID.randomUUID().toString().substring(0, 13);
+        given().header("x-amz-bucket-object-lock-enabled", objectLock).header("x-amz-object-ownership", "ObjectWriter")
                 .when().put("/" + name).then().statusCode(200);
+        buckets.push(name);
         return name;
     }
 
