@@ -527,7 +527,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
         this.livyServers = new ClusterServers(EmrLivy.APPLICATION, "livy", "/version", this::withLivy,
                 this::livyLaunch, this::livyTls);
         this.zeppelinServers = new ClusterServers(EmrZeppelin.APPLICATION, "zeppelin", EmrZeppelin.PROBE_PATH,
-                this::withZeppelin, this::zeppelinLaunch);
+                this::withZeppelin, this::zeppelinLaunch, this::zeppelinHttps);
         this.oozieServers = new ClusterServers(EmrOozie.APPLICATION, "oozie", EmrOozie.PROBE_PATH, this::withOozie,
                 this::oozieLaunch);
         this.hiveServers = new ClusterServers(EmrHiveServer2.APPLICATION, "hiveserver2", null,
@@ -1587,9 +1587,10 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
 
     /**
      * The cluster of that id, whichever account and Region holds it, as the host of its Zeppelin server names it
-     * ({@link EmrZeppelinRoutes}), at the port its {@code zeppelin-env} or {@code zeppelin-site} names, refused with
-     * IAM enforcement on ({@link EmrZeppelin#SERVER_REFUSED}), and, while it runs, where its server has ended, saying
-     * how; empty where there is none, or it runs no Zeppelin of Floci's.
+     * ({@link EmrZeppelinRoutes}), at the port its {@code zeppelin-env} or {@code zeppelin-site} names, over HTTPS
+     * where it serves it ({@link #zeppelinHttps}), refused with IAM enforcement on ({@link
+     * EmrZeppelin#SERVER_REFUSED}), and, while it runs, where its server has ended, saying how; empty where there is
+     * none, or it runs no Zeppelin of Floci's.
      */
     Optional<EmrClusterHostRoutes.HostedCluster> zeppelinCluster(String clusterId) {
         return zeppelinServers.hostedCluster(clusterId, EmrZeppelin.SERVER_REFUSED, this::zeppelinPort);
@@ -1617,11 +1618,28 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
     // What runs the cluster's Zeppelin server, as its primary node's configurations say.
     private ServerLaunch zeppelinLaunch(EmrCluster cluster) {
         String configurations = primaryConfigurations(cluster);
-        Map<String, String> zeppelinEnv = EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER);
-        Map<String, String> zeppelinSite = EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER);
         return new ServerLaunch(List.of(EmrZeppelin.COMMAND_FOLDER + "/" + EmrZeppelin.COMMAND_NAME),
                 EmrZeppelin.environment(EmrSparkSteps.sparkEnvironment(configurations, SNAPSHOT_MAPPER),
-                        zeppelinEnv, zeppelinSite), EmrZeppelin.port(zeppelinEnv, zeppelinSite));
+                        EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER),
+                        EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER), zeppelinTls(cluster)),
+                zeppelinPort(cluster));
+    }
+
+    // Whether a cluster's Zeppelin server gets Floci's HTTPS settings (EmrZeppelin.TLS_SITE): it runs Floci's Zeppelin,
+    // on a cluster with YARN (withZeppelin), whose primary node, which the server runs on, holds the certificate files,
+    // whose key store it serves with, and its in-transit encryption has PEM certificates, from emr-7.3.0.
+    private boolean zeppelinTls(EmrCluster cluster) {
+        return withZeppelin(cluster) && cluster.getTlsCertificates() != null
+                && releaseAtLeast(cluster.getReleaseLabel(), 7, 3, 0);
+    }
+
+    // Whether a cluster's Zeppelin server serves HTTPS, as its host and its readiness probe reach it: Floci's settings
+    // (zeppelinTls), or the cluster's zeppelin-env or zeppelin-site, say so (EmrZeppelin#https).
+    private boolean zeppelinHttps(EmrCluster cluster) {
+        String configurations = primaryConfigurations(cluster);
+        return withZeppelin(cluster) && EmrZeppelin.https(zeppelinTls(cluster),
+                EmrSparkSteps.zeppelinEnvironment(configurations, SNAPSHOT_MAPPER),
+                EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER));
     }
 
     /**
@@ -5829,11 +5847,12 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 : 0;
     }
 
-    // The port of a cluster's Zeppelin server, 0 where it runs none.
+    // The port of a cluster's Zeppelin server, its HTTPS one where it serves HTTPS (EmrZeppelin#port), 0 where it runs
+    // none.
     private int zeppelinPort(EmrCluster cluster) {
         String configurations = primaryConfigurations(cluster);
-        return withZeppelin(cluster) ? EmrZeppelin.port(EmrSparkSteps.zeppelinEnvironment(configurations,
-                SNAPSHOT_MAPPER), EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)) : 0;
+        return withZeppelin(cluster) ? EmrZeppelin.port(zeppelinTls(cluster), EmrSparkSteps.zeppelinEnvironment(
+                configurations, SNAPSHOT_MAPPER), EmrSparkSteps.zeppelinSite(configurations, SNAPSHOT_MAPPER)) : 0;
     }
 
     // The port of a cluster's Oozie server, 0 where it runs none.
