@@ -14,8 +14,20 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,7 +39,8 @@ class CloudWatchLogsMetricsPublisherTest {
     private static final Instant MINUTE = Instant.now().truncatedTo(ChronoUnit.MINUTES);
 
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-    private final CloudWatchMetricsService metrics = new CloudWatchMetricsService(new InMemoryStorageFactory(ACCOUNT), resolver);
+    private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+    private final CloudWatchMetricsService metrics = new CloudWatchMetricsService(storage, resolver);
     private final CloudWatchLogsMetricsPublisher publisher = new CloudWatchLogsMetricsPublisher(metrics, resolver, true, 1000);
 
     @Test
@@ -68,6 +81,57 @@ class CloudWatchLogsMetricsPublisherTest {
         publisher.clear();
         publisher.publish(last.plusSeconds(61));
         assertEquals(List.of(), points("orders", last));
+    }
+
+    @Test
+    void ticksDuringResetCannotRestoreOldCountsOrClaimTheNextPublication() {
+        Instant tick = MINUTE.plusSeconds(61);
+        ingest(publisher, ACCOUNT, REGION, "orders", MINUTE, 5);
+
+        publisher.beforeReset();
+        storage.clearAll();
+        publisher.publish(tick);
+        assertEquals(List.of(), points("orders", MINUTE));
+        assertEquals(List.of(), points(null, MINUTE));
+        publisher.clear();
+        publisher.afterReset();
+
+        ingest(publisher, ACCOUNT, REGION, "orders", MINUTE, 2);
+        publisher.publish(tick);
+        assertCount("orders", MINUTE, 2);
+        assertCount(null, MINUTE, 2);
+    }
+
+    @Test
+    void resetWaitsForAnActiveMetricWrite() throws Exception {
+        CloudWatchMetricsService sink = mock(CloudWatchMetricsService.class);
+        CloudWatchLogsMetricsPublisher active = new CloudWatchLogsMetricsPublisher(sink, resolver, true, 1000);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch releaseWrite = new CountDownLatch(1);
+        doAnswer(call -> {
+            writing.countDown();
+            assertTrue(releaseWrite.await(10, TimeUnit.SECONDS));
+            return null;
+        }).when(sink).putVendedMetricData(eq(ACCOUNT), eq("AWS/Logs"), anyList(), eq(REGION), isNull());
+        ingest(active, ACCOUNT, REGION, "orders", MINUTE, 1);
+
+        try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
+            Future<?> tick = workers.submit(() -> active.publish(MINUTE.plusSeconds(61)));
+            assertTrue(writing.await(5, TimeUnit.SECONDS));
+            CountDownLatch startingReset = new CountDownLatch(1);
+            Future<?> reset = workers.submit(() -> {
+                startingReset.countDown();
+                active.beforeReset();
+            });
+            try {
+                assertTrue(startingReset.await(5, TimeUnit.SECONDS));
+                assertThrows(TimeoutException.class, () -> reset.get(200, TimeUnit.MILLISECONDS));
+            } finally {
+                releaseWrite.countDown();
+            }
+            tick.get(5, TimeUnit.SECONDS);
+            reset.get(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test

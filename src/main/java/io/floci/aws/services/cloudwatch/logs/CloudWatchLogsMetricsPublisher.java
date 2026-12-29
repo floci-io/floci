@@ -32,6 +32,7 @@ public class CloudWatchLogsMetricsPublisher extends MinuteMetricsPublisher<Cloud
     private final RegionResolver regionResolver;
     private final boolean enabled;
     private final Map<Bucket, Long> pending = new HashMap<>();
+    private boolean resetting;
 
     record Bucket(String accountId, String region, List<Dimension> dimensions, long minute) {}
     record Count(Bucket bucket, long events) {}
@@ -80,6 +81,13 @@ public class CloudWatchLogsMetricsPublisher extends MinuteMetricsPublisher<Cloud
     }
 
     @Override
+    public synchronized void publish(Instant now) {
+        if (!resetting) {
+            super.publish(now);
+        }
+    }
+
+    @Override
     protected List<Count> collectTargets(Instant now) {
         long lastMinute = endedMinute(now);
         List<Count> counts = new ArrayList<>();
@@ -122,11 +130,22 @@ public class CloudWatchLogsMetricsPublisher extends MinuteMetricsPublisher<Cloud
         return null;
     }
 
+    /** Wait for an active tick before the reset controller wipes storage. */
+    @Override
+    public synchronized void beforeReset() {
+        resetting = true;
+    }
+
     @Override
     public synchronized void clear() {
         synchronized (pending) {
             pending.clear();
         }
+    }
+
+    @Override
+    public synchronized void afterReset() {
+        resetting = false;
     }
 
     @Override
