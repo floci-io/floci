@@ -78,6 +78,16 @@ class SqsFifoQueueAttributeIntegrationTest {
     }
 
     @Test
+    void createQueueRefusesPerGroupThroughputWithQueueScope() {
+        String name = unique + ".fifo";
+        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> createQueue(name, Map.of(
+                QueueAttributeName.FIFO_QUEUE, "true",
+                QueueAttributeName.DEDUPLICATION_SCOPE, "queue",
+                QueueAttributeName.FIFO_THROUGHPUT_LIMIT, "perMessageGroupId")));
+        assertQueueAbsent(name);
+    }
+
+    @Test
     void setQueueAttributesChecksTheResultingFifoThroughputSettings() {
         String url = createFifoQueue();
         QueueAttributeName scope = QueueAttributeName.DEDUPLICATION_SCOPE;
