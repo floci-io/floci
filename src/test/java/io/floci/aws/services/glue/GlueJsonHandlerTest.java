@@ -20,6 +20,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -101,6 +102,40 @@ class GlueJsonHandlerTest {
                     mapper.createObjectNode().put("NextToken", token), REGION));
             assertEquals("InvalidInputException", error.getErrorCode());
         }
+    }
+
+    /** AWS was recorded for ["NAME"] only: the name, the catalog id and an empty default-permission list. */
+    @Test
+    void databasesProjectOnlyTheNameAskedFor() throws Exception {
+        ObjectNode create = mapper.createObjectNode();
+        create.putObject("DatabaseInput").put("Name", "sales").put("Description", "all sales");
+        assertEquals(200, handler.handle("CreateDatabase", create, REGION).getStatus());
+
+        ObjectNode request = mapper.createObjectNode();
+        request.putArray("AttributesToGet").add("NAME");
+        JsonNode database = mapper.valueToTree(body(handler.handle("GetDatabases", request, REGION)))
+                .get("DatabaseList").get(0);
+        List<String> members = new ArrayList<>();
+        database.properties().forEach(member -> members.add(member.getKey()));
+        assertEquals(List.of("Name", "CatalogId", "CreateTableDefaultPermissions"), members);
+        assertEquals("sales", database.get("Name").asString());
+        assertEquals(ACCOUNT_ID, database.get("CatalogId").asString());
+        assertEquals(0, database.get("CreateTableDefaultPermissions").size());
+    }
+
+    /** Refused before any database is read; the order of the checks follows GetTables. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            []                  | InvalidInputException  | If provided, attributesToGet cannot be empty.
+            ["name"]            | InvalidInputException  | Attribute name is not a valid attribute to get.
+            ["NAME","name"]     | InvalidInputException  | Attribute name is not a valid attribute to get.
+            ["TARGET_DATABASE"] | InvalidInputException  | AttributesToGet must contain NAME.
+            "NAME"              | SerializationException | AttributesToGet must be a list of strings
+            """)
+    void getDatabasesRefusesAttributesItCannotReturn(String attributes, String code, String message) throws Exception {
+        ObjectNode request = mapper.createObjectNode();
+        request.set("AttributesToGet", mapper.readTree(attributes));
+        AwsRefusals.assertRefused(code, message, () -> handler.handle("GetDatabases", request, REGION));
     }
 
     @Test

@@ -46,7 +46,7 @@ enum GlueTableProjection {
     }
 
     /** Anything but a list of strings is a malformed request; the message is Floci's. */
-    private static Set<String> strings(JsonNode list) {
+    static Set<String> strings(JsonNode list) {
         if (!list.isArray() || !list.valueStream().allMatch(JsonNode::isString)) {
             throw new AwsException("SerializationException", "AttributesToGet must be a list of strings", 400);
         }
