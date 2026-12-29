@@ -48,7 +48,8 @@ public record Gen3Deployment(String accountId, String region, String appName, St
      * What it was made with of the app's backend. An app without one has none.
      *
      * @param branchName the branch it runs against, or null until that is chosen
-     * @param auth       the authentication settings, or null when the environment has none of its own
+     * @param auth       the sign-in settings as a JSON document, or null when it sends none. They are those stored on
+     *                   the environment until the source is read.
      * @param database   the database settings, or null when the environment has none of its own
      * @param migration  the step that changes the database, or null until it starts
      * @param newKey     whether it makes a new publishable key for the branch
@@ -112,6 +113,14 @@ public record Gen3Deployment(String accountId, String region, String appName, St
                 description, tags, all, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
                 builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), backend.auth(),
                         backend.database(), backend.migration(), backend.newKey(), keyId));
+    }
+
+    /** It sends the settings {@code document} to the sign-in of its branch. */
+    public Gen3Deployment withAuth(JsonNode document) {
+        return new Gen3Deployment(accountId, region, appName, environmentName, id, arn, sourceUploadId, sourceType,
+                description, tags, variables, status, reason, reasonCode, createdAt, startedAt, endedAt, expiredAt,
+                builtAt, git, new Backend(backend.branchName(), backend.migrationsDirectory(), document,
+                        backend.database(), backend.migration(), backend.newKey(), backend.keyId()));
     }
 
     public Gen3Deployment withMigration(Migration step) {

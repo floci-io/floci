@@ -80,10 +80,13 @@ public class Gen3Builder {
     private record Prepared(String folder, Optional<String> config, Gen3BuildSettings settings, Path migrations) {
     }
 
-    /** Hears, before the commands of a build run, where the migrations are. An app without a backend has none. */
+    /**
+     * Hears, before the commands of a build run, where the migrations are, which an app without a backend has none of,
+     * and the {@code amplify.jsonc} of the app.
+     */
     @FunctionalInterface
     interface BeforeBuild {
-        void run(Path migrations) throws IOException;
+        void run(Path migrations, Optional<String> config) throws IOException;
     }
 
     /** Starts the container of a build and puts the source there. */
@@ -208,7 +211,7 @@ public class Gen3Builder {
         Prepared app;
         try (Log log = new Log(logFile)) {
             app = prepare(build, log, preparation);
-            before.run(app.migrations());
+            before.run(app.migrations(), app.config());
             Gen3BuildSettings settings = app.settings();
             String enter = "cd " + Gen3BuildSettings.quoted(app.folder()) + "\n";
             containers.runScript(build, "build.sh", enter + settings.script(), variables(deployment), work, log);
@@ -254,7 +257,7 @@ public class Gen3Builder {
         return !root.startsWith("/") && folder.startsWith(source) && Files.isDirectory(folder) ? folder : source;
     }
 
-    private static Optional<String> text(Path file) throws IOException {
+    static Optional<String> text(Path file) throws IOException {
         if (!Files.exists(file)) {
             return Optional.empty();
         }

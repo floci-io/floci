@@ -25,6 +25,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -45,7 +46,7 @@ class Gen3DataApiTest {
     private static final String CONFLICT = "{\"code\":\"%s\",\"message\":\"%s\",\"details\":null,\"hint\":null}";
 
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of());
+            "dev", 0, Gen3Branch.READY, null, List.of(), null);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3DataApi dataApi = new Gen3DataApi(databases, mock(Gen3BranchStore.class), new SiteServerProxy(),
             new ObjectMapper());
@@ -87,7 +88,11 @@ class Gen3DataApiTest {
         assertEquals("a/b", asked.get().getFirst("Accept"));
 
         ask(Map.of("Authorization", "AWS4-HMAC-SHA256 signed"), true);
-        assertEquals(List.of("Bearer service"), asked.get().get("Authorization"));
+        assertEquals("{\"role\":\"service_role\"}", claimsSent());
+
+        dataApi.answer(branch, call(Map.of()), null, new ObjectMapper().readTree("{\"role\":\"authenticated\"}"))
+                .build();
+        assertEquals("{\"role\":\"authenticated\"}", claimsSent());
     }
 
     @ParameterizedTest
@@ -155,8 +160,17 @@ class Gen3DataApiTest {
     }
 
     private Response ask(Map<String, String> headers, boolean service) {
-        return dataApi.answer(branch, new Call("GET", "b1.amplify-backend.localhost", "/notes",
-                List.copyOf(headers.entrySet()), null, -1, Duration.ofSeconds(10)), null, service).build();
+        return dataApi.answer(branch, call(headers), null, service ? Gen3DataApi.SERVICE : null).build();
+    }
+
+    private static Call call(Map<String, String> headers) {
+        return new Call("GET", "b1.amplify-backend.localhost", "/notes", List.copyOf(headers.entrySet()), null, -1,
+                Duration.ofSeconds(10));
+    }
+
+    private String claimsSent() {
+        String token = asked.get().getFirst("Authorization").substring("Bearer ".length());
+        return new String(Base64.getUrlDecoder().decode(token.split("\\.")[1]), StandardCharsets.UTF_8);
     }
 
     private static String text(Response response) {

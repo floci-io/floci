@@ -1001,6 +1001,60 @@ class Gen3DeploymentsTest {
     }
 
     @Test
+    void theBranchUsesTheSignInSettingsOfTheDeploymentThatIsLive(@TempDir Path source)
+            throws IOException, SQLException {
+        buildsRun(source);
+        addBackend();
+        when(migrations.apply(any(), any())).thenReturn(new Gen3Migrations.Outcome(List.of(), List.of(), null));
+        Path config = source.resolve("amplify.jsonc");
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appName\":\"Shop\"}}}");
+        assertEquals("{\"appName\":\"Shop\"}",
+                finished(create("preview")).backend().auth().stringValue());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        Files.writeString(config, "{\"backend\":{\"auth\":{\"appname\":\"Shop\"}}}");
+        Gen3Deployment failed = finished(create("preview"));
+        assertEquals("CONFIG_RETRIEVAL_FAILED", failed.reasonCode());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+
+        // Without a block it keeps what it runs with, until the environment has settings of its own.
+        Files.writeString(config, "{}");
+        assertNull(finished(create("preview")).backend().auth());
+        assertEquals("{\"appName\":\"Shop\"}", authOfPreview());
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{}\"}}"), REGION);
+        assertEquals("SUCCEEDED", finished(create("preview")).status());
+        assertEquals("{}", authOfPreview());
+    }
+
+    @Test
+    void aDeploymentThatALaterOneOvertookDoesNotChangeTheSignIn() {
+        addBackend();
+        finished(push("dev"));
+        String dev = PREVIEW_BRANCH + "dev";
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"Old\\\"}\"}}"),
+                REGION);
+        push("dev");
+        Runnable older = workers.remove();
+        gen3.updateEnvironment("shop", "preview", json("{\"Backend\":{\"Auth\":\"{\\\"appName\\\":\\\"New\\\"}\"}}"),
+                REGION);
+        assertEquals("SUCCEEDED", finished(createOn("preview", dev)).status());
+        older.run();
+
+        assertEquals("{\"appName\":\"New\"}", branchStore.byArn(REGION, dev).orElseThrow().auth());
+    }
+
+    @Test
+    void theSignInSettingsOfAnEnvironmentAreText() {
+        addBackend();
+        refused("ValidationException", () -> gen3.updateEnvironment("shop", "preview",
+                json("{\"Backend\":{\"Auth\":{\"appName\":\"Shop\"}}}"), REGION));
+    }
+
+    private String authOfPreview() {
+        return branchStore.byArn(REGION, PREVIEW_BRANCH + "source-upload").orElseThrow().auth();
+    }
+
+    @Test
     void aDeploymentThatSucceededBeforeMigrationsWereRecordedKeepsItsSteps() {
         addBackend();
         // The uploaded files are not really read here, so no migration is recorded.

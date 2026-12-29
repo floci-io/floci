@@ -12,6 +12,7 @@ services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
 services.amplifygen3.AmplifyGen3Service	storage only
+services.amplifygen3.Gen3AuthSidecar	no account state: one stateless container that every account shares
 services.amplifygen3.Gen3Deployments	storage only
 services.amplifygen3.Gen3SourceUploads	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
