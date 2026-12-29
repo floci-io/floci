@@ -9,8 +9,8 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks Transcribe of the resources a request names: the tags Transcribe holds on a transcription job or a
- * vocabulary, which an {@code aws:ResourceTag} condition reads.
+ * What IAM asks Transcribe of the resources a request names: the tags Transcribe holds on a transcription job, a
+ * vocabulary, a medical vocabulary or a vocabulary filter, which an {@code aws:ResourceTag} condition reads.
  */
 @ApplicationScoped
 public class TranscribeStoredResourceArns implements StoredResourceArns {
