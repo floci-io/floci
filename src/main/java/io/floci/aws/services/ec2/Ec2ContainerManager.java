@@ -179,6 +179,7 @@ public class Ec2ContainerManager {
     /** Inspects tried, the delay doubling from the first, before an exited container is left unconfirmed. */
     private static final int EXIT_PROBE_ATTEMPTS = 5;
     private static final long EXIT_PROBE_FIRST_RETRY_MILLIS = 200;
+    private static final int REBOOT_GRACE_SECONDS = 10;
     private static final long MAX_REBOOT_PROBE_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(30);
 
     private final ContainerBuilder containerBuilder;
@@ -1039,7 +1040,7 @@ public class Ec2ContainerManager {
             }
         }
 
-        private void recoverAfterRestartError(String previousStart, long delayMillis) {
+        private void recoverAfterRestartError(String previousStart, long graceDeadlineNanos, long delayMillis) {
             if (executor.isShutdown() || !isCurrent()) {
                 return;
             }
@@ -1050,7 +1051,9 @@ public class Ec2ContainerManager {
                 if (state != null) {
                     String lastStart = state.getStartedAt();
                     boolean startedAgain = previousStart != null && lastStart != null && !previousStart.equals(lastStart);
-                    ready = Boolean.TRUE.equals(state.getRunning()) || startedAgain;
+                    // A running container with the old start time may still be handling Docker's stop signal.
+                    boolean graceElapsed = graceDeadlineNanos - System.nanoTime() <= 0;
+                    ready = startedAgain || (graceElapsed && Boolean.TRUE.equals(state.getRunning()));
                 }
             } catch (NotFoundException gone) {
                 guestExitWatches.remove(containerId, this);
@@ -1065,11 +1068,14 @@ public class Ec2ContainerManager {
                 arm();
                 return;
             }
-            // A failed reply can precede the actual restart. Keep the old exit suppressed until Docker
-            // confirms a running container or a new guest that has already exited.
-            long nextDelay = Math.min(delayMillis * 2, MAX_REBOOT_PROBE_DELAY_MILLIS);
-            CompletableFuture.delayedExecutor(delayMillis, TimeUnit.MILLISECONDS, retryExecutor)
-                    .execute(() -> recoverAfterRestartError(previousStart, nextDelay));
+            long delayNanos = TimeUnit.MILLISECONDS.toNanos(delayMillis);
+            long remainingGraceNanos = graceDeadlineNanos - System.nanoTime();
+            if (remainingGraceNanos > 0) {
+                delayNanos = Math.min(delayNanos, remainingGraceNanos);
+            }
+            long nextDelayMillis = Math.min(delayMillis * 2, MAX_REBOOT_PROBE_DELAY_MILLIS);
+            CompletableFuture.delayedExecutor(delayNanos, TimeUnit.NANOSECONDS, retryExecutor)
+                    .execute(() -> recoverAfterRestartError(previousStart, graceDeadlineNanos, nextDelayMillis));
         }
 
         private void onExit(int exitCode) {
@@ -2556,11 +2562,12 @@ public class Ec2ContainerManager {
     private void restartAndWatchForGuestShutdown(String containerId, GuestExitWatch watch) {
         String previousStart = containerStartedAt(containerId);
         try {
-            dockerClient.restartContainerCmd(containerId).exec();
+            dockerClient.restartContainerCmd(containerId).withTimeout(REBOOT_GRACE_SECONDS).exec();
             LOG.infov("Rebooted EC2 container {0}", containerId);
         } catch (RuntimeException e) {
             LOG.warnv(e, "Error rebooting EC2 container {0}", containerId);
-            watch.recoverAfterRestartError(previousStart, EXIT_PROBE_FIRST_RETRY_MILLIS);
+            long graceDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(REBOOT_GRACE_SECONDS);
+            watch.recoverAfterRestartError(previousStart, graceDeadlineNanos, EXIT_PROBE_FIRST_RETRY_MILLIS);
             return;
         }
         watch.arm();
