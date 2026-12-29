@@ -188,7 +188,7 @@ you add or change; leave unrelated cleanups for their own PR.
 5. Register a `ServiceDescriptor` in `ResolvedServiceCatalog`. This is the only registration point: `ServiceRegistry` reads the catalog and has no registration API
 6. Add `floci.services.<key>.enabled` to both `src/main/resources/application.yml` and `src/test/resources/application.yml`
 7. Wire controller/handler dispatch for the service (JSON 1.1 handlers are injected into `AwsJson11Controller`)
-8. Obtain storage through `StorageFactory` and implement `Resettable`; list any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in `application.yml`
+8. Obtain storage through `StorageFactory` and implement `Resettable`; list any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in `application.yml`, and read no configuration in a static initializer
 9. Check every timestamp member you emit for a `TimestampFormatTrait` before reaching for the
    epoch-seconds idiom. It is the awsJson1.1 default, but a model can override it per member,
    and a mismatch is invisible to the AWS CLI because botocore coerces the value, while strict
