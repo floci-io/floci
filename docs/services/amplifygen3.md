@@ -431,7 +431,6 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- There is no admin API yet.
 - `plugins.passkey` and `plugins.twoFactor` work as on AWS. Without an `rpId`, `origins` or `trustedOrigins`, passkeys
   belong to the host of the backend. Browsers allow them over HTTPS and on `localhost` names only, so set
   `trustedOrigins` to the address of your dev server, such as `http://localhost:5173`.
@@ -472,6 +471,22 @@ accounts, as on AWS. Register `$API/auth/callback/<provider>` as the redirect UR
 - The page is one of Floci's own and does not look like that of AWS, which says not to rely on its wording and HTML.
 - It offers passkeys only when the backend is served over HTTPS or on a `localhost` name, since browsers have none
   elsewhere.
+
+#### Manage users
+
+A request to `/auth/admin/*` that is signed with AWS credentials for `amplifygen3` creates, lists, changes, bans and
+deletes users, as `createServerAdmin` of the client SDK does.
+
+```bash
+curl "$API/auth/admin/list-users?searchField=email&searchValue=ann" --user test:test \
+  --aws-sigv4 "aws:amz:us-east-1:amplifygen3"
+```
+
+- The credentials have to be of the account of the backend. As with the [Data API](#data-api), the signature is only
+  verified with `FLOCI_AUTH_VALIDATE_SIGNATURES`, and `amplifygen3:Connect` is not checked.
+- `createServerAdmin` takes a URL over HTTPS or one on a `localhost` name. Without TLS, set `FLOCI_HOSTNAME` to a name
+  that ends in `.localhost`.
+- A signed-in user with the role `admin` can also use the admin routes of Better Auth, such as `impersonate-user`.
 
 #### Emails
 
