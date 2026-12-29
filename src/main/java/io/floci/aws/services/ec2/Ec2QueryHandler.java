@@ -1066,12 +1066,6 @@ public class Ec2QueryHandler {
 
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
-        // Each side's own Iops and Throughput, before a request entry merges into a template device.
-        Ec2Service.requireLaunchableIopsAndThroughput(blockDeviceMappings,
-                launchTemplateData == null ? null : launchTemplateData.getBlockDeviceMappings());
-        if (launchTemplateData != null) {
-            Ec2Service.requireLaunchableIopsAndThroughput(launchTemplateData.getBlockDeviceMappings(), null);
-        }
         boolean suppliedInterfaces = Ec2LaunchTemplateInputs.suppliesInterfaces(p);
         // What the launch takes from its template, as its authorization read it (Ec2StoredResourceArns).
         LaunchTemplateData taken = launchTemplateData == null ? null
@@ -1130,6 +1124,8 @@ public class Ec2QueryHandler {
                     networkInterfaceTags);
             volumeTags = withTemplateTags(launchTemplateData.tagsForResource("volume"), volumeTags);
         }
+        // Each device as the launch applies it, a request entry merged into its template's device, as AWS checks it.
+        Ec2Service.requireLaunchableIopsAndThroughput(blockDeviceMappings);
 
         LaunchTemplateData.CapacityReservationSpecification capacitySpecification = taken == null
                 ? null : taken.getCapacityReservationSpecification();

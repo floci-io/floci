@@ -1561,10 +1561,12 @@ lower case (`GP3A`), fails with `UnknownVolumeType`, though `CreateVolume` takes
 launches); gp3 and gp3a take `Iops` or not, and the launch checks no IOPS range. After that, a mapping
 with `Throughput` whose type isn't gp3 or gp3a, or that names none, fails with
 `InvalidBlockDeviceMapping` ("throughput cannot be specified with the volumeType of device '/dev/sdf'",
-naming the device as the mapping writes it), as on AWS (measured). It checks the request's entries and
-the template's each on their own: a request entry naming no type for a device the template maps takes
-the template's type unchecked. `CreateFleet` and Auto Scaling launches don't get the `Iops` and
-`Throughput` checks yet. A mapping with `NoDevice` set creates no device, so it is not checked. Template
+naming the device as the mapping writes it), as on AWS (measured). Both checks apply to each device as
+the launch makes it, a request entry merged member by member into the template's entry for the same
+device, as AWS checks it (measured): an entry changing a template's gp3 device with `Iops` to gp2 is
+refused, one changing it to io1 launches with the template's `Iops`, and an entry adding `Throughput`
+to a template's gp2 device is refused. `CreateFleet` and Auto Scaling launches don't get the `Iops`
+and `Throughput` checks yet. A mapping with `NoDevice` set creates no device, so it is not checked. Template
 versions are not checked when they are stored, so a template with such a mapping is accepted by
 `CreateLaunchTemplate` and fails at launch, as on AWS.
 

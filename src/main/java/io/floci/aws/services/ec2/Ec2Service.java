@@ -21175,29 +21175,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Refuses {@code Iops} and {@code Throughput} in launch mappings as a launch does, with CreateVolume's check (measured with dry-run
-     * launches, from the request and from a launch template alike): io1, io2 and io2a need it, gp2, st1, sc1 and
-     * standard refuse it, and a mapping naming no type is refused it as a {@code standard} one; gp3 and gp3a take it
-     * or not. The IOPS range is not checked, as a launch's dry run checks none (measured). Then {@code Throughput} on
-     * a mapping whose type isn't gp3 or gp3a, or that names none, is refused with {@code InvalidBlockDeviceMapping},
-     * naming the device as the mapping writes it (measured from the request with dry-run launches for no type, gp2,
-     * st1, io1 and standard; gp3 takes it, and gp3a is taken to, as CreateVolume takes it).
+     * Refuses {@code Iops} and {@code Throughput} in a launch's mappings as a launch does, each device as the launch
+     * applies it: a request entry for a device its launch template maps merged member by member into the template's
+     * entry ({@link Ec2LaunchTemplateInputs#launchMappings}). Measured with dry-run launches, from the request, from a
+     * template version, and from request entries merging into a template's devices: AWS checks the merged device, so
+     * an entry changing a gp3 device with {@code Iops} to gp2 is refused them, and one changing it to io1 takes them.
      *
-     * <p>The caller passes the request's mappings and a template's each on their own, before the merge, with the
-     * template's as {@code templateMappings} for the request's. A request entry naming no type for an EBS device the
-     * template maps isn't checked: it takes the template's type, and what AWS answers for that merge is unmeasured. A
-     * request entry that names a type is checked on its own: one switching a template's gp3 device with {@code Iops}
-     * to gp2 launches without them, as the template's {@code Iops} aren't the entry's, and one switching it to io1
-     * without {@code Iops} of its own is refused. A type unknown or not in lower case is left to
-     * {@link #requireLaunchableVolumeType(String)}.
+     * <p>CreateVolume's {@code Iops} check comes first: io1, io2 and io2a need it, gp2, st1, sc1 and standard refuse
+     * it, and a device naming no type is refused it as a {@code standard} one; gp3 and gp3a take it or not. The IOPS
+     * range is not checked, as a launch's dry run checks none. Then {@code Throughput} on a device whose type isn't gp3
+     * or gp3a, or that names none, is refused with {@code InvalidBlockDeviceMapping}, naming the device as the mapping
+     * writes it (gp3a is taken to take it, as CreateVolume does; not measured at launch). A type unknown or not in
+     * lower case is left to {@link #requireLaunchableVolumeType(String)}.
      */
-    public static void requireLaunchableIopsAndThroughput(List<LaunchTemplateData.BlockDeviceMapping> mappings,
-                                                          List<LaunchTemplateData.BlockDeviceMapping> templateMappings) {
-        ebsDevices(mappings)
-                .filter(m -> m.getEbs().getVolumeType() != null
-                        ? VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType())
-                        : ebsDevices(templateMappings)
-                                .noneMatch(t -> isSameDevice(t.getDeviceName(), m.getDeviceName())))
+    public static void requireLaunchableIopsAndThroughput(List<LaunchTemplateData.BlockDeviceMapping> launchMappings) {
+        ebsDevices(launchMappings)
+                .filter(m -> m.getEbs().getVolumeType() == null
+                        || VOLUME_SIZE_RANGES_GIB.containsKey(m.getEbs().getVolumeType()))
                 .forEach(m -> {
                     String type = m.getEbs().getVolumeType() != null ? m.getEbs().getVolumeType() : "standard";
                     requireIopsCombination(type, m.getEbs().getIops());
