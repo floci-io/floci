@@ -2953,14 +2953,23 @@ interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, 
 its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
 `ec2:VolumeSize`, `ec2:VolumeIops`, `ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as
-the snapshot's ARN), a volume made with no IOPS, throughput or snapshot, as `DescribeVolumes` answers it, carrying no
-key for it. So the guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
-type" refuses a launch of another type, its policy keeping launches to one subnet "by denying permission to create a
-network interface, except where subnet subnet-12345678 is specified" lets a launch into that subnet through, its policy
-that "allows users to launch instances only if the EBS volumes for the instance are encrypted" refuses a launch making
-any volume that is not, and the EBS User Guide's condition allowing a volume "only if the volume size is less than 20
-GiB" refuses a launch making a larger one. The launch then makes its volumes with the Region's encryption by default and
-default key the check read, whatever they become in between.
+the snapshot's ARN), its IOPS and throughput raised to its type's baseline as the stored volume's are (a gp2 volume's
+IOPS for its size, a gp3 volume's 3000 IOPS and 125 MiB/s), and a volume made with no IOPS, throughput or snapshot, as
+`DescribeVolumes` answers it, carrying no key for it. So the guide's policy that "allows users to launch instances using
+only the t2.micro or t2.small instance type" refuses a launch of another type, its policy keeping launches to one subnet
+"by denying permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch
+into that subnet through, its policy that "allows users to launch instances only if the EBS volumes for the instance are
+encrypted" refuses a launch making any volume that is not, and the EBS User Guide's condition allowing a volume "only if
+the volume size is less than 20 GiB" refuses a launch making a larger one. The launch then makes its volumes with the
+Region's encryption by default and default key the check read, whatever they become in between.
+A `CreateVolume` is checked the same way on the volume it makes, as EC2 will hold it: of the size it asks, at least its
+snapshot's, of the type, IOPS and throughput it asks, raised to the type's baseline, gp2 for no type, in the zone it
+names, encrypted where it asks, where its snapshot is or where the Region encrypts new volumes by default, under the key
+it names, else the Region's default, and made from the snapshot it names (`ec2:ParentSnapshot`); one naming a snapshot
+the Region does not hold makes none. So the EBS User Guide's Create a volume policy ("The user is allowed to create a
+volume only if the volume is encrypted and only if the volume size is less than 20 GiB") refuses a large or an
+unencrypted one. `CreateVolume` reads its parameters as its check does, and makes the volume with the Region's
+encryption by default and default key the check read, as a launch does.
 A create is checked as well on each type the reference stars in its action's own row, as required, that its request
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's

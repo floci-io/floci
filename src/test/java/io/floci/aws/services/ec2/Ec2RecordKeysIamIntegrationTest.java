@@ -26,7 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * The condition keys the request-resources table reads from the record of an EC2 resource a request names, which hold
  * what EC2 holds for that resource: the EC2 user guide's policy changing the rules of the security groups of one VPC
  * alone, the EBS user guide's snapshotting only an encrypted volume under 20 GiB, the type of an instance a request
- * stops, and the placement group of a Capacity Reservation a request cancels.
+ * stops, and the placement group of a Capacity Reservation a request cancels; and from the volume a request makes, as
+ * EC2 will hold it: the EBS user guide's creating only an encrypted volume under 20 GiB.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -97,6 +98,31 @@ class Ec2RecordKeysIamIntegrationTest {
                     () -> caller.createSnapshot(r -> r.volumeId(large).dryRun(true)));
             assertAwsError("UnauthorizedOperation", 403,
                     () -> caller.createSnapshot(r -> r.volumeId(plain).dryRun(true)));
+        }
+    }
+
+    /**
+     * The EBS user guide's Create a volume policy: "The user is allowed to create a volume only if the volume is
+     * encrypted and only if the volume size is less than 20 GiB", by {@code NumericLessThan} {@code ec2:VolumeSize} 20
+     * and {@code Bool} {@code ec2:Encrypted} true on {@code volume/*}, read from the volume the request makes: a small
+     * encrypted one is made, and a large or an unencrypted one is refused.
+     */
+    @Test
+    void theGuidesCreateVolumePolicyMakesOnlyASmallEncryptedVolume() throws Exception {
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateVolume",
+                "Resource":"%svolume/*",
+                "Condition":{"NumericLessThan":{"ec2:VolumeSize":"20"},"Bool":{"ec2:Encrypted":"true"}}}]}
+                """.formatted(ARN);
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "made-volume-", "made", policy);
+                Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                        user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            assertAwsError("DryRunOperation", 412, () -> caller.createVolume(r -> r.availabilityZone("us-east-1a")
+                    .size(10).encrypted(true).dryRun(true)));
+            assertAwsError("UnauthorizedOperation", 403, () -> caller.createVolume(r -> r.availabilityZone("us-east-1a")
+                    .size(30).encrypted(true).dryRun(true)));
+            assertAwsError("UnauthorizedOperation", 403, () -> caller.createVolume(r -> r.availabilityZone("us-east-1a")
+                    .size(10).dryRun(true)));
         }
     }
 
