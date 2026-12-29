@@ -62,10 +62,19 @@ public final class AwsSdkActions {
                         ? respell(denial.spelling(), action) : action);
     }
 
-    /** The HTTP status {@code service}, a service that speaks JSON 1.x, refuses a caller with. */
+    /**
+     * The HTTP status a JSON 1.x request signed for {@code service} is refused with. The table's status is not used when
+     * the service of that name speaks another protocol: Bedrock Data Automation Runtime is signed for {@code bedrock}.
+     */
     static int jsonDeniedStatus(String service) {
         Denial denial = service == null ? null : DATA.denials().get(service);
-        return denial == null ? 400 : denial.status();
+        return denial != null && speaksJson(service) ? denial.status() : 400;
+    }
+
+    private static boolean speaksJson(String service) {
+        return SdkModels.service(service)
+                .map(model -> "json".equals(model.path("metadata").path("protocol").stringValue(null)))
+                .orElse(false);
     }
 
     private static String respell(String spelling, String action) {

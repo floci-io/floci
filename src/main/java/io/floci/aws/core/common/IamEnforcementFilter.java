@@ -4054,7 +4054,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public static Response accessDeniedAnswer(String credentialScope, WireProtocol protocol, String message) {
         MediaType mediaType = protocol == WireProtocol.AWS_QUERY
                 ? MediaType.APPLICATION_FORM_URLENCODED_TYPE : MediaType.APPLICATION_JSON_TYPE;
-        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message,
+        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false,
+                AwsSdkActions.accessDeniedMessage(credentialScope, message),
                 IamActionRegistry.accessDeniedStatus(credentialScope, 403));
     }
 

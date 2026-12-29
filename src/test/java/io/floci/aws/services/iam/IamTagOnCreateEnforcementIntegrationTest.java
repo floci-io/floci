@@ -23,10 +23,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.written;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
@@ -1311,11 +1311,6 @@ class IamTagOnCreateEnforcementIntegrationTest {
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */
     private static void refused(ValidatableResponse response, String action) {
         response.statusCode(403).body(containsString("not authorized to perform: " + written(action)));
-    }
-
-    /** SQS writes the action in lower case and SNS its namespace in upper case. */
-    private static String written(String action) {
-        return action.startsWith("sqs:") ? action.toLowerCase(Locale.ROOT) : action.replace("sns:", "SNS:");
     }
 
     /** A JSON-protocol service refuses with {@code AccessDeniedException}, which those protocols send as a 400, and SQS as a 403. */

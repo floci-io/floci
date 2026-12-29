@@ -442,7 +442,7 @@ class IamEnforcementTest {
     @Test
     @Order(9)
     @DisplayName("AWS JSON 1.0 SQS authorization denial returns HTTP 403")
-    void json10AccessDeniedReturns400() {
+    void sqsAccessDeniedReturns403() {
         assumeEnforcementEnabled();
         try (SqsClient sqs = SqsClient.builder()
                 .endpointOverride(TestFixtures.endpoint())
