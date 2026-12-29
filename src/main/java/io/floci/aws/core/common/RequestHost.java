@@ -42,4 +42,19 @@ public final class RequestHost {
         HostAndPort authority = request.authority();
         return authority != null ? authority.toString() : null;
     }
+
+    /** {@code host} without a {@code :<digits>} at its end, and unchanged when it has none. */
+    public static String withoutPort(String host) {
+        int colon = host.lastIndexOf(':');
+        if (colon < 0 || colon == host.length() - 1) {
+            return host;
+        }
+        for (int i = colon + 1; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c < '0' || c > '9') {
+                return host;
+            }
+        }
+        return host.substring(0, colon);
+    }
 }

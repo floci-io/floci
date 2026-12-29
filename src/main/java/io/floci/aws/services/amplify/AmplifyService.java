@@ -13,6 +13,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.StarWildcard;
@@ -315,11 +316,15 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
      * it is looked up in every account and Region.
      */
     public Optional<HostedApp> hostedApp(String host) {
-        Matcher site = SITE_HOST.matcher(host.toLowerCase(Locale.ROOT));
-        return site.matches() ? inAnyAccount(site.group(2)).map(entry -> new HostedApp(entry.accountId(),
-                AwsArnUtils.parse(entry.value().getAppArn()).region(), entry.value(), site.group(1),
-                null))
-                : appOfCustomDomain(host.replaceFirst(":\\d+$", ""));
+        String name = host.toLowerCase(Locale.ROOT);
+        if (name.contains(".amplifyapp.")) {
+            Matcher site = SITE_HOST.matcher(name);
+            if (site.matches()) {
+                return inAnyAccount(site.group(2)).map(entry -> new HostedApp(entry.accountId(),
+                        AwsArnUtils.parse(entry.value().getAppArn()).region(), entry.value(), site.group(1), null));
+            }
+        }
+        return appOfCustomDomain(RequestHost.withoutPort(host));
     }
 
     /** The app of a custom domain's host. A name of its own wins over wildcards, and of those the longest. */

@@ -33,6 +33,7 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
 
     private static final Pattern SIGN_IN_HOST = Pattern.compile(
             "auth\\.amplify\\.(?:app|localhost(?:\\.floci\\.io)?)(?::\\d+)?", Pattern.CASE_INSENSITIVE);
+    private static final String SIGN_IN_HOST_START = "auth.amplify.";
     private static final Set<String> SIGN_IN_PATHS = Set.of(Gen3SignIn.CALLBACK_PATH, Gen3SignIn.TEAM_PATH);
 
     // Looked up on use: a pre-matching filter is made at build time, and the services hold a SecureRandom.
@@ -53,7 +54,7 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
     record Visit(Hosted hosted, Instant at, String authority, String rawPath, String rawQuery) {
 
         String host() {
-            return authority.replaceFirst(":\\d+$", "");
+            return RequestHost.withoutPort(authority);
         }
     }
 
@@ -63,10 +64,15 @@ public class Gen3SiteFilter implements ContainerRequestFilter {
         if (host == null || AmplifySiteFilter.isRouted(request)) {
             return;
         }
-        String path = request.getUriInfo().getRequestUri().getPath();
-        if (SIGN_IN_PATHS.contains(path) && SIGN_IN_HOST.matcher(host).matches()) {
-            route(request, UriBuilder.fromUri(request.getUriInfo().getRequestUri()).replacePath(SIGN_IN_PATH + path));
-            return;
+        // The host first: the path makes RESTEasy build the request's URI, and nearly no request is for this host.
+        if (host.regionMatches(true, 0, SIGN_IN_HOST_START, 0, SIGN_IN_HOST_START.length())
+                && SIGN_IN_HOST.matcher(host).matches()) {
+            String path = request.getUriInfo().getRequestUri().getPath();
+            if (SIGN_IN_PATHS.contains(path)) {
+                route(request,
+                        UriBuilder.fromUri(request.getUriInfo().getRequestUri()).replacePath(SIGN_IN_PATH + path));
+                return;
+            }
         }
         Optional<Hosted> hosted = site.get().hosted(host);
         if (hosted.isEmpty()) {

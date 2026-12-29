@@ -77,7 +77,6 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 public class NativeDynamoDbJsonHandler {
 
     private static final String SSE_TYPE_KMS = "KMS";
-    private static final Pattern INDEX_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     // The order AWS prints the enum constraint in.
     private static final List<String> BACKUP_TYPE_FILTERS = List.of("ALL", "AWS_BACKUP", "USER", "SYSTEM");
     private static final int MAX_LIST_BACKUPS_LIMIT = 100;
@@ -705,7 +704,7 @@ public class NativeDynamoDbJsonHandler {
         if (exclusiveStart != null) {
             addIfPresent(violations,
                     SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart, 3, 255));
-            if (!INDEX_NAME_CHARS.matcher(exclusiveStart).matches()) {
+            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
                 violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
                         "[a-zA-Z0-9_.-]+"));
             }
@@ -3371,7 +3370,7 @@ public class NativeDynamoDbJsonHandler {
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
-        if (!INDEX_NAME_CHARS.matcher(JsonNodes.asText(indexName)).matches()) {
+        if (!DynamoDbTableNames.hasOnlyNameChars(JsonNodes.asText(indexName))) {
             violations.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
         }
         return violations;
