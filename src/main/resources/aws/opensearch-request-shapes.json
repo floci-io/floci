@@ -1,0 +1,68 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_opensearch_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "AuthorizeVpcEndpointAccess": "AuthorizeVpcEndpointAccessRequest",
+    "RevokeVpcEndpointAccess": "RevokeVpcEndpointAccessRequest"
+  },
+  "shapes": {
+    "AWSAccount": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "AWSServicePrincipal": {
+      "type": "string",
+      "enum": [
+        "application.opensearchservice.amazonaws.com"
+      ]
+    },
+    "AuthorizeVpcEndpointAccessRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "Account": "AWSAccount",
+        "Service": "AWSServicePrincipal",
+        "ServiceOptions": "ServiceOptions"
+      }
+    },
+    "DomainName": {
+      "type": "string",
+      "min": 3,
+      "max": 28,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "Region": {
+      "type": "string",
+      "min": 5,
+      "max": 30,
+      "pattern": "[a-z][a-z0-9\\-]+"
+    },
+    "RegionsList": {
+      "type": "list",
+      "member": "Region"
+    },
+    "RevokeVpcEndpointAccessRequest": {
+      "type": "structure",
+      "required": [
+        "DomainName"
+      ],
+      "members": {
+        "DomainName": "DomainName",
+        "Account": "AWSAccount",
+        "Service": "AWSServicePrincipal",
+        "ServiceOptions": "ServiceOptions"
+      }
+    },
+    "ServiceOptions": {
+      "type": "structure",
+      "members": {
+        "SupportedRegions": "RegionsList"
+      }
+    }
+  }
+}
