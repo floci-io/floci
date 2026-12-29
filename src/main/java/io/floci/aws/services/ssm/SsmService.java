@@ -2650,8 +2650,16 @@ public class SsmService implements ResourceProvider, PassedRoleLookup {
                 : Optional.empty();
     }
 
-    /** The EC2 instance a session or connection request's {@code Target} names. */
+    /**
+     * The node a request names by its ID: the EC2 instance of a session or connection request's {@code Target}, and the
+     * instance or managed node of an {@code InstanceId}.
+     */
     List<String> through(String member, String value, String region) {
+        if ("InstanceId".equals(member) && SsmJsonHandler.INSTANCE_ID_PATTERN.matcher(value).matches()) {
+            return List.of(value.startsWith("mi-")
+                    ? regionResolver.buildArn("ssm", region, "managed-instance/" + value)
+                    : regionResolver.buildArn("ec2", region, "instance/" + value));
+        }
         if (!"Target".equals(member) || !SsmSessionService.isEc2Target(value)) {
             return List.of();
         }

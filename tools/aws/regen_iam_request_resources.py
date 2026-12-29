@@ -6210,6 +6210,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
     targets = id_targets(operation, types, formats, models, known)
+    prefixes = known if isinstance(known, dict) else {}
     if targets is not None and namespace_of(operation) in ID_TARGETS:
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
@@ -6342,6 +6343,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
             resources = with_formats(resources, operation, types, of_operation("formats"), models)
         if namespace_of(operation) == "ssm" and source is not None:
             resources = session_permissions(resources, operation, source, types, formats, models)
+        resources = with_id_of_several(resources, operation, types, prefixes, models)
         resources = with_one_of(operation, upstream["action"], resources, types, formats, models)
     uses = MEASURED.get(operation, (None, ""))[0]
     # An entry naming only another action AWS checks gives the operation no resources of its own.
@@ -7260,6 +7262,20 @@ def session_permissions(resources: list[dict], operation: str, source: dict, typ
         return [*resources, target_rule]
     return [*with_session_default(resources, operation, source, types, formats, models, requests[name], arns),
             target_rule]
+
+
+def with_id_of_several(resources: list[dict], operation: str, types: list[str], prefixes: dict[str, str],
+                       models: dict[str, dict]) -> list[dict]:
+    """The resources, and the member an operation names one resource by whose id shape takes the ids of several types
+    the action acts on: `CreateAssociation`'s `InstanceId`, an EC2 instance's or a managed node's. The value's prefix
+    says which (`prefixes`, `patterned_id_prefixes`)."""
+    found = []
+    for member, shape in _request_shapes(models, operation.split(":", 1)[1]).items():
+        anchored = anchored_prefixes(models, shape)
+        kinds = [kind for kind, prefix in prefixes.items() if prefix in anchored]
+        if len(kinds) > 1 and set(kinds) <= set(types):
+            found.append({"types": kinds, "through": member})
+    return resources + found
 
 
 def with_session_default(resources: list[dict], operation: str, source: dict, types: list[str],

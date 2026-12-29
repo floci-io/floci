@@ -240,11 +240,32 @@ class SsmStateManagerIntegrationTest {
         assertEquals(SsmStateManagerService.LATEST_SSM_AGENT_VERSION, updated.agentVersion());
     }
 
+    /** IAM checks the node an association names in the Region of the request, so the association runs on no other. */
+    @Test
+    void anAssociationLeavesANodeOfAnotherRegionAlone() {
+        String node = "mi-0a1b2c3d4e5f60718";
+        registerManagedInstance(node, "3.1.10.0", Region.US_WEST_2);
+
+        createdAssociationIds.add(ssm.createAssociation(r -> r.name(AGENT_DOCUMENT).instanceId(node))
+                .associationDescription().associationId());
+
+        try (SsmClient west = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_WEST_2)) {
+            assertEquals("3.1.10.0", west.describeInstanceInformation(r -> r.filters(
+                    f -> f.key("InstanceIds").values(node))).instanceInformationList().getFirst().agentVersion());
+            assertTrue(west.describeInstanceAssociationsStatus(r -> r.instanceId(node))
+                    .instanceAssociationStatusInfos().isEmpty());
+        }
+    }
+
     private void registerManagedInstance(String instanceId, String agentVersion) {
+        registerManagedInstance(instanceId, agentVersion, REGION);
+    }
+
+    private void registerManagedInstance(String instanceId, String agentVersion, Region region) {
         given()
                 .header("X-Amz-Target", "AmazonSSM.UpdateInstanceInformation")
                 .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT
-                        + "/20261211/" + REGION.id() + "/ssm/aws4_request")
+                        + "/20261211/" + region.id() + "/ssm/aws4_request")
                 .contentType("application/x-amz-json-1.1")
                 .body("{\"InstanceId\":\"" + instanceId + "\",\"AgentVersion\":\"" + agentVersion
                         + "\",\"PlatformType\":\"Linux\"}")

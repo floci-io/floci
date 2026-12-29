@@ -1009,6 +1009,7 @@ public class SsmJsonHandler {
         String associationName = request.hasNonNull("AssociationName") ? JsonNodes.asText(request.path("AssociationName")) : null;
         String documentVersion = request.hasNonNull("DocumentVersion") ? JsonNodes.asText(request.path("DocumentVersion")) : null;
         String instanceId = request.hasNonNull("InstanceId") ? JsonNodes.asText(request.path("InstanceId")) : null;
+        requireNodeId(instanceId);
         String scheduleExpression = request.hasNonNull("ScheduleExpression") ? JsonNodes.asText(request.path("ScheduleExpression")) : null;
         String maxErrors = request.hasNonNull("MaxErrors") ? JsonNodes.asText(request.path("MaxErrors")) : null;
         String maxConcurrency = request.hasNonNull("MaxConcurrency") ? JsonNodes.asText(request.path("MaxConcurrency")) : null;
@@ -1256,6 +1257,7 @@ public class SsmJsonHandler {
             throw SmithyValidationErrors.validationException(
                     SmithyValidationErrors.notNull("instanceId"));
         }
+        requireNodeId(instanceId);
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");
         String nextToken = Pagination.parseNextToken(request, "NextToken", "ValidationException");
 
@@ -1989,6 +1991,21 @@ public class SsmJsonHandler {
         }
     }
 
+    /** As {@link #requireNodeIds}, for a request that names one node. */
+    private void requireNodeId(String instanceId) {
+        if (instanceId == null || !iamEnforcementFilter.enforces()
+                || INSTANCE_ID_PATTERN.matcher(instanceId).matches()) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        String length = SmithyValidationErrors.lengthOutOfRange("instanceId", instanceId, 10, 20);
+        if (length != null) {
+            violations.add(length);
+        }
+        violations.add(SmithyValidationErrors.pattern("instanceId", instanceId, INSTANCE_ID_PATTERN.pattern()));
+        throw SmithyValidationErrors.validationException(violations);
+    }
+
     private Response handleGetCommandInvocation(JsonNode request, String region) {
         String commandId = JsonNodes.asText(request.path("CommandId"));
         String instanceId = JsonNodes.asText(request.path("InstanceId"));
@@ -2170,7 +2187,7 @@ public class SsmJsonHandler {
             "AssociationStatus", List.of("Pending", "Success", "Failed"));
     private static final Pattern ACTIVATION_ID_PATTERN =
             Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$");
-    private static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
+    static final Pattern INSTANCE_ID_PATTERN = Pattern.compile("(^i-(\\w{8}|\\w{17})$)|(^mi-\\w{17}$)");
 
     private static boolean matchesInstanceFilters(InstanceInformation info, Map<String, List<String>> filters) {
         return matches(filters.get("InstanceIds"), info.getInstanceId())

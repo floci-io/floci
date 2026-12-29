@@ -168,6 +168,12 @@ evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCro
 expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
 `DescribeInstanceInformation` and recomputed when an association is deleted.
 
+With IAM enforcement on, `CreateAssociation` and `DescribeInstanceAssociationsStatus` also require permission on the
+instance or managed node `InstanceId` names, and refuse an ID of neither with `ValidationException`. The nodes in
+`Targets` are not checked: as AWS's page
+[Working with associations using IAM](https://docs.aws.amazon.com/systems-manager/latest/userguide/systems-manager-state-manager-iam.html)
+says, "the policy is enforced if the request uses the `InstanceId` parameter".
+
 ### Service settings and maintenance windows
 
 | Action | Description |

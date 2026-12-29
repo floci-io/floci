@@ -4454,6 +4454,17 @@ def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes
         r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
 
 
+def test_an_association_of_one_node_names_it_by_the_instance_id():
+    models, prefixes = {"ssm": node_model()}, {"instance": "i-", "managed-instance": "mi-"}
+    node = {"types": ["instance", "managed-instance"], "through": "InstanceId"}
+    assert r.with_id_of_several([], "ssm:CreateAssociation", list(NODE_FORMATS), prefixes, models) == [node]
+    # Not where the reference lets the action act on one of the two alone.
+    assert r.with_id_of_several([], "ssm:CreateAssociation", ["document", "instance"], prefixes, models) == []
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    for operation in ("CreateAssociation", "DescribeInstanceAssociationsStatus"):
+        assert {**node, "apis": ["json/2014-11-06"]} in table["ssm:" + operation]["resources"]
+
+
 def test_send_command_checks_the_instances_it_names_beside_its_document():
     entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
     assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
