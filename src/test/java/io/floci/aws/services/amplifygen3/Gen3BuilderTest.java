@@ -56,7 +56,7 @@ class Gen3BuilderTest {
                     "BOTH", new Variable("2", "PLAINTEXT", "ALL", null),
                     "SERVED", new Variable("3", "PLAINTEXT", "RUNTIME", null),
                     "BEHIND", new Variable("4", "PLAINTEXT", "BACKEND", null)),
-            Gen3Deployment.IN_PROGRESS, null, null, 0, 0.0, null, null, null, null);
+            Gen3Deployment.IN_PROGRESS, null, null, 0, 0.0, null, null, null, null, null);
 
     @TempDir
     Path folder;

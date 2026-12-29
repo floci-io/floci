@@ -12,6 +12,7 @@ import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
+import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Backend;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.core.lifecycle.Resettable;
@@ -24,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.security.SecureRandom;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +53,7 @@ public class Gen3Deployments implements Resettable {
     private final AmplifyGen3Service gen3;
     private final Gen3DeploymentStore deployments;
     private final Gen3Aliases aliases;
+    private final Gen3Branches branches;
     private final Gen3Site site;
     private final TlsCertificateManager certificates;
     private final Gen3SourceUploads uploads;
@@ -71,23 +74,26 @@ public class Gen3Deployments implements Resettable {
 
     @Inject
     public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
-                           Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
+                           Gen3Branches branches, Gen3Site site, TlsCertificateManager certificates,
+                           Gen3SourceUploads uploads,
                            Gen3Builder builder, BuildContainers containers, Gen3Servers servers,
                            AmplifyJobStore buckets,
                            AmplifySiteFiles siteFiles, RegionResolver regionResolver,
                            Clock clock) {
-        this(gen3, deployments, aliases, site, certificates, uploads, builder, containers, servers, buckets, siteFiles,
-                regionResolver, clock, task -> Thread.ofVirtual().start(task));
+        this(gen3, deployments, aliases, branches, site, certificates, uploads, builder, containers, servers, buckets,
+                siteFiles, regionResolver, clock, task -> Thread.ofVirtual().start(task));
     }
 
     Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
-                    Gen3Site site, TlsCertificateManager certificates, Gen3SourceUploads uploads,
+                    Gen3Branches branches, Gen3Site site, TlsCertificateManager certificates,
+                    Gen3SourceUploads uploads,
                     Gen3Builder builder, BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
                     AmplifySiteFiles siteFiles,
                     RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
         this.deployments = deployments;
         this.aliases = aliases;
+        this.branches = branches;
         this.site = site;
         this.certificates = certificates;
         this.uploads = uploads;
@@ -106,9 +112,6 @@ public class Gen3Deployments implements Resettable {
         AmplifyGen3RequestShapes.check("CreateDeployment", AmplifyGen3Service.with(AmplifyGen3Service.with(request,
                 "AppName", appName), "EnvironmentName", environmentName));
         gen3.requireEnvironment(appName, environmentName, region);
-        if (request.hasNonNull("BranchArn")) {
-            throw AmplifyGen3Service.notFound("Branch '" + request.get("BranchArn").stringValue() + "' not found");
-        }
         JsonNode source = request.path("SourceConfig").path("ManualUploadSource");
         JsonNode git = request.path("SourceConfig").path("GitSource");
         if (!source.isObject() && !git.isObject()) {
@@ -119,12 +122,14 @@ public class Gen3Deployments implements Resettable {
         GitSource repository = git.isObject() ? repository(appName, git.get("GitRef").stringValue(), region) : null;
         return create(appName, environmentName, uploadId,
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
-                request.path("Description").stringValue(null), AmplifyGen3Service.tags(request), repository, region);
+                request.path("Description").stringValue(null), AmplifyGen3Service.tags(request), repository,
+                request.path("BranchArn").stringValue(null), region);
     }
 
     /** Deploys a commit that a Git provider told of. */
     Gen3Deployment create(String appName, String environmentName, GitSource commit, String region) {
-        return create(appName, environmentName, null, Gen3Deployment.SOURCE_CODE, null, Map.of(), commit, region);
+        return create(appName, environmentName, null, Gen3Deployment.SOURCE_CODE, null, Map.of(), commit, null,
+                region);
     }
 
     /** What is not deployed yet of a pull request gets no URL any more. Called with the service's lock. */
@@ -137,13 +142,16 @@ public class Gen3Deployments implements Resettable {
     }
 
     private Gen3Deployment create(String appName, String environmentName, String uploadId, String sourceType,
-                                  String description, Map<String, String> tags, GitSource repository, String region) {
+                                  String description, Map<String, String> tags, GitSource repository,
+                                  String branchArn, String region) {
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
+        Backend backend = branches.backendOf(appName, environment, branchArn, region);
         String id = newId(region, appName, environmentName);
         Gen3Deployment created = new Gen3Deployment(regionResolver.getAccountId(), region, appName, environmentName, id,
                 environment.arn() + "/deployment/" + id, uploadId,
                 sourceType, description, tags, gen3.deployedVariables(environment, region),
-                Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository);
+                Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository,
+                backend);
         certificates.ensureHosts(Gen3Site.LOCAL_HOSTS);
         // Before the locks, since a large zip takes a while.
         if (uploadId != null) {
@@ -272,6 +280,9 @@ public class Gen3Deployments implements Resettable {
         String reason;
         String code;
         try {
+            if (deployment.backend() != null) {
+                branches.use(deployment, name -> onBranch(deployment, name));
+            }
             String bucket = buckets.ensureBucket(deployment.accountId(), deployment.region());
             String zip = Gen3DeploymentStore.zipKey(deployment);
             boolean fromGit = deployment.git() != null;
@@ -301,7 +312,7 @@ public class Gen3Deployments implements Resettable {
                 reason = "No zip was uploaded to the source upload " + deployment.sourceUploadId() + ".";
                 code = "SOURCE_DOWNLOAD_FAILED";
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | SQLException | RuntimeException e) {
             LOG.warnv(e, "Amplify Gen 3 deployment {0} failed", deployment.arn());
             reason = e.getMessage();
             code = switch (e) {
@@ -351,6 +362,12 @@ public class Gen3Deployments implements Resettable {
         synchronized (gen3.lock()) {
             find(deployment).ifPresent(current -> deployments.put(current.withGit(
                     current.git().at(commit.id(), commit.message(), commit.author()))));
+        }
+    }
+
+    private void onBranch(Gen3Deployment deployment, String name) {
+        synchronized (gen3.lock()) {
+            find(deployment).ifPresent(current -> deployments.put(current.onBranch(name)));
         }
     }
 
@@ -427,6 +444,8 @@ public class Gen3Deployments implements Resettable {
         resetFence.beforeReset();
         containers.stopAll();
         servers.stopAll();
+        // Now, since the reset wipes the record of them before it calls clear().
+        deployments.removeDatabases();
     }
 
     @Override

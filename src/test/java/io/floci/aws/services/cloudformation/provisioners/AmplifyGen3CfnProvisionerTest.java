@@ -34,7 +34,9 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** {@code AWS::AmplifyGen3::*} against the real service on in-memory storage. */
@@ -182,6 +184,18 @@ class AmplifyGen3CfnProvisionerTest {
 
         provisioner.rollbackUpdate(app);
         assertEquals(before, service.getApp("shop", REGION));
+    }
+
+    @Test
+    void dataOfADroppedBackendGoesOnlyWithTheWholeUpdate() {
+        StackResource app = create(APP, app(PLAIN + ",\"Backend\":{}"));
+        String wrong = PREVIEW.replace("}", ",\"EnvironmentVariables\":[{\"Key\":\"A\",\"Type\":\"PLAINTEXT\"}]}");
+
+        assertThrows(AwsException.class, () -> update(app, app(PLAIN.replace(PREVIEW, wrong))));
+        verify(service, never()).deleteBranches(any(), any());
+
+        update(app, app(PLAIN));
+        verify(service).deleteBranches("shop", REGION);
     }
 
     @Test

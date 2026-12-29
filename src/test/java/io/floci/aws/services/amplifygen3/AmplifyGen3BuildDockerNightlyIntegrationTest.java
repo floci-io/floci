@@ -3,6 +3,7 @@ package io.floci.aws.services.amplifygen3;
 import com.github.dockerjava.api.DockerClient;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.SimpleFileServer;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.PresignedUploads;
 import io.quarkus.test.junit.QuarkusTest;
@@ -27,6 +28,10 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -183,6 +188,43 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .redirectOutput(log.toFile()).start();
         assertTrue(process.waitFor(1, TimeUnit.MINUTES));
         assertEquals(0, process.exitValue(), Files.readString(log));
+    }
+
+    @Test
+    void aBackendHasADatabaseForEachBranch() throws Exception {
+        gen3().body("{\"Backend\":{}}").when().patch("/apps/" + app).then().statusCode(200);
+        String first = deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD));
+        ended(first, "SUCCEEDED").body("Branch.BranchName", equalTo("source-upload"));
+
+        String branch = "/apps/" + app + "/environments/preview/branches/source-upload";
+        JsonPath connection = gen3().when().get(branch).then().statusCode(200)
+                .body("Backend.Status", equalTo("READY")).extract().jsonPath()
+                .setRootPath("Backend.DatabaseConnection");
+        String url = JdbcConnections.postgresUrl(connection.getString("Host"), connection.getInt("Port"),
+                connection.getString("DatabaseName"), null);
+        try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
+             Statement statement = database.createStatement()) {
+            statement.execute("CREATE TABLE notes (text text)");
+            statement.execute("INSERT INTO notes VALUES ('kept')");
+        }
+
+        ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD)), "SUCCEEDED");
+        try (Connection database = JdbcConnections.open(url, connection.getString("Username"), "");
+             Statement statement = database.createStatement();
+             ResultSet notes = statement.executeQuery("SELECT text FROM notes")) {
+            assertTrue(notes.next());
+            assertEquals("kept", notes.getString(1));
+        }
+
+        gen3().when().delete("/apps/" + app + "/backend").then().statusCode(200);
+        gen3().when().get(branch).then().statusCode(404);
+        await("the database to go").atMost(Duration.ofMinutes(1)).ignoreExceptions().until(() -> {
+            try (Connection database = JdbcConnections.open(url, "amplify_admin", "")) {
+                return false;
+            } catch (SQLException e) {
+                return true;
+            }
+        });
     }
 
     @Test

@@ -456,6 +456,36 @@ class AmplifyGen3IntegrationTest {
     }
 
     @Test
+    void aBackendIsAddedAndRemoved() {
+        String name = "gen3-" + UUID.randomUUID().toString().substring(0, 8);
+        String app = "/apps/" + name;
+        String branches = app + "/environments/preview/branches";
+        create(name).statusCode(200);
+        try {
+            refused(gen3().when().post(app + "/backend/resume").then(), 404, "ResourceNotFoundException",
+                    "App '" + name + "' has no backend");
+            gen3().body("{\"Backend\":{}}").when().patch(app).then().statusCode(200);
+            gen3().when().get(app).then().statusCode(200).body("Backend.Status", equalTo("READY"))
+                    .body("Backend.MigrationsDirectory", equalTo("migrations"));
+            refused(gen3().when().post(app + "/backend/resume").then(), 409, "ConflictException",
+                    "The backend of app '" + name + "' is not paused.");
+
+            // The first deployment creates the first branch.
+            gen3().when().get(branches).then().statusCode(200).body("Branches", empty());
+            refused(gen3().when().get(branches + "/source-upload").then(), 404, "ResourceNotFoundException",
+                    "Branch with name 'source-upload' not found");
+            refused(gen3().when().delete(branches + "/source-upload").then(), 404, "ResourceNotFoundException",
+                    "Branch with name 'source-upload' not found");
+
+            gen3().when().delete(app + "/backend").then().statusCode(200);
+            gen3().when().delete(app + "/backend").then().statusCode(200);
+            gen3().when().get(app).then().statusCode(200).body("Backend", nullValue());
+        } finally {
+            gen3().when().delete(app).then().statusCode(200);
+        }
+    }
+
+    @Test
     void planViolationsNeedAPlan() {
         refused(gen3().when().get("/violations").then(), 400, "ValidationException",
                 "1 validation error detected: Value null at 'targetPlan' failed to satisfy constraint: "
