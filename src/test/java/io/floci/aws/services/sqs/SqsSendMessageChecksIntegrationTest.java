@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.MISSING_DEDUPLICATION_ID;
@@ -135,15 +136,43 @@ class SqsSendMessageChecksIntegrationTest {
     @Test
     void jsonBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
         String url = jsonQueue("checks-json-batch-characters");
-        json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
-                + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\",\"MessageBody\":\"a\\u0001b\"}]}")
+        jsonBatchFailure(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\",\"MessageBody\":\"a\\u0001b\"}]}"),
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
+    }
+
+    @Test
+    void standardQueueRefusesADeduplicationIdInJsonAndQuery() {
+        String url = jsonQueue("checks-standard-id-" + UUID.randomUUID());
+        try {
+            String bad = "\"MessageBody\":\"bad\",\"MessageDeduplicationId\":\"order-42\"";
+            jsonError(json("SendMessage", "{\"QueueUrl\":\"" + url + "\"," + bad + "}"),
+                    "com.amazon.coral.service#InvalidParameterValueException", "InvalidParameterValue",
+                    SqsFifoSendRefusals.standardQueue("order-42"));
+            jsonBatchFailure(json("SendMessageBatch", "{\"QueueUrl\":\"" + url + "\",\"Entries\":["
+                    + "{\"Id\":\"a\",\"MessageBody\":\"ok\"},{\"Id\":\"b\"," + bad + "}]}"),
+                    "InvalidParameterValue", SqsFifoSendRefusals.STANDARD_QUEUE);
+
+            queryError(query("SendMessage", url, params("MessageBody", "bad", "MessageDeduplicationId", "order-42")),
+                    "InvalidParameterValue", SqsFifoSendRefusals.standardQueue("order-42"));
+            String p = "SendMessageBatchRequestEntry.";
+            queryBatchFailure(query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
+                    p + "2.Id", "b", p + "2.MessageBody", "bad", p + "2.MessageDeduplicationId", "order-42")),
+                    "InvalidParameterValue", SqsFifoSendRefusals.STANDARD_QUEUE);
+        } finally {
+            query("DeleteQueue", url, Map.of()).statusCode(200);
+        }
+    }
+
+    private static void jsonBatchFailure(ValidatableResponse response, String code, String message) {
+        response
                 .statusCode(200)
                 .body("Successful", hasSize(1))
                 .body("Successful[0].Id", equalTo("a"))
                 .body("Failed", hasSize(1))
                 .body("Failed[0].Id", equalTo("b"))
-                .body("Failed[0].Code", equalTo("InvalidMessageContents"))
-                .body("Failed[0].Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
+                .body("Failed[0].Code", equalTo(code))
+                .body("Failed[0].Message", equalTo(message))
                 .body("Failed[0].SenderFault", equalTo(true));
     }
 
@@ -151,14 +180,19 @@ class SqsSendMessageChecksIntegrationTest {
     void queryBatchFailsOnlyTheEntryWithABodyCharacterOutsideTheAllowedSet() {
         String url = queryQueue("checks-query-batch-characters");
         String p = "SendMessageBatchRequestEntry.";
+        queryBatchFailure(query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
+                p + "2.Id", "b", p + "2.MessageBody", "a\u0001b")),
+                "InvalidMessageContents", SqsServiceTest.invalidBodyCharacter("1"));
+    }
+
+    private static void queryBatchFailure(ValidatableResponse response, String code, String message) {
         String result = "SendMessageBatchResponse.SendMessageBatchResult.";
-        query("SendMessageBatch", url, params(p + "1.Id", "a", p + "1.MessageBody", "ok",
-                p + "2.Id", "b", p + "2.MessageBody", "a\u0001b"))
+        response
                 .statusCode(200)
                 .body(result + "SendMessageBatchResultEntry.Id", equalTo("a"))
                 .body(result + "BatchResultErrorEntry.Id", equalTo("b"))
-                .body(result + "BatchResultErrorEntry.Code", equalTo("InvalidMessageContents"))
-                .body(result + "BatchResultErrorEntry.Message", equalTo(SqsServiceTest.invalidBodyCharacter("1")))
+                .body(result + "BatchResultErrorEntry.Code", equalTo(code))
+                .body(result + "BatchResultErrorEntry.Message", equalTo(message))
                 .body(result + "BatchResultErrorEntry.SenderFault", equalTo("true"));
     }
 

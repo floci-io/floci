@@ -3191,14 +3191,14 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             ? toSqsMessageAttributes(messageAttributes)
                             : Collections.emptyMap();
                     deliverToSqsSubscription(sub, queueUrl, body, messageId, messageGroupId,
-                            messageDeduplicationId, sqsAttributes, region, rawDelivery);
+                            queueUrl.endsWith(".fifo") ? messageDeduplicationId : null, sqsAttributes, region, rawDelivery);
                 }
                 case "lambda" -> {
                     String region = extractRegionFromArn(sub.getEndpoint());
                     if (!endpointAdmitsTopic("lambda", sub.getEndpoint(), topicArn)) {
                         deadLetterRefusal(sub, "lambda", buildSnsEnvelope(protocolMessage, subject,
                                 messageAttributes, topicArn, notification, sub.getSubscriptionArn()), messageId,
-                                messageGroupId, messageDeduplicationId, Collections.emptyMap(), region);
+                                messageGroupId, Collections.emptyMap(), region);
                         break;
                     }
                     String eventJson = buildSnsLambdaEvent(topicArn, notification, protocolMessage,
@@ -3234,7 +3234,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             ? toSqsMessageAttributes(messageAttributes)
                             : Collections.emptyMap();
                     HttpDelivery delivery = new HttpDelivery(sub, request, httpDeliveryPolicy(sub, topicArn, region),
-                            body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
+                            body, messageId, messageGroupId, sqsAttributes,
                             AwsArnUtils.parse(topicArn).accountId(), region, deliveryEpoch.get());
                     // Posted off this thread: Publish fans out to every subscriber here, and a
                     // slow DNS answer for one endpoint must not hold up the others or the caller.
@@ -3331,8 +3331,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         String queueArn = SqsService.queueArn(queueUrl, regionResolver.partitionForRegion(region), region,
                 AwsArnUtils.parse(sub.getTopicArn()).accountId());
         if (!endpointAdmitsTopic("sqs", queueArn, sub.getTopicArn())) {
-            deadLetterRefusal(sub, "sqs", body, messageId, messageGroupId, messageDeduplicationId, sqsAttributes,
-                    region);
+            deadLetterRefusal(sub, "sqs", body, messageId, messageGroupId, sqsAttributes, region);
             return;
         }
         RuntimeException deliveryFailure = null;
@@ -3350,7 +3349,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         String failure = deliveryFailure == null ? "unknown failure" : deliveryFailure.getMessage();
         String what = SQS_SUBSCRIPTION_DELIVERY_ATTEMPTS + " attempts";
-        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId,
                 sqsAttributes, region, what)) {
             LOG.warnv("SNS delivery to {0} failed after {1}: {2}", sub.getEndpoint(), what, failure);
         }
@@ -3361,7 +3360,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * False when the subscription has none or the queue refused it too, both of which are logged.
      */
     private boolean sendToSubscriptionDeadLetterQueue(Subscription sub, String body, String messageId,
-                                                      String messageGroupId, String messageDeduplicationId,
+                                                      String messageGroupId,
                                                       Map<String, MessageAttributeValue> sqsAttributes,
                                                       String region, String what) {
         String deadLetterTargetArn = subscriptionDeadLetterTargetArn(sub);
@@ -3382,7 +3381,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             boolean fifoDeadLetterQueue = AwsArnUtils.parse(deadLetterTargetArn)
                     .resource().endsWith(".fifo");
             String deadLetterGroupId = messageGroupId;
-            String deadLetterDeduplicationId = messageDeduplicationId;
+            String deadLetterDeduplicationId = null;
             if (fifoDeadLetterQueue) {
                 if (deadLetterGroupId == null || deadLetterGroupId.isBlank()) {
                     deadLetterGroupId = messageId;
@@ -3427,9 +3426,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
      * does, or drops it. A refusal is not retried: the delivery is refused for as long as the policy stands.
      */
     private void deadLetterRefusal(Subscription sub, String namespace, String body, String messageId,
-                                   String messageGroupId, String messageDeduplicationId,
+                                   String messageGroupId,
                                    Map<String, MessageAttributeValue> sqsAttributes, String region) {
-        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId, messageDeduplicationId,
+        if (!sendToSubscriptionDeadLetterQueue(sub, body, messageId, messageGroupId,
                 sqsAttributes, region, "a refusal by its resource policy")) {
             LOG.warnv("SNS did not deliver to {0}: its resource policy does not allow {1} from {2}",
                     sub.getEndpoint(), IamAuthorizedActions.grantedTo("sns", namespace), sub.getTopicArn());
@@ -3728,7 +3727,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
     /** One notification on its way to an HTTP or HTTPS subscription, with what a retry or the DLQ needs. */
     private record HttpDelivery(Subscription subscription, HttpRequest request, SnsHttpDeliveryPolicy policy,
                                 String body, String messageId, String messageGroupId,
-                                String messageDeduplicationId, Map<String, MessageAttributeValue> sqsAttributes,
+                                Map<String, MessageAttributeValue> sqsAttributes,
                                 String accountId, String region, long epoch) { }
 
     /** A retry waiting on the scheduler. Whichever of running and cancelling claims it first wins. */
@@ -3830,8 +3829,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                         boolean deadLettered = RequestScopes.callAs(delivery.accountId(), delivery.region(),
                                 () -> sendToSubscriptionDeadLetterQueue(delivery.subscription(), delivery.body(),
                                         delivery.messageId(), delivery.messageGroupId(),
-                                        delivery.messageDeduplicationId(), delivery.sqsAttributes(),
-                                        delivery.region(), what));
+                                        delivery.sqsAttributes(), delivery.region(), what));
                         if (!deadLettered) {
                             LOG.warnv("SNS delivery to {0} failed after {1}", endpoint, what);
                         }
