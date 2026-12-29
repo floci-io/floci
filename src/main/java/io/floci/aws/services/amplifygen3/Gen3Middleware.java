@@ -42,6 +42,7 @@ record Gen3Middleware(boolean answers, String uri, String method, List<Change> r
             String name = header.getKey().toLowerCase(Locale.ROOT);
             Matcher change = CHANGE.matcher(name);
             if (change.matches()) {
+                // AWS's emulator takes "append" as "set": only a cookie of the answer comes beside those there.
                 (change.group(1).equals("req") ? request : response).add(new Change(Integer.parseInt(change.group(2)),
                         change.group(4),
                         change.group(3).equals("remove") ? null : header.getValue()));

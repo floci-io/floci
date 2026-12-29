@@ -95,6 +95,7 @@ class LifecycleHookDiscoveryIntegrationTest {
     @Test
     void discoversEveryShutdownHook() {
         assertEquals(sorted(List.of(
+                "Amplify Gen 3 access logs",
                 "Application Load Balancer access logs",
                 "DocDB container",
                 "DynamoDB Streams poller",

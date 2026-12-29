@@ -149,6 +149,17 @@ class Gen3AppTest {
     }
 
     @Test
+    void whatTheMiddlewareAppendsTakesThePlaceOfTheHeader() throws IOException {
+        sent.set("x-user", "eve");
+        first("modifiedRequest", Map.of("req-0-header-append-x-user", "ann", "res-0-header-append-x-powered-by", "me"));
+
+        Response response = visit(HttpMethod.GET, "/page", null, MIDDLEWARE);
+
+        assertEquals("201 GET /page ann ", read(response));
+        assertEquals(List.of("me"), response.getHeaders().get("x-powered-by"));
+    }
+
+    @Test
     void theMiddlewareCanAnswerItself() throws IOException {
         first("earlyResponse", Map.of());
 
