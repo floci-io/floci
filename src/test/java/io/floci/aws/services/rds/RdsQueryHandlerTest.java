@@ -846,6 +846,27 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_defaultParameterGroupNameUsesTheAwsFamilyForHyphenatedEngines() {
+        String[][] cases = {
+                {"oracle-ee", "19.0.0.0.ru-2024-07.rur-2024-07.r1", "default.oracle-ee-19"},
+                {"custom-oracle-ee", "19.0.0.0.ru-2024-07.rur-2024-07.r1", "default.custom-oracle-ee-19"},
+                {"sqlserver-se", "15.00.4073.23.v1", "default.sqlserver-se-15.0"},
+                {"sqlserver-ee", "16.00.4120.1.v1", "default.sqlserver-ee-16.0"},
+                {"db2-ae", "11.5.9.0.sb00000000.r1", "default.db2-ae-11.5"}};
+        for (String[] c : cases) {
+            DbInstance instance = makeInstance("hyphenated");
+            instance.setEngineIdentifier(c[0]);
+            instance.setEngineVersion(c[1]);
+            when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+            String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+            assertTrue(body.contains("<DBParameterGroupName>" + c[2] + "</DBParameterGroupName>"),
+                    c[0] + " expected " + c[2] + ", got: " + body);
+        }
+    }
+
+    @Test
     void describeDbInstances_filterByDirectIdentifier() {
         DbInstance instance = makeInstance("mydb");
         when(service.listDbInstances("mydb", null)).thenReturn(List.of(instance));

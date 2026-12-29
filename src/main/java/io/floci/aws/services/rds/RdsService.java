@@ -9649,7 +9649,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
     }
 
-    /** Modify and Reset of a default group are refused before the group is looked up. */
     private static void refuseDefaultParameterGroupChange(String name) {
         if (isDefaultParameterGroupName(name)) {
             throw new AwsException("InvalidParameterValue", "Cannot modify a default parameter group.", 400);

@@ -3834,7 +3834,11 @@ public class RdsQueryHandler {
         }
 
         String engine = instanceEngine(instance);
-        return "default." + (engine.isEmpty() ? "unknown" : engine) + dbEngineMajorVersion(instance, engine);
+        String version = dbEngineMajorVersion(instance, engine);
+        // AWS writes the Oracle, SQL Server and Db2 families with a hyphen: oracle-ee-19, sqlserver-se-15.0
+        boolean hyphenated = !version.isEmpty() && (engine.startsWith("oracle-") || engine.startsWith("sqlserver-")
+                || engine.startsWith("db2-") || engine.startsWith("custom-"));
+        return "default." + (engine.isEmpty() ? "unknown" : engine) + (hyphenated ? "-" : "") + version;
     }
 
     /**
@@ -3859,7 +3863,8 @@ public class RdsQueryHandler {
         if (end == 0) {
             return "";
         }
-        boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb");
+        boolean majorMinor = engine.contains("mysql") || engine.equals("mariadb")
+                || engine.startsWith("sqlserver-") || engine.startsWith("db2-");
         if (!majorMinor || end >= trimmed.length() || trimmed.charAt(end) != '.') {
             return trimmed.substring(0, end);
         }
@@ -3867,7 +3872,13 @@ public class RdsQueryHandler {
         while (minorEnd < trimmed.length() && Character.isDigit(trimmed.charAt(minorEnd))) {
             minorEnd++;
         }
-        return minorEnd == end + 1 ? trimmed.substring(0, end) : trimmed.substring(0, minorEnd);
+        if (minorEnd == end + 1) {
+            return trimmed.substring(0, end);
+        }
+        String minor = trimmed.substring(end + 1, minorEnd);
+        // SQL Server writes its minor as 00; the family is sqlserver-se-15.0
+        return engine.startsWith("sqlserver-")
+                ? trimmed.substring(0, end) + "." + Integer.parseInt(minor) : trimmed.substring(0, minorEnd);
     }
 
     private static void writeTags(XmlBuilder xml, Map<String, String> tags) {

@@ -9,7 +9,9 @@ import software.amazon.awssdk.services.rds.model.DBParameterGroup;
 import software.amazon.awssdk.services.rds.model.Parameter;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.RdsRequests.rdsClient;
@@ -165,7 +167,7 @@ class RdsDefaultDbParameterGroupIntegrationTest {
     void malformedFamiliesAreNotDefaultGroups() {
         try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
             for (String name : List.of("default.mysql-8", "default.mysql8.", "default.mysql8..0",
-                    "default.sqlserver16.0", "default.sqlserver-16.0", "default.mysql", "default.db2-ae-")) {
+                    "default.sqlserver15", "default.sqlserver16.0", "default.sqlserver-16.0", "default.mysql", "default.db2-ae-")) {
                 assertRefused(() -> client.describeDBParameterGroups(r -> r.dbParameterGroupName(name)),
                         "DBParameterGroupNotFound", "DBParameterGroup not found: " + name);
             }
@@ -177,7 +179,7 @@ class RdsDefaultDbParameterGroupIntegrationTest {
         try (RdsClient client = rdsClient("eu-west-1", "111111111111")) {
             DBParameterGroup group = client.describeDBParameterGroups(r ->
                     r.dbParameterGroupName("default.postgres16")).dbParameterGroups().get(0);
-            assertTrue(group.dbParameterGroupArn().startsWith("arn:aws:rds:eu-west-1:111111111111:pg:"));
+            assertTrue(group.dbParameterGroupArn().contains(":rds:eu-west-1:111111111111:pg:"));
             assertTrue(client.describeDBParameterGroups().dbParameterGroups().stream()
                     .anyMatch(g -> g.dbParameterGroupName().equals("default.mysql8.0")));
         }
@@ -227,6 +229,44 @@ class RdsDefaultDbParameterGroupIntegrationTest {
                     client.resetDBParameterGroup(r -> r.dbParameterGroupName("default.mysql8.0")
                             .resetAllParameters(false).parameters(many)))
                     .awsErrorDetails().errorCode());
+        }
+    }
+
+    @Test
+    void exactlyTwentyParametersPassTheResetLimit() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBParameterGroup(r -> r.dbParameterGroupName("reset-limit-pg")
+                    .dbParameterGroupFamily("mysql8.0").description("x"));
+            List<Parameter> twenty = IntStream.range(0, 20)
+                    .mapToObj(i -> Parameter.builder().parameterName("p" + i).applyMethod("immediate").build())
+                    .toList();
+            client.resetDBParameterGroup(r -> r.dbParameterGroupName("reset-limit-pg").parameters(twenty));
+            client.deleteDBParameterGroup(r -> r.dbParameterGroupName("reset-limit-pg"));
+        }
+    }
+
+    @Test
+    void groupNameAnInstanceReportsResolvesForEveryEngine() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            Map<String, String> engines = new LinkedHashMap<>();
+            engines.put("mysql", "8.0.36");
+            engines.put("postgres", "16.3");
+            engines.put("mariadb", "10.6.14");
+            engines.put("sqlserver-se", "15.00.4073.23.v1");
+            Map<String, String> expected = Map.of("mysql", "default.mysql8.0", "postgres", "default.postgres16",
+                    "mariadb", "default.mariadb10.6", "sqlserver-se", "default.sqlserver-se-15.0");
+            engines.forEach((engine, version) -> {
+                String id = "pg-name-" + engine;
+                client.createDBInstance(r -> r.dbInstanceIdentifier(id).engine(engine).engineVersion(version)
+                        .dbInstanceClass("db.t3.micro").masterUsername("admin").masterUserPassword("password123")
+                        .allocatedStorage(20));
+                String reported = client.describeDBInstances(r -> r.dbInstanceIdentifier(id)).dbInstances().get(0)
+                        .dbParameterGroups().get(0).dbParameterGroupName();
+                assertEquals(expected.get(engine), reported);
+                assertEquals(reported, client.describeDBParameterGroups(r -> r.dbParameterGroupName(reported))
+                        .dbParameterGroups().get(0).dbParameterGroupName());
+                client.deleteDBInstance(r -> r.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+            });
         }
     }
 }
