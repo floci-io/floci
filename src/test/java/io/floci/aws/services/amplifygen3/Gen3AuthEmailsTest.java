@@ -35,7 +35,8 @@ class Gen3AuthEmailsTest {
     private final Gen3AuthEmails emails = new Gen3AuthEmails(ses, new ObjectMapper());
     private final Gen3Branch branch = new Gen3Branch("000000000000", "eu-west-1", "shop", "preview", "dev", "arn", "b1",
             "dev", 0, Gen3Branch.READY, null, List.of(), "{\"appName\":\"My \\\"Shop\\\"\"}",
-            Map.of("emailOtp", "{{!subject: Yours}}\n{{otp}}", "emailOtp.fr", "{{!subject: Le tien}}\n{{otp}}"));
+            Map.of("emailOtp", "{{!subject: Yours}}\n{{otp}}", "emailOtp.fr", "{{!subject: Le tien}}\n{{otp}}"),
+            null);
 
     @Test
     void anEmailGoesOutThroughSesAndNotToTheCaller() {
@@ -55,7 +56,7 @@ class Gen3AuthEmailsTest {
 
     @Test
     void anSmtpServerDecidesOnTheSenderAndTheTemplates() {
-        emails.send(branch.withAuth(SMTP), List.of(Map.entry("x-amplifygen3-locale", "fr-CA"),
+        emails.send(branch.withAuth(SMTP, Map.of()), List.of(Map.entry("x-amplifygen3-locale", "fr-CA"),
                 Map.entry("Accept-Language", "de")), reply("1234"));
 
         SendEmailRequest sent = sent();

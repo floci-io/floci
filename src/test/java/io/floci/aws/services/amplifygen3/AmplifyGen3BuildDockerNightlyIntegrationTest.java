@@ -53,6 +53,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -250,6 +251,7 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         String backend = gen3().when().get(branch).then().extract().path("Backend.Url");
         dataApiAnswers(backend, value);
         usersSignIn(backend, value);
+        aUserOfAPoolSignsIn(backend, value);
 
         ended(deploy(Map.of("amplify.jsonc", CONFIG, "build.js", BUILD, NOTES, NOTES_SQL,
                 "migrations/20260102000000_wrong.sql", "alter table public.gone add column a int;")), "FAILED")
@@ -307,6 +309,54 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
         given().spec(app).header("Authorization", "Bearer " + token).when().get("/rest/notes").then().statusCode(401)
                 .body("message", equalTo("invalid credential"));
         passwordIsResetByEmail(app, URI.create(url).getAuthority());
+    }
+
+    /** As the client SDK does it for an app on another site, which finishes what the browser brings back. */
+    private void aUserOfAPoolSignsIn(String url, String key) throws Exception {
+        try (UserPoolOfAnn pool = UserPoolOfAnn.create(app, url + "/auth/callback/cognito")) {
+            gen3().body("{\"EnvironmentVariables\":[{\"Key\":\"GREETING\",\"Value\":\"world\",\"Type\":\"PLAINTEXT\"},"
+                            + "{\"Key\":\"POOL_SECRET\",\"Value\":\"" + pool.clientSecret() + "\","
+                            + "\"Type\":\"SENSITIVE\",\"Scope\":\"BACKEND\"}]}").when()
+                    .put("/apps/" + app + "/environments/preview/environment-variables").then().statusCode(200);
+            String auth = """
+                    "backend": {"auth": {
+                      "emailAndPassword": {"enabled": true}, "trustedOrigins": ["https://app.example.com"],
+                      "socialProviders": {"cognito": {"clientId": "%s", "clientSecret": "${env:POOL_SECRET}",
+                        "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "%s"}}
+                    }},
+                    """.formatted(pool.clientId(), pool.id());
+            ended(deploy(Map.of("amplify.jsonc", CONFIG.replaceFirst("\\{", "{" + Matcher.quoteReplacement(auth)),
+                    "build.js", BUILD, NOTES, NOTES_SQL)), "SUCCEEDED");
+
+            String host = URI.create(url).getAuthority();
+            RequestSpecification client = new RequestSpecBuilder().addHeader("Host", host).addHeader("apikey", key)
+                    .setContentType(ContentType.JSON).build();
+            ValidatableResponse started = given().spec(client).header("X-AmplifyGen3-Session", "")
+                    .body("{\"provider\":\"cognito\",\"amplifygen3Resume\":true,"
+                            + "\"callbackURL\":\"https://app.example.com/?amplifygen3_mode=token\"}").when()
+                    .post("/auth/sign-in/social").then().statusCode(200);
+            String state = cookieOf(started);
+
+            // As a browser opens it, with neither the key nor the cookies.
+            String landed = given().header("Host", host).urlEncodingEnabled(false).redirects().follow(false).when()
+                    .get(UserPoolOfAnn.pathOf(pool.signIn(started.extract().path("url")))).then().statusCode(302)
+                    .header("Location", startsWith("https://app.example.com/?amplifygen3_mode=token&"
+                            + "amplifygen3_resume="))
+                    .extract().header("Location");
+            ValidatableResponse resumed = given().spec(client).header("X-AmplifyGen3-Session", state)
+                    .body("{\"handle\":\"" + landed.replaceFirst(".*amplifygen3_resume=", "") + "\"}").when()
+                    .post("/auth/token-mode/resume").then().statusCode(200)
+                    .body("redirectTo", equalTo("https://app.example.com/?amplifygen3_mode=token"));
+            given().spec(client).header("X-AmplifyGen3-Session", cookieOf(resumed)).when()
+                    .get("/auth/get-session").then().statusCode(200).body("user.email", equalTo(UserPoolOfAnn.EMAIL));
+        }
+    }
+
+    /** The cookie that a client in token mode was given and is to keep, not one that is taken from it. */
+    private static String cookieOf(ValidatableResponse response) {
+        List<String> cookies = JsonPath.from(response.extract().header("X-AmplifyGen3-Set-Session")).getList("");
+        return cookies.stream().filter(cookie -> !cookie.contains("Max-Age=0")).map(cookie -> cookie.split(";")[0])
+                .findFirst().orElseThrow();
     }
 
     private static void passwordIsResetByEmail(RequestSpecification app, String host) {

@@ -431,13 +431,35 @@ curl "$API/rest/notes" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
   when the deployment succeeds, and `GetBranch` returns them.
 - Settings that Amplify does not take fail the deployment with `CONFIG_RETRIEVAL_FAILED`, as does a `${env:NAME}` that
   is no secret variable of the environment. A wildcard over a public suffix such as `https://*.co.uk` is not noticed.
-- Floci does not use `socialProviders`, `account`, `platform.hostedUi` and the plugins other than `magicLink` and
-  `emailOtp` yet: there is no sign-in with a passkey or a provider, no second factor, no hosted page and no admin API.
+- Floci does not use `platform.hostedUi`, `plugins.passkey` and `plugins.twoFactor` yet: there is no sign-in with a
+  passkey, no second factor, no hosted page and no admin API.
 - A user token lasts 15 minutes and is refused as soon as its session ends. AWS takes up to 30 seconds for that.
 - The session cookie is `__Host-amplifygen3.session_token` when Floci serves HTTPS, and `amplifygen3.session_token`
   otherwise, since browsers keep the first over HTTPS only.
 - `rateLimit` is not simulated, so nothing answers with `over_request_rate_limit`.
 - The users are in the database of the branch. Its `auth."user"` can be read and referred to as on AWS.
+
+#### Providers
+
+`socialProviders` and `plugins.genericOAuth` sign users in with a provider, and `account.accountLinking` links their
+accounts, as on AWS. Register `$API/auth/callback/<provider>` as the redirect URI.
+
+```json
+{"backend": {"auth": {
+  "emailAndPassword": {"enabled": true},
+  "socialProviders": {"cognito": {
+    "clientId": "<client-id>", "clientSecret": "${env:POOL_SECRET}",
+    "domain": "auth.example.com", "region": "us-east-1", "userPoolId": "<user-pool-id>"
+  }}
+}}}
+```
+
+- `cognito` with the ID of a user pool in Floci signs in at the page of that pool, and does not use `domain`. The client
+  needs the scopes `openid`, `profile` and `email`. With `FLOCI_SERVICES_AMPLIFYGEN3_AUTH_URL` the server there has to
+  reach Floci.
+- Any other provider is the real one, so the container needs access to the internet, and the provider has to accept the
+  URL of the backend as a redirect URI. Several accept `http` for `localhost` only.
+- The secret is the value that the variable had when the deployment was created.
 
 #### Emails
 
