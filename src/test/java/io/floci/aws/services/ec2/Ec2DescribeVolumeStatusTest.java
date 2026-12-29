@@ -4,14 +4,17 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertDryRunOperation;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
 import static io.floci.aws.testing.Ec2ServiceFixtures.mockModeService;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -96,6 +99,32 @@ class Ec2DescribeVolumeStatusTest {
         assertEquals(all.stream().sorted().toList(), listed);
     }
 
+    @Test
+    void anExplicitPageSizeIsCappedAndOmittingItReturnsAllVolumes() {
+        for (int i = 0; i < 1001; i++) {
+            service.createVolume("us-east-1", "us-east-1a", "gp3", 1, false, 0, null, null, List.of());
+        }
+        String page = ok(handler, "DescribeVolumeStatus", "MaxResults", "1001");
+        assertEquals(1000, XmlParser.extractAll(page, "volumeId").size());
+        String token = XmlParser.extractFirst(page, "nextToken", null);
+        String remaining = ok(handler, "DescribeVolumeStatus", "NextToken", token);
+        assertEquals(1, XmlParser.extractAll(remaining, "volumeId").size());
+        assertEquals(1001, XmlParser.extractAll(ok(handler, "DescribeVolumeStatus"), "volumeId").size());
+    }
+
+    @Test
+    void explicitSizeBelowFiveAndSizeCombinedWithIdsAreRefused() {
+        assertQueryError("InvalidMaxResults", "MaxResults", "4");
+        String id = createVolume("us-east-1a", "gp3");
+        assertQueryError("InvalidParameterCombination", "VolumeId.1", id, "MaxResults", "5");
+    }
+
+    @Test
+    void dryRunParsesThePageSizeBeforeAnswering() {
+        assertQueryError("InvalidParameterValue", "DryRun", "true", "MaxResults", "bad");
+        assertDryRunOperation(send(handler, "DescribeVolumeStatus", "DryRun", "true", "MaxResults", "4"));
+    }
+
     private String createVolume(String zone, String type) {
         List<String> params = new ArrayList<>(List.of("AvailabilityZone", zone, "VolumeType", type, "Size", "4"));
         if (type.startsWith("io")) {
@@ -106,6 +135,12 @@ class Ec2DescribeVolumeStatusTest {
 
     private static List<String> sorted(String... ids) {
         return List.of(ids).stream().sorted().toList();
+    }
+
+    private void assertQueryError(String code, String... params) {
+        Response response = send(handler, "DescribeVolumeStatus", params);
+        assertEquals(400, response.getStatus());
+        assertEquals(code, XmlParser.extractFirst(String.valueOf(response.getEntity()), "Code", null));
     }
 
     private List<String> ids(String filter, String value) {

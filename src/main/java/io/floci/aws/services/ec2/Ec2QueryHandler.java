@@ -7693,9 +7693,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVolumeStatus(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
         checkDryRun(p);
         PaginatedResult<Volume> result = service.describeVolumeStatus(region, getList(p, "VolumeId"), getFiltersList(p),
-                optionalMaxResults(p), p.getFirst("NextToken"));
+                maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeVolumeStatusResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

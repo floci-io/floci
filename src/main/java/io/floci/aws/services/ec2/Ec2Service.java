@@ -20916,8 +20916,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                  List<Map.Entry<String, List<String>>> filters,
                                                  Integer maxResults, String nextToken) {
         requireSupportedFilters(filterNames(filters), VOLUME_STATUS_FILTERS);
-        int pageSize = Pagination.validatePageSize(maxResults, Integer.MAX_VALUE, Integer.MAX_VALUE,
-                "InvalidParameterValue");
+        if (maxResults != null && ids != null && !ids.isEmpty()) {
+            throw new AwsException("InvalidParameterCombination", "VolumeId cannot be used with MaxResults", 400);
+        }
+        if (maxResults != null && maxResults < 5) {
+            throw new AwsException("InvalidMaxResults", "MaxResults must be at least 5", 400);
+        }
+        int pageSize = maxResults == null ? Integer.MAX_VALUE : Math.min(maxResults, 1000);
         List<Volume> matching = describeVolumes(region, ids, List.of()).stream()
                 .filter(volume -> filters.stream().allMatch(filter -> matchesVolumeStatusFilter(volume, filter)))
                 .toList();
