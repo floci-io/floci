@@ -5991,18 +5991,15 @@ def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[s
 
 
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
-               known: dict[str, str] | IdPrefixes | None = None) -> dict | None:
+               known: dict[str, str] | IdPrefixes) -> dict | None:
     """An id list, in model and EC2 Query spelling, with each type `ID_TARGETS` reads by id's discriminator, the prefix
     botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the request names nothing else
     the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
     calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
     reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
     Outside `ID_TARGETS` the types are those whose ids have a prefix (`patterned_id_prefixes`), and a list of
-    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document)."""
-    if known is None:
-        known = namespace_id_prefixes(namespace_of(operation), models)
-    if known is None:
-        return None
+    their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document).
+    `known` holds the prefixes of the namespace's types (`type_id_prefixes`)."""
     if isinstance(known, IdPrefixes):
         typed = known.typed
         known = known.prefixes
@@ -6201,12 +6198,13 @@ def query_list_members(operation: str, models: dict[str, dict], paths: set[str])
 
 
 def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: dict[str, dict],
-              known: dict[str, str] | IdPrefixes | None = None, forwarded: dict[str, dict] | None = None,
+              known: dict[str, str] | IdPrefixes, forwarded: dict[str, dict] | None = None,
               routed: list[dict] | None = None) -> dict:
-    """What the file says for one operation, `forwarded` being what the file records of each action a `MEASURED` entry
-    names, and `routed` the resources its routes name where AWS authorizes them as their method (`routed_resources`),
-    which are then its resources. `upstream` gives, for a namespace with vendored permissions, the resource types of
-    the actions they may name (`actions`)."""
+    """What the file says for one operation, `known` being the id prefixes of its namespace's types
+    (`type_id_prefixes`), `forwarded` what the file records of each action a `MEASURED` entry names, and `routed` the
+    resources its routes name where AWS authorizes them as their method (`routed_resources`), which are then its
+    resources. `upstream` gives, for a namespace with vendored permissions, the resource types of the actions they may
+    name (`actions`)."""
     types = upstream["types"] or []
     members = request_members(models, operation.split(":", 1)[1])
     patterns = string_patterns(models, operation.split(":", 1)[1])
@@ -8004,7 +8002,8 @@ def member_named_resources(operation: str, checked_as: str, resources: list[dict
         own = action.split(":", 1)[1]
         if action not in known or not any(own in model["operations"] for model in models.values()):
             continue
-        read = entry_for(action, {"action": action, "types": known[action]}, formats, models)["resources"]
+        # Only the resources are taken here, and without prefixes an id list is read as one of them, not as `targets`.
+        read = entry_for(action, {"action": action, "types": known[action]}, formats, models, {})["resources"]
         rerooted = [moved for member in members for resource in read
                     if (moved := _rerooted(resource, member, paths)) is not None]
         if rerooted:
@@ -10919,7 +10918,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
                      "authorized": sorted(authorized.get(operation, set()))}
         operations[operation] = with_read_apis(entry_for(
             operation, value, {**formats.get(namespace_of(operation), {}), **path_formats.get(namespace_of(operation), {})},
-            models, prefixes.get(namespace_of(operation)), forwarded, routed.get(operation)), operation, models)
+            models, prefixes[namespace_of(operation)], forwarded, routed.get(operation)), operation, models)
     acted = {f"{document['Name']}:{action['Name']}": [resource["Name"] for resource in action.get("Resources") or []]
              for document in documents for action in document.get("Actions", [])}
     endpoints = routed_operations(formats, acted, set(namespaces))
@@ -12585,7 +12584,7 @@ def derive(document: dict, data: Path) -> list[str]:
             operation, {"action": entry["action"], "types": entry["types"],
                         **({"actions": entry["actions"]} if "actions" in entry else {})},
             {**document["arnFormats"].get(namespace, {}), **path_formats.get(namespace, {})}, models,
-            prefixes.get(namespace), document["forwardedActions"], routed.get(operation)), operation, models)
+            prefixes[namespace], document["forwardedActions"], routed.get(operation)), operation, models)
         try:
             for read in (routes_read, dataset):
                 expected = with_routed(expected, read[operation]) if operation in read else expected

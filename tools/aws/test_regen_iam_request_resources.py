@@ -500,7 +500,7 @@ def test_a_resource_member_taking_only_an_arn_holds_the_resource_the_action_acts
     formats = {"distribution": "arn:${Partition}:svc::${Account}:distribution/${DistributionId}",
                "function": "arn:${Partition}:svc::${Account}:function/${Name}"}
     entry = r.entry_for("svc:TagResource", {"action": "svc:TagResource", "types": ["distribution", "function"]},
-                        formats, {"svc": model})
+                        formats, {"svc": model}, {})
     assert entry["resources"] == [{"types": ["distribution", "function"], "arn": "Resource"}]
     assert entry["located"] == {"Resource": "?Resource"}
 
@@ -996,7 +996,7 @@ def test_a_type_ending_in_a_minted_id_is_found_by_the_path_members_naming_it():
 
     def resources(operation: str, types: list[str]) -> list[dict]:
         return r.entry_for(f"s3tables:{operation}", {"action": f"s3tables:{operation}", "types": types},
-                           formats, models)["resources"]
+                           formats, models, {})["resources"]
 
     # Its table bucket's ARN scopes the table rather than holding the table's ARN, and the table's name fills no
     # variable of the bucket: the table is found by all three, documented as its name or holding a `TableName`.
@@ -2169,7 +2169,7 @@ def test_redshift_serverless_account_inference_preserves_the_generated_resources
         upstream = {"action": entry["action"], "types": entry["types"], **(
             {"actions": entry["actions"], "authorized": sorted(entry["actions"])} if "actions" in entry else {})}
         derived = r.with_read_apis(r.entry_for(operation, upstream, document["arnFormats"]["redshift-serverless"],
-                                               models, None, document["forwardedActions"]), operation, models)
+                                               models, {}, document["forwardedActions"]), operation, models)
         assert derived == entry, operation
         if any(resource.get("account") == "ownerAccount" for resource in entry["resources"]):
             account_operations.add(operation.split(":", 1)[1])
@@ -3418,6 +3418,13 @@ def with_instance_example(model_: dict) -> dict:
     return model_
 
 
+def ec2_entry(operation: str, types: list[str], formats: dict[str, str], ec2: dict) -> dict:
+    """The entry of an EC2 operation that is its own action, with the id prefixes the model's documentation gives."""
+    action, models = "ec2:" + operation, {"ec2": ec2}
+    return r.entry_for(action, {"action": action, "types": types}, formats, models,
+                       r.namespace_id_prefixes("ec2", models))
+
+
 def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
     ec2 = model({"CreateVpc": {"CidrBlock": "String", "Ipv4IpamPoolId": "IpamPoolId",
                                "Ipv6IpamPoolId": "IpamPoolId", "Ipv6Pool": "Ipv6PoolEc2Id"}}, "ec2")
@@ -3426,8 +3433,7 @@ def test_create_vpc_reads_the_new_vpc_and_each_optional_pool():
     formats = {"vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}",
                "ipam-pool": "arn:${Partition}:ec2::${Account}:ipam-pool/${IpamPoolId}",
                "ipv6pool-ec2": "arn:${Partition}:ec2:${Region}:${Account}:ipv6pool-ec2/${Ipv6PoolEc2Id}"}
-    upstream = {"action": "ec2:CreateVpc", "types": ["ipam-pool", "ipv6pool-ec2", "vpc"]}
-    entry = r.entry_for("ec2:CreateVpc", upstream, formats, {"ec2": ec2})
+    entry = ec2_entry("CreateVpc", ["ipam-pool", "ipv6pool-ec2", "vpc"], formats, ec2)
     assert entry["resources"] == [
         {"type": "ipam-pool", "fill": {"IpamPoolId": "Ipv4IpamPoolId"}},
         {"type": "ipv6pool-ec2", "fill": {"Ipv6PoolEc2Id": "Ipv6Pool"}},
@@ -3441,19 +3447,19 @@ def test_id_targets_follow_the_model_and_resource_types_not_operation_names():
     member = ec2["shapes"]["AnnotateResourcesIn"]["members"]["Resources"]
     member["locationName"] = "resourceId"
     formats = {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}"}
-    upstream = {"action": "ec2:AnnotateResources", "types": ["instance", "volume"]}
-    entry = r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    types = ["instance", "volume"]
+    entry = ec2_entry("AnnotateResources", types, formats, ec2)
     assert entry["targets"] == {"member": "Resources[]", "query": "ResourceId", "prefixes": {"instance": "i-"}}
     member["queryName"] = "ExactWireName"
-    assert r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})["targets"]["query"] == "ExactWireName"
+    assert ec2_entry("AnnotateResources", types, formats, ec2)["targets"]["query"] == "ExactWireName"
     # Neither a resource type the action does not authorize nor a scalar masquerading as a list is read.
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", {**upstream, "types": ["volume"]}, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", ["volume"], formats, ec2)
     member["shape"] = "String"
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", types, formats, ec2)
     # With no example of an instance id in botocore's documentation, nothing tells an instance id apart.
     member["shape"] = "Strings"
     del ec2["shapes"]["Filter"]
-    assert "targets" not in r.entry_for("ec2:AnnotateResources", upstream, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("AnnotateResources", types, formats, ec2)
 
 
 @pytest.mark.parametrize("operation,target", [(operation, entry["targets"])
@@ -3493,21 +3499,18 @@ def test_instance_target_member_is_derived_from_the_arn_variable_not_the_action_
     for name in names:
         member = ec2["shapes"][name + "In"]["members"]["InstanceIds"]
         member["locationName"] = "instanceId"
-        upstream = {"action": "ec2:" + name, "types": ["instance"]}
-        entry = r.entry_for("ec2:" + name, upstream, formats, {"ec2": ec2})
+        entry = ec2_entry(name, ["instance"], formats, ec2)
         assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceId", "prefixes": {"instance": "i-"}}
         member["queryName"] = "ExactWireName"
-        assert r.entry_for("ec2:" + name, upstream, formats, {"ec2": ec2})["targets"]["query"] == "ExactWireName"
+        assert ec2_entry(name, ["instance"], formats, ec2)["targets"]["query"] == "ExactWireName"
     # Unrelated lists cannot become instance targets, even with a familiar action name.
     del ec2["shapes"]["StartInstancesIn"]["members"]["InstanceIds"]
     del ec2["shapes"]["StartInstancesIn"]["members"]["Resources"]
     ec2["shapes"]["StartInstancesIn"]["members"]["DecoyInstanceIds"] = {"shape": "Strings"}
-    assert "targets" not in r.entry_for("ec2:StartInstances",
-            {"action": "ec2:StartInstances", "types": ["instance"]}, formats, {"ec2": ec2})
+    assert "targets" not in ec2_entry("StartInstances", ["instance"], formats, ec2)
     renamed = with_instance_example(model({"InventedAction": {"MachineIds": "Strings"}}, "ec2"))
     renamed_formats = {"instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${MachineId}"}
-    assert r.entry_for("ec2:InventedAction", {"action": "ec2:InventedAction", "types": ["instance"]},
-                       renamed_formats, {"ec2": renamed})["targets"]["member"] == "MachineIds[]"
+    assert ec2_entry("InventedAction", ["instance"], renamed_formats, renamed)["targets"]["member"] == "MachineIds[]"
 
 
 def test_resource_tag_prefixes_cover_every_type_with_a_format_of_the_namespaces_read_from_the_reference():
@@ -4476,7 +4479,7 @@ def test_controltower_entries_are_derived_without_operation_corrections(operatio
     model = r.load_models(data, {"controltower"})
     expected = document["operations"][key]
     assert r.with_read_apis(r.entry_for(key, {"action": expected["action"], "types": expected["types"]},
-                                        document["arnFormats"]["controltower"], model), key, model) == expected
+                                        document["arnFormats"]["controltower"], model, {}), key, model) == expected
 
 
 @pytest.mark.parametrize("pattern, expected", [
@@ -4525,7 +4528,7 @@ def test_arn_pattern_does_not_turn_unrelated_members_into_identifiers(member):
                    "Value": {"type": "string", "pattern": "arn:.*"}},
     }
     formats = {"pool": "arn:${Partition}:svc:${Region}:${Account}:pool/${PoolId}"}
-    entry = r.entry_for("svc:ReadPool", {"action": "svc:ReadPool", "types": ["pool"]}, formats, {"svc": model})
+    entry = r.entry_for("svc:ReadPool", {"action": "svc:ReadPool", "types": ["pool"]}, formats, {"svc": model}, {})
     assert entry["resources"] == r.resources_for("svc:ReadPool", ["pool"], formats, {member: member})
 
 
@@ -4544,7 +4547,7 @@ def test_sso_access_scope_does_not_authorize_target_applications():
     entry = document["operations"][operation]
     models = r.load_models(data, set(document["namespaces"]["sso"]))
     derived = r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                          document["arnFormats"]["sso"], models)
+                          document["arnFormats"]["sso"], models, {})
     assert derived["resources"] == [{"types": ["Application"], "arn": "ApplicationArn"}]
 
 
@@ -5266,8 +5269,8 @@ def test_a_resource_id_variable_takes_a_member_named_so_and_a_bare_id_the_member
 def test_vpc_operations_read_vpc_ids_and_stored_tag_keys():
     ec2 = model({"ModifyVpcAttribute": {"VpcId": "String"}}, "ec2")
     formats = {"vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"}
-    assert r.entry_for("ec2:ModifyVpcAttribute", {"action": "ec2:ModifyVpcAttribute", "types": ["vpc"]},
-                       formats, {"ec2": ec2})["resources"] == [{"type": "vpc", "fill": {"VpcId": "VpcId"}}]
+    assert ec2_entry("ModifyVpcAttribute", ["vpc"], formats, ec2)["resources"] == [
+        {"type": "vpc", "fill": {"VpcId": "VpcId"}}]
     assert r.resource_tag_keys([{"Name": "ec2", "Resources": [{"Name": "vpc", "ConditionKeys": [
         "aws:ResourceTag/${TagKey}", "ec2:ResourceTag/${TagKey}", "ec2:Region"]}]}], {"ec2": formats}) == {
             "ec2": {"vpc": ["aws:ResourceTag/", "ec2:ResourceTag/"]}}
@@ -5286,8 +5289,7 @@ def test_network_creates_authorize_new_resource_and_existing_vpc(operation, kind
     formats = {kind: f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{{variable}}}",
                "vpc": "arn:${Partition}:ec2:${Region}:${Account}:vpc/${VpcId}"}
     types = [kind, "vpc"] if has_parent else [kind]
-    entry = r.entry_for(f"ec2:{operation}", {"action": f"ec2:{operation}", "types": types},
-                        formats, {"ec2": ec2})
+    entry = ec2_entry(operation, types, formats, ec2)
     expected = [{"type": kind, "fill": {}}]
     if has_parent:
         expected[0]["made"] = True
@@ -5473,8 +5475,7 @@ def test_eip_operations_read_scalar_targets_from_models(operation, members, kind
     variables = {"elastic-ip": "AllocationId", "instance": "InstanceId", "network-interface": "NetworkInterfaceId"}
     formats = {kind: f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{{variables[kind]}}}" for kind in kinds}
     ec2 = model({operation: members}, "ec2")
-    action = "ec2:" + operation
-    entry = r.entry_for(action, {"action": action, "types": kinds}, formats, {"ec2": ec2})
+    entry = ec2_entry(operation, kinds, formats, ec2)
     assert entry["resources"] == [{"type": kind, "fill": {variables[kind]: variables[kind]}} for kind in kinds]
 
 
@@ -7222,7 +7223,7 @@ def session_models() -> dict[str, dict]:
 def test_start_session_names_both_the_document_and_ec2_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:StartSession"
     upstream = {"action": operation, "types": list(SSM_SESSION_FORMATS)}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
         {"type": "document", "fill": {"DocumentName": "DocumentName"}, "defaults": {"DocumentName": "document"}},
         {"types": ["instance"], "through": "Target"},
     ]
@@ -7231,7 +7232,7 @@ def test_start_session_names_both_the_document_and_ec2_target(session_models: di
 def test_connection_status_names_only_the_ec2_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
         {"types": ["instance"], "through": "Target"},
     ]
 
@@ -7239,7 +7240,7 @@ def test_connection_status_names_only_the_ec2_target(session_models: dict[str, d
 def test_session_evidence_does_not_apply_to_another_ssm_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:SendCommand"
     upstream = {"action": operation, "types": ["instance", "managed-instance"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)["resources"] == []
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == []
 
 
 def test_connection_status_requires_the_shared_scalar_shape(session_models: dict[str, dict]) -> None:
@@ -7247,14 +7248,14 @@ def test_connection_status_requires_the_shared_scalar_shape(session_models: dict
     session_models["ssm"]["shapes"]["GetConnectionStatusRequest"]["members"]["Target"]["shape"] = "DocumentName"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
     with pytest.raises(ValueError, match="shared scalar shape"):
-        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)
+        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})
 
 
 def test_connection_status_requires_the_ec2_type_in_the_reference(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["managed-instance", "task"]}
     with pytest.raises(ValueError, match="EC2 type allowed by the reference"):
-        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models)
+        r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})
 
 
 def test_start_session_requires_an_account_owned_default_in_the_policy(session_models: dict[str, dict]) -> None:
@@ -8516,7 +8517,7 @@ def test_owner_account_scope_rejects_ambiguous_or_unbound_metadata(extra):
 def test_a_tagged_create_uses_its_mapped_action_only_to_identify_the_created_type():
     formats = {"distribution": "arn:${Partition}:cloudfront::${Account}:distribution/${DistributionId}"}
     upstream = {"action": "cloudfront:CreateDistribution", "types": []}
-    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {})
+    entry = r.entry_for("cloudfront:CreateDistributionWithTags", upstream, formats, {}, {})
     assert entry == {"action": "cloudfront:CreateDistribution", "types": [], "resources": [],
                      "makes": [{"type": "distribution", "fill": {}}]}
     assert r.makes_for("cloudfront:CreateDistributionWithTags", [], formats, {},
@@ -8537,7 +8538,7 @@ def test_cloudfront_tagged_create_emits_the_account_distribution_resource_from_p
     operation = "cloudfront:CreateDistributionWithTags"
     entry = document["operations"][operation]
     derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                                           document["arnFormats"]["cloudfront"], models, None,
+                                           document["arnFormats"]["cloudfront"], models, {},
                                            document["forwardedActions"]), operation, models)
     assert derived == entry
     assert derived["action"] == "cloudfront:CreateDistribution"
@@ -8556,7 +8557,7 @@ def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_autho
     operation = "quicksight:CreateTopicV2"
     entry = document["operations"][operation]
     derived = r.with_read_apis(r.entry_for(operation, {"action": entry["action"], "types": entry["types"]},
-                                           document["arnFormats"]["quicksight"], models, None,
+                                           document["arnFormats"]["quicksight"], models, {},
                                            document["forwardedActions"]), operation, models)
     assert derived == entry
     assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
