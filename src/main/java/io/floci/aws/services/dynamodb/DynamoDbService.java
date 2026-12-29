@@ -2630,6 +2630,7 @@ public class DynamoDbService implements AccountPurgeable {
     private record AppliedTransactWrite(TransactWriteResult result, List<TransactCost> replayCosts) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         requireKnownTransactIndexKeyTypes(transactItems, region);
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
@@ -2956,6 +2957,16 @@ public class DynamoDbService implements AccountPurgeable {
             Comparator.comparing(TransactParticipant::storageKey)
                     .thenComparing(TransactParticipant::itemKey);
 
+    private void requireTransactionsSupported(List<JsonNode> transactItems, String region) {
+        for (JsonNode transactItem : transactItems) {
+            JsonNode action = transactItem.has("Get") ? transactItem.get("Get") : transactTarget(transactItem);
+            if (action != null && findTableForItemCall(JsonNodes.asText(action.path("TableName")), region)
+                    .filter(TableDefinition::isStronglyConsistent).isPresent()) {
+                throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency("transactions");
+            }
+        }
+    }
+
     private TransactParticipant resolveParticipant(JsonNode transactItem, String region) {
         JsonNode target;
         boolean isPut = false;
@@ -3249,6 +3260,7 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     public TransactGetResult transactGetItems(List<JsonNode> transactItems, String region) {
+        requireTransactionsSupported(transactItems, region);
         TreeMap<TransactParticipant, DynamoDbTransactionConflicts.Item> toAcquire = new TreeMap<>(PARTICIPANT_ORDER);
         for (JsonNode transactItem : transactItems) {
             try {
@@ -4056,6 +4068,9 @@ public class DynamoDbService implements AccountPurgeable {
             boolean ttlOn = table.isTtlActive();
             if (!ttlOn && !enabled) {
                 throw new AwsException("ValidationException", "TimeToLive is already disabled", 400);
+            }
+            if (table.isStronglyConsistent()) {
+                throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency("TimeToLive");
             }
             if (ttlOn && !table.getTtlAttributeName().equals(ttlAttributeName)) {
                 throw new AwsException("ValidationException",
