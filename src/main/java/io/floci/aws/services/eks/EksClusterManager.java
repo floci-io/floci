@@ -347,6 +347,11 @@ public class EksClusterManager
      * executed in it. A restart during the poller's finalize has a new number, so finalizing the earlier one keeps it.
      */
     private final Map<String, Long> restartedNodes = new ConcurrentHashMap<>();
+    /**
+     * k3s containers whose pods resolve through Floci's embedded DNS: started with the resolver file naming it, or
+     * adopted with it and still resolving through the server's address. A container keeps what it was created with.
+     */
+    private final Set<String> podsResolvingThroughFloci = ConcurrentHashMap.newKeySet();
     private final AtomicLong nodeRestartNumbers = new AtomicLong();
     /**
      * Takes a node container's exit that Floci didn't cause. {@link EksService} handles it under the cluster's
@@ -1570,6 +1575,9 @@ public class EksClusterManager
                         RetryingTarCopier.DEFAULT_MAX_ATTEMPTS, archiveRetryBackoffMillis);
             }
             info = lifecycleManager.startCreated(containerId, spec);
+            if (podResolvConf != null) {
+                podsResolvingThroughFloci.add(containerId);
+            }
         } catch (Exception e) {
             abandonGuestSetup(containerId, "its container could not be started");
             forgetContainerStart(containerId);
@@ -1746,6 +1754,9 @@ public class EksClusterManager
         // The manifest written at creation names the address and certificate Floci had then.
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
+        if (survivingPodsResolveThroughFloci(info.containerId())) {
+            podsResolvingThroughFloci.add(info.containerId());
+        }
         applyBlockStorage(info.containerId(), cluster);
         applyCompute(info.containerId(), cluster);
         applyLoadBalancing(info.containerId(), cluster);
@@ -2111,6 +2122,9 @@ public class EksClusterManager
      */
     public void stopCluster(Cluster cluster) {
         String resourceName = clusterResourceName(cluster);
+        if (cluster.getContainerId() != null) {
+            podsResolvingThroughFloci.remove(cluster.getContainerId());
+        }
         abandonGuestSetup(cluster.getContainerId(), "its cluster was deleted");
         revokeBlockStorageToken(cluster);
         blockStorageDriversStarted.remove(resourceName);
@@ -3000,11 +3014,12 @@ public class EksClusterManager
     }
 
     /**
-     * Whether the cluster's pods resolve names through Floci's embedded DNS: k3s hands them the resolver file
-     * naming it ({@link #podResolvConf}), unless the cluster sets the kubelet's resolv-conf itself.
+     * Whether the cluster's pods resolve names through Floci's embedded DNS, as its k3s container was started or
+     * adopted: k3s hands them the resolver file naming it ({@link #podResolvConf}).
      */
     public boolean podsResolveThroughFloci(Cluster cluster) {
-        return podResolvConf(resolveCallerArgs(cluster)) != null;
+        return cluster != null && cluster.getContainerId() != null
+                && podsResolvingThroughFloci.contains(cluster.getContainerId());
     }
 
     /**
@@ -4499,6 +4514,25 @@ public class EksClusterManager
                     + "at the Docker host", containerId);
         }
         return resolves.orElse(false);
+    }
+
+    /**
+     * Whether an adopted node's pods resolve through Floci's DNS server: k3s was started handing them the resolver
+     * file, which names the server's address the node was created with, and the node still resolves through it.
+     */
+    private boolean survivingPodsResolveThroughFloci(String containerId) {
+        if (!nodeResolvesThroughFloci(containerId).orElse(false)) {
+            return false;
+        }
+        try {
+            InspectContainerResponse inspect =
+                    lifecycleManager.getDockerClient().inspectContainerCmd(containerId).exec();
+            String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
+            return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
+        } catch (Exception e) {
+            LOG.debugv("Could not read the command of k3s container {0}: {1}", containerId, e.getMessage());
+            return false;
+        }
     }
 
     /** Whether the node resolves through Floci's embedded DNS server; empty when its resolvers can't be read. */

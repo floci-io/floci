@@ -387,16 +387,18 @@ class EksPodIdentityWebhookTest {
     @Test
     void endpointIsOnlyInjectedWhereAPodCanResolveIt() throws Exception {
         assertEquals("http://172.18.0.5:4566",
-                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566", null));
+                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566", () -> null));
         assertEquals("http://172.18.0.5:4566",
-                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566", "http://floci.example:4566"));
-        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://localhost.floci.io:4566", null));
-        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566", null));
+                EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566",
+                        () -> "http://floci.example:4566"));
+        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://localhost.floci.io:4566", () -> null));
+        assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566", () -> null));
         assertEquals("http://floci.example:4566",
-                EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566", "http://floci.example:4566"));
+                EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566",
+                        () -> "http://floci.example:4566"));
         assertEquals("http://localhost.floci.io:4566",
                 EksPodIdentityWebhook.podReachableEndpoint("http://host.docker.internal:4566",
-                        "http://localhost.floci.io:4566"));
+                        () -> "http://localhost.floci.io:4566"));
 
         webhook = webhook(null);
         JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
@@ -426,10 +428,40 @@ class EksPodIdentityWebhookTest {
         assertEquals("http://floci.example:4566", env.get(2).get("value").asText());
         assertEquals("http://floci.example:4566", env.get(3).get("value").asText());
 
+        // A pod resolving through its own nameservers would not find the name.
+        Map<String, Object> spec = new LinkedHashMap<>();
+        spec.put("serviceAccountName", "checkout");
+        spec.put("dnsPolicy", "None");
+        spec.put("containers", List.of(Map.of("name", "app")));
+        patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(Map.of("kind", "Pod", "spec", spec))));
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+
         when(clusterManager.podsResolveThroughFloci(any())).thenReturn(false);
         patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                 admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
         assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+    }
+
+    /** Only cluster DNS answers Floci's names; the node's resolvers and a pod's own don't. */
+    @Test
+    void aPodUsesClusterDnsUnderClusterFirstOffTheHostNetworkOrClusterFirstWithHostNet() {
+        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of())));
+        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "ClusterFirst"))));
+        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("hostNetwork", true))));
+        assertTrue(EksPodIdentityWebhook.usesClusterDns(Map.of("spec",
+                Map.of("hostNetwork", true, "dnsPolicy", "ClusterFirstWithHostNet"))));
+        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "Default"))));
+        assertFalse(EksPodIdentityWebhook.usesClusterDns(Map.of("spec", Map.of("dnsPolicy", "None"))));
+    }
+
+    /** An IP endpoint needs no DNS, so the cluster's resolver is not even asked. */
+    @Test
+    void anIpEndpointIsInjectedWithoutAskingHowTheClustersPodsResolve() {
+        assertEquals("http://172.18.0.5:4566", EksPodIdentityWebhook.podReachableEndpoint("http://172.18.0.5:4566",
+                () -> {
+                    throw new AssertionError("asked");
+                }));
     }
 
     @Test
