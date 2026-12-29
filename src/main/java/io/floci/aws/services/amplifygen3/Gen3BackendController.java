@@ -4,6 +4,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.amplify.SiteServerProxy.Call;
+import io.floci.aws.services.amplifygen3.Gen3Auth.Verified;
 import io.floci.aws.services.amplifygen3.Gen3Site.Hosted;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
@@ -22,6 +23,10 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,13 +34,17 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * The backend of a branch, on a host of its own that {@link Gen3BackendFilter} routes here. It checks who asks, and
- * leaves {@code /rest} to {@link Gen3DataApi}.
+ * leaves {@code /rest} to {@link Gen3DataApi} and {@code /auth} to {@link Gen3Auth}.
  */
 @Path(Gen3BackendFilter.BACKEND_PATH)
 @Consumes(MediaType.WILDCARD)
@@ -43,26 +52,37 @@ import java.util.UUID;
 public class Gen3BackendController {
 
     private static final String REST = "/rest";
+    private static final String AUTH = "/auth";
+    private static final String BEARER = "Bearer ";
+    /** Where a request for the sign-in names pages to go on to, which have to be of a trusted origin. */
+    private static final List<String> PAGES =
+            List.of("callbackURL", "redirectTo", "errorCallbackURL", "newUserCallbackURL");
     // Amplify User Guide, "Limits and errors" and "Data API errors".
     private static final int MAX_BODY = 10 * 1024 * 1024;
-    private static final int MAX_SIGNED_BODY = 1024 * 1024;
+    /** Of a signed request, and of any to another path than that of the Data API. */
+    private static final int MAX_SMALL_BODY = 1024 * 1024;
+    private static final Logger LOG = Logger.getLogger(Gen3BackendController.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final String REQUEST_ID = "x-request-id";
     private static final String ORIGIN = "Origin";
     private static final String REQUESTED_HEADERS = "Access-Control-Request-Headers";
 
     private final Gen3DataApi dataApi;
+    private final Gen3Auth auth;
     private final Gen3Site site;
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentVertxRequest;
+    private final ObjectMapper mapper;
 
     @Inject
-    public Gen3BackendController(Gen3DataApi dataApi, Gen3Site site, RequestContext requestContext,
-                                 CurrentVertxRequest currentVertxRequest) {
+    public Gen3BackendController(Gen3DataApi dataApi, Gen3Auth auth, Gen3Site site, RequestContext requestContext,
+                                 CurrentVertxRequest currentVertxRequest, ObjectMapper mapper) {
         this.dataApi = dataApi;
+        this.auth = auth;
         this.site = site;
         this.requestContext = requestContext;
         this.currentVertxRequest = currentVertxRequest;
+        this.mapper = mapper;
     }
 
     @GET
@@ -118,7 +138,8 @@ public class Gen3BackendController {
                     .header(REQUEST_ID, UUID.randomUUID().toString());
             // An origin that Floci's own CORS settings allow reads them too.
             response.header("Access-Control-Expose-Headers",
-                    "Content-Range, Location, Preference-Applied, Retry-After, " + REQUEST_ID);
+                    "Content-Range, Location, Preference-Applied, Retry-After, " + Gen3Auth.SET_SESSION + ", "
+                            + REQUEST_ID);
             if (origin != null) {
                 allow(response, origin);
             }
@@ -143,20 +164,85 @@ public class Gen3BackendController {
         if (refusal != null) {
             return refusal;
         }
-        if (!path.equals(REST) && !path.startsWith(REST + "/")) {
+        boolean data = isUnder(path, REST);
+        if (!data && !isUnder(path, AUTH)) {
             return Gen3DataApi.error(404, "NOT_FOUND", "The backend has nothing at " + path + ".");
         }
-        String rest = uri.substring(REST.length());
-        int limit = signed ? MAX_SIGNED_BODY : MAX_BODY;
+        String rest = data ? uri.substring(REST.length()) : uri;
+        int limit = data && !signed ? MAX_BODY : MAX_SMALL_BODY;
         try {
             Call call = Call.of(request, rest.startsWith("/") ? rest : "/" + rest, body, TIMEOUT);
             byte[] sent = call.body() == null ? null : call.body().readNBytes(limit + 1);
             if (sent != null && sent.length > limit) {
                 return Gen3DataApi.error(413, "PAYLOAD_TOO_LARGE", "The body is larger than " + limit + " bytes.");
             }
-            return dataApi.answer(branch, call, sent, signed);
+            if (data) {
+                return data(branch, call, sent, request.getHeader(HttpHeaders.AUTHORIZATION), signed);
+            }
+            if (path.equals(AUTH + "/methods") && call.method().equals("GET")) {
+                return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth())).toString(),
+                        MediaType.APPLICATION_JSON_TYPE);
+            }
+            return auth.answer(branch, call, sent, sitesNamed(branch, request, sent));
         } catch (IOException e) {
             throw new UncheckedIOException("The body of the request could not be read.", e);
+        }
+    }
+
+    private static boolean isUnder(String path, String root) {
+        return path.equals(root) || path.startsWith(root + "/");
+    }
+
+    /** Asks the Data API as who signed it, else as the user whose token it has, else as nobody. */
+    private Response.ResponseBuilder data(Gen3Branch branch, Call call, byte[] body, String authorization,
+                                          boolean signed) {
+        if (signed || authorization == null) {
+            return dataApi.answer(branch, call, body, signed ? Gen3DataApi.SERVICE : null);
+        }
+        Verified user;
+        try {
+            user = authorization.regionMatches(true, 0, BEARER, 0, BEARER.length())
+                    ? auth.verify(branch, authorization.substring(BEARER.length()).strip()) : Verified.INVALID;
+        } catch (IOException | SQLException | RuntimeException e) {
+            LOG.warnv(e, "The sign-in of {0} could not check a token", branch.arn());
+            return Gen3Auth.unavailable();
+        }
+        if (user.claims() == null) {
+            return unauthorized(user.ended() ? "invalid credential"
+                    : "The bearer token is not valid for this backend.");
+        }
+        return dataApi.answer(branch, call, body, user.claims());
+    }
+
+    /** The origins that are sites of the environment among those a request for the sign-in comes from or names. */
+    private List<String> sitesNamed(Gen3Branch branch, HttpServerRequest request, byte[] body) {
+        Set<String> named = new LinkedHashSet<>();
+        named.add(request.getHeader(ORIGIN));
+        named.add(originOf(request.getHeader("Referer")));
+        JsonNode sent = json(body);
+        for (String page : PAGES) {
+            named.add(originOf(request.getParam(page)));
+            named.add(originOf(sent.path(page).stringValue(null)));
+        }
+        return named.stream().filter(origin -> origin != null && isSite(branch, origin)).toList();
+    }
+
+    private JsonNode json(byte[] body) {
+        try {
+            return mapper.readTree(body == null ? new byte[0] : body);
+        } catch (JacksonException e) {
+            // A form, or nothing the sign-in will take.
+            return mapper.missingNode();
+        }
+    }
+
+    private static String originOf(String url) {
+        try {
+            URI page = url == null ? null : URI.create(url);
+            return page == null || page.getScheme() == null || page.getRawAuthority() == null ? null
+                    : page.getScheme() + "://" + page.getRawAuthority();
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 
@@ -185,34 +271,35 @@ public class Gen3BackendController {
                 && MessageDigest.isEqual(known.value().getBytes(StandardCharsets.UTF_8), sent))) {
             return unauthorized("The apikey is not a valid key for this backend.");
         }
-        // Nobody can sign in yet, so no token is one of the backend's.
-        return request.getHeader(HttpHeaders.AUTHORIZATION) == null ? null
-                : unauthorized("The bearer token is not valid for this backend.");
+        return null;
     }
 
     private static Response.ResponseBuilder unauthorized(String message) {
         return Gen3DataApi.error(401, "invalid_credential", message);
     }
 
-    /** The origin when it is a site of the environment, by any of its host names, or null. */
+    /** The origin when a browser may ask from it, or null. */
     private String trusted(Gen3Branch branch, String origin) {
-        if (origin == null) {
-            return null;
-        }
+        return origin != null && (isSite(branch, origin)
+                || Gen3AuthSettings.trusts(Gen3AuthSettings.of(branch.auth()), origin)) ? origin : null;
+    }
+
+    /** Whether the origin is a site of the environment, by any of its host names. */
+    private boolean isSite(Gen3Branch branch, String origin) {
         String host;
         try {
             host = URI.create(origin).getAuthority();
         } catch (IllegalArgumentException e) {
-            return null;
+            return false;
         }
         if (host == null) {
-            return null;
+            return false;
         }
         Optional<Hosted> hosted = site.hosted(host)
                 .filter(found -> found.alias() != null || found.deployment() != null);
         return hosted.filter(found -> found.accountId().equals(branch.accountId())
                 && found.region().equals(branch.region()) && found.appName().equals(branch.appName())
-                && found.environmentName().equals(branch.environmentName())).isPresent() ? origin : null;
+                && found.environmentName().equals(branch.environmentName())).isPresent();
     }
 
     private static Response preflight(String origin, String headers) {

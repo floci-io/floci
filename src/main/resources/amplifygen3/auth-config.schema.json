@@ -1,0 +1,760 @@
+{
+    "type": "object",
+    "properties": {
+        "appName": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 64,
+            "description": "The app's display name, shown to its end users. Defaults to \"App\" when omitted.",
+            "pattern": "^[\\x21-\\x39\\x3B-\\x7E]([\\x20-\\x39\\x3B-\\x7E]*[\\x21-\\x39\\x3B-\\x7E])?$"
+        },
+        "trustedOrigins": {
+            "type": "array",
+            "items": {
+                "type": "string",
+                "maxLength": 512,
+                "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s]+$",
+                "description": "A single trusted origin: scheme, host, and optional port.\n\nAn http or https entry without a `*` must match the origin exactly. A `*` in the host matches one or more characters, dots included. An entry must match the whole origin. So `https://*.example.com` matches `https://app.example.com` and `https://a.b.example.com`, but not `https://example.com` or `https://app.example.com.evil.net`.\n\nA custom-scheme entry is for mobile deep links. A redirect URL matches it when it has the same scheme, the same host if the entry names one, and a path at or below the entry's path."
+            },
+            "maxItems": 100,
+            "description": "Origins allowed for CORS and redirect validation. Defaults to the backend's own origin when omitted -- do NOT use [\"*\"], which disables both protections."
+        },
+        "emailAndPassword": {
+            "$ref": "#/definitions/EmailAndPasswordConfig"
+        },
+        "emailVerification": {
+            "$ref": "#/definitions/EmailVerificationConfiguration"
+        },
+        "socialProviders": {
+            "$ref": "#/definitions/SocialProviders"
+        },
+        "plugins": {
+            "$ref": "#/definitions/Plugins"
+        },
+        "user": {
+            "$ref": "#/definitions/UserConfiguration"
+        },
+        "session": {
+            "$ref": "#/definitions/SessionConfiguration"
+        },
+        "advanced": {
+            "$ref": "#/definitions/AdvancedConfiguration"
+        },
+        "rateLimit": {
+            "$ref": "#/definitions/RateLimitConfiguration"
+        },
+        "account": {
+            "$ref": "#/definitions/AccountConfiguration"
+        },
+        "platform": {
+            "$ref": "#/definitions/PlatformConfiguration"
+        }
+    },
+    "additionalProperties": false,
+    "description": "Declarative auth configuration for a backend.\n\nCustomers author this as `backend.auth` in their project's `amplify.jsonc`; a `CreateDeployment` config bundle carries that file and the service parses its `backend.auth` into this structure (`aws amplifygen3 local run` validates the same block and mounts the whole `amplify.jsonc`, which the local auth server reads at `backend.auth`). The auth server reads the persisted config at boot and builds its options from it.\n\nThe service's AuthConfiguration shape is the single source of truth; this file is the CLI's copy of the JSON Schema derived from it.\n\nEvery member is optional: a backend runs a built-in auth server with sensible defaults, so an empty config file is valid.\n\nEvery member outside `platform` keeps BetterAuth's `BetterAuthOptions` name and structure; `platform` holds the settings backend adds. `plugins` is an object keyed by plugin, each switched on with `enabled`.",
+    "definitions": {
+        "AccountLinkingConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable account linking. Defaults to false (off) when omitted."
+                },
+                "trustedProviders": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 64,
+                        "description": "A built-in social provider name (e.g. `google`), `email-password`, or a generic-OAuth `providerId`.",
+                        "pattern": "^[a-zA-Z0-9_-]+$"
+                    },
+                    "maxItems": 20,
+                    "description": "Providers trusted to link into an existing same-email account. An empty list trusts none."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Account-linking policy."
+        },
+        "AdvancedConfiguration": {
+            "type": "object",
+            "properties": {
+                "crossSubDomainCookies": {
+                    "$ref": "#/definitions/CrossSubDomainCookiesConfiguration"
+                },
+                "defaultCookieAttributes": {
+                    "$ref": "#/definitions/DefaultCookieAttributesConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Advanced low-level auth options.\n\nOnly the members below are customer-configurable; the backend sets the rest (e.g. `cookiePrefix`, `useSecureCookies`) itself and merges these on top."
+        },
+        "AppleSocialProvider": {
+            "type": "object",
+            "required": [
+                "clientId",
+                "clientSecret"
+            ],
+            "properties": {
+                "clientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The Apple Services ID (client ID). Non-secret."
+                },
+                "clientSecret": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "The OAuth app's client secret, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "appBundleIdentifier": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The native app's bundle identifier, used to verify identity tokens issued to an iOS / macOS app. Optional; unset for web-only sign-in."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Sign in with Apple."
+        },
+        "ChangeEmailConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable the change-email flow."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Change-email self-service flow."
+        },
+        "CognitoSocialProvider": {
+            "type": "object",
+            "required": [
+                "clientId",
+                "clientSecret",
+                "domain",
+                "region",
+                "userPoolId"
+            ],
+            "properties": {
+                "clientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The Cognito app client ID. Non-secret; written in plaintext."
+                },
+                "clientSecret": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "The Cognito app client secret, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "domain": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The Cognito hosted-UI domain, e.g. `my-app.auth.us-east-1.amazoncognito.com`."
+                },
+                "region": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "The AWS region the user pool lives in, e.g. `us-east-1`."
+                },
+                "userPoolId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "The Cognito user pool ID, e.g. `us-east-1_ABC123`."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Amazon Cognito as a social sign-in provider."
+        },
+        "CrossSubDomainCookiesConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable cross-subdomain cookies. Defaults to false (off)."
+                },
+                "domain": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "description": "The parent cookie domain to scope cookies to, e.g. `.example.com`. Omit to let the auth server derive it from the base URL.",
+                    "pattern": "^\\.?[a-zA-Z0-9.-]+$"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Cross-subdomain cookie sharing."
+        },
+        "CustomEmailConfiguration": {
+            "type": "object",
+            "properties": {
+                "smtp": {
+                    "$ref": "#/definitions/CustomSmtp"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Custom email sending configuration: the customer's own email provider."
+        },
+        "CustomSmtp": {
+            "type": "object",
+            "required": [
+                "host",
+                "port",
+                "username",
+                "password",
+                "from"
+            ],
+            "properties": {
+                "host": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "description": "SMTP server hostname. Non-secret; plaintext.",
+                    "pattern": "^[A-Za-z0-9.-]+$"
+                },
+                "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "SMTP server port, e.g. 587 (STARTTLS submission)."
+                },
+                "username": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "SMTP username, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "SMTP password, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "from": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 320,
+                    "description": "The sender address, in either bare (`hello@example.com`) or display-name (`Marketplace <hello@example.com>`) form.",
+                    "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+                },
+                "replyTo": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 254,
+                    "description": "Optional Reply-To address applied to every auth email.",
+                    "pattern": "^[^\\u0000-\\u001F\\u007F@]+@[^\\u0000-\\u001F\\u007F@]+$"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Custom SMTP sending configuration.\n\nWhen set, backend routes every auth email through this SMTP server from the configured `from` address instead of the shared backend domain."
+        },
+        "DefaultCookieAttributesConfiguration": {
+            "type": "object",
+            "properties": {
+                "sameSite": {
+                    "type": "string",
+                    "enum": [
+                        "Lax",
+                        "Strict",
+                        "None"
+                    ],
+                    "description": "SameSite policy for the auth cookies. `Lax` (the default when omitted) does not send the cookie on cross-site requests; `None` does (required for a cross-site browser app); `Strict` is the most restrictive."
+                },
+                "partitioned": {
+                    "type": "boolean",
+                    "description": "Set the `Partitioned` attribute (CHIPS) on the auth cookies. Recommended alongside `sameSite: None`. Defaults to false."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Default auth-cookie attributes."
+        },
+        "DeleteUserConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable the delete-user flow."
+                },
+                "deleteTokenExpiresIn": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 86400,
+                    "description": "Seconds a delete-account verification token stays valid."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Delete-user self-service flow."
+        },
+        "EmailAndPasswordConfig": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable email and password sign-in/sign-up."
+                },
+                "requireEmailVerification": {
+                    "type": "boolean",
+                    "description": "Require a verified email before the account can sign in."
+                },
+                "minPasswordLength": {
+                    "type": "integer",
+                    "minimum": 6,
+                    "maximum": 20,
+                    "description": "Minimum password length required at sign-up. Defaults to 8 when omitted. The floor is 6 rather than 1 so a config cannot ask for a trivially guessable password."
+                },
+                "maxPasswordLength": {
+                    "type": "integer",
+                    "minimum": 8,
+                    "maximum": 128,
+                    "description": "Maximum password length allowed. Defaults to 128 when omitted."
+                },
+                "resetPasswordTokenExpiresIn": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 86400,
+                    "description": "Seconds a password-reset token stays valid. Unset falls through to the auth server's own default."
+                },
+                "autoSignIn": {
+                    "type": "boolean",
+                    "description": "Create a session immediately after sign-up. Defaults to true when omitted; set false to require an explicit sign-in after registration."
+                },
+                "disableSignUp": {
+                    "type": "boolean",
+                    "description": "Reject new email/password sign-ups while still allowing existing users to sign in. Defaults to false when omitted."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Email and password authentication settings.\n\nA completed password reset always signs out the user's existing sessions. This is fixed by backend and is not a setting."
+        },
+        "EmailOtpConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable email-OTP sign-in."
+                },
+                "expiresIn": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 3600,
+                    "description": "Seconds an OTP stays valid."
+                },
+                "otpLength": {
+                    "type": "integer",
+                    "minimum": 4,
+                    "maximum": 10,
+                    "description": "Number of digits in the OTP."
+                },
+                "disableSignUp": {
+                    "type": "boolean",
+                    "description": "When true, signing in with an email OTP for an email with no account does not create one."
+                }
+            },
+            "additionalProperties": false,
+            "description": "One-time-passcode email sign-in."
+        },
+        "EmailVerificationConfiguration": {
+            "type": "object",
+            "properties": {
+                "sendOnSignUp": {
+                    "type": "boolean",
+                    "description": "Send a verification email on sign-up. When omitted, an email is sent only if `emailAndPassword.requireEmailVerification` is true."
+                },
+                "sendOnSignIn": {
+                    "type": "boolean",
+                    "description": "Send a verification email on sign-in when the address is still unverified."
+                },
+                "expiresIn": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 86400,
+                    "description": "Seconds a verification token stays valid."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Email-verification behaviour."
+        },
+        "GenericOAuthConfiguration": {
+            "type": "object",
+            "required": [
+                "providers"
+            ],
+            "properties": {
+                "providers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/GenericOAuthProvider"
+                    },
+                    "minItems": 1,
+                    "maxItems": 10,
+                    "description": "The configured providers. The generic-OAuth plugin is enabled only when this lists at least one provider."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Generic OAuth 2.0 / OpenID Connect providers."
+        },
+        "GenericOAuthProvider": {
+            "type": "object",
+            "required": [
+                "providerId",
+                "clientId",
+                "clientSecret"
+            ],
+            "properties": {
+                "providerId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "description": "Stable, URL-safe identifier for this provider, used in the sign-in route (`/sign-in/oauth2/<providerId>`). Must be unique across the list.",
+                    "pattern": "^[a-zA-Z0-9_-]+$"
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Human-readable display name. Defaults to `providerId`."
+                },
+                "clientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The OAuth app's client ID. Non-secret; written in plaintext."
+                },
+                "clientSecret": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "The OAuth app's client secret, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "discoveryUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "An HTTPS OAuth/OIDC endpoint URL. HTTPS is required: an OAuth token or code must never traverse a plaintext endpoint.",
+                    "pattern": "^https://[^\\s]+$"
+                },
+                "authorizationUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "An HTTPS OAuth/OIDC endpoint URL. HTTPS is required: an OAuth token or code must never traverse a plaintext endpoint.",
+                    "pattern": "^https://[^\\s]+$"
+                },
+                "tokenUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "An HTTPS OAuth/OIDC endpoint URL. HTTPS is required: an OAuth token or code must never traverse a plaintext endpoint.",
+                    "pattern": "^https://[^\\s]+$"
+                },
+                "userInfoUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "An HTTPS OAuth/OIDC endpoint URL. HTTPS is required: an OAuth token or code must never traverse a plaintext endpoint.",
+                    "pattern": "^https://[^\\s]+$"
+                },
+                "scopes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "description": "A single OAuth scope."
+                    },
+                    "maxItems": 50,
+                    "description": "OAuth scopes to request (e.g. `openid`, `email`, `profile`)."
+                }
+            },
+            "additionalProperties": false,
+            "description": "A single generic OAuth 2.0 / OpenID Connect provider.\n\nSupply EITHER `discoveryUrl` OR the endpoints explicitly (`authorizationUrl` + `tokenUrl`, plus `userInfoUrl` for a non-OIDC provider). The auth server rejects, at boot, a provider that supplies neither."
+        },
+        "HostedUiConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Serve the hosted sign-in pages. Omitted: OFF (404 under `/auth/ui/`)."
+                }
+            },
+            "additionalProperties": false,
+            "description": "The hosted sign-in pages.\n\nOnly an on/off switch: the pages' look is backend's and is not configurable."
+        },
+        "MagicLinkConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable magic-link sign-in."
+                },
+                "expiresIn": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 86400,
+                    "description": "Seconds a magic link stays valid."
+                },
+                "disableSignUp": {
+                    "type": "boolean",
+                    "description": "When true, a magic link for an email with no account does not create one: the link is refused instead."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Passwordless magic-link sign-in."
+        },
+        "MicrosoftSocialProvider": {
+            "type": "object",
+            "required": [
+                "clientId",
+                "clientSecret"
+            ],
+            "properties": {
+                "clientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The OAuth app's client ID. Non-secret; written in plaintext."
+                },
+                "clientSecret": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "The OAuth app's client secret, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                },
+                "tenantId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "The Entra ID tenant: a tenant id, or `common` / `organizations` / `consumers`. Optional; defaults to `common` when omitted."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Sign in with Microsoft (Entra ID / Azure AD)."
+        },
+        "OAuthProvider": {
+            "type": "object",
+            "required": [
+                "clientId",
+                "clientSecret"
+            ],
+            "properties": {
+                "clientId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "The OAuth app's client ID. Non-secret; written in plaintext."
+                },
+                "clientSecret": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512,
+                    "description": "The OAuth app's client secret, carried as a `${env:NAME}` reference.",
+                    "pattern": "^\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)\\}$"
+                }
+            },
+            "additionalProperties": false,
+            "description": "A built-in OAuth social provider whose configuration is just the standard client credentials."
+        },
+        "PasskeyConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable passwordless passkey (WebAuthn) sign-in."
+                },
+                "rpId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "description": "WebAuthn Relying Party ID: a registrable domain, host only (no scheme or port). Optional; derived from the single resolved origin when omitted, and REQUIRED when the resolved origins span multiple hosts.",
+                    "pattern": "^[a-zA-Z0-9.-]+$"
+                },
+                "origins": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "maxLength": 512,
+                        "pattern": "^[a-zA-Z][a-zA-Z0-9+.-]*://[^\\s]+$",
+                        "description": "A single trusted origin: scheme, host, and optional port.\n\nAn http or https entry without a `*` must match the origin exactly. A `*` in the host matches one or more characters, dots included. An entry must match the whole origin. So `https://*.example.com` matches `https://app.example.com` and `https://a.b.example.com`, but not `https://example.com` or `https://app.example.com.evil.net`.\n\nA custom-scheme entry is for mobile deep links. A redirect URL matches it when it has the same scheme, the same host if the entry names one, and a path at or below the entry's path."
+                    },
+                    "maxItems": 5,
+                    "description": "Allowed WebAuthn origins, each an exact scheme+host+port. Optional; derived from the concrete (non-wildcard) `trustedOrigins` when omitted."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Passwordless passkey (WebAuthn / FIDO2) sign-in."
+        },
+        "Plugins": {
+            "type": "object",
+            "properties": {
+                "magicLink": {
+                    "$ref": "#/definitions/MagicLinkConfiguration"
+                },
+                "emailOtp": {
+                    "$ref": "#/definitions/EmailOtpConfiguration"
+                },
+                "genericOAuth": {
+                    "$ref": "#/definitions/GenericOAuthConfiguration"
+                },
+                "twoFactor": {
+                    "$ref": "#/definitions/TwoFactorConfiguration"
+                },
+                "passkey": {
+                    "$ref": "#/definitions/PasskeyConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Opt-in auth plugins. Each plugin is registered only when its block sets `enabled: true`."
+        },
+        "RateLimitConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable auth-endpoint rate limiting. Omitted: ON for deployed (https) backends, OFF for a local http `aws amplifygen3 local run`."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Auth-endpoint rate limiting."
+        },
+        "SessionConfiguration": {
+            "type": "object",
+            "properties": {
+                "expiresIn": {
+                    "type": "integer",
+                    "minimum": 300,
+                    "maximum": 31536000,
+                    "description": "Seconds a session stays valid. Defaults to 604800 (7 days)."
+                },
+                "updateAge": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 31536000,
+                    "description": "Seconds between session-expiry refreshes. Defaults to 86400 (1 day). `0` refreshes on every request."
+                },
+                "freshAge": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 31536000,
+                    "description": "Seconds a session is considered \"fresh\" after creation for sensitive operations. Defaults to 86400 (1 day). `0` disables the check."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Session lifetime and refresh behaviour."
+        },
+        "SocialProviders": {
+            "type": "object",
+            "properties": {
+                "apple": {
+                    "$ref": "#/definitions/AppleSocialProvider"
+                },
+                "cognito": {
+                    "$ref": "#/definitions/CognitoSocialProvider"
+                },
+                "discord": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "facebook": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "github": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "google": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "linkedin": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "microsoft": {
+                    "$ref": "#/definitions/MicrosoftSocialProvider"
+                },
+                "slack": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "spotify": {
+                    "$ref": "#/definitions/OAuthProvider"
+                },
+                "twitter": {
+                    "$ref": "#/definitions/OAuthProvider"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Social / OAuth sign-in provider configuration.\n\nA provider is enabled by setting its block. An unset provider is simply not offered."
+        },
+        "TwoFactorConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable two-factor auth. Registers the plugin; TOTP (authenticator app) is available and encrypted backup recovery codes are generated."
+                },
+                "otp": {
+                    "$ref": "#/definitions/TwoFactorOtpConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Two-factor authentication (MFA)."
+        },
+        "TwoFactorOtpConfiguration": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Enable the email one-time-passcode second factor. Defaults to false."
+                }
+            },
+            "additionalProperties": false,
+            "description": "Email one-time-passcode second factor for two-factor auth."
+        },
+        "UserConfiguration": {
+            "type": "object",
+            "properties": {
+                "changeEmail": {
+                    "$ref": "#/definitions/ChangeEmailConfiguration"
+                },
+                "deleteUser": {
+                    "$ref": "#/definitions/DeleteUserConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "User self-service flows. Each flow is enabled only when its block sets `enabled: true`."
+        },
+        "AccountConfiguration": {
+            "type": "object",
+            "properties": {
+                "accountLinking": {
+                    "$ref": "#/definitions/AccountLinkingConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Account options, as BetterAuth's `account`. Only account linking is configurable."
+        },
+        "PlatformConfiguration": {
+            "type": "object",
+            "properties": {
+                "customEmail": {
+                    "$ref": "#/definitions/CustomEmailConfiguration"
+                },
+                "hostedUi": {
+                    "$ref": "#/definitions/HostedUiConfiguration"
+                }
+            },
+            "additionalProperties": false,
+            "description": "Settings backend adds that BetterAuth does not have."
+        }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "AuthConfiguration"
+}

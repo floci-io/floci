@@ -187,7 +187,7 @@ public class Gen3Branches {
                 .map(Gen3Branches::again).orElseGet(() -> new Gen3Branch(deployment.accountId(), deployment.region(),
                         deployment.appName(), environment.name(), name, arn(deployment, name),
                         UUID.randomUUID().toString(), gitBranch, EpochSeconds.fromInstant(clock.instant()),
-                        Gen3Branch.CREATING, null, List.of()));
+                        Gen3Branch.CREATING, null, List.of(), null));
     }
 
     static String arn(Gen3Deployment deployment, String name) {
@@ -239,6 +239,16 @@ public class Gen3Branches {
                 store.put(current.withDatabase(applied));
             });
         }
+    }
+
+    /** Has the branch of a deployment that went live use its sign-in settings. Called with the service's lock. */
+    void live(Gen3Deployment deployment) {
+        if (deployment.backend() == null || deployment.backend().auth() == null) {
+            return;
+        }
+        store.find(deployment.region(), deployment.appName(), deployment.environmentName(),
+                deployment.backend().branchName()).ifPresent(branch ->
+                store.put(branch.withAuth(deployment.backend().auth().stringValue(null))));
     }
 
     /** Starts the database. A branch that was deleted meanwhile leaves none behind. */
