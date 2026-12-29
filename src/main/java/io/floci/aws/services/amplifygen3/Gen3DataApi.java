@@ -183,4 +183,8 @@ public class Gen3DataApi {
         body.putNull("hint");
         return Response.status(status).type(MediaType.APPLICATION_JSON_TYPE).entity(body.toString());
     }
+
+    static Response.ResponseBuilder notFound(String path) {
+        return error(404, "NOT_FOUND", "The backend has nothing at " + path + ".");
+    }
 }
