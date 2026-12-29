@@ -38,6 +38,8 @@ class LambdaUdfEvaluatorTest {
     private static final String CLUSTER = ACCOUNT + ":c";
     private static final String ROLE = "arn:aws:iam::000000000000:role/UdfRole";
     private static final SpectrumSession SESSION = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
+    /** {@code SESSION} as the statement runs it, for the user the backend names. */
+    private static final SpectrumSession RUNNING = SESSION.withDatabaseUser("alice");
     private static final ExternalFunctionBinding SUM = new ExternalFunctionBinding(
             ACCOUNT, CLUSTER, "dev", "public", "exfunc_sum", List.of("integer", "integer"), "integer",
             "VOLATILE", "lambda_sum", ROLE, 20_000, Integer.MAX_VALUE, 5L * 1024 * 1024);
@@ -106,7 +108,7 @@ class LambdaUdfEvaluatorTest {
                         List.of(EMBED.functionSignatureKey(), "[\"{\\\"text\\\": \\\"it's\\\"}\"]"),
                         List.of(EMBED.functionSignatureKey(), "[null]")))
                 .thenReturn(List.of());
-        when(mlInvoker.invoke(eq(EMBED), eq(SESSION), eq("us-east-1"),
+        when(mlInvoker.invoke(eq(EMBED), eq(RUNNING), eq("us-east-1"),
                 eq(List.of(List.of("{\"text\": \"it's\"}"), Arrays.asList((String) null)))))
                 .thenReturn(Arrays.asList("{\"v\":[0.1]}", null));
 
@@ -134,6 +136,42 @@ class LambdaUdfEvaluatorTest {
 
         verify(invoker, times(1)).invoke(any(), any(), anyString(), anyString(), anyLong(), anyList());
         verify(mlInvoker, times(1)).invoke(any(), any(), anyString(), anyList());
+    }
+
+    @Test
+    void assumesRolesForTheUserRunningTheStatementNotTheOneThatLoggedIn() {
+        models.bind(CHURN);
+        SpectrumSession loggedIn = SESSION.withDatabaseUser("bob");
+        SpectrumSession running = loggedIn.withDatabaseUser("alice");
+        when(backend.queryRows(LambdaUdfEvaluator.READ_PENDING_SQL))
+                .thenReturn(List.of(List.of(SUM.bindingName(), "[\"1\",\"2\"]"),
+                        List.of(CHURN.functionSignatureKey(), "[\"1\",\"2\"]")))
+                .thenReturn(List.of());
+        List<List<String>> row = List.of(List.of("1", "2"));
+        when(invoker.invoke(eq(SUM), eq(running), anyString(), eq("alice"), anyLong(), eq(row)))
+                .thenReturn(List.of("3"));
+        when(mlInvoker.invoke(eq(CHURN), eq(running), anyString(), eq(row))).thenReturn(List.of("1"));
+
+        evaluator.prepare("SELECT exfunc_sum(1, 2), predict_churn(1, 2)", loggedIn, backend, List.of(), "us-east-1");
+
+        verify(invoker).invoke(eq(SUM), eq(running), anyString(), eq("alice"), anyLong(), eq(row));
+        verify(mlInvoker).invoke(eq(CHURN), eq(running), anyString(), eq(row));
+        assertThat(running.roleCaller().databaseUser(), equalTo("alice"));
+    }
+
+    @Test
+    void keepsTheSessionsUserWhereTheBackendNamesNone() {
+        SpectrumSession loggedIn = SESSION.withDatabaseUser("bob");
+        when(backend.queryString(LambdaUdfEvaluator.CURRENT_USER_SQL)).thenReturn(Optional.empty());
+        when(backend.queryRows(LambdaUdfEvaluator.READ_PENDING_SQL))
+                .thenReturn(List.of(List.of(SUM.bindingName(), "[\"1\",\"2\"]")))
+                .thenReturn(List.of());
+        List<List<String>> row = List.of(List.of("1", "2"));
+        when(invoker.invoke(eq(SUM), any(), anyString(), anyString(), anyLong(), eq(row))).thenReturn(List.of("3"));
+
+        evaluator.prepare("SELECT exfunc_sum(1, 2)", loggedIn, backend, List.of(), "us-east-1");
+
+        verify(invoker).invoke(eq(SUM), eq(loggedIn), anyString(), eq("admin"), anyLong(), eq(row));
     }
 
     @Test
@@ -255,7 +293,7 @@ class LambdaUdfEvaluatorTest {
         when(backend.queryRows(LambdaUdfEvaluator.READ_PENDING_SQL))
                 .thenReturn(List.of(List.of(key, "[\"1\",\"2\"]"), List.of(key, "[null,\"5\"]")))
                 .thenReturn(List.of());
-        when(invoker.invoke(eq(SUM), eq(SESSION), eq("us-east-1"), eq("alice"), anyLong(),
+        when(invoker.invoke(eq(SUM), eq(RUNNING), eq("us-east-1"), eq("alice"), anyLong(),
                 eq(List.of(List.of("1", "2"), Arrays.asList(null, "5")))))
                 .thenReturn(Arrays.asList("3", null));
 
@@ -296,10 +334,10 @@ class LambdaUdfEvaluatorTest {
                 .thenReturn(List.of(List.of(sumKey, "[\"2\",\"3\"]")))
                 .thenReturn(List.of(List.of(doubleKey, "[\"5\"]")))
                 .thenReturn(List.of());
-        when(invoker.invoke(eq(SUM), eq(SESSION), eq("us-east-1"), eq("alice"), anyLong(),
+        when(invoker.invoke(eq(SUM), eq(RUNNING), eq("us-east-1"), eq("alice"), anyLong(),
                 eq(List.of(List.of("2", "3")))))
                 .thenReturn(List.of("5"));
-        when(invoker.invoke(eq(DOUBLE), eq(SESSION), eq("us-east-1"), eq("alice"), anyLong(),
+        when(invoker.invoke(eq(DOUBLE), eq(RUNNING), eq("us-east-1"), eq("alice"), anyLong(),
                 eq(List.of(List.of("5")))))
                 .thenReturn(List.of("10"));
 
@@ -338,7 +376,7 @@ class LambdaUdfEvaluatorTest {
                 any(BackendSql.RawParameters.class)))
                 .thenReturn(Optional.of(pendingJson))
                 .thenReturn(Optional.of("[]"));
-        when(invoker.invoke(eq(SUM), eq(SESSION), eq("us-east-1"), eq("alice"), anyLong(),
+        when(invoker.invoke(eq(SUM), eq(RUNNING), eq("us-east-1"), eq("alice"), anyLong(),
                 eq(List.of(List.of("10", "20")))))
                 .thenReturn(List.of("30"));
 
