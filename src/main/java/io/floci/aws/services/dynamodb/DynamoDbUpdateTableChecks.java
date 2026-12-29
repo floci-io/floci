@@ -253,7 +253,7 @@ final class DynamoDbUpdateTableChecks {
             regions.add(region);
         }
         if (unknownRegionsAllowed) {
-            regions.removeIf(named -> !named.isBlank());
+            regions.removeIf(named -> !named.isBlank() && !(strong && AwsRegions.isRegionId(named)));
         }
         requireSupportedRegions(regions, region, strong);
         if (disassociate) {
