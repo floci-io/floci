@@ -1,5 +1,6 @@
 package io.floci.aws.services.emr;
 
+import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -199,6 +200,55 @@ class EmrTrinoTest {
                         .split("\n")));
         assertEquals("http://ip-10-0-0-1.ec2.internal:8889",
                 TRINO.workerConfig(classification, PRIMARY, 8889, "s3cret").get("discovery.uri"));
+    }
+
+    @Test
+    void withInTransitEncryptionEveryNodeServesHttpsAloneAndReachesTheOthersWithItsStoresAtThePrimaryNodesName() {
+        EmrTlsCertificates.Stores stores = new EmrTlsCertificates.Stores(new byte[0], new byte[0], Map.of(), Map.of(),
+                "", "", "key-password", "trust-password");
+
+        assertEquals(List.of("http-server.http.enabled=false", "http-server.https.enabled=true",
+                "http-server.https.port=8446",
+                "http-server.https.keystore.path=/usr/share/aws/emr/security/conf/keystore.jks",
+                "http-server.https.keystore.key=key-password", "internal-communication.https.required=true",
+                "internal-communication.https.keystore.path=/usr/share/aws/emr/security/conf/keystore.jks",
+                "internal-communication.https.keystore.key=key-password",
+                "internal-communication.https.truststore.path=/usr/share/aws/emr/security/conf/truststore.jks",
+                "internal-communication.https.truststore.key=trust-password",
+                "discovery.uri=https://ip-10-0-0-1.ec2.internal:8446"),
+                List.of(EmrQueryEngine.properties(EmrTrino.tls(PRIMARY, 8446, stores)).split("\n")));
+    }
+
+    @Test
+    void withoutATrustStoreTrinosNodesTrustJavasOwnAuthoritiesInEachOther() {
+        EmrTlsCertificates.Stores stores = new EmrTlsCertificates.Stores(new byte[0], null, Map.of(), Map.of(), "",
+                "", "key-password", null);
+
+        Map<String, String> tls = EmrTrino.tls(PRIMARY, 9443, stores);
+
+        assertTrue(tls.keySet().stream().noneMatch(name -> name.contains("truststore")), tls::toString);
+        assertEquals("key-password", tls.get("internal-communication.https.keystore.key"));
+        assertEquals("9443", tls.get("http-server.https.port"));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:9443", tls.get("discovery.uri"));
+    }
+
+    @Test
+    void theCoordinatorWithInTransitEncryptionIsReachedAtThePrimaryNodesNameKeepingTheIdTheClusterGivesIt() {
+        assertEquals(List.of("node.internal-address=ip-10-0-0-1.ec2.internal", "node.id=mine"),
+                List.of(EmrQueryEngine.properties(EmrTrino.addressedNode(Map.of("node.id", "mine"), PRIMARY))
+                        .split("\n")));
+    }
+
+    @Test
+    void overHttpsTrinoListensOnEmrsPortForItElseTheOneTrinoConfigNames() {
+        Map<String, String> config = Map.of("http-server.http.port", "8890", "http-server.https.port", "9443");
+
+        assertEquals(8446, EmrQueryEngine.port(Map.of(), true));
+        assertEquals(9443, EmrQueryEngine.port(config, true));
+        assertEquals(8889, EmrQueryEngine.port(Map.of(), false));
+        assertEquals(8890, EmrQueryEngine.port(config, false));
+        assertEquals("https://ip-10-0-0-1.ec2.internal:8446", EmrQueryEngine.server(PRIMARY, 8446, true));
+        assertEquals("http://ip-10-0-0-1.ec2.internal:8889", EmrQueryEngine.server(PRIMARY, 8889, false));
     }
 
     @Test
@@ -455,6 +505,47 @@ class EmrTrinoTest {
                 run(command, SERVER, "--server=http://other:8080", "--version"));
         assertEquals(List.of("-jar", EmrTrino.CLI, "--execute", "SELECT 1", "--server", "http://other:8080"),
                 run(command, SERVER, "--execute", "SELECT 1", "--server", "http://other:8080"));
+    }
+
+    @Test
+    void overHttpsTrinoCliTrustsTheTrustStoreTheNodesSslServerNamesElseJavasOwnAuthorities(@TempDir Path folder)
+            throws Exception {
+        Path java = folder.resolve("java");
+        Files.writeString(java, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
+        Files.setPosixFilePermissions(java, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Path store = folder.resolve("truststore.jks");
+        Files.writeString(store, "store");
+        Path site = folder.resolve("ssl-server.xml");
+        Map<String, String> server = new LinkedHashMap<>();
+        server.put("ssl.server.keystore.location", "/usr/share/aws/emr/security/conf/keystore.jks");
+        server.put("ssl.server.keystore.password", "key-password");
+        server.put("ssl.server.truststore.location", store.toString());
+        server.put("ssl.server.truststore.password", "trust-password");
+        Files.write(site, EmrTlsCertificates.siteFile(server));
+        String sslServer = EmrServerlessSparkRunner.HADOOP_CONF + "/ssl-server.xml";
+        assertTrue(EmrTrino.COMMAND.contains(sslServer));
+        Path command = folder.resolve("trino-cli");
+        Files.writeString(command, EmrTrino.COMMAND.replace("/usr/lib/jvm/jre-17/bin/java", java.toString())
+                .replace(sslServer, site.toString()));
+        String https = "https://ip-10-0-0-1.ec2.internal:8446";
+
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--truststore-path", store.toString(),
+                "--truststore-password", "trust-password", "--execute", "SELECT 1"),
+                run(command, https, "--execute", "SELECT 1"));
+        // Over HTTP it trusts nothing of the node's, as it needs nothing.
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", SERVER, "--execute", "SELECT 1"),
+                run(command, SERVER, "--execute", "SELECT 1"));
+        // A trust store the step names is the one it trusts, as the CLI takes each option once.
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--truststore-path", "/home/hadoop/mine.jks",
+                "--truststore-password", "mine", "--execute", "SELECT 1"),
+                run(command, https, "--truststore-path", "/home/hadoop/mine.jks", "--truststore-password", "mine",
+                        "--execute", "SELECT 1"));
+        // Where the certificates gave the node no trust store, Java's own authorities.
+        server.remove("ssl.server.truststore.location");
+        server.remove("ssl.server.truststore.password");
+        Files.write(site, EmrTlsCertificates.siteFile(server));
+        assertEquals(List.of("-jar", EmrTrino.CLI, "--server", https, "--execute", "SELECT 1"),
+                run(command, https, "--execute", "SELECT 1"));
     }
 
     // What command passes its java, run with server as its FLOCI_TRINO_SERVER, unless that is null.
