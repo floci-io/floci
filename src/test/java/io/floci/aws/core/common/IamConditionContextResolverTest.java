@@ -3855,7 +3855,9 @@ class IamConditionContextResolverTest {
                 resolver.resolveRemainingTargets("ec2", "ec2:CreateTags", containerRequest);
 
         assertEquals(1, remaining.size());
-        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("bob")), remaining.get(0));
+        // A VPC's id, whose prefix botocore gives, names the VPC, which takes its type's ec2:ResourceTag too.
+        assertEquals(Map.of("aws:ResourceTag/Owner", List.of("bob"), "ec2:ResourceTag/Owner", List.of("bob")),
+                remaining.get(0));
         Map<String, List<String>> checked = withTableTags("ec2:CreateTags", containerRequest, remaining.get(0))
                 .getFirst();
         assertEquals(List.of("prod"), checked.get("aws:RequestTag/Env"));

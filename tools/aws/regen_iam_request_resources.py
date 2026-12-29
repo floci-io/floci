@@ -130,13 +130,14 @@ reference lists one client's operations per namespace, and OpenSearch Service's 
 Every operation of every namespace the Service Reference has (`NAMESPACES`) is read, whether Floci serves it or not, so
 a service Floci adds finds its data here, and `NOT_COVERED` are the namespaces that are not read yet, each with its
 reason; `RequestResourceNamespacesIntegrationTest` fails for a served namespace in neither.
-`ID_TARGETS` is Floci's coverage of id-list namespaces, the types of each it reads by id (EC2's instances and
-network resources): a resource ARN's variable names its list member, with the request's list of whatever resources
-it acts on (`Resources`) as a fallback. A list a type's variable names is the request's targets only when the
-request names nothing else the action acts on. Botocore supplies its serialized EC2 Query name (including queryName
-and capitalization), and the id prefix botocore gives each type, in its documentation ("the instance ID (for
-example, i-0123456789abcdef0)") or its examples (`"GroupId": "sg-903004f8"`), distinguishes them. Cited EC2 API
-examples supply a missing VPC endpoint prefix. Each generated
+A namespace whose client speaks the EC2 protocol (`reads_by_id`) has its id lists read by id, each of its types whose
+ids botocore gives a prefix (EC2's instances, network resources, images, snapshots and volumes): a resource ARN's
+variable names its list member, with the request's list of whatever resources it acts on (`Resources`) as a fallback.
+A list a type's variable names is the request's targets only when the request names nothing else the action acts on.
+Botocore supplies its serialized EC2 Query name (including queryName and capitalization), and the id prefix botocore
+gives each type, in its documentation ("the instance ID (for example, i-0123456789abcdef0)") or its examples
+(`"GroupId": "sg-903004f8"`), distinguishes them. Cited EC2 API examples supply a missing VPC endpoint prefix. Each
+generated
 `targets` entry preserves the request's order and duplicates, including a wildcard for each unsupported id; only
 resolved ARNs use the corresponding target's condition context. Every other request of those namespaces is read by
 the ordinary rules, its EC2 Query wire names (`ec2Query`) from botocore, step by step for a path into a list of
@@ -164,9 +165,8 @@ and, for every namespace read, `resourceKeys` the type's other condition keys th
 `ram:ResourceShareName` a resource share's `name`), which its service answers from the resource it holds, as an ARN
 where the reference types the key as one; an ARN key no member names is the one member botocore documents as the
 ARN of the resource type the key names, holding that ARN (`ecs:cluster`, "the ARN of an Amazon ECS cluster", a service
-deployment's `clusterArn`, "The ARN of the cluster that hosts the service"). In a
-namespace `STRUCTURE_KEYS` opts in, an ARN
-key named as another type with a word before it names the structure of the type's shape that begins with the key's
+deployment's `clusterArn`, "The ARN of the cluster that hosts the service"). An ARN key named as another type with a
+word before it names the structure of the type's shape that begins with the key's
 name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
 `Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
 volume's `SnapshotId`), the type's own id excepted. A key its namespace's `ALIAS_KEY_SOURCES` row gives as one of a
@@ -956,20 +956,11 @@ ID_EXAMPLE_SOURCES = {"ec2": fetch_ec2_id_examples.OUTPUT}
 ID_EXAMPLE_FETCHERS = {"ec2": fetch_ec2_id_examples}
 
 # ---------------------------------------------------------------------------------------------------------------------
-# STRUCTURE_KEYS: the namespaces whose resource types' ARN condition keys may name a structure of the type's botocore
-# shape (`resource_keys`): a key named as another type of the namespace with a word before it (`ec2:AccepterVpc`, the
-# `vpc` type), the one structure member beginning with the key's name (a peering connection's `AccepterVpcInfo`),
-# whose members fill that type's ARN: its own variables by name (`VpcId`), the Region from the member named as one,
-# and the account from the member documented as "The ID of the ... account". Opted into for EC2 alone, whose peering
-# connection keeps each VPC it joins that way; every other namespace's rows are unchanged.
-# ---------------------------------------------------------------------------------------------------------------------
-STRUCTURE_KEYS = ("ec2",)
-# ---------------------------------------------------------------------------------------------------------------------
-# RECORD_KEY_SOURCES: namespaces outside `ID_TARGETS` whose resource types' condition keys are read from the record
-# their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source names
-# for it (the file, its list of entries, and the field of an entry naming the member), which must be a member of the
-# type's botocore record, or of a structure the record holds, holding a scalar or a list of scalars, the record's value
-# taken as it stands. The record is the structure named after the type, or where botocore names none so, the one
+# RECORD_KEY_SOURCES: namespaces not read by id (`reads_by_id`) whose resource types' condition keys are read from the
+# record their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source
+# names for it (the file, its list of entries, and the field of an entry naming the member), which must be a member of
+# the type's botocore record, or of a structure the record holds, holding a scalar or a list of scalars, the record's
+# value taken as it stands. The record is the structure named after the type, or where botocore names none so, the one
 # structure an operation's output reaches holding every member the source names for the type's keys (`record_of`).
 # Granted for EKS, whose access entry the Service Reference gives `eks:accessEntryType`, `eks:clusterName`,
 # `eks:kubernetesGroups`, `eks:principalArn` and `eks:username`, and whose Service Authorization Reference rows name
@@ -1196,13 +1187,6 @@ NAMESPACES = tuple(namespace for namespace in reference_namespaces() if namespac
 # The variables of an ARN format the account, partition and Region fill.
 KNOWN_VARIABLES = {"Partition", "Region", "Account"}
 
-# Floci's coverage of id-list namespaces: the types of each it reads by id, which ResourceArnBuilder and the condition
-# resolver resolve with their stored tags. It states no AWS fact: the model supplies each list member and its wire
-# name, the Service Reference the action's types and ARN formats, and botocore's documentation and examples the id
-# prefix of each type (`id_prefixes`), supplemented by cited API examples when botocore has none. Other ids keep
-# a wildcard entry until their coverage grows; every request
-# without those lists is read by the ordinary rules.
-ID_TARGETS = {"ec2": ("instance", "network-acl", "network-interface", "route-table", "security-group", "vpc-endpoint")}
 # An ARN format's account given as `${AccountId}`, the account `${Account}` gives in every other format.
 ACCOUNT_ID_SLOT_RE = re.compile(r"^(arn:[^:]*:[^:]*:[^:]*:)\$\{AccountId}:")
 VARIABLE_RE = re.compile(r"\$\{(\w+)}")
@@ -1665,15 +1649,14 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     service"), or else as its ID, which is that member with the type's ARN (`ec2:Vpc` a subnet's `VpcId`, "The ID of
     the VPC the subnet is in", taking a `vpc` ARN); a key the namespace's `ALIAS_KEY_SOURCES` row gives an AWS account's
     ID as the owner of the resource, the one member documented as the ID of an account (`_account_member`: `ec2:Owner`
-    an image's `OwnerId`, "The ID of the Amazon Web Services account that owns the image"); and in a namespace
-    `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word before it is the
-    structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
-    or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
-    `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of a few aliases or an account's ID also has
-    `"alias"`, the member documented as holding one of those aliases (`_alias_member`), read first. A key no member
-    names may name a field of a structure the shape holds (`_member_held`), its `"member"` then `Structure.Field`
-    (`ec2:Tenancy`, an instance's `Placement.Tenancy`). The type's service holds the member's value for the resource a
-    request names, which is the key's value."""
+    an image's `OwnerId`, "The ID of the Amazon Web Services account that owns the image"); and (`structure_key`) an
+    ARN key named as another type with a word before it is the structure member that fills that type's ARN, with
+    `"fill"` its members by the variable each fills, or, where the shape has no such structure, the member holding that
+    type's id (`ec2:ParentSnapshot` a volume's `SnapshotId`). A key the namespace's `ALIAS_KEY_SOURCES` gives as one of
+    a few aliases or an account's ID also has `"alias"`, the member documented as holding one of those aliases
+    (`_alias_member`), read first. A key no member names may name a field of a structure the shape holds
+    (`_member_held`), its `"member"` then `Structure.Field` (`ec2:Tenancy`, an instance's `Placement.Tenancy`). The
+    type's service holds the member's value for the resource a request names, which is the key's value."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -1752,7 +1735,7 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
             member = (held, shape["members"][held]["shape"]) if held is not None else None
         if member is None and key in accounts:
             member = _account_member(shape, shapes)
-        if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
+        if member is None and "ARN" in key_types.get(key, []):
             structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
             if structured is not None:
                 keys[key] = structured
@@ -5910,10 +5893,11 @@ class IdPrefixes:
     typed: frozenset[str]
 
 
-def documented_id_prefixes(namespace: str, models: dict[str, dict],
+def documented_id_prefixes(namespace: str, models: dict[str, dict], kinds: tuple[str, ...],
                            examples: dict[str, dict] | None = None) -> IdPrefixes | None:
-    """One prefix map, retaining which types botocore supports for typed-list readers."""
-    known = namespace_id_prefixes(namespace, models, examples)
+    """One prefix map of the namespace's types `kinds`, retaining which types botocore supports for typed-list
+    readers."""
+    known = namespace_id_prefixes(namespace, models, kinds, examples)
     if known is None:
         return None
     typed = frozenset(known)
@@ -5921,19 +5905,29 @@ def documented_id_prefixes(namespace: str, models: dict[str, dict],
     if path is None:
         return IdPrefixes(known, typed)
     source = json.loads(path.read_text(encoding="utf-8"))
-    for kind, prefix in reference_id_prefixes(models, ID_TARGETS[namespace], source).items():
+    for kind, prefix in reference_id_prefixes(models, kinds, source).items():
         if kind in known and known[kind] != prefix:
             raise ValueError(f"botocore and API reference prefixes disagree for {kind}")
         known[kind] = prefix
     return IdPrefixes(known, typed)
 
 
-def namespace_id_prefixes(namespace: str, models: dict[str, dict],
+def namespace_id_prefixes(namespace: str, models: dict[str, dict], kinds: tuple[str, ...],
                           examples: dict[str, dict] | None = None) -> dict[str, str] | None:
-    """`id_prefixes` of the types `ID_TARGETS` reads by id in the namespace; None for a namespace it reads none of."""
-    if namespace not in ID_TARGETS:
+    """`id_prefixes` of the namespace's types `kinds`, for a namespace read by id (`reads_by_id`); None for any
+    other."""
+    if not reads_by_id(models):
         return None
-    return id_prefixes(models, ID_TARGETS[namespace], examples)
+    return id_prefixes(models, kinds, examples)
+
+
+def reads_by_id(models: dict[str, dict]) -> bool:
+    """Whether a namespace, by its clients' models, has its id lists read by the prefix botocore gives each type's ids
+    (`id_prefixes`): one whose client speaks the EC2 protocol, whose model gives its ids no pattern to tell them apart
+    by (`patterned_id_prefixes`), and whose ids its documentation and examples give with their prefix ("the instance
+    ID (for example, i-0123456789abcdef0)"). ResourceArnBuilder and the condition resolver resolve each with its stored
+    tags; an id of a type with no prefix keeps a wildcard entry."""
+    return any("ec2" in _protocols(model) for model in models.values())
 
 
 def patterned_id_prefixes(models: dict[str, dict], formats: dict[str, str],
@@ -5977,16 +5971,17 @@ def anchored_prefixes(models: dict[str, dict], shape: str) -> set[str]:
 
 def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[str, str]], acted: dict[str, list[str]],
                      data: Path) -> dict[str, dict[str, str] | IdPrefixes]:
-    """The id prefixes of each namespace's types, by namespace: `documented_id_prefixes` of one `ID_TARGETS` reads,
-    `patterned_id_prefixes` of any other."""
+    """The id prefixes of each namespace's types, by namespace: `documented_id_prefixes` of one read by id
+    (`reads_by_id`), `patterned_id_prefixes` of any other."""
     found: dict[str, dict[str, str] | IdPrefixes] = {}
     by_namespace: dict[str, dict[str, list[str]]] = {}
     for operation, types in acted.items():
         by_namespace.setdefault(namespace_of(operation), {})[operation] = types
     for namespace, clients in namespaces.items():
         models = load_models(data, set(clients))
-        if namespace in ID_TARGETS:
-            found[namespace] = documented_id_prefixes(namespace, models, load_examples(data, set(clients)))
+        if reads_by_id(models):
+            found[namespace] = documented_id_prefixes(namespace, models, tuple(sorted(formats.get(namespace, {}))),
+                                                      load_examples(data, set(clients)))
         else:
             found[namespace] = patterned_id_prefixes(models, formats.get(namespace, {}), by_namespace.get(namespace, {}))
     return found
@@ -5994,12 +5989,13 @@ def type_id_prefixes(namespaces: dict[str, list[str]], formats: dict[str, dict[s
 
 def id_targets(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
                known: dict[str, str] | IdPrefixes) -> dict | None:
-    """An id list, in model and EC2 Query spelling, with each type `ID_TARGETS` reads by id's discriminator, the prefix
-    botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the request names nothing else
-    the action acts on, or else the request's list of whatever resources it acts on (`Resources`, of the tagging
-    calls). None when the request has neither, and the ordinary rules read it. A prefix only the vendored API
-    reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list, never a typed list.
-    Outside `ID_TARGETS` the types are those whose ids have a prefix (`patterned_id_prefixes`), and a list of
+    """An id list, in model and EC2 Query spelling, with the discriminator of each type of a namespace read by id
+    (`reads_by_id`), the prefix botocore gives its ids (`id_prefixes`): the list a type's ARN variable names, when the
+    request names nothing else the action acts on, or else the request's list of whatever resources it acts on
+    (`Resources`, of the tagging calls). None when the request has neither, and the ordinary rules read it. A prefix
+    only the vendored API reference examples give (`documented_id_prefixes`) reads the tagging calls' generic list,
+    never a typed list. In any other namespace the types are those whose ids have a prefix (`patterned_id_prefixes`),
+    and a list of
     their ids stands beside what else the request names (`SendCommand`'s `InstanceIds`, beside its document).
     `known` holds the prefixes of the namespace's types (`type_id_prefixes`)."""
     if isinstance(known, IdPrefixes):
@@ -6248,7 +6244,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     patterns = string_patterns(models, operation.split(":", 1)[1])
     arn_members = pattern_arn_members(patterns, types)
     targets = id_targets(operation, types, formats, models, known)
-    if targets is not None and namespace_of(operation) in ID_TARGETS:
+    if targets is not None and reads_by_id(models):
         # What a target-read create makes is read as every create's is: the types its targets read are named.
         made = with_required_made([{"types": sorted(targets["prefixes"])}], operation,
                                   required_types(upstream["action"], types))[1:]
@@ -12061,7 +12057,7 @@ def validate(document: dict) -> list[str]:
                     or "alias" in spec and (not isinstance(spec["alias"], str) or "arn" in spec)
                     or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
-                    or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec
+                    or ("fill" in spec and ("arn" not in spec
                                             or not _fills_format(spec["fill"], formats[namespace][spec["arn"]])))
                     for key, spec in keys.items())
                 for kind, keys in kinds.items())
