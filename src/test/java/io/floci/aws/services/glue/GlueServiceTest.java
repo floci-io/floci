@@ -220,6 +220,7 @@ class GlueServiceTest {
         databaseStore.put("legacy-db", legacy);
 
         assertEquals(ACCOUNT_ID, glueService.getDatabase("legacy-db").getCatalogId());
+        assertNull(glueService.getDatabase("legacy-db").getCreateTime());
         assertEquals(ACCOUNT_ID, glueService.getDatabases().stream()
                 .filter(database -> "legacy-db".equals(database.getName()))
                 .findFirst().orElseThrow().getCatalogId());

@@ -197,6 +197,7 @@ class GlueJsonHandlerTest {
 
         JsonNode whole = mapper.valueToTree(body(handler.handle("GetDatabases", mapper.createObjectNode(), REGION)));
         ObjectNode database = (ObjectNode) whole.get("DatabaseList").get(0).deepCopy();
+        assertTrue(database.path("CreateTime").isNumber());
         database.remove("CreateTime");
         assertEquals(mapper.createObjectNode().put("Name", "described_db").put("Description", "described")
                 .put("LocationUri", "s3://described/").put("CatalogId", ACCOUNT_ID)
