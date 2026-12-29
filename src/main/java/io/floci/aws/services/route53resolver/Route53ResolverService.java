@@ -82,10 +82,11 @@ public class Route53ResolverService {
 
     /**
      * A domain specification: an optional leading asterisk (which may be followed by a dot), then dot-separated labels
-     * of letters, digits, hyphens and underscores, optionally rooted with a trailing dot.
+     * of letters, digits, hyphens and underscores, optionally rooted with a trailing dot; or a bare asterisk, which
+     * matches every domain.
      */
     private static final Pattern FIREWALL_DOMAIN = Pattern.compile(
-            "(\\*\\.?)?[A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?");
+            "\\*|(\\*\\.?)?[A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?");
 
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
@@ -281,6 +282,12 @@ public class Route53ResolverService {
         return view;
     }
 
+    /** A domain as AWS lists it: one trailing root dot, except the bare asterisk, which has no root to hang one on. */
+    private static String storedForm(String domain) {
+        String key = domainKey(domain);
+        return "*".equals(key) ? key : key + ".";
+    }
+
     private static String domainKey(String domain) {
         String lower = domain.toLowerCase(Locale.ROOT);
         return lower.endsWith(".") ? lower.substring(0, lower.length() - 1) : lower;
@@ -308,17 +315,17 @@ public class Route53ResolverService {
         }
         Map<String, String> requested = new LinkedHashMap<>();
         for (JsonNode node : domains) {
-            String domain = JsonNodes.asText(node);
-            if (domain.isEmpty() || domain.length() > 255 || !FIREWALL_DOMAIN.matcher(domain).matches()) {
+            String domain = node.isString() ? JsonNodes.asText(node) : null;
+            if (domain == null || domain.isEmpty() || domain.length() > 255 || !FIREWALL_DOMAIN.matcher(domain).matches()) {
                 throw new AwsException(VALIDATION, "Domains carries \"" + domain
                         + "\", which is not a domain specification", 400);
             }
-            requested.putIfAbsent(domainKey(domain), domainKey(domain) + ".");
+            requested.putIfAbsent(domainKey(domain), storedForm(domain));
         }
         if (!List.of("ADD", "REMOVE", "REPLACE").contains(operation)) {
             throw new AwsException(VALIDATION, "Operation must be one of ADD, REMOVE, REPLACE", 400);
         }
-        ObjectNode list = customDomainList(id, region);
+        ObjectNode list = customDomainList(id, region).deepCopy();
         Map<String, String> stored = new LinkedHashMap<>();
         for (JsonNode domain : list.path("Domains")) {
             stored.put(domainKey(JsonNodes.asText(domain)), JsonNodes.asText(domain));
@@ -352,7 +359,7 @@ public class Route53ResolverService {
     public synchronized ObjectNode listFirewallDomains(JsonNode request, String region) {
         String id = requireText(request, "FirewallDomainListId", VALIDATION);
         JsonNode max = request.get("MaxResults");
-        if (max != null && !max.isNull() && (!max.isIntegralNumber() || JsonNodes.intValue(max) < 1
+        if (max != null && !max.isNull() && (!max.isIntegralNumber() || !JsonNodes.canConvertToInt(max) || JsonNodes.intValue(max) < 1
                 || JsonNodes.intValue(max) > 5000)) {
             throw new AwsException(VALIDATION, "MaxResults must be an integer between 1 and 5000", 400);
         }
@@ -360,11 +367,16 @@ public class Route53ResolverService {
             throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
                     + "Route 53 Resolver DNS Firewall managed list.", 400);
         }
+        String nextToken = text(request, "NextToken");
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
+                    + "for this firewall domain list", 400);
+        }
         ObjectNode list = customDomainList(id, region);
         List<String> domains = new ArrayList<>();
         list.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
         return page(domains, domain -> domain, max == null || max.isNull() ? 100 : JsonNodes.intValue(max),
-                text(request, "NextToken"), "firewall-domains/" + id, "Domains", ArrayNode::add,
+                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add,
                 token -> new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
                         + "for this firewall domain list", 400));
     }

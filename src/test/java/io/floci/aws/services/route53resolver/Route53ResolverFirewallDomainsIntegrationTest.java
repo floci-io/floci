@@ -164,4 +164,42 @@ class Route53ResolverFirewallDomainsIntegrationTest {
                     .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
         }
     }
+
+    @Test
+    void bareAsteriskIsAcceptedAndListedAsIs() {
+        String id = newList("fdl-star");
+        update(id, "ADD", "[\"*\",\"a.com\"]");
+        listsExactly(id, "*", "a.com.");
+    }
+
+    @Test
+    void nonTextDomainsAreRefused() {
+        String id = newList("fdl-nontext");
+        for (String operation : new String[] {"ADD", "REPLACE"}) {
+            for (String domains : new String[] {"[null]", "[1]", "[true]", "[[\"a.com\"]]"}) {
+                Route53ResolverRequests.call("UpdateFirewallDomains", "{\"FirewallDomainListId\":\"" + id
+                        + "\",\"Operation\":\"" + operation + "\",\"Domains\":" + domains + "}", AUTH)
+                        .statusCode(400).body("__type", equalTo("ValidationException"));
+            }
+        }
+        listsExactly(id);
+    }
+
+    @Test
+    void maxResultsOutsideIntRangeIsRefused() {
+        String id = newList("fdl-max");
+        for (String max : new String[] {"4294967297", "0", "5001"}) {
+            Route53ResolverRequests.call("ListFirewallDomains", "{\"FirewallDomainListId\":\"" + id
+                    + "\",\"MaxResults\":" + max + "}", AUTH)
+                    .statusCode(400).body("__type", equalTo("ValidationException"));
+        }
+    }
+
+    @Test
+    void emptyNextTokenIsValidationException() {
+        String id = newList("fdl-empty-token");
+        Route53ResolverRequests.call("ListFirewallDomains", "{\"FirewallDomainListId\":\"" + id
+                + "\",\"NextToken\":\"\"}", AUTH)
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+    }
 }
