@@ -414,7 +414,10 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
         return List.copyOf(lb.getInstanceIds());
     }
 
-    /** The health of each requested instance, or of every registered instance when none is named. */
+    /**
+     * Returns health for the named instances, or for current registrations when no IDs are supplied.
+     * Both forms omit terminated instances.
+     */
     public Map<String, ElbClassicHealthChecker.InstanceHealth> describeInstanceHealth(
             String region, String name, List<String> instanceIds) {
         ClassicLoadBalancer lb = requireLoadBalancer(region, name);
