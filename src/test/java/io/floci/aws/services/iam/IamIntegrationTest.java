@@ -933,6 +933,7 @@ class IamIntegrationTest {
     void listUsers() {
         given()
             .formParam("Action", "ListUsers")
+            .formParam("MaxItems", 1000)
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
@@ -1016,6 +1017,7 @@ class IamIntegrationTest {
     void listRoles() {
         given()
             .formParam("Action", "ListRoles")
+            .formParam("MaxItems", 1000)
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
@@ -1484,6 +1486,7 @@ class IamIntegrationTest {
         given()
             .formParam("Action", "ListPolicies")
             .formParam("Scope", "Local")
+            .formParam("MaxItems", 1000)
             .header("Authorization",
                     "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/iam/aws4_request")
         .when()
