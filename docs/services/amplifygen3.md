@@ -24,6 +24,15 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `PutEnvironmentVariables` | Sets environment variables. |
 | `ListEnvironmentVariables` | Lists environment variables, in pages. |
 | `DeleteEnvironmentVariables` | Deletes environment variables. |
+| `PutIdentityProviderConfig` | Sets the identity provider of an app. |
+| `GetIdentityProviderConfig` | Returns the identity provider of an app, without its client secret. |
+| `DeleteIdentityProviderConfig` | Deletes the identity provider of an app that no environment uses. |
+| `RotateIdentityProviderSecret` | Replaces the client secret of the identity provider. |
+| `EnableAccessControl` | Has the visitors of an environment sign in. |
+| `UpdateAccessControl` | Changes which deployments need a sign-in and who is let in. |
+| `DisableAccessControl` | Makes an environment public again. |
+| `GetAccessControl` | Returns the access control of an environment. |
+| `ListAccessControls` | Lists the access control of an app's environments, in pages. |
 | `ListPlanViolations` | Lists what of the account does not fit a plan. |
 | `CreateSourceUpload` | Creates an upload and the URL to put its zip to. |
 | `ListSourceUploads` | Lists the uploads of the Region, in pages. |
@@ -172,6 +181,32 @@ curl -H "Host: www.shop.test" http://localhost:4566/
 - A redirect to a host alone keeps the path and query of the visitor. AWS does not document that.
 - `GetDomainConnectUrl` answers `UNSUPPORTED`, since Floci works with no registrar.
 - With TLS enabled, a domain under a local suffix is added to Floci's server certificate.
+
+### Access control
+
+Visitors of an environment with access control sign in first, with the identity provider of the app:
+
+```bash
+aws amplifygen3 put-identity-provider-config --app-name shop --identity-provider-name pool \
+  --identity-provider-config "Oidc={IssuerUrl=https://cognito-idp.us-east-1.amazonaws.com/$POOL,ClientId=$ID,ClientSecret=$SECRET}"
+aws amplifygen3 enable-access-control --app-name shop --environment-name preview
+```
+
+- The issuer of a user pool on AWS names Floci's pool with that ID. Another provider needs an `https` issuer that
+  answers within 3 seconds, with its endpoints at `https` URLs too.
+- The callback URL is `https://auth.amplify.app/callback`. For a site opened by its local name it has that name's
+  scheme, suffix and port, such as `http://auth.amplify.localhost.floci.io:4566/callback`. Add the one you use to the
+  client of the provider.
+- Floci asks the provider for the scope `openid`. For another, such as `openid email` for a rule on `email`, set `scope`
+  in `AuthorizeRequestParams`. AWS does not document the scope it asks for.
+- With IAM Identity Center the visitor enters the name of a user of the identity store. It has no passwords, so Floci
+  checks none. The session lasts 8 hours, which is Floci's own choice.
+- With `NON_ACTIVE_DEPLOYMENTS` a page that skew protection keeps on an older deployment needs a sign-in for its files.
+- A change is in effect at once. `EnableAccessControl` answers `ENABLING`, a new rule `UPDATING`, and after
+  `DisableAccessControl` nothing of the settings is left.
+- Sessions are kept in memory, so after a restart visitors sign in again. AWS does not document the names of its
+  cookies. Floci's are `amplify-session` and `amplify-visitor`.
+- The client secret is kept with Floci's other data. No secret of it shows up in Secrets Manager.
 
 ## CloudFormation
 

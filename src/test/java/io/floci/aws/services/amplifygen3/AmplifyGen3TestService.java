@@ -21,7 +21,8 @@ import static org.mockito.Mockito.mock;
 /** Gen 3's own services on in-memory storage. */
 public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domains, Gen3DeploymentStore deployments,
                                      Gen3DomainStore store, AccountAwareStorageBackend<Gen3Domain> stored,
-                                     Route53Service route53, AmplifyDomainStore hosting, AcmService acm) {
+                                     Route53Service route53, AmplifyDomainStore hosting, AcmService acm,
+                                     Gen3AccessStore access) {
 
     public static AmplifyGen3Service create(String account, String region, CloudWatchLogsService logs, Clock clock) {
         return create(account, region, logs, clock, 0).gen3();
@@ -39,11 +40,13 @@ public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domain
         AccountAwareStorageBackend<Gen3Domain> stored = AccountAwareStorageBackend.inMemory(account);
         Gen3DomainStore store = new Gen3DomainStore(stored, deployments, new DomainDns(route53, validationWait, clock),
                 clock);
+        Gen3AccessStore access = new Gen3AccessStore(AccountAwareStorageBackend.inMemory(account),
+                AccountAwareStorageBackend.inMemory(account));
         AmplifyGen3Service gen3 = new AmplifyGen3Service(AccountAwareStorageBackend.inMemory(account), deployments,
-                store, logs, regions, clock);
+                store, access, logs, regions, clock);
         AmplifyDomainStore hosting = mock(AmplifyDomainStore.class);
         return new AmplifyGen3TestService(gen3, new Gen3Domains(gen3, deployments, store, hosting, acm,
                 mock(TlsCertificateManager.class), regions, JacksonConfig.jsonMapper()), deployments, store, stored,
-                route53, hosting, acm);
+                route53, hosting, acm, access);
     }
 }
