@@ -122,8 +122,9 @@
 # src/main/resources/aws/tagging-request-shapes.json, the Resource Groups Tagging API request constraints of the tag
 # policy operations, is generated from botocore's model by tools/aws/regen_tagging_shapes.py.
 # src/main/resources/aws/opensearch-request-shapes.json and elasticsearch-request-shapes.json, the request constraints of
-# the VPC endpoint access and cross-cluster connection operations of the OpenSearch Service API and of its legacy one,
-# are generated from botocore's two models by tools/aws/regen_opensearch_shapes.py and regen_elasticsearch_shapes.py.
+# the VPC endpoint access, cross-cluster connection and package operations of the OpenSearch Service API and of its
+# legacy one, are generated from botocore's two models by tools/aws/regen_opensearch_shapes.py and
+# regen_elasticsearch_shapes.py.
 # src/main/resources/aws/route53-request-shapes.json, the Route 53 request constraints of the CIDR collection operations
 # and the elements their XML bodies name list items by, is generated from botocore's Route 53 model by
 # tools/aws/regen_route53_shapes.py.

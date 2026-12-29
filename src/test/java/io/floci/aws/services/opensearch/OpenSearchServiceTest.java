@@ -89,7 +89,8 @@ class OpenSearchServiceTest {
         regionResolver = new RegionResolver(US_EAST_1, ACCOUNT);
         domainStore = AccountAwareStorageBackend.inMemory(ACCOUNT);
         service = new OpenSearchService(domainStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)));
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
     }
 
     @Test
@@ -345,7 +346,8 @@ class OpenSearchServiceTest {
         wal.load();
         AccountAwareStorageBackend<Domain> walStore = new AccountAwareStorageBackend<>(wal, null, ACCOUNT);
         OpenSearchService walService = new OpenSearchService(walStore, config, regionResolver, domainManager,
-                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)));
+                new OpenSearchConnectionStore(new InMemoryStorageFactory(ACCOUNT)),
+                new OpenSearchPackageStore(new InMemoryStorageFactory(ACCOUNT)));
         CountDownLatch starting = new CountDownLatch(1);
         CountDownLatch refusing = new CountDownLatch(1);
         Mockito.doAnswer(invocation -> {
