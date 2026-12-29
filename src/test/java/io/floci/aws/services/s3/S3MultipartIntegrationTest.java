@@ -1684,7 +1684,7 @@ class S3MultipartIntegrationTest {
     }
 
     @Test
-    @Order(41)
+    @Order(42)
     void completeMultipartUploadRejectsABodyOfOnlyWhitespace() {
         String key = "blank-complete.bin";
         String newUploadId = given()
@@ -1707,7 +1707,7 @@ class S3MultipartIntegrationTest {
     }
 
     @Test
-    @Order(42)
+    @Order(43)
     void cleanUp() {
         given().when().delete("/" + BUCKET + "/copy-of-multipart.bin").then().statusCode(204);
         given().when().delete("/" + BUCKET + "/" + KEY).then().statusCode(204);
