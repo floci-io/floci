@@ -231,7 +231,8 @@ class Gen3BuilderTest {
     private Gen3Deployment withBackend(String migrations) {
         return new Gen3Deployment("000000000000", REGION, "shop", "preview", "d1", "arn", "up",
                 Gen3Deployment.SOURCE_CODE, null, Map.of(), Map.of(), Gen3Deployment.IN_PROGRESS, null, null, 0, 0.0,
-                null, null, null, null, new Gen3Deployment.Backend("main", migrations, null, null, null));
+                null, null, null, null, new Gen3Deployment.Backend("main", migrations, null, null, null, false,
+                        null));
     }
 
     private Path buildRepository(List<Commit> cloned) throws IOException {

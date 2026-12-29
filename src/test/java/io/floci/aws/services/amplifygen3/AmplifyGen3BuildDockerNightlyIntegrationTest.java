@@ -217,6 +217,14 @@ class AmplifyGen3BuildDockerNightlyIntegrationTest {
                 .body("Steps.Build.Status", equalTo("SUCCEEDED"));
         logOf("/build", first, "[migrate] Applied 20260101000000_notes");
 
+        JsonPath deployed = ended(first, "SUCCEEDED").extract().jsonPath();
+        String key = deployed.getString("Branch.Backend.PublishableKeyId");
+        String value = gen3().queryParam("branchArn", deployed.getString("Branch.BranchArn")).when()
+                .get("/branches/api-keys/" + key).then().statusCode(200).body("Status", equalTo("ACTIVE"))
+                .extract().path("ApiKey");
+        assertEquals(value, deployed.getString(
+                "EnvironmentVariables.find { it.Key == 'AMPLIFY_BACKEND_PUBLISHABLE_KEY' }.Value"));
+
         String branch = "/apps/" + app + "/environments/preview/branches/source-upload";
         JsonPath connection = gen3().when().get(branch).then().statusCode(200)
                 .body("Backend.Status", equalTo("READY")).extract().jsonPath()
