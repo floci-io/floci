@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor the Security Hub request constraints used by findings import and retrieval."""
+"""Vendor the Security Hub request constraints of findings, insights, action targets and automation rules."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,7 +8,11 @@ import request_shapes
 
 MODEL = Path("securityhub/2018-10-26")
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/securityhub-request-shapes.json"
-OPERATIONS = ("BatchImportFindings", "GetFindings")
+OPERATIONS = ("BatchImportFindings", "GetFindings",
+              "CreateInsight", "GetInsights", "UpdateInsight",
+              "CreateActionTarget", "DescribeActionTargets", "UpdateActionTarget",
+              "CreateAutomationRule", "BatchGetAutomationRules", "BatchUpdateAutomationRules",
+              "BatchDeleteAutomationRules")
 
 # Keep the model fields this service validates. Other ASFF fields have separate checks or are
 # preserved without interpretation; walking the entire model would reject unrelated content.
@@ -24,10 +28,6 @@ MEMBERS = {
     "FindingProviderFields": ("Confidence", "Criticality", "Severity", "RelatedFindings", "Types"),
     "FindingProviderSeverity": ("Label",),
     "GetFindingsRequest": ("Filters", "MaxResults"),
-    "AwsSecurityFindingFilters": ("ComplianceAssociatedStandardsId", "RecordState",
-                                  "WorkflowStatus", "ComplianceStatus", "ComplianceSecurityControlId",
-                                  "ProductArn", "AwsAccountId", "Region"),
-    "StringFilter": ("Value", "Comparison"),
 }
 
 
@@ -36,7 +36,7 @@ def prepare(model: dict) -> dict:
         shape = model["shapes"][name]
         members = shape["members"]
         shape["members"] = {field: members[field] for field in included}
-    return model
+    return request_shapes.body_members(OPERATIONS)(model)
 
 
 def main(argv: list[str] | None = None) -> int:
