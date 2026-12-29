@@ -155,12 +155,6 @@ public class NativeDynamoDbTableService {
         Throughput throughput = request.provisionedThroughput();
         requireNoThroughputOnDemand(billingMode, throughput != null);
 
-        if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
-            throw new AwsException("ValidationException",
-                    "One or more parameter values were invalid: Table is being created with a stream "
-                    + "disabled, UpdateViewType should not be specified", 400);
-        }
-
         // Held from the store, so no other call changes the new table before its settings are flushed.
         synchronized (dynamoDbService.tableControlLock(tableName, region)) {
             TableDefinition table = dynamoDbService.createTable(tableName, request.keySchema(),
@@ -169,7 +163,10 @@ public class NativeDynamoDbTableService {
                     throughput != null ? throughput.writeCapacityUnits() : null,
                     request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
                     billingMode, region, initialStatus,
-                    () -> requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region));
+                    () -> {
+                        requireStreamViewTypeOfNewTable(settings);
+                        requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region);
+                    });
 
             table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
 
@@ -774,6 +771,17 @@ public class NativeDynamoDbTableService {
         table.setStreamEnabled(true);
         table.setStreamArn(sd.getStreamArn());
         table.setStreamViewType(viewType);
+    }
+
+    private static void requireStreamViewTypeOfNewTable(TableSettings settings) {
+        if (Boolean.TRUE.equals(settings.streamEnabled()) && settings.streamViewType() == null) {
+            throw DynamoDbService.invalidParameter(
+                    "Table is being created with a stream enabled, UpdateViewType is required");
+        }
+        if (Boolean.FALSE.equals(settings.streamEnabled()) && settings.streamViewType() != null) {
+            throw DynamoDbService.invalidParameter(
+                    "Table is being created with a stream disabled, UpdateViewType should not be specified");
+        }
     }
 
     private static void requireCreateWarmThroughput(CreateTableRequest request, boolean onDemand, String region) {
