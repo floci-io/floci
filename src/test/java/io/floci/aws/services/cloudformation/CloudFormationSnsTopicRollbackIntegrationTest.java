@@ -34,16 +34,16 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     @Test
     void aLaterFailureGivesTheTopicItsPreviousSettingsAndSubscribers() {
         SnsClient sns = stack.client(SnsClient.builder());
-        Stack created = stack.create(topicTemplate("1024", "before", "Q1", false));
-        String topic = output(created, "TopicArn");
-        String firstQueue = output(created, "Q1Arn");
+        String before = "\"MaximumMessageSize\": 1024, \"DisplayName\": \"before\", " + subscriber("+15555550100");
+        String topic = output(stack.create(SnsTopicTemplates.topic(before, false)), "Arn");
 
-        stack.update(topicTemplate("2048", "after", "Q2", true), "UPDATE_ROLLBACK_COMPLETE");
+        String after = "\"MaximumMessageSize\": 2048, \"DisplayName\": \"after\", " + subscriber("+15555550101");
+        stack.update(SnsTopicTemplates.topic(after, true), "UPDATE_ROLLBACK_COMPLETE");
 
         Map<String, String> attributes = sns.getTopicAttributes(request -> request.topicArn(topic)).attributes();
         assertEquals("1024", attributes.get("MaximumMessageSize"));
         assertEquals("before", attributes.get("DisplayName"));
-        assertEquals(List.of(firstQueue), endpoints(sns, topic));
+        assertEquals(List.of("+15555550100"), endpoints(sns, topic));
     }
 
     // Catches: a topic update that only added a subscriber kept it after the rollback, as the update took
@@ -51,10 +51,10 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
     @Test
     void aSubscriberAddedByAFailedUpdateIsTakenBack() {
         SnsClient sns = stack.client(SnsClient.builder());
-        Stack created = stack.create(subscriberTemplate(false, false));
-        String topic = output(created, "TopicArn");
+        String topic = output(stack.create(SnsTopicTemplates.topic("\"MaximumMessageSize\": 1024", false)), "Arn");
 
-        stack.update(subscriberTemplate(true, true), "UPDATE_ROLLBACK_COMPLETE");
+        stack.update(SnsTopicTemplates.topic("\"MaximumMessageSize\": 1024, " + subscriber("+15555550100"), true),
+                "UPDATE_ROLLBACK_COMPLETE");
 
         assertEquals(List.of(), endpoints(sns, topic));
         assertEquals("1024", sns.getTopicAttributes(request -> request.topicArn(topic)).attributes()
@@ -97,37 +97,8 @@ class CloudFormationSnsTopicRollbackIntegrationTest {
                 .map(Subscription::endpoint).toList();
     }
 
-    private static String topicTemplate(String size, String displayName, String queue, boolean fail) {
-        return """
-                {
-                  "Resources": {
-                    "Q1": {"Type": "AWS::SQS::Queue"},
-                    "Q2": {"Type": "AWS::SQS::Queue"},
-                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {
-                      "MaximumMessageSize": %s, "DisplayName": "%s",
-                      "Subscription": [{"Protocol": "sqs", "Endpoint": {"Fn::GetAtt": ["%s", "Arn"]}}]}}%s
-                  },
-                  "Outputs": {
-                    "TopicArn": {"Value": {"Ref": "Topic"}},
-                    "Q1Arn": {"Value": {"Fn::GetAtt": ["Q1", "Arn"]}}
-                  }
-                }
-                """.formatted(size, displayName, queue, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
-    }
-
-    private static String subscriberTemplate(boolean subscribed, boolean fail) {
-        String subscription = subscribed
-                ? ", \"Subscription\": [{\"Protocol\": \"sqs\", \"Endpoint\": {\"Fn::GetAtt\": [\"Q1\", \"Arn\"]}}]"
-                : "";
-        return """
-                {
-                  "Resources": {
-                    "Q1": {"Type": "AWS::SQS::Queue"},
-                    "Topic": {"Type": "AWS::SNS::Topic", "Properties": {"MaximumMessageSize": 1024%s}}%s
-                  },
-                  "Outputs": {"TopicArn": {"Value": {"Ref": "Topic"}}}
-                }
-                """.formatted(subscription, fail ? CfnStackWaits.failingResourceAfter("Topic") : "");
+    private static String subscriber(String number) {
+        return "\"Subscription\": [{\"Protocol\": \"sms\", \"Endpoint\": \"%s\"}]".formatted(number);
     }
 
     private static String subscriptionTemplate(String color, String setting, boolean fail) {
