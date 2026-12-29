@@ -3000,6 +3000,14 @@ public class EksClusterManager
     }
 
     /**
+     * Whether the cluster's pods resolve names through Floci's embedded DNS: k3s hands them the resolver file
+     * naming it ({@link #podResolvConf}), unless the cluster sets the kubelet's resolv-conf itself.
+     */
+    public boolean podsResolveThroughFloci(Cluster cluster) {
+        return podResolvConf(resolveCallerArgs(cluster)) != null;
+    }
+
+    /**
      * Floci's embedded DNS server, when the cluster's node resolves through it: embedded DNS is on for EKS, so
      * the node gets it as its resolver, and the server is running and reachable from the cluster's Docker network.
      */
