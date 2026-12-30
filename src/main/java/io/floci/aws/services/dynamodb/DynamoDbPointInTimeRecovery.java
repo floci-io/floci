@@ -267,6 +267,25 @@ final class DynamoDbPointInTimeRecovery {
         return itemsAt(accountId, storageKey, liveItems, changes -> window(table, changes).latest(), underItemLock);
     }
 
+    /**
+     * The items at {@code requestTime}, or at the current time when a write has trimmed the history past
+     * {@code requestTime}, and that time. It is picked under the history lock, as in {@link #itemsAtLatest}.
+     */
+    PointInTime itemsAtRequestOrNow(String accountId, String storageKey, Map<String, JsonNode> liveItems,
+                                    Instant requestTime,
+                                    BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
+        return itemsAt(accountId, storageKey, liveItems, changes -> historyCovers(changes, requestTime)
+                ? requestTime : clock.instant().truncatedTo(ChronoUnit.MILLIS), underItemLock);
+    }
+
+    /**
+     * Whether the history holds every change after {@code time}. A restore needs only those, so it may start at the
+     * time of the last change dropped, 1 ms before historyStart.
+     */
+    private static boolean historyCovers(Changes changes, Instant time) {
+        return changes.historyStart == null || !time.isBefore(changes.historyStart.minusMillis(1));
+    }
+
     private PointInTime itemsAt(String accountId, String storageKey, Map<String, JsonNode> liveItems,
                                 Function<Changes, Instant> timeOf,
                                 BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
@@ -280,9 +299,7 @@ final class DynamoDbPointInTimeRecovery {
         try {
             synchronized (changes) {
                 time = timeOf.apply(changes);
-                // A restore needs only the changes after its time, so it may start at the time of the last change
-                // dropped, 1 ms before historyStart.
-                if (changes.historyStart != null && time.isBefore(changes.historyStart.minusMillis(1))) {
+                if (!historyCovers(changes, time)) {
                     throw new HistoryUnavailableException(time, changes.historyStart);
                 }
                 changes.activeReaders++;

@@ -5745,7 +5745,6 @@ public class DynamoDbService implements AccountPurgeable {
                         withPointInTimeStart(storageKey, table)).earliest())) {
             throw invalidExportTime(incrementalExport);
         }
-        Instant time = exportTime != null ? exportTime : startTime;
 
         String exportId = DynamoDbBackupArns.timedId(startTime);
         String exportArn = regionResolver.buildArn("dynamodb", tableRegion, regionResolver.getAccountId(), "table/" + table.getTableName() + "/export/" + exportId);
@@ -5762,8 +5761,8 @@ public class DynamoDbService implements AccountPurgeable {
         if (incrementalExport) {
             desc.setIncrementalExportSpecification(new IncrementalExportSpecification(epochSeconds(exportFromTime),
                     epochSeconds(exportToTime), incremental.viewType() != null ? incremental.viewType() : "NEW_AND_OLD_IMAGES"));
-        } else {
-            desc.setExportTime(epochSeconds(time));
+        } else if (exportTime != null) {
+            desc.setExportTime(epochSeconds(exportTime));
         }
         desc.setStartTime(epochSeconds(startTime));
         desc.setClientToken(clientToken);
@@ -5775,13 +5774,22 @@ public class DynamoDbService implements AccountPurgeable {
         Map<String, JsonNode> liveItems = tableItems != null ? tableItems : Map.of();
         List<JsonNode> snapshot;
         try {
-            snapshot = incrementalExport
-                    ? DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(regionResolver.getAccountId(),
-                            storageKey, liveItems, exportFromTime, exportToTime,
-                            (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
-                            "NEW_IMAGE".equals(incremental.viewType()))
-                    : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
-                            (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+            if (incrementalExport) {
+                snapshot = DynamoDbExportRecords.records(pointInTimeRecovery.changesBetween(
+                        regionResolver.getAccountId(), storageKey, liveItems, exportFromTime, exportToTime,
+                        (itemKey, read) -> withItemLock(storageKey, itemKey, read)), table,
+                        "NEW_IMAGE".equals(incremental.viewType()));
+            } else if (exportTime != null) {
+                snapshot = pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, exportTime,
+                        (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+            } else {
+                // Picked under the history lock: writes after the request time can trim the history past it.
+                DynamoDbPointInTimeRecovery.PointInTime exported = pointInTimeRecovery.itemsAtRequestOrNow(
+                        regionResolver.getAccountId(), storageKey, liveItems, startTime,
+                        (itemKey, read) -> withItemLock(storageKey, itemKey, read));
+                desc.setExportTime(epochSeconds(exported.time()));
+                snapshot = exported.items();
+            }
         } catch (DynamoDbPointInTimeRecovery.HistoryUnavailableException e) {
             throw invalidExportTime(incrementalExport);
         }

@@ -48,6 +48,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -6306,6 +6307,60 @@ class DynamoDbServiceTest {
         Matcher refused = Pattern.compile("RestoreDateTime '([^']+)'").matcher(e.getMessage());
         assertTrue(refused.find(), e.getMessage());
         assertRefusedOutsideTheWindowItNames(e, Instant.parse(refused.group(1)));
+    }
+
+    @Test
+    void exportWithoutExportTimeTakesTheTimeItReadsWhenWritesTrimTheHistoryPastTheRequestTime() {
+        String region = "us-east-1";
+        AtomicReference<Runnable> afterNextReading = new AtomicReference<>();
+        Clock writesAfterNextReading = new Clock() {
+            @Override
+            public Instant instant() {
+                Instant now = clock.instant();
+                Runnable writes = afterNextReading.getAndSet(null);
+                if (writes != null) {
+                    writes.run();
+                }
+                return now;
+            }
+
+            @Override
+            public ZoneId getZone() {
+                return clock.getZone();
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+        };
+        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300,
+                writesAfterNextReading, Runnable::run);
+        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        svc.updateContinuousBackups("Users", true, null, region);
+        for (int i = 0; i < 45; i++) {
+            svc.putItem("Users", largeUser("u" + i % 5, i), null, null, null, region, null);
+        }
+        // More than 16 MiB lands between the export's reading of the time and its read of the history.
+        afterNextReading.set(() -> {
+            for (int i = 0; i < 42; i++) {
+                svc.putItem("Users", largeUser("u" + i % 5, 100 + i), null, null, null, region, null);
+            }
+        });
+
+        ExportDescription export = svc.exportTable(Map.of("TableArn", USERS_ARN, "S3Bucket", "bucket"), null, null,
+                region, UNCHECKED_CALLER);
+
+        Instant requestTime = DynamoDbTimestamps.instantOf(export.getStartTime());
+        assertTrue(requestTime.isBefore(svc.describeContinuousBackups("Users", region).window().earliest()),
+                "the writes trimmed the history past the request time");
+        assertTrue(DynamoDbTimestamps.instantOf(export.getExportTime()).isAfter(requestTime));
+        ExportDescription described = svc.describeExport(export.getExportArn());
+        assertEquals("COMPLETED", described.getExportStatus());
+        assertEquals(5L, described.getItemCount());
     }
 
     /** A refused restore names a window that does not hold the time it refused. */
