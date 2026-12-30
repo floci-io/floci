@@ -23643,7 +23643,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private static void validateNetworkInterfaceId(String id) {
         if (!id.startsWith("eni-")) {
-            throw new AwsException("InvalidNetworkInterfaceID.Malformed",
+            throw new AwsException("InvalidNetworkInterfaceId.Malformed",
                     "Invalid id: \"" + id + "\" (expecting \"eni-...\")", 400);
         }
     }
