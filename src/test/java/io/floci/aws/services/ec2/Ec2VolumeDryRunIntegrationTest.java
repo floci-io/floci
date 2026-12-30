@@ -121,6 +121,8 @@ class Ec2VolumeDryRunIntegrationTest {
             "delete-missing-volume, InvalidVolume.NotFound",
             "delete-malformed-volume, InvalidParameterValue",
             "create-volume-in-a-missing-zone, InvalidZone.NotFound",
+            "create-volume-in-a-bare-hyphen-zone, InvalidZone.NotFound",
+            "create-volume-in-a-non-ascii-zone, InvalidZone.NotFound",
             "detach-available-volume, InvalidVolume.NotAttached",
             "create-volume-with-reserved-tag, InvalidParameterValue",
             "tag-missing-volume, InvalidVolume.NotFound",
@@ -141,10 +143,11 @@ class Ec2VolumeDryRunIntegrationTest {
 
     /**
      * A zone name of the Region's shape is not refused as a missing zone, whether or not Floci models it: AWS has
-     * zones past the three Floci models ({@code us-east-1f}) and Local Zones ({@code us-east-1-bos-1a}).
+     * zones past the three Floci models ({@code us-east-1f}), Local Zones ({@code us-east-1-bos-1a}) and Wavelength
+     * Zones ({@code us-east-1-wl1-bos-wlz-1}).
      */
     @ParameterizedTest
-    @ValueSource(strings = {"f", "-bos-1a"})
+    @ValueSource(strings = {"f", "-bos-1a", "-wl1-bos-wlz-1"})
     void aDryRunCreateVolumeInAZoneNameOfTheRegionsShapeIsAnsweredWithDryRunOperation(String suffix) {
         List<String> before = volumes();
         String region = zone.substring(0, zone.length() - 1);
@@ -231,6 +234,10 @@ class Ec2VolumeDryRunIntegrationTest {
             case "delete-malformed-volume" -> request("DeleteVolume", "VolumeId", "vol-xyz");
             case "create-volume-in-a-missing-zone" -> request("CreateVolume",
                     "AvailabilityZone", zone.substring(0, zone.length() - 1) + "zz", "Size", "1");
+            case "create-volume-in-a-bare-hyphen-zone" -> request("CreateVolume",
+                    "AvailabilityZone", zone.substring(0, zone.length() - 1) + "-", "Size", "1");
+            case "create-volume-in-a-non-ascii-zone" -> request("CreateVolume",
+                    "AvailabilityZone", zone.substring(0, zone.length() - 1) + "\u00e9", "Size", "1");
             case "attach-volume-in-use" -> request("AttachVolume", "VolumeId", attachedVolumeId,
                     "InstanceId", instanceId, "Device", "/dev/xvdh");
             case "detach-available-volume" -> request("DetachVolume", "VolumeId", availableVolumeId);

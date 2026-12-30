@@ -3286,14 +3286,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
+     * A Local Zone's name after its Region id ({@code -bos-1a} in {@code us-east-1-bos-1a}), or a Wavelength Zone's
+     * ({@code -wl1-bos-wlz-1} in {@code us-east-1-wl1-bos-wlz-1}).
+     */
+    private static final Pattern LOCAL_OR_WAVELENGTH_ZONE_SUFFIX =
+            Pattern.compile("^-(?:[a-z]{3}-[0-9]+[a-z]|wl[0-9]+-[a-z]{3}-wlz-[0-9]+)$");
+
+    /**
      * Refuses a CreateVolume in a zone of the Region no AWS zone name can have, such as {@code us-east-1zz}, with
-     * InvalidZone.NotFound, as AWS refuses it, its dry run included (measured). Any zone name of the Region's shape
-     * (the Region id and a letter, or a Local Zone's {@code us-east-1-bos-1a}) is accepted, as before, whether or
-     * not Floci models it; so is a request that names no zone, or a zone of another Region (not measured).
+     * InvalidZone.NotFound, as AWS refuses it, its dry run included (measured). A zone name of the Region's shape
+     * (the Region id and an ASCII letter, or a Local or Wavelength Zone's, {@code us-east-1-bos-1a}) is accepted, as
+     * before, whether or not Floci models it; so is a request that names no zone, or a zone of another Region (not
+     * measured).
      */
     public static void requireVolumeZone(String region, String zone) {
-        if (isSet(zone) && region != null && zone.startsWith(region) && !zone.startsWith(region + "-")
-                && !AvailabilityZones.isZoneOf(zone, region)) {
+        if (isSet(zone) && region != null && zone.startsWith(region) && !AvailabilityZones.isZoneOf(zone, region)
+                && !LOCAL_OR_WAVELENGTH_ZONE_SUFFIX.matcher(zone.substring(region.length())).matches()) {
             throw new AwsException("InvalidZone.NotFound", "The zone '" + zone + "' does not exist.", 400);
         }
     }
