@@ -1534,8 +1534,8 @@ final class CognitoAuthFlowHandler {
     }
 
     /**
-     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that removes it only
-     * once its answer is right.
+     * As {@link #consumeUserAuthSession}, but leaves the session in place, for a caller that takes it only
+     * once the answer's hash or the answer itself is right.
      */
     private UserAuthSession findUserAuthSession(UserPool pool, UserPoolClient client, String session,
                                                 String expectedChallenge) {
