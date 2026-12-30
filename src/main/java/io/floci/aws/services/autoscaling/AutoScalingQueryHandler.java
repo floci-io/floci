@@ -16,6 +16,7 @@ import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
+import io.floci.aws.services.autoscaling.model.InstanceRefreshRollback;
 import io.floci.aws.services.autoscaling.model.LaunchConfiguration;
 import io.floci.aws.services.autoscaling.model.LaunchConfigurationBlockDeviceMapping;
 import io.floci.aws.services.autoscaling.model.LifecycleHook;
@@ -55,11 +56,14 @@ public class AutoScalingQueryHandler {
 
     private final AutoScalingService service;
     private final AutoScalingNotifications notifications;
+    private final AutoScalingReconciler reconciler;
 
     @Inject
-    AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications) {
+    AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications,
+                            AutoScalingReconciler reconciler) {
         this.service = service;
         this.notifications = notifications;
+        this.reconciler = reconciler;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -83,6 +87,8 @@ public class AutoScalingQueryHandler {
                 case "DeleteWarmPool"               -> handleDeleteWarmPool(p, region);
                 case "StartInstanceRefresh"         -> handleStartInstanceRefresh(p, region);
                 case "DescribeInstanceRefreshes"    -> handleDescribeInstanceRefreshes(p, region);
+                case "CancelInstanceRefresh"        -> handleCancelInstanceRefresh(p, region);
+                case "RollbackInstanceRefresh"      -> handleRollbackInstanceRefresh(p, region);
                 case "CreateOrUpdateTags"           -> handleCreateOrUpdateTags(p, region);
                 case "DeleteTags"                   -> handleDeleteTags(p, region);
                 case "DescribeTags"                 -> handleDescribeTags(p, region);
@@ -470,13 +476,32 @@ public class AutoScalingQueryHandler {
     private Response handleStartInstanceRefresh(MultivaluedMap<String, String> p, String region) {
         InstanceRefresh refresh = service.startInstanceRefresh(region,
                 p.getFirst("AutoScalingGroupName"), parseInstanceRefresh(p));
+        return refreshIdResponse("StartInstanceRefresh", refresh.getInstanceRefreshId());
+    }
+
+    private Response handleCancelInstanceRefresh(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("CancelInstanceRefresh", p);
+        String asgName = p.getFirst("AutoScalingGroupName");
+        reconciler.recoverRefreshLaunches(region, asgName);
+        return refreshIdResponse("CancelInstanceRefresh", service.cancelInstanceRefresh(region, asgName,
+                !Boolean.FALSE.equals(nullableBoolParam(p, "WaitForTransitioningInstances"))));
+    }
+
+    private Response handleRollbackInstanceRefresh(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("RollbackInstanceRefresh", p);
+        String asgName = p.getFirst("AutoScalingGroupName");
+        reconciler.recoverRefreshLaunches(region, asgName);
+        return refreshIdResponse("RollbackInstanceRefresh", service.rollbackInstanceRefresh(region, asgName));
+    }
+
+    private Response refreshIdResponse(String action, String instanceRefreshId) {
         return ok(new XmlBuilder()
-                .start("StartInstanceRefreshResponse", NS)
-                  .start("StartInstanceRefreshResult")
-                    .elem("InstanceRefreshId", refresh.getInstanceRefreshId())
-                  .end("StartInstanceRefreshResult")
+                .start(action + "Response", NS)
+                  .start(action + "Result")
+                    .elem("InstanceRefreshId", instanceRefreshId)
+                  .end(action + "Result")
                   .raw(AwsQueryResponse.responseMetadata())
-                .end("StartInstanceRefreshResponse").build());
+                .end(action + "Response").build());
     }
 
     private Response handleDescribeInstanceRefreshes(MultivaluedMap<String, String> p, String region) {
@@ -519,6 +544,15 @@ public class AutoScalingQueryHandler {
         }
         appendDesiredConfigurationXml(xml, refresh);
         appendPreferencesXml(xml, refresh);
+        InstanceRefreshRollback rollback = refresh.getRollback();
+        if (rollback != null) {
+            xml.start("RollbackDetails")
+               .elem("RollbackReason", rollback.reason())
+               .elem("RollbackStartTime", ISO_FMT.format(rollback.startTime()))
+               .elem("PercentageCompleteOnRollback", intString(rollback.percentageComplete()))
+               .elem("InstancesToUpdateOnRollback", intString(rollback.instancesToUpdate()))
+               .end("RollbackDetails");
+        }
         xml.end("member");
     }
 
