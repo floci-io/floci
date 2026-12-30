@@ -8,7 +8,6 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.path.json.JsonPath;
-import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -26,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.previewUpdate;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
@@ -222,13 +222,13 @@ class CloudFormationAppConfigIntegrationTest {
         properties(renamed, "Profile").put("Name", "renamed");
         properties(renamed, "Strategy").put("GrowthFactor", 50);
         assertEquals(Map.of("App", "False", "Env", "False", "Profile", "False", "Strategy", "False"),
-                replacements(stack, "renamed", template(renamed, false)));
+                previewUpdate(stack, "renamed", template(renamed, false)));
 
         Map<String, Object> moved = first();
         properties(moved, "Profile").put("LocationUri", "ssm-parameter://orders-settings");
         properties(moved, "Strategy").put("Name", "immediate");
         assertEquals(Map.of("Profile", "True", "Strategy", "True"),
-                replacements(stack, "moved", template(moved, false)));
+                previewUpdate(stack, "moved", template(moved, false)));
 
         deleteStack(stack);
     }
@@ -352,22 +352,6 @@ class CloudFormationAppConfigIntegrationTest {
                 .anyMatch(event -> logicalId.equals(event.get("LogicalResourceId"))
                         && physicalId.equals(event.get("PhysicalResourceId"))
                         && status.equals(event.get("ResourceStatus")));
-    }
-
-    /** The {@code Replacement} a change set to {@code template} reports, by logical id. */
-    private static Map<String, String> replacements(String stack, String changeSet, String template) {
-        cfn("CreateChangeSet", stack).formParam("ChangeSetName", changeSet).formParam("ChangeSetType", "UPDATE")
-                .formParam("TemplateBody", template).post("/").then().statusCode(200);
-        XmlPath body = cfn("DescribeChangeSet", stack).formParam("ChangeSetName", changeSet).post("/")
-                .then().statusCode(200).extract().xmlPath();
-        List<String> logicalIds = body.getList(
-                "**.findAll { it.name() == 'ResourceChange' }.LogicalResourceId", String.class);
-        List<String> values = body.getList("**.findAll { it.name() == 'ResourceChange' }.Replacement", String.class);
-        Map<String, String> replacements = new LinkedHashMap<>();
-        for (int i = 0; i < logicalIds.size(); i++) {
-            replacements.put(logicalIds.get(i), values.get(i));
-        }
-        return replacements;
     }
 
     private static RequestSpecification appconfig() {

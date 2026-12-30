@@ -1717,7 +1717,9 @@ last stable one. An update that replaced a resource rolls back anyway, as AWS do
 those. From `UPDATE_FAILED`:
 
 - Another update with `DisableRollback=true`, also with the same template, updates what the failed one
-  did not get to. Without `DisableRollback` it is refused with `ValidationError`.
+  did not get to. Without `DisableRollback` it is refused with `ValidationError`. What the failed update
+  did not get to is compared with the last stable state: the update makes a replacement the failed one
+  did not make, and one that goes back to the stable template replaces nothing.
 - `RollbackStack` returns the stack to the state from before the failed update and settles it in
   `UPDATE_ROLLBACK_COMPLETE`. From any other status than `UPDATE_FAILED` and `CREATE_FAILED` it is refused
   with `ValidationError`.
@@ -1727,7 +1729,8 @@ When a second update fails too, `RollbackStack` goes back to the state from befo
 resource that both changed, and that the second did not return to its stable properties, cannot follow
 when its rollback needs the state Floci saved as it changed it: it is left `UPDATE_FAILED` and the stack
 settles in `UPDATE_ROLLBACK_FAILED`, where `ContinueUpdateRollback` can skip it. A change set created in
-`UPDATE_FAILED` lists what the new template changes, without the resources it will retry. Rolling back an
+`UPDATE_FAILED` lists what the new template changes, compared in the same way, and also a resource that
+the failed update did not get to and that still has what an earlier failed one gave it. Rolling back an
 update deletes what it created whatever its `DeletionPolicy`, and the response of `RollbackStack` carries
 no `OperationId`.
 

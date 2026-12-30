@@ -785,6 +785,27 @@ class EventsCfnProvisionerTest {
         assertEquals("old-bus|original", previous.getPhysicalId());
     }
 
+    /** What the rule had before an earlier paused update changed it, unless the failed one could not be undone. */
+    @ParameterizedTest
+    @CsvSource(nullValues = "none", value = {"none, false, paused", "none, true, paused", "attempted, false, paused",
+            "attempted, true, attempted"})
+    void aFailedUpdateKeepsTheSnapshotOfAnEarlierPausedOne(String attempt, boolean undoFailed, String kept) {
+        StackResource previous = priorRule(true);
+        previous.getAttributes().put(CfnRollback.UPDATED_SINCE_PAUSE_ATTR, "true");
+        previous.getAttributes().put(RULE_TARGETS_SNAPSHOT_ATTR, "paused");
+        StackResource attempted = priorRule(true);
+        if (attempt != null) {
+            attempted.getAttributes().put(RULE_TARGETS_SNAPSHOT_ATTR, attempt);
+        }
+        if (undoFailed) {
+            attempted.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR, "restore unavailable");
+        }
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+
+        assertEquals(kept, previous.getAttributes().get(RULE_TARGETS_SNAPSHOT_ATTR));
+    }
+
     @Test
     void aFailedRollbackWithoutAnAttemptSnapshotDoesNotReviveACommittedSnapshot() {
         StackResource previous = priorRule(true);
