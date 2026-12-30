@@ -8,6 +8,8 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -124,6 +126,55 @@ class CloudWatchErrorMessagesIntegrationTest {
         } else {
             assertEquals(message, error.path("message").asString(), what + " message");
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"query", "json", "cbor"})
+    void omittedMetricStreamParametersUseValidationErrorsOnEveryProtocol(String protocol) throws Exception {
+        Map<String, String> complete = form("Name", "test-stream", "FirehoseArn", "firehose", "RoleArn", "role",
+                "OutputFormat", "json");
+        for (String member : new String[] {"Name", "FirehoseArn", "RoleArn", "OutputFormat"}) {
+            Map<String, String> input = new LinkedHashMap<>(complete);
+            input.remove(member);
+            assertStreamValidation(protocol, "PutMetricStream", input,
+                    Character.toLowerCase(member.charAt(0)) + member.substring(1));
+        }
+        for (String action : new String[] {"GetMetricStream", "DeleteMetricStream",
+                "StartMetricStreams", "StopMetricStreams"}) {
+            assertStreamValidation(protocol, action, form(), action.endsWith("Streams") ? "names" : "name");
+        }
+    }
+
+    private static void assertStreamValidation(String protocol, String action, Map<String, String> input,
+                                               String member) throws Exception {
+        String message = "1 validation error detected: Value null at '" + member
+                + "' failed to satisfy constraint: Member must not be null";
+        if ("query".equals(protocol)) {
+            Response xml = cw(action, flatten(input)).when().post("/");
+            assertEquals(400, xml.statusCode(), action);
+            assertEquals("ValidationError", xml.xmlPath().getString("ErrorResponse.Error.Code"), action);
+            assertEquals(message, xml.xmlPath().getString("ErrorResponse.Error.Message"), action);
+            return;
+        }
+        ObjectNode request = JSON.createObjectNode();
+        input.forEach(request::put);
+        if ("json".equals(protocol)) {
+            Response json = given().contentType("application/x-amz-json-1.0").header("Authorization", CW_SCOPE)
+                    .header("X-Amz-Target", "GraniteServiceVersion20100801." + action).body(request.toString())
+                    .when().post("/");
+            assertEquals(400, json.statusCode(), action);
+            assertEquals("ValidationError;Sender", json.header("x-amzn-query-error"), action);
+            assertMessage(action + " JSON", JSON.readTree(json.asByteArray()),
+                    "com.amazon.coral.validate#ValidationException", message);
+            return;
+        }
+        Response cbor = given().contentType("application/cbor").accept("application/cbor")
+                .header("smithy-protocol", "rpc-v2-cbor").body(CBOR.writeValueAsBytes(request))
+                .when().post("/service/GraniteServiceVersion20100801/operation/" + action);
+        assertEquals(400, cbor.statusCode(), action);
+        assertEquals("ValidationError;Sender", cbor.header("x-amzn-query-error"), action);
+        assertMessage(action + " CBOR", CBOR.readTree(cbor.asByteArray()),
+                "com.amazon.coral.validate#ValidationException", message);
     }
 
     /** SetAlarmState's ResourceNotFound carries no message, and the missing alarm is not created. */

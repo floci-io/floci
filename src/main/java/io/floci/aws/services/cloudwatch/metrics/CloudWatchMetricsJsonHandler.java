@@ -45,6 +45,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -982,12 +983,13 @@ public class CloudWatchMetricsJsonHandler {
             stream.setTags(tags);
         }
 
-        MetricStream stored = metricStreamsService.putMetricStream(stream, region);
+        MetricStream stored = metricStreamsAsException(() -> metricStreamsService.putMetricStream(stream, region));
         return Response.ok(objectMapper.createObjectNode().put("Arn", stored.getArn())).build();
     }
 
     private Response handleGetMetricStream(JsonNode request, String region) {
-        MetricStream stream = metricStreamsService.getMetricStream(JsonNodes.asText(request.path("Name"), null), region);
+        MetricStream stream = metricStreamsAsException(() -> metricStreamsService.getMetricStream(
+                JsonNodes.asText(request.path("Name"), null), region));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Arn", stream.getArn());
         response.put("Name", stream.getName());
@@ -1034,7 +1036,8 @@ public class CloudWatchMetricsJsonHandler {
     }
 
     private Response handleDeleteMetricStream(JsonNode request, String region) {
-        metricStreamsService.deleteMetricStream(JsonNodes.asText(request.path("Name"), null), region);
+        metricStreamsAsException(() -> metricStreamsService.deleteMetricStream(
+                JsonNodes.asText(request.path("Name"), null), region));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -1046,6 +1049,16 @@ public class CloudWatchMetricsJsonHandler {
     private Response handleStopMetricStreams(JsonNode request, String region) {
         metricStreamsAsException(() -> metricStreamsService.stopMetricStreams(nameListMember(request, "Names"), region));
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private static <T> T metricStreamsAsException(Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (AwsException e) {
+            throw "ValidationError".equals(e.getErrorCode())
+                    ? CloudWatchMetricsException.validationError(e.getMessage())
+                    : e;
+        }
     }
 
     /** The service speaks the Query protocol's ValidationError; JSON and CBOR bodies name it ValidationException. */
