@@ -345,8 +345,8 @@ MEASURED_RESOURCE_TAGS_ON_CREATE: dict[str, tuple[str, str]] = {
     "secretsmanager:CreateSecret": (
         "secretsmanager:TagResource",
         "In us-east-1 on 2026-12-30, a role whose only secretsmanager:TagResource grant required "
-        "aws:ResourceTag/team=blue created a secret tagged team=blue, and was refused secretsmanager:TagResource for one "
-        "tagged team=red. https://github.com/floci-io/floci/issues/12946#issuecomment-8228450968",
+        "aws:ResourceTag/team=blue created a secret tagged team=blue, and was refused "
+        "secretsmanager:TagResource for one tagged team=red. https://github.com/floci-io/floci/issues/12946#issuecomment-8228450968",
     ),
 }
 
