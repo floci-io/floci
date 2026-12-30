@@ -70,6 +70,35 @@ Floci follows a layered design:
 
 ---
 
+## Shared Code (floci-core)
+
+Every Floci emulator builds on [floci-core](https://github.com/floci-io/floci-core). Code that is not specific
+to AWS (storage, Docker containers, host ports, DNS, TLS, configuration keys, init hooks, XML and JSON setup)
+belongs there; wire formats, error codes, ARNs and service catalogs stay here. Before you write or change such
+code, also when it is a private helper inside a service, look for it in floci-core:
+
+1. **It is in the version of `floci-core.version` in `pom.xml`.** Use it. What only this emulator needs goes in a
+   thin wrapper or subclass, not in a copy.
+2. **It is only on floci-core's `main` or in a pull request there.** It cannot be used yet. Keep the local class,
+   fix bugs in floci-core first, and add the class to [#12918](https://github.com/floci-io/floci/issues/12918).
+3. **It is not in floci-core, and another emulator needs it or has a copy.** Write it here so that it can move, and
+   add it to [floci-core#48](https://github.com/floci-io/floci-core/issues/48), or open an issue there when it
+   needs a discussion.
+
+In cases 2 and 3, add a `Shared code:` paragraph that links the issue to the class Javadoc:
+
+```java
+/**
+ * Hands out host ports from a range.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
+ */
+```
+
+After an update of `floci-core.version`, `grep -rn "Shared code:" src/main/java` lists the copies to check. A pull
+request that replaces one deletes it with the tests that floci-core already has.
+
 ## Package Layout
 
 - `io.floci.aws.config`
@@ -616,10 +645,11 @@ Treat release workflows as critical infrastructure.
 
 1. Identify service and protocol
 2. Locate an existing implementation to mirror
-3. Check config impact
-4. Check storage impact
-5. Check documentation impact
-6. Define the minimal useful test plan
+3. For infrastructure code, check floci-core first ([Shared Code](#shared-code-floci-core))
+4. Check config impact
+5. Check storage impact
+6. Check documentation impact
+7. Define the minimal useful test plan
 
 ### Before finishing
 
@@ -639,6 +669,7 @@ Treat release workflows as critical infrastructure.
 - Producing inconsistent URLs or ARNs
 - Testing only with raw HTTP
 - Introducing unnecessary new patterns
+- Writing infrastructure code that floci-core already has
 - Adding type-specific code to `CfnResourceDispatcher` instead of a per-service
   provisioner
 - Setting a CloudFormation resource's physical id but not its `Fn::GetAtt`
