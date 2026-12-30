@@ -214,6 +214,13 @@ AWS::EC2::Subnet	PrivateDnsNameOptionsOnLaunch	accepted and ignored
 AWS::EC2::VPC	Ipv4IpamPoolId	accepted and ignored
 AWS::EC2::VPC	Ipv4NetmaskLength	accepted and ignored
 AWS::EC2::VPC	VpcEncryptionControl	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv4IpamPoolId	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv4NetmaskLength	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6CidrBlock	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6CidrBlockNetworkBorderGroup	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6IpamPoolId	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6NetmaskLength	accepted and ignored
+AWS::EC2::VPCCidrBlock	Ipv6Pool	accepted and ignored
 AWS::EC2::VPCEndpoint	DnsOptions	accepted and ignored
 AWS::EC2::VPCEndpoint	ResourceConfigurationArn	accepted and ignored
 AWS::EC2::VPCEndpoint	ServiceNetworkArn	accepted and ignored

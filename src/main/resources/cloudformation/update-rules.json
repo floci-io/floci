@@ -760,6 +760,13 @@
     "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "VpcEncryptionControl/InternetGatewayExclusion", "VpcEncryptionControl/EgressOnlyInternetGatewayExclusion", "VpcEncryptionControl/NatGatewayExclusion", "VpcEncryptionControl/VirtualPrivateGatewayExclusion", "VpcEncryptionControl/VpcPeeringExclusion", "VpcEncryptionControl/LambdaExclusion", "VpcEncryptionControl/VpcLatticeExclusion", "VpcEncryptionControl/ElasticFileSystemExclusion"],
     "types": {"CidrBlock": "string", "CidrBlockAssociations": "array", "DefaultNetworkAcl": "string", "DefaultSecurityGroup": "string", "EnableDnsHostnames": "boolean", "EnableDnsSupport": "boolean", "InstanceTenancy": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6CidrBlocks": "array", "Tags": "array", "VpcEncryptionControl": "object", "VpcId": "string"}
   },
+  "AWS::EC2::VPCCidrBlock": {
+    "primaryIdentifier": ["Id", "VpcId"],
+    "readOnly": ["Id", "Ipv6AddressAttribute", "IpSource"],
+    "writeOnly": ["Ipv4IpamPoolId", "Ipv4NetmaskLength", "Ipv6IpamPoolId", "Ipv6NetmaskLength"],
+    "required": ["VpcId"],
+    "types": {"AmazonProvidedIpv6CidrBlock": "boolean", "CidrBlock": "string", "Id": "string", "IpSource": "string", "Ipv4IpamPoolId": "string", "Ipv4NetmaskLength": "integer", "Ipv6AddressAttribute": "string", "Ipv6CidrBlock": "string", "Ipv6CidrBlockNetworkBorderGroup": "string", "Ipv6IpamPoolId": "string", "Ipv6NetmaskLength": "integer", "Ipv6Pool": "string", "VpcId": "string"}
+  },
   "AWS::EC2::VPCEndpoint": {
     "primaryIdentifier": ["Id"],
     "readOnly": ["NetworkInterfaceIds", "CreationTimestamp", "DnsEntries", "Id"],

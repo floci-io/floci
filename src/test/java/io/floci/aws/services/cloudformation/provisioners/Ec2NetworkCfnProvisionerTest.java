@@ -18,6 +18,9 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.model.VpcCidrBlockAssociation;
+import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -75,6 +78,7 @@ class Ec2NetworkCfnProvisionerTest {
     private static final String NAT_ID = "nat-0123456789abcdef0";
     private static final String TGW_ID = "tgw-0123456789abcdef0";
     private static final String ASSOC_ID = "rtbassoc-0123456789abcdef0";
+    private static final String CIDR_ASSOC_ID = "vpc-cidr-assoc-0123456789abcdef0";
     private static final String ALLOC_ID = "eipalloc-0123456789abcdef0";
     private static final String PUBLIC_IP = "54.0.0.1";
     private static final String PREFIX_LIST_ID = "pl-0123456789abcdef0";
@@ -265,6 +269,119 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals(Set.of("Id"), r.getAttributes().keySet());
     }
 
+    private static Vpc vpcHolding(VpcCidrBlockAssociation... associations) {
+        Vpc vpc = new Vpc();
+        vpc.setVpcId(VPC_ID);
+        vpc.setCidrBlockAssociationSet(new ArrayList<>(List.of(associations)));
+        return vpc;
+    }
+
+    private ObjectNode cidrBlockProps(String cidrBlock) {
+        return mapper.createObjectNode().put("VpcId", VPC_ID).put("CidrBlock", cidrBlock);
+    }
+
+    @Test
+    void aVpcCidrBlockAssociatesItsIpv4BlockAndSetsItsId() {
+        when(ec2.associateVpcCidrBlock(REGION, VPC_ID, "100.64.0.0/16"))
+                .thenReturn(new VpcCidrBlockAssociation(CIDR_ASSOC_ID, "100.64.0.0/16"));
+        StackResource r = resource("AWS::EC2::VPCCidrBlock", "Block");
+
+        provisioner.provision(r, cidrBlockProps("100.64.0.0/16"), ctx());
+
+        assertEquals(CIDR_ASSOC_ID, r.getPhysicalId());
+        assertEquals(Map.of("Id", CIDR_ASSOC_ID), r.getAttributes());
+    }
+
+    @Test
+    void aVpcCidrBlockAssociatesAnAmazonProvidedIpv6Block() {
+        when(ec2.associateAmazonProvidedIpv6CidrBlock(REGION, VPC_ID))
+                .thenReturn(new VpcIpv6CidrBlockAssociation(CIDR_ASSOC_ID, "2600:1f18:1:200::/56", REGION));
+        StackResource r = resource("AWS::EC2::VPCCidrBlock", "Block");
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID)
+                .put("AmazonProvidedIpv6CidrBlock", true), ctx());
+
+        assertEquals(CIDR_ASSOC_ID, r.getPhysicalId());
+        assertEquals(Map.of("Id", CIDR_ASSOC_ID, "IpSource", "amazon", "Ipv6AddressAttribute", "public"),
+                r.getAttributes());
+        verify(ec2, never()).associateVpcCidrBlock(any(), any(), any());
+    }
+
+    @Test
+    void aVpcCidrBlockFromAnIpamPoolIsAssociatedAsAssociateVpcCidrBlockDoesWithoutABlock() {
+        when(ec2.associateVpcCidrBlock(REGION, VPC_ID, null))
+                .thenReturn(new VpcCidrBlockAssociation(CIDR_ASSOC_ID, null));
+        StackResource r = resource("AWS::EC2::VPCCidrBlock", "Block");
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID)
+                .put("Ipv4IpamPoolId", "ipam-pool-0123456789abcdef0").put("Ipv4NetmaskLength", 24), ctx());
+
+        assertEquals(CIDR_ASSOC_ID, r.getPhysicalId());
+        assertEquals(Map.of("Id", CIDR_ASSOC_ID), r.getAttributes());
+    }
+
+    @Test
+    void anUnchangedVpcCidrBlockIsKeptAndOneGoneOutOfBandIsAssociatedAnew() {
+        when(ec2.describeVpcs(REGION, List.of(VPC_ID), Map.of()))
+                .thenReturn(List.of(vpcHolding(new VpcCidrBlockAssociation(CIDR_ASSOC_ID, "100.64.0.0/16"))));
+        ObjectNode props = cidrBlockProps("100.64.0.0/16");
+        StackResource same = prior("AWS::EC2::VPCCidrBlock", "Block", CIDR_ASSOC_ID, Map.of("Id", CIDR_ASSOC_ID));
+
+        same = ProvisionContexts.provisionUpdate(provisioner, same, props, ctx(CIDR_ASSOC_ID, props));
+
+        assertEquals(CIDR_ASSOC_ID, same.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(same));
+        verify(ec2, never()).associateVpcCidrBlock(any(), any(), any());
+
+        when(ec2.describeVpcs(REGION, List.of(VPC_ID), Map.of())).thenReturn(List.of(vpcHolding()));
+        when(ec2.associateVpcCidrBlock(REGION, VPC_ID, "100.64.0.0/16"))
+                .thenReturn(new VpcCidrBlockAssociation("vpc-cidr-assoc-new", "100.64.0.0/16"));
+        StackResource gone = prior("AWS::EC2::VPCCidrBlock", "Block", CIDR_ASSOC_ID, Map.of("Id", CIDR_ASSOC_ID));
+        gone = ProvisionContexts.provisionUpdate(provisioner, gone, props, ctx(CIDR_ASSOC_ID, props));
+        assertEquals("vpc-cidr-assoc-new", gone.getPhysicalId());
+    }
+
+    @Test
+    void aChangedVpcCidrBlockIsReplacedAndTheRollbackPutsThePriorOneBack() {
+        when(ec2.describeVpcs(REGION, List.of(VPC_ID), Map.of()))
+                .thenReturn(List.of(vpcHolding(new VpcCidrBlockAssociation(CIDR_ASSOC_ID, "100.64.0.0/16"))));
+        when(ec2.associateVpcCidrBlock(REGION, VPC_ID, "100.65.0.0/16"))
+                .thenReturn(new VpcCidrBlockAssociation("vpc-cidr-assoc-new", "100.65.0.0/16"));
+        ObjectNode before = mapper.createObjectNode().put("VpcId", VPC_ID).put("AmazonProvidedIpv6CidrBlock", true);
+        Map<String, String> ipv6Attributes = Map.of("Id", CIDR_ASSOC_ID, "IpSource", "amazon",
+                "Ipv6AddressAttribute", "public");
+        StackResource r = prior("AWS::EC2::VPCCidrBlock", "Block", CIDR_ASSOC_ID, ipv6Attributes);
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, cidrBlockProps("100.65.0.0/16"), ctx(CIDR_ASSOC_ID, before));
+
+        assertEquals("vpc-cidr-assoc-new", r.getPhysicalId());
+        assertFalse(r.getAttributes().containsKey("IpSource"));
+        assertFalse(r.getAttributes().containsKey("Ipv6AddressAttribute"));
+        assertEquals(CIDR_ASSOC_ID, provisioner.updateCleanupPhysicalId(r));
+        verify(ec2, never()).disassociateVpcCidrBlock(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(r));
+        verify(ec2).disassociateVpcCidrBlock(REGION, "vpc-cidr-assoc-new");
+        verify(ec2, never()).disassociateVpcCidrBlock(REGION, CIDR_ASSOC_ID);
+        assertEquals(CIDR_ASSOC_ID, r.getPhysicalId());
+        assertEquals(ipv6Attributes, r.getAttributes());
+    }
+
+    @Test
+    void aStubbedVpcCidrBlockOfAnOlderFlociIsAssociatedOnTheNextUpdate() {
+        ObjectNode props = cidrBlockProps("100.64.0.0/16");
+        when(ec2.describeVpcs(REGION, List.of(VPC_ID), Map.of())).thenReturn(List.of(vpcHolding()));
+        when(ec2.associateVpcCidrBlock(REGION, VPC_ID, "100.64.0.0/16"))
+                .thenReturn(new VpcCidrBlockAssociation(CIDR_ASSOC_ID, "100.64.0.0/16"));
+        StackResource r = prior("AWS::EC2::VPCCidrBlock", "Block", "Block-1a2b3c4d",
+                Map.of("Arn", "arn:aws:stub:::Block"));
+
+        r = ProvisionContexts.provisionUpdate(provisioner, r, props, ctx("Block-1a2b3c4d", props));
+
+        assertEquals(CIDR_ASSOC_ID, r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+    }
+
     @Test
     void routePassesEveryTargetAndExposesTheDestinationAsCidrBlock() {
         StackResource r = resource("AWS::EC2::Route", "Default");
@@ -382,6 +499,8 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2).deleteRouteTable(REGION, RTB_ID);
         verify(ec2).deleteNatGateway(REGION, NAT_ID);
         verify(ec2).disassociateRouteTable(REGION, ASSOC_ID);
+        provisioner.delete("AWS::EC2::VPCCidrBlock", CIDR_ASSOC_ID, REGION);
+        verify(ec2).disassociateVpcCidrBlock(REGION, CIDR_ASSOC_ID);
 
         doThrow(new AwsException("InvalidSubnetID.NotFound", "gone", 400)).when(ec2).deleteSubnet(REGION, "subnet-gone");
         assertDoesNotThrow(() -> provisioner.delete("AWS::EC2::Subnet", "subnet-gone", REGION));
@@ -1534,6 +1653,8 @@ class Ec2NetworkCfnProvisionerTest {
                         "AWS::EC2::SubnetRouteTableAssociation requires RouteTableId"),
                 new Case("AWS::EC2::SubnetRouteTableAssociation", mapper.createObjectNode().put("RouteTableId", RTB_ID),
                         "AWS::EC2::SubnetRouteTableAssociation requires SubnetId"),
+                new Case("AWS::EC2::VPCCidrBlock", mapper.createObjectNode().put("CidrBlock", "100.64.0.0/16"),
+                        "AWS::EC2::VPCCidrBlock requires VpcId"),
                 new Case("AWS::EC2::NatGateway", mapper.createObjectNode().put("AllocationId", ALLOC_ID), "AWS::EC2::NatGateway requires SubnetId"),
                 new Case("AWS::EC2::Route", mapper.createObjectNode().put("DestinationCidrBlock", "0.0.0.0/0"), "AWS::EC2::Route requires RouteTableId"),
                 new Case("AWS::EC2::Route", mapper.createObjectNode().put("RouteTableId", RTB_ID),
@@ -1548,6 +1669,7 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).createSubnet(any(), any(), any(), any(), any());
         verify(ec2, never()).createRouteTable(any(), any());
         verify(ec2, never()).associateRouteTable(any(), any(), any());
+        verify(ec2, never()).associateVpcCidrBlock(any(), any(), any());
         verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 any());
         verify(ec2, never()).createNatGateway(any(), any(), any(), any(), any(), any(), any(), any(), any());
