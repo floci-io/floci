@@ -7343,6 +7343,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
     }
 
+    /**
+     * The filter names the DescribeNetworkInterfaces API reference lists, plus {@code tag-value}, which
+     * matchesFilters answers for every resource; {@code tag:<key>} rides on tag-key. Every name here has
+     * a matching arm in matchesFilters.
+     */
+    private static final Set<String> NETWORK_INTERFACE_FILTERS = Set.of(
+            "addresses.association.owner-id", "addresses.association.public-ip",
+            "addresses.primary", "addresses.private-ip-address",
+            "association.allocation-id", "association.association-id", "association.ip-owner-id",
+            "association.public-dns-name", "association.public-ip",
+            "attachment.attach-time", "attachment.attachment-id", "attachment.delete-on-termination",
+            "attachment.device-index", "attachment.instance-id", "attachment.instance-owner-id",
+            "attachment.status", "availability-zone", "availability-zone-id", "description",
+            "group-id", "group-name", "interface-type", "ipv6-addresses.ipv6-address", "mac-address",
+            "network-interface-id", "operator.managed", "operator.principal", "owner-id",
+            "private-dns-name", "private-ip-address", "requester-id", "requester-managed",
+            "source-dest-check", "status", "subnet-id", "tag-key", "tag-value", "vpc-id");
+
     private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
     private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
 
@@ -20023,6 +20041,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(pattern -> normalizedValue.matches(wildcardToRegex(pattern)));
     }
 
+    private boolean matchesPrimaryAssociation(NetworkInterface ni,
+                                              Function<NetworkInterfaceAssociation, String> attribute,
+                                              List<String> values) {
+        return ni.getPrivateIpAddresses().stream()
+                .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
+                        && matchesValue(values, attribute.apply(ip.getAssociation())));
+    }
+
     private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
                                       List<String> values) {
         NetworkInterfaceAttachment attachment = ni.getAttachment();
@@ -20388,14 +20414,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         matchesAttachment(ni, NetworkInterfaceAttachment::getInstanceOwnerId, values);
                 case "attachment.status" ->
                         matchesAttachment(ni, NetworkInterfaceAttachment::getStatus, values);
-                case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
-                                && ip.getAssociation().getIpOwnerId() != null
-                                && matchesValue(values, ip.getAssociation().getIpOwnerId()));
-                case "association.public-ip" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
-                                && ip.getAssociation().getPublicIp() != null
+                case "association.allocation-id" ->
+                        matchesPrimaryAssociation(ni, NetworkInterfaceAssociation::getAllocationId, values);
+                case "association.association-id" ->
+                        matchesPrimaryAssociation(ni, NetworkInterfaceAssociation::getAssociationId, values);
+                case "association.ip-owner-id" ->
+                        matchesPrimaryAssociation(ni, NetworkInterfaceAssociation::getIpOwnerId, values);
+                case "association.public-dns-name" ->
+                        matchesPrimaryAssociation(ni, NetworkInterfaceAssociation::getPublicDnsName, values);
+                case "association.public-ip" ->
+                        matchesPrimaryAssociation(ni, NetworkInterfaceAssociation::getPublicIp, values);
+                case "addresses.private-ip-address" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> matchesValue(values, ip.getPrivateIpAddress()));
+                case "addresses.primary" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> matchesValue(values, String.valueOf(ip.isPrimary())));
+                case "addresses.association.public-ip" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> ip.getAssociation() != null
                                 && matchesValue(values, ip.getAssociation().getPublicIp()));
+                case "addresses.association.owner-id" -> ni.getPrivateIpAddresses().stream()
+                        .anyMatch(ip -> ip.getAssociation() != null
+                                && matchesValue(values, ip.getAssociation().getIpOwnerId()));
+                case "availability-zone" -> matchesValue(values, ni.getAvailabilityZone());
+                case "availability-zone-id" -> ni.getAvailabilityZone() != null
+                        && matchesValue(values, AvailabilityZoneIds.forZoneName(region, ni.getAvailabilityZone()));
+                case "source-dest-check" -> matchesValue(values, String.valueOf(ni.isSourceDestCheck()));
+                case "requester-id" -> matchesValue(values, ni.getRequesterId());
+                case "group-name" -> ni.getGroups().stream()
+                        .anyMatch(g -> g != null && matchesValue(values, g.getGroupName()));
+                // No interface Floci holds has an operator, so none is managed and none has a principal.
+                case "operator.managed" -> matchesValue(values, "false");
+                case "operator.principal" -> false;
                 case "private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
@@ -21928,6 +21976,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             + "Expecting a value between 5 and 1000.", 400);
         }
         int offset = decodeToken(nextToken);
+        requireSupportedFilters(filterNames(filters), NETWORK_INTERFACE_FILTERS);
 
         // Phase 6: validate NetworkInterfaceId format
         for (String id : networkInterfaceIds) {

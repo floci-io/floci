@@ -672,6 +672,10 @@ reference describes. A name given twice counts as two filters, so `tag-key` with
 `tag-key` with `Team` find only the resources that carry both tag keys, and two `vpc-id` filters
 naming different VPCs find nothing.
 
+`DescribeNetworkInterfaces` applies every filter the API reference lists, and a name it does not list
+(`tag-value` is taken too) is `InvalidParameterValue` ("The filter '<name>' is invalid"). Floci models no
+managed interfaces, so `operator.managed=true` and `operator.principal` match none.
+
 ### Instances
 
 | Action | Description |
