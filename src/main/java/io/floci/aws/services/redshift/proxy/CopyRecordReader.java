@@ -25,13 +25,31 @@ final class CopyRecordReader {
     }
 
     CopyRecordReader(InputStream input, CopyStatementParser.S3CopyFrom spec, boolean wholeJson) {
-        this.input = new PushbackInputStream(input, 1);
+        this(new PushbackInputStream(input, 1), spec, wholeJson);
+    }
+
+    CopyRecordReader(PushbackInputStream input, CopyStatementParser.S3CopyFrom spec, boolean wholeJson) {
+        this.input = input;
         csv = spec.csv();
         json = spec.jsonAuto();
         jsonLines = !wholeJson;
         removeQuotes = spec.transforms().removeQuotes();
         String separator = spec.delimiter() != null ? spec.delimiter() : (csv ? "," : "|");
         delimiter = separator.getBytes(StandardCharsets.UTF_8)[0] & 0xff;
+    }
+
+    /** Skip logical CSV records, using the same quoting rules and physical line tracking as the data load. */
+    void skipCsvHeaders(int count) throws IOException {
+        for (int i = 0; i < count; i++) {
+            int[] heldMib = {0};
+            try {
+                if (next(wanted -> CopyEtlLoader.acquireTransformHeap(heldMib, wanted)) == null) {
+                    return;
+                }
+            } finally {
+                S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.release(heldMib[0]);
+            }
+        }
     }
 
     byte[] next() throws IOException {

@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -689,7 +690,7 @@ public final class S3CopySimulator {
             S3Object object = input.readObject(keys.get(i));
             byte[] data = object != null && object.getData() != null ? object.getData() : new byte[0];
             InputStream rawIn = new ByteArrayInputStream(data);
-            try (InputStream in = CopySourceInputStream.open(rawIn, spec.gzip())) {
+            try (PushbackInputStream in = new PushbackInputStream(CopySourceInputStream.open(rawIn, spec.gzip()), 1)) {
                 if (spec.jsonAuto()) {
                     List<String> targetCols = jsonColumns(spec, discoveredColumns);
                     CopyDataOutputStream copyDataOut = new CopyDataOutputStream(backendOut);
@@ -698,7 +699,11 @@ public final class S3CopySimulator {
                 } else {
                     // Every object has its own header, as in a parallel load of several files.
                     if (spec.headerLines() > 0) {
-                        skipLines(in, spec.headerLines());
+                        if (spec.csv()) {
+                            new CopyRecordReader(in, spec, false).skipCsvHeaders(spec.headerLines());
+                        } else {
+                            skipLines(in, spec.headerLines());
+                        }
                     }
                     InputStream source = in;
                     if (spec.transforms().any()) {

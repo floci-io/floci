@@ -1985,6 +1985,23 @@ class S3CopySimulatorTest {
     }
 
     @Test
+    void streamCopyInput_skipsQuotedMultilineCsvHeadersPerObject() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY people FROM 's3://wh/p/' CSV IGNOREHEADER 1");
+        when(s3.getObject("wh", "p/a.csv")).thenReturn(new S3Object("wh", "p/a.csv",
+                "\"col\n1\",col2\n1,hello\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        when(s3.getObject("wh", "p/b.csv")).thenReturn(new S3Object("wh", "p/b.csv",
+                "\"col\"\"2\r\nnext\",col2\r2,world\n".getBytes(StandardCharsets.UTF_8), "text/csv"));
+        S3CopySimulator.CopyInput input =
+                new S3CopySimulator.CopyInput(spec, List.of("p/a.csv", "p/b.csv"), s3, null, null, null, null);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        S3CopySimulator.streamCopyInput(input, out);
+
+        assertEquals("1,hello\n2,world\n", copyDataPayload(out.toByteArray()));
+    }
+
+    @Test
     void streamCopyInput_transformsAfterGzipDecodeAndHeaderSkip() throws Exception {
         CopyStatementParser.CopyTransforms transforms =
                 new CopyStatementParser.CopyTransforms(false, true, false, false, null);

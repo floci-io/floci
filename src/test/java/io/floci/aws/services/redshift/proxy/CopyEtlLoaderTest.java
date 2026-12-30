@@ -66,6 +66,59 @@ class CopyEtlLoaderTest {
     }
 
     @Test
+    void bulkDiagnosticsMapPastMultilineCsvHeaders() throws Exception {
+        runLoad("CSV IGNOREHEADER 1", "\"col\n1\",col2\n1,hello\nbad,value\n",
+                0, 1, true, 1207, "bad,value", 4, 2);
+    }
+
+    @Test
+    void cursorSkipsLogicalCsvHeadersAndKeepsPhysicalLineNumbers() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 2");
+        byte[] data = "\"first\r\nline\",h2\r\nsecond,h2\r1,hello\n".getBytes(StandardCharsets.UTF_8);
+        try (Cursor cursor = new Cursor(spec, data, null, null, null, null)) {
+            assertEquals("1,hello\n", new String(cursor.next(), StandardCharsets.UTF_8));
+            assertEquals(4, cursor.line());
+            assertNull(cursor.next());
+        }
+    }
+
+    @Test
+    void cursorSkipsCompressedCsvHeaderAndStopsAtEndOfFile() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data' CSV GZIP IGNOREHEADER 1");
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
+            gzip.write("\"first\nline\",h2\n1,hello".getBytes(StandardCharsets.UTF_8));
+        }
+        try (Cursor cursor = new Cursor(spec, compressed.toByteArray(), null, null, null, null)) {
+            assertEquals("1,hello\n", new String(cursor.next(), StandardCharsets.UTF_8));
+            assertEquals(3, cursor.line());
+            assertNull(cursor.next());
+        }
+
+        compressed.reset();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
+            gzip.write("\"first\nline\",h2".getBytes(StandardCharsets.UTF_8));
+        }
+        try (Cursor cursor = new Cursor(spec, compressed.toByteArray(), null, null, null, null)) {
+            assertNull(cursor.next());
+        }
+    }
+
+    @Test
+    void malformedCsvHeaderDoesNotLeakTheTransformMemoryBudget() {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 1");
+        int available = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits();
+        byte[] data = "\"unterminated\n1,hello\n".getBytes(StandardCharsets.UTF_8);
+        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                () -> new Cursor(spec, data, null, null, null, null));
+        assertEquals("22P04", error.sqlState());
+        assertEquals(available, S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits());
+    }
+
+    @Test
     void bulkDiagnosticsMapPastQuotedCsvNewlines() throws Exception {
         // PostgreSQL does not count a quoted LF before the first record establishes its line-ending mode.
         runLoad("CSV", "1,\"first\nsecond\"\nbad,value\n", 0, 1, true, 1207, "bad,value", 3, 2);

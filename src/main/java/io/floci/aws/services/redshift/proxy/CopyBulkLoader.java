@@ -199,12 +199,17 @@ final class CopyBulkLoader {
             this.scales = scales;
             source = CopySourceInputStream.open(new ByteArrayInputStream(data), spec.gzip());
             try {
-                S3CopySimulator.skipLines(source, spec.headerLines());
+                if (!spec.csv()) {
+                    S3CopySimulator.skipLines(source, spec.headerLines());
+                }
+                records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
+                if (spec.csv()) {
+                    records.skipCsvHeaders(spec.headerLines());
+                }
             } catch (IOException | RuntimeException exception) {
                 source.close();
                 throw exception;
             }
-            records = new CopyRecordReader(source, spec, !spec.transforms().toleratesErrors());
         }
 
         byte[] next() throws IOException {
@@ -215,10 +220,10 @@ final class CopyBulkLoader {
                 } catch (S3TransferException exception) {
                     releaseHeap();
                     raw = records.lastRecord();
-                    line = records.recordLine() + spec.headerLines();
+                    line = records.recordLine() + (spec.csv() ? 0 : spec.headerLines());
                     throw exception;
                 }
-                line = records.recordLine() + spec.headerLines();
+                line = records.recordLine() + (spec.csv() ? 0 : spec.headerLines());
                 if (raw == null) {
                     raw = new byte[0];
                     return null;
