@@ -6669,6 +6669,7 @@ class DynamoDbServiceTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().ttlChangeIntervalMs()).thenReturn(Duration.ofHours(1).toMillis());
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        when(config.services().dynamodb().pointInTimeHistoryMb()).thenReturn(16);
         StorageFactory storageFactory = mock(StorageFactory.class);
         when(storageFactory.create(anyString(), anyString(), any(TypeReference.class))).thenAnswer(
                 invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
@@ -6683,6 +6684,16 @@ class DynamoDbServiceTest {
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals("Time to live has been modified multiple times within a fixed interval", e.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void aPointInTimeHistorySizeBelowOneIsRefusedByItsName(int mb) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> DynamoDbService.pointInTimeHistoryBytes(mb));
+
+        assertEquals("floci.services.dynamodb.point-in-time-history-mb "
+                + "(FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB) must be at least 1, got: " + mb, e.getMessage());
     }
 
     private static List<String> userIds(DynamoDbService.PointInTimeState state) {

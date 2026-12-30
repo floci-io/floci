@@ -87,11 +87,6 @@ final class DynamoDbPointInTimeRecovery {
     private final ConcurrentHashMap<String, Changes> changesByTable = new ConcurrentHashMap<>();
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
-                                Duration latestLag, boolean persistentStore, Clock clock) {
-        this(store, defaultAccountId, latestLag, DEFAULT_MAX_HISTORY_BYTES, persistentStore, clock);
-    }
-
-    DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
                                 Duration latestLag, long maxHistoryBytes, boolean persistentStore, Clock clock) {
         if (maxHistoryBytes < 1) {
             throw new IllegalArgumentException(

@@ -82,6 +82,7 @@ class DynamoDbNativeBackendTest {
         when(config.services().dynamodb().streamShardCount()).thenReturn(1);
         when(config.services().dynamodb().streamMaxRecords()).thenReturn(1000);
         when(config.services().dynamodb().nativeEngine()).thenReturn(NativeEngine.V1);
+        when(config.services().dynamodb().pointInTimeHistoryMb()).thenReturn(16);
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, storageFactory, config);
         DynamoDbService service = new DynamoDbService(storageFactory, new RegionResolver(REGION, ACCOUNT), streams,
                 forwarder, null, mapper, config);

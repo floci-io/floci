@@ -1974,6 +1974,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         int latestRestorableLagSeconds();
 
         /**
+         * MiB of point-in-time recovery history each table keeps, at least 1. Past that, the oldest changes are
+         * dropped. AWS keeps every change for the whole recovery period.
+         * Env: FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB
+         */
+        @WithDefault("16")
+        int pointInTimeHistoryMb();
+
+        /**
          * Open shards in each DynamoDB stream of the native engine. An item's changes always go to the shard its
          * partition key picks, so they stay in order. AWS gives each table partition a shard of its own.
          * Env: FLOCI_SERVICES_DYNAMODB_STREAM_SHARD_COUNT

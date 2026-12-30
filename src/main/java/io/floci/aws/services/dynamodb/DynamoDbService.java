@@ -262,7 +262,8 @@ public class DynamoDbService implements AccountPurgeable {
                 config.services().dynamodb().gsiBackfillMs(),
                 WindowTimer.DELAYED),
              config.services().dynamodb().ttlChangeIntervalMs(),
-             engine(config), persistentPointInTimeStore(storageFactory));
+             engine(config), persistentPointInTimeStore(storageFactory),
+             pointInTimeHistoryBytes(config.services().dynamodb().pointInTimeHistoryMb()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
         this.unknownRegionsAllowed = config.partitions().allowUnknownRegions();
@@ -283,6 +284,14 @@ public class DynamoDbService implements AccountPurgeable {
 
     private static DynamoDbNativeEngine engine(EmulatorConfig config) {
         return DynamoDbNativeEngine.valueOf(config.services().dynamodb().nativeEngine().name());
+    }
+
+    static long pointInTimeHistoryBytes(int mb) {
+        if (mb < 1) {
+            throw new IllegalArgumentException("floci.services.dynamodb.point-in-time-history-mb "
+                    + "(FLOCI_SERVICES_DYNAMODB_POINT_IN_TIME_HISTORY_MB) must be at least 1, got: " + mb);
+        }
+        return mb * 1024L * 1024;
     }
 
     /**
@@ -337,7 +346,8 @@ public class DynamoDbService implements AccountPurgeable {
                     DynamoDbStreamService streamService) {
         this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
              streamService, null, null, null, 0, 0, 0, Clock.systemUTC(),
-             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine, false);
+             command -> Thread.ofVirtual().start(command), TableStateWindows.NONE, 0, engine, false,
+             DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -460,7 +470,8 @@ public class DynamoDbService implements AccountPurgeable {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
              vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, tableStateWindows,
-             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT, false);
+             ttlChangeIntervalMs, DynamoDbNativeEngine.DEFAULT, false,
+             DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -482,7 +493,8 @@ public class DynamoDbService implements AccountPurgeable {
                     TableStateWindows tableStateWindows,
                     long ttlChangeIntervalMs,
                     DynamoDbNativeEngine engine,
-                    boolean persistentPointInTimeStore) {
+                    boolean persistentPointInTimeStore,
+                    long maxPointInTimeHistoryBytes) {
         this.engine = engine;
         this.tableStateWindows = tableStateWindows;
         this.ttlChangeIntervalMs = ttlChangeIntervalMs;
@@ -492,7 +504,8 @@ public class DynamoDbService implements AccountPurgeable {
         this.importStore = importStore;
         this.backupStore = backupStore;
         this.pointInTimeRecovery = new DynamoDbPointInTimeRecovery(pointInTimeStore, regionResolver.getAccountId(),
-                Duration.ofSeconds(latestRestorableLagSeconds), persistentPointInTimeStore, clock);
+                Duration.ofSeconds(latestRestorableLagSeconds), maxPointInTimeHistoryBytes, persistentPointInTimeStore,
+                clock);
         this.clock = clock;
         this.keyUsage = new DynamoDbKeyUsage(clock);
         this.exportExecutor = exportExecutor;

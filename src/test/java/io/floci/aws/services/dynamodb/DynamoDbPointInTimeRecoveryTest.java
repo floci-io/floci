@@ -51,7 +51,8 @@ class DynamoDbPointInTimeRecoveryTest {
     private final MutableClock clock = new MutableClock();
     private final StorageBackend<String, PointInTimeChange> store = new InMemoryStorage<>();
     private final DynamoDbPointInTimeRecovery recovery =
-            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), false, clock);
+            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5),
+                    DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES, false, clock);
     private final TableDefinition table = new TableDefinition("Items",
             List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")));
     private final Map<String, JsonNode> live = new ConcurrentHashMap<>();
@@ -693,7 +694,8 @@ class DynamoDbPointInTimeRecoveryTest {
         try {
             AccountAwareStorageBackend<PointInTimeChange> history = openHistory(factory);
             DynamoDbPointInTimeRecovery uncapped =
-                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5), persistentStore, clock);
+                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5),
+                            DynamoDbPointInTimeRecovery.DEFAULT_MAX_HISTORY_BYTES, persistentStore, clock);
             for (int i = 0; i < 20; i++) {
                 uncapped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
                 clock.advance(Duration.ofSeconds(1));
