@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.redshift.proxy.RedshiftSuperSqlRewriter.SuperColumnResolver;
 import io.floci.aws.services.redshift.proxy.RedshiftSuperSqlRewriter.TableRef;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
@@ -83,13 +84,14 @@ final class SuperCatalogLookup {
         int pgTempCount = 0;
         for (TableRef ref : tables) {
             if (ref.schema() == null) {
-                unqualified.add(sqlLiteral(ref.table()));
+                unqualified.add(PostgresWire.quoteLiteral(ref.table()));
                 unqualifiedCount++;
             } else if ("pg_temp".equalsIgnoreCase(ref.schema())) {
-                pgTemp.add(sqlLiteral(ref.table()));
+                pgTemp.add(PostgresWire.quoteLiteral(ref.table()));
                 pgTempCount++;
             } else {
-                qualified.add("(" + sqlLiteral(ref.schema()) + ", " + sqlLiteral(ref.table()) + ")");
+                qualified.add("(" + PostgresWire.quoteLiteral(ref.schema()) + ", "
+                        + PostgresWire.quoteLiteral(ref.table()) + ")");
                 qualifiedCount++;
             }
         }
@@ -136,14 +138,5 @@ final class SuperCatalogLookup {
                 + String.join(" UNION ALL ", parts)
                 + ") AS s(nspname, relname, attname, is_super, attnum) "
                 + "ORDER BY s.nspname, s.relname, s.attnum";
-    }
-
-    /** Formats a SQL string literal safely under both {@code standard_conforming_strings} modes. */
-    static String sqlLiteral(String value) {
-        String escaped = value.replace("'", "''");
-        if (value.indexOf('\\') >= 0) {
-            return "E'" + escaped.replace("\\", "\\\\") + "'";
-        }
-        return "'" + escaped + "'";
     }
 }

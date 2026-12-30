@@ -1,8 +1,10 @@
 package io.floci.aws.services.redshift.proxy;
 
+import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.redshift.RedshiftAuditSql;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Kind;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Token;
+import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.Replacement;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -15,7 +17,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import static io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner.quoteIdentifier;
+import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.closingParen;
+import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
 
 /**
  * Rewrites Redshift PartiQL path navigation ({@code doc.a[0].b}, {@code doc['k']}, {@code JSON_PARSE(...).a})
@@ -64,9 +67,6 @@ public final class RedshiftSuperSqlRewriter {
         default List<String> allColumns(String schema, String table) {
             return List.of();
         }
-    }
-
-    private record Replacement(int start, int end, String text) {
     }
 
     private record LaxCast(String helperFn, String fullTypeSql, boolean hasModifier,
@@ -364,7 +364,7 @@ public final class RedshiftSuperSqlRewriter {
         if (i >= end || !isSymbol(tokens.get(i), "(")) {
             return;
         }
-        int close = findMatchingParen(tokens, i, end);
+        int close = closingParen(tokens, i, end);
         if (close < 0) {
             return;
         }
@@ -462,7 +462,7 @@ public final class RedshiftSuperSqlRewriter {
                 continue;
             }
             if (isSymbol(tok, "(")) {
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return;
                 }
@@ -516,7 +516,7 @@ public final class RedshiftSuperSqlRewriter {
             String cteName = tokens.get(i).identifier();
             int cursor = i + 1;
             if (cursor < end && isSymbol(tokens.get(cursor), "(")) {
-                int close = findMatchingParen(tokens, cursor, end);
+                int close = closingParen(tokens, cursor, end);
                 if (close < 0) {
                     return matchedAny ? i : withIdx;
                 }
@@ -533,7 +533,7 @@ public final class RedshiftSuperSqlRewriter {
             if (cursor >= end || !isSymbol(tokens.get(cursor), "(")) {
                 return matchedAny ? i : withIdx;
             }
-            int close = findMatchingParen(tokens, cursor, end);
+            int close = closingParen(tokens, cursor, end);
             if (close < 0) {
                 return end;
             }
@@ -566,7 +566,7 @@ public final class RedshiftSuperSqlRewriter {
                 continue;
             }
             if (isSymbol(tok, "(")) {
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return end;
                 }
@@ -580,7 +580,7 @@ public final class RedshiftSuperSqlRewriter {
                 i = parsed.nextIndex;
                 // Skip function call in FROM (e.g., generate_series(1, 10))
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -599,7 +599,7 @@ public final class RedshiftSuperSqlRewriter {
                     i++;
                 }
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -608,7 +608,7 @@ public final class RedshiftSuperSqlRewriter {
             } else if (i < end && isIdent(tokens.get(i)) && !isStopWord(tokens.get(i))) {
                 i++;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -683,7 +683,7 @@ public final class RedshiftSuperSqlRewriter {
                 i++;
                 List<String> explicitCols = null;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return;
                     }
@@ -702,7 +702,7 @@ public final class RedshiftSuperSqlRewriter {
                 if (i >= end || !isSymbol(tokens.get(i), "(")) {
                     break;
                 }
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return;
                 }
@@ -956,7 +956,7 @@ public final class RedshiftSuperSqlRewriter {
                                            List<Replacement> replacements) {
         int i = start;
         while (i < end && isSymbol(tokens.get(i), "(")) {
-            int close = findMatchingParen(tokens, i, end);
+            int close = closingParen(tokens, i, end);
             if (close < 0) {
                 return;
             }
@@ -986,7 +986,7 @@ public final class RedshiftSuperSqlRewriter {
             selectListStart++;
             if (selectListStart + 1 < end && tokens.get(selectListStart).keyword("ON")
                     && isSymbol(tokens.get(selectListStart + 1), "(")) {
-                int close = findMatchingParen(tokens, selectListStart + 1, end);
+                int close = closingParen(tokens, selectListStart + 1, end);
                 if (close >= 0) {
                     selectListStart = close + 1;
                 }
@@ -1039,7 +1039,7 @@ public final class RedshiftSuperSqlRewriter {
             if (tok.keyword("USING")) {
                 i++;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -1052,7 +1052,7 @@ public final class RedshiftSuperSqlRewriter {
             List<String> itemAllCols = List.of();
             String defaultAlias = null;
             if (isSymbol(tok, "(")) {
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return end;
                 }
@@ -1078,7 +1078,7 @@ public final class RedshiftSuperSqlRewriter {
                 i = parsed.nextIndex;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
                     // Table-valued function call
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -1109,7 +1109,7 @@ public final class RedshiftSuperSqlRewriter {
                     i++;
                 }
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -1120,7 +1120,7 @@ public final class RedshiftSuperSqlRewriter {
                 alias = tokens.get(i).identifier();
                 i++;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return end;
                     }
@@ -1199,7 +1199,7 @@ public final class RedshiftSuperSqlRewriter {
                 i++;
                 List<String> cteExplicit = null;
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return Set.of();
                     }
@@ -1218,7 +1218,7 @@ public final class RedshiftSuperSqlRewriter {
                 if (i >= end || !isSymbol(tokens.get(i), "(")) {
                     break;
                 }
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return Set.of();
                 }
@@ -1240,7 +1240,7 @@ public final class RedshiftSuperSqlRewriter {
         Range first = branches.getFirst();
         int bStart = first.start;
         while (bStart < first.end && isSymbol(tokens.get(bStart), "(")) {
-            int close = findMatchingParen(tokens, bStart, first.end);
+            int close = closingParen(tokens, bStart, first.end);
             if (close == first.end - 1) {
                 return inferQuerySuperColumns(tokens, bStart + 1, close, resolver,
                         cteMap, parentScope, explicitCols, depth + 1);
@@ -1262,7 +1262,7 @@ public final class RedshiftSuperSqlRewriter {
             listStart++;
             if (listStart + 1 < selectEnd && tokens.get(listStart).keyword("ON")
                     && isSymbol(tokens.get(listStart + 1), "(")) {
-                int close = findMatchingParen(tokens, listStart + 1, selectEnd);
+                int close = closingParen(tokens, listStart + 1, selectEnd);
                 if (close >= 0) {
                     listStart = close + 1;
                 }
@@ -1314,6 +1314,7 @@ public final class RedshiftSuperSqlRewriter {
                     && !isSymbol(tokens.get(item.end - 2), ".")
                     && !tokens.get(item.end - 2).keyword("CAST")
                     && !tokens.get(item.end - 2).keyword("END")
+                    && !isTrailingTypeWord(tokens, item.start, item.end)
                     && !isDoubleColonBefore(tokens, item.end - 1)
                     && !isOperatorOrKeywordBefore(tokens.get(item.end - 2))) {
                 outputName = tokens.get(item.end - 1).identifier();
@@ -1353,7 +1354,7 @@ public final class RedshiftSuperSqlRewriter {
         }
         // JSON_PARSE(...) optionally followed by navigation steps
         if (tokens.get(start).keyword("JSON_PARSE") && start + 1 < end && isSymbol(tokens.get(start + 1), "(")) {
-            int close = findMatchingParen(tokens, start + 1, end);
+            int close = closingParen(tokens, start + 1, end);
             if (close == end - 1) {
                 return true;
             }
@@ -1364,7 +1365,7 @@ public final class RedshiftSuperSqlRewriter {
         }
         // CAST(... AS super)
         if (tokens.get(start).keyword("CAST") && start + 1 < end && isSymbol(tokens.get(start + 1), "(")) {
-            int close = findMatchingParen(tokens, start + 1, end);
+            int close = closingParen(tokens, start + 1, end);
             if (close == end - 1 && tokens.get(close - 1).identifier().equals("super")) {
                 return true;
             }
@@ -1422,7 +1423,7 @@ public final class RedshiftSuperSqlRewriter {
 
             // CAST(expr AS type)
             if (tok.keyword("CAST") && i + 1 < end && isSymbol(tokens.get(i + 1), "(")) {
-                int close = findMatchingParen(tokens, i + 1, end);
+                int close = closingParen(tokens, i + 1, end);
                 if (close > i + 2) {
                     int asIdx = findTopLevelKeyword(tokens, i + 2, close, "as");
                     if (asIdx > i + 2) {
@@ -1449,7 +1450,7 @@ public final class RedshiftSuperSqlRewriter {
 
             // Inline base: (expr::super) or (CAST(expr AS super)) followed by . or [
             if (isSymbol(tok, "(")) {
-                int close = findMatchingParen(tokens, i, end);
+                int close = closingParen(tokens, i, end);
                 if (close < 0) {
                     return;
                 }
@@ -1498,7 +1499,7 @@ public final class RedshiftSuperSqlRewriter {
                     }
                 }
                 if (qualifiedOk) {
-                    int close = findMatchingParen(tokens, i + 1, end);
+                    int close = closingParen(tokens, i + 1, end);
                     if (close > 0) {
                         String innerSql = rewriteSubrange(sql, tokens, i + 2, close, resolver, scope, depth + 1);
                         String baseSql = sql.substring(replaceStart, tokens.get(i + 1).end()) + innerSql + ")";
@@ -1567,7 +1568,7 @@ public final class RedshiftSuperSqlRewriter {
                     && !isSymbol(tokens.get(item.end - 2), ".")
                     && !tokens.get(item.end - 2).keyword("CAST")
                     && !tokens.get(item.end - 2).keyword("END")
-                    && !(tokens.get(item.end - 1).keyword("ZONE") && tokens.get(item.end - 2).keyword("TIME"))
+                    && !isTrailingTypeWord(tokens, item.start, item.end)
                     && !isDoubleColonBefore(tokens, item.end - 1)
                     && !isOperatorOrKeywordBefore(tokens.get(item.end - 2))) {
                 hasAlias = true;
@@ -1579,72 +1580,33 @@ public final class RedshiftSuperSqlRewriter {
                 Replacement only = replacements.get(beforeCount);
                 int fullStart = tokens.get(item.start).start();
                 int fullEnd = tokens.get(exprEnd - 1).end();
-                if (only.start == fullStart && only.end == fullEnd) {
-                    String label = inferSelectItemLabel(tokens, item.start, exprEnd);
-                    if (label != null) {
+                if (only.start() == fullStart && only.end() == fullEnd) {
+                    String label = PostgresColumnNames.of(tokens.subList(item.start, exprEnd));
+                    if (!PostgresColumnNames.UNNAMED.equals(label)) {
                         replacements.set(beforeCount, new Replacement(
-                                only.start, only.end, only.text + " AS " + quoteIdentifier(label)));
+                                only.start(), only.end(), only.text() + " AS " + label));
                     }
-                } else if (only.start == fullStart && only.end < fullEnd
-                        && sql.startsWith("::", only.end)) {
-                    String label = inferSelectItemLabel(tokens, item.start, exprEnd);
-                    if (label != null) {
-                        replacements.add(new Replacement(fullEnd, fullEnd, " AS " + quoteIdentifier(label)));
+                } else if (only.start() == fullStart && only.end() < fullEnd
+                        && sql.startsWith("::", only.end())) {
+                    String label = PostgresColumnNames.of(tokens.subList(item.start, exprEnd));
+                    if (!PostgresColumnNames.UNNAMED.equals(label)) {
+                        replacements.add(new Replacement(fullEnd, fullEnd, " AS " + label));
                     }
                 }
             }
         }
     }
 
-    private static String inferSelectItemLabel(List<Token> tokens, int start, int end) {
-        if (start >= end) {
-            return null;
+    private static boolean isTrailingTypeWord(List<Token> tokens, int itemStart, int itemEnd) {
+        if (itemEnd - itemStart < 2) {
+            return false;
         }
-        int cursor = start;
-        int limit = end;
-        if (tokens.get(cursor).keyword("CAST") && cursor + 1 < limit
-                && isSymbol(tokens.get(cursor + 1), "(")) {
-            int close = findMatchingParen(tokens, cursor + 1, limit);
-            if (close == limit - 1) {
-                int asIdx = findTopLevelKeyword(tokens, cursor + 2, close, "as");
-                if (asIdx > cursor + 2) {
-                    return inferSelectItemLabel(tokens, cursor + 2, asIdx);
-                }
-            }
-            return null;
-        }
-        String lastIdent = null;
-        int i = cursor;
-        while (i < limit) {
-            Token tok = tokens.get(i);
-            if (isSymbol(tok, "(")) {
-                int close = findMatchingParen(tokens, i, limit);
-                if (close < 0) {
-                    return null;
-                }
-                if (i == cursor) {
-                    lastIdent = inferSelectItemLabel(tokens, i + 1, close);
-                }
-                i = close + 1;
-                continue;
-            }
-            if (isSymbol(tok, "[")) {
-                int close = findMatchingBracket(tokens, i, limit);
-                if (close < 0) {
-                    return null;
-                }
-                i = close + 1;
-                continue;
-            }
-            if (isDoubleColonAt(tokens, i)) {
-                break;
-            }
-            if (isIdent(tok)) {
-                lastIdent = tok.identifier();
-            }
-            i++;
-        }
-        return lastIdent;
+        Token last = tokens.get(itemEnd - 1);
+        Token prev = tokens.get(itemEnd - 2);
+        return (last.keyword("PRECISION") && prev.keyword("DOUBLE"))
+                || (last.keyword("VARYING")
+                        && (prev.keyword("CHARACTER") || prev.keyword("CHAR") || prev.keyword("BIT")))
+                || (last.keyword("ZONE") && prev.keyword("TIME"));
     }
 
     private static String tryRewriteSingleSuperExpr(String sql, List<Token> tokens, int start, int end,
@@ -1654,7 +1616,7 @@ public final class RedshiftSuperSqlRewriter {
         }
         Token first = tokens.get(start);
         if (first.keyword("JSON_PARSE") && start + 1 < end && isSymbol(tokens.get(start + 1), "(")) {
-            int close = findMatchingParen(tokens, start + 1, end);
+            int close = closingParen(tokens, start + 1, end);
             if (close > 0) {
                 String innerSql = rewriteSubrange(sql, tokens, start + 2, close, resolver, scope, depth + 1);
                 String baseSql = sql.substring(first.start(), tokens.get(start + 1).end()) + innerSql + ")";
@@ -1667,7 +1629,7 @@ public final class RedshiftSuperSqlRewriter {
             return null;
         }
         if (isSymbol(first, "(")) {
-            int close = findMatchingParen(tokens, start, end);
+            int close = closingParen(tokens, start, end);
             if (close > 0 && isParenthesizedSuperExpr(tokens, start + 1, close, scope)) {
                 String innerSql = rewriteSubrange(sql, tokens, start + 1, close, resolver, scope, depth + 1);
                 String baseSql = "(" + innerSql + ")";
@@ -1743,7 +1705,7 @@ public final class RedshiftSuperSqlRewriter {
                 String key = field.kind() == Kind.IDENTIFIER
                         ? field.text().substring(1, field.text().length() - 1).replace("\"\"", "\"")
                         : field.identifier();
-                acc = "floci_internal.super_field(" + acc + ", " + escapeSqlLiteral(key) + ")";
+                acc = "floci_internal.super_field(" + acc + ", " + PostgresWire.quoteLiteral(key) + ")";
                 navigated = true;
                 i += 2;
                 continue;
@@ -1778,7 +1740,7 @@ public final class RedshiftSuperSqlRewriter {
         }
         List<Replacement> shifted = new ArrayList<>(inner.size());
         for (Replacement r : inner) {
-            shifted.add(new Replacement(r.start - rangeStart, r.end - rangeStart, r.text));
+            shifted.add(new Replacement(r.start() - rangeStart, r.end() - rangeStart, r.text()));
         }
         return applyReplacements(sql.substring(rangeStart, rangeEnd), shifted);
     }
@@ -1828,7 +1790,7 @@ public final class RedshiftSuperSqlRewriter {
             case "timestamptz" -> helperFn = "super_to_timestamptz";
             case "timestamp" -> {
                 if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = findMatchingParen(tokens, i, end);
+                    int close = closingParen(tokens, i, end);
                     if (close < 0) {
                         return null;
                     }
@@ -1856,7 +1818,7 @@ public final class RedshiftSuperSqlRewriter {
 
         // Optional type modifier like (20) or (10, 2)
         if (!hasModifier && i < end && isSymbol(tokens.get(i), "(")) {
-            int close = findMatchingParen(tokens, i, end);
+            int close = closingParen(tokens, i, end);
             if (close < 0) {
                 return null;
             }
@@ -1879,7 +1841,7 @@ public final class RedshiftSuperSqlRewriter {
                 }
             }
             if (openParen >= 0) {
-                int closeParen = findMatchingParen(tokens, openParen, i);
+                int closeParen = closingParen(tokens, openParen, i);
                 if (closeParen > openParen + 1) {
                     List<Range> args = splitTopLevelComma(tokens, openParen + 1, closeParen);
                     if (!args.isEmpty() && args.getFirst().end - args.getFirst().start == 1) {
@@ -1912,30 +1874,24 @@ public final class RedshiftSuperSqlRewriter {
         return call;
     }
 
-    private static String escapeSqlLiteral(String value) {
-        return SuperCatalogLookup.sqlLiteral(value);
-    }
-
     private static String applyReplacements(String sql, List<Replacement> replacements) {
         if (replacements.isEmpty()) {
             return sql;
         }
         replacements.sort((a, b) -> {
-            int cmp = Integer.compare(a.start, b.start);
-            return cmp != 0 ? cmp : Integer.compare(b.end, a.end);
+            int cmp = Integer.compare(a.start(), b.start());
+            return cmp != 0 ? cmp : Integer.compare(b.end(), a.end());
         });
-        StringBuilder out = new StringBuilder(sql.length() + 64);
+        List<Replacement> filtered = new ArrayList<>(replacements.size());
         int cursor = 0;
         for (Replacement r : replacements) {
-            if (r.start < cursor) {
+            if (r.start() < cursor) {
                 continue;
             }
-            out.append(sql, cursor, r.start);
-            out.append(r.text);
-            cursor = r.end;
+            filtered.add(r);
+            cursor = r.end();
         }
-        out.append(sql, cursor, sql.length());
-        return out.toString();
+        return RedshiftDateSqlRewriter.applyReplacements(sql, filtered);
     }
 
     private static List<Range> splitSetOperations(List<Token> tokens, int start, int end) {
@@ -2077,21 +2033,6 @@ public final class RedshiftSuperSqlRewriter {
         return -1;
     }
 
-    private static int findMatchingParen(List<Token> tokens, int openIndex, int end) {
-        int depth = 0;
-        for (int i = openIndex; i < end; i++) {
-            if (isSymbol(tokens.get(i), "(")) {
-                depth++;
-            } else if (isSymbol(tokens.get(i), ")")) {
-                depth--;
-                if (depth == 0) {
-                    return i;
-                }
-            }
-        }
-        return -1;
-    }
-
     private static int findMatchingBracket(List<Token> tokens, int openIndex, int end) {
         int depth = 0;
         for (int i = openIndex; i < end; i++) {
@@ -2119,10 +2060,6 @@ public final class RedshiftSuperSqlRewriter {
 
     private static boolean isIdent(Token tok) {
         return tok.kind() == Kind.WORD || tok.kind() == Kind.IDENTIFIER;
-    }
-
-    private static boolean isSymbol(Token tok, String sym) {
-        return tok.kind() == Kind.SYMBOL && sym.equals(tok.text());
     }
 
     private static boolean isDoubleColonAt(List<Token> tokens, int i) {

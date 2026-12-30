@@ -2188,7 +2188,7 @@ BEGIN
     END IF;
     IF jsonb_typeof(value) = 'number' THEN
         num := (value::text)::numeric;
-        IF num = trunc(num) THEN
+        IF scale(num) = 0 THEN
             RETURN num <> 0;
         END IF;
     END IF;
