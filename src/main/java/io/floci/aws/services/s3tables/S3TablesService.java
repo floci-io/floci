@@ -29,6 +29,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -39,9 +41,8 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
-    private static final int MAX_LIST_TABLES = 1000;
-    private static final int MAX_LIST_BUCKETS = 1000;
-    private static final int MAX_LIST_NAMESPACES = 1000;
+    private static final int MAX_LIST_PAGE_SIZE = 1000;
+    private static final int MAX_CONTINUATION_TOKEN_LENGTH = 2048;
     private static final String SSE_AES256 = "AES256";
     private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
@@ -178,11 +179,8 @@ public class S3TablesService {
 
     public synchronized PaginatedResult<TableBucket> listTableBuckets(String prefix, Integer maxBuckets,
                                                                      String continuationToken, String region) {
-        int limit = Pagination.validatePageSize(maxBuckets, Integer.MAX_VALUE, MAX_LIST_BUCKETS,
-                "BadRequestException", "maxBuckets must be between 1 and " + MAX_LIST_BUCKETS + ".");
-        return Pagination.paginate(listTableBuckets(prefix, region), TableBucket::getName, limit,
-                continuationToken, listingScope("ListTableBuckets", region, null, prefix),
-                token -> badRequest("Invalid continuationToken."));
+        return paginateListing("maxBuckets", maxBuckets, () -> listTableBuckets(prefix, region),
+                TableBucket::getName, continuationToken, listingScope("ListTableBuckets", region, null, prefix));
     }
 
     public synchronized void deleteTableBucket(String tableBucketArn, String region) {
@@ -251,11 +249,28 @@ public class S3TablesService {
     public synchronized PaginatedResult<Namespace> listNamespaces(String tableBucketArn, String prefix,
                                                                   Integer maxNamespaces, String continuationToken,
                                                                   String region) {
-        int limit = Pagination.validatePageSize(maxNamespaces, Integer.MAX_VALUE, MAX_LIST_NAMESPACES,
-                "BadRequestException", "maxNamespaces must be between 1 and " + MAX_LIST_NAMESPACES + ".");
-        return Pagination.paginate(listNamespaces(tableBucketArn, prefix, region), Namespace::getName, limit,
-                continuationToken, listingScope("ListNamespaces", region, tableBucketArn, prefix),
-                token -> badRequest("Invalid continuationToken."));
+        return paginateListing("maxNamespaces", maxNamespaces, () -> listNamespaces(tableBucketArn, prefix, region),
+                Namespace::getName, continuationToken, listingScope("ListNamespaces", region, tableBucketArn, prefix));
+    }
+
+    /** All three list operations share the modeled page-size and cursor-length bounds. */
+    private <T> PaginatedResult<T> paginateListing(String field, Integer pageSize, Supplier<List<T>> listing,
+                                                   Function<T, String> cursorOf, String continuationToken, String scope) {
+        if (pageSize != null) {
+            String violation = SmithyValidationErrors.outOfRange(field, pageSize, 1, MAX_LIST_PAGE_SIZE);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
+        }
+        if (continuationToken != null) {
+            String violation = SmithyValidationErrors.lengthOutOfRange(
+                    "continuationToken", continuationToken, 1, MAX_CONTINUATION_TOKEN_LENGTH);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
+        }
+        return Pagination.paginate(listing.get(), cursorOf, pageSize == null ? Integer.MAX_VALUE : pageSize,
+                continuationToken, scope, token -> badRequest("Invalid continuationToken."));
     }
 
     /** Length-prefixed scope parts distinguish absent filters from a prefix with the same spelling. */
@@ -488,15 +503,10 @@ public class S3TablesService {
     public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
                                                             String prefix, Integer maxTables,
                                                             String continuationToken, String region) {
-        if (maxTables != null && (maxTables < 1 || maxTables > MAX_LIST_TABLES)) {
-            throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
-        }
-        List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
-        // The cursor names one table of one filtered listing, so another prefix cannot resume it.
-        return Pagination.paginate(tables, S3TablesService::cursorOf,
-                maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
-                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix,
-                token -> badRequest("Invalid continuationToken."));
+        // Retain the existing ListTables token scope and cursor for compatibility.
+        return paginateListing("maxTables", maxTables, () -> listTables(tableBucketArn, namespaceName, prefix, region),
+                S3TablesService::cursorOf, continuationToken,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix);
     }
 
     /**

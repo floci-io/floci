@@ -3,6 +3,9 @@ package io.floci.aws.services.s3tables;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.BadRequestException;
@@ -17,10 +20,13 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.S3TablesRequests.s3tables;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class S3TablesListingPaginationIntegrationTest {
@@ -34,9 +40,12 @@ class S3TablesListingPaginationIntegrationTest {
              S3TablesClient otherAccount = client("111111111111", REGION);
              S3TablesClient otherRegion = client(ACCOUNT, Region.US_WEST_2)) {
             List<String> arns = new ArrayList<>();
+            List<Executable> cleanup = new ArrayList<>();
             try {
                 for (String suffix : List.of("-c", "-a", "-b")) {
-                    arns.add(client.createTableBucket(r -> r.name(prefix + suffix)).arn());
+                    String arn = client.createTableBucket(r -> r.name(prefix + suffix)).arn();
+                    arns.add(arn);
+                    cleanup.add(() -> client.deleteTableBucket(r -> r.tableBucketARN(arn)));
                 }
                 ListTableBucketsResponse whole = client.listTableBuckets(r -> r.prefix(prefix));
                 assertEquals(List.of(prefix + "-a", prefix + "-b", prefix + "-c"), bucketNames(whole));
@@ -68,7 +77,7 @@ class S3TablesListingPaginationIntegrationTest {
                 assertThrows(BadRequestException.class, () -> client.listNamespaces(r -> r.tableBucketARN(arns.getFirst())
                         .continuationToken(first.continuationToken())));
             } finally {
-                arns.forEach(arn -> client.deleteTableBucket(r -> r.tableBucketARN(arn)));
+                assertAll("delete table buckets", cleanup.reversed());
             }
         }
     }
@@ -76,13 +85,15 @@ class S3TablesListingPaginationIntegrationTest {
     @Test
     void namespacePagesResumeInNameOrderAndAreScopedToBucketAndPrefix() {
         try (S3TablesClient client = client(ACCOUNT, REGION)) {
-            String arn = client.createTableBucket(r -> r.name("namespace-page-" + UUID.randomUUID())).arn();
-            String otherArn = client.createTableBucket(r -> r.name("namespace-page-" + UUID.randomUUID())).arn();
-            List<String> namespaces = new ArrayList<>();
+            List<Executable> cleanup = new ArrayList<>();
             try {
+                String arn = client.createTableBucket(r -> r.name("namespace-page-" + UUID.randomUUID())).arn();
+                cleanup.add(() -> client.deleteTableBucket(r -> r.tableBucketARN(arn)));
+                String otherArn = client.createTableBucket(r -> r.name("namespace-page-" + UUID.randomUUID())).arn();
+                cleanup.add(() -> client.deleteTableBucket(r -> r.tableBucketARN(otherArn)));
                 for (String name : List.of("page_c", "page_a", "page_b", "other")) {
                     client.createNamespace(r -> r.tableBucketARN(arn).namespace(name));
-                    namespaces.add(name);
+                    cleanup.add(() -> client.deleteNamespace(r -> r.tableBucketARN(arn).namespace(name)));
                 }
                 ListNamespacesResponse whole = client.listNamespaces(r -> r.tableBucketARN(arn).prefix("page_"));
                 assertEquals(List.of("page_a", "page_b", "page_c"), namespaceNames(whole));
@@ -106,9 +117,7 @@ class S3TablesListingPaginationIntegrationTest {
                 assertThrows(BadRequestException.class, () -> client.listTableBuckets(r -> r.prefix("page_")
                         .continuationToken(first.continuationToken())));
             } finally {
-                namespaces.forEach(name -> client.deleteNamespace(r -> r.tableBucketARN(arn).namespace(name)));
-                client.deleteTableBucket(r -> r.tableBucketARN(otherArn));
-                client.deleteTableBucket(r -> r.tableBucketARN(arn));
+                assertAll("delete namespaces and table buckets", cleanup.reversed());
             }
         }
     }
@@ -121,6 +130,12 @@ class S3TablesListingPaginationIntegrationTest {
             assertThrows(BadRequestException.class, () -> client.listTableBuckets(r -> r.continuationToken("!")));
         }
         s3tables().queryParam("maxBuckets", "abc").get("/buckets").then().statusCode(400);
+        s3tables().queryParam("maxBuckets", 0).get("/buckets").then().statusCode(400)
+                .body("message", containsString("'maxBuckets'"))
+                .body("message", containsString("greater than or equal to 1"));
+        s3tables().queryParam("maxBuckets", 1001).get("/buckets").then().statusCode(400)
+                .body("message", containsString("'maxBuckets'"))
+                .body("message", containsString("less than or equal to 1000"));
     }
 
     @Test
@@ -128,14 +143,39 @@ class S3TablesListingPaginationIntegrationTest {
         try (S3TablesClient client = client(ACCOUNT, REGION)) {
             String arn = client.createTableBucket(r -> r.name("namespace-invalid-" + UUID.randomUUID())).arn();
             try {
-                assertThrows(BadRequestException.class, () -> client.listNamespaces(r -> r.tableBucketARN(arn)
-                        .maxNamespaces(0)));
-                assertThrows(BadRequestException.class, () -> client.listNamespaces(r -> r.tableBucketARN(arn)
-                        .maxNamespaces(1001)));
+                BadRequestException tooSmall = assertThrows(BadRequestException.class,
+                        () -> client.listNamespaces(r -> r.tableBucketARN(arn).maxNamespaces(0)));
+                assertTrue(tooSmall.awsErrorDetails().errorMessage().contains("'maxNamespaces'"));
+                assertTrue(tooSmall.awsErrorDetails().errorMessage().contains("greater than or equal to 1"));
+                BadRequestException tooLarge = assertThrows(BadRequestException.class,
+                        () -> client.listNamespaces(r -> r.tableBucketARN(arn).maxNamespaces(1001)));
+                assertTrue(tooLarge.awsErrorDetails().errorMessage().contains("'maxNamespaces'"));
+                assertTrue(tooLarge.awsErrorDetails().errorMessage().contains("less than or equal to 1000"));
                 assertThrows(BadRequestException.class, () -> client.listNamespaces(r -> r.tableBucketARN(arn)
                         .continuationToken("!")));
                 s3tables().urlEncodingEnabled(false).queryParam("maxNamespaces", "abc")
                         .get("/namespaces/" + URLEncoder.encode(arn, StandardCharsets.UTF_8)).then().statusCode(400);
+            } finally {
+                client.deleteTableBucket(r -> r.tableBucketARN(arn));
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"maxBuckets=", "maxBuckets=%20", "continuationToken="})
+    void bucketListingRejectsExplicitEmptyQueryValues(String query) {
+        s3tables().urlEncodingEnabled(false).get("/buckets?" + query).then().statusCode(400);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"maxNamespaces=", "maxNamespaces=%20", "continuationToken="})
+    void namespaceListingRejectsExplicitEmptyQueryValues(String query) {
+        try (S3TablesClient client = client(ACCOUNT, REGION)) {
+            String arn = client.createTableBucket(r -> r.name("namespace-invalid-" + UUID.randomUUID())).arn();
+            try {
+                s3tables().urlEncodingEnabled(false)
+                        .get("/namespaces/" + URLEncoder.encode(arn, StandardCharsets.UTF_8) + "?" + query)
+                        .then().statusCode(400);
             } finally {
                 client.deleteTableBucket(r -> r.tableBucketARN(arn));
             }

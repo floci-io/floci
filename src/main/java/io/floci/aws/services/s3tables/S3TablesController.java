@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -22,6 +23,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -53,11 +55,10 @@ public class S3TablesController {
 
     @GET
     @Path("/buckets")
-    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix,
-                                     @QueryParam("continuationToken") String continuationToken,
-                                     @QueryParam("maxBuckets") String maxBuckets) {
+    public Response listTableBuckets(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                     @QueryParam("prefix") String prefix) {
         PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
-                Pagination.parseMaxResults(maxBuckets, "maxBuckets", "BadRequestException"), continuationToken,
+                listingPageSize(uriInfo, "maxBuckets"), Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         List<Map<String, Object>> buckets = page.items().stream().map(this::bucketRepresentation).toList();
         Map<String, Object> response = new LinkedHashMap<>();
@@ -186,13 +187,12 @@ public class S3TablesController {
 
     @GET
     @Path("/namespaces/{tableBucketARN}")
-    public Response listNamespaces(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                                   @QueryParam("prefix") String prefix,
-                                   @QueryParam("continuationToken") String continuationToken,
-                                   @QueryParam("maxNamespaces") String maxNamespaces) {
+    public Response listNamespaces(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                   @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                   @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
         PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
-                Pagination.parseMaxResults(maxNamespaces, "maxNamespaces", "BadRequestException"), continuationToken,
+                listingPageSize(uriInfo, "maxNamespaces"), Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         List<Map<String, Object>> namespaces = page.items().stream()
                 .map(namespace -> namespaceSummary(arn, namespace)).toList();
@@ -435,6 +435,15 @@ public class S3TablesController {
         if (value != null) {
             target.put(key, value);
         }
+    }
+
+    /** Unlike an absent parameter, an explicitly blank page size is not an integer. */
+    private static Integer listingPageSize(UriInfo uriInfo, String field) {
+        String value = Pagination.rawQueryToken(uriInfo, field);
+        if (value != null && value.isBlank()) {
+            throw new AwsException("BadRequestException", field + " must be an integer.", 400);
+        }
+        return Pagination.parseMaxResults(value, field, "BadRequestException");
     }
 
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }
