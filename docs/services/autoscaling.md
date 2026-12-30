@@ -113,6 +113,7 @@ EC2 instance can use a default subnet in a different zone.
 | `SetInstanceHealth` | Marks an instance `Healthy` or `Unhealthy`; the reconciler terminates and replaces an unhealthy `InService` instance within 10 s. During the group's `HealthCheckGracePeriod` marking an instance `Unhealthy` has no effect unless `ShouldRespectGracePeriod` is `false`. See [Replacing Unhealthy Instances](#replacing-unhealthy-instances) |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
 | `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s |
+| `LaunchInstances` | Launches `RequestedCapacity` instances at once in the zone or subnet the request names, returns their IDs and raises desired capacity by what was launched. A launch EC2 refuses is returned in `Errors` |
 | `AttachInstances` | Attaches existing EC2 instances to a group; sets lifecycle state to `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
 | `DetachInstances` | Detaches instances from a group and deregisters them from its target groups; optionally decrements desired capacity |
 | `TerminateInstanceInAutoScalingGroup` | Terminates a specific instance; optionally decrements desired capacity |
@@ -134,6 +135,17 @@ group's `PropagateAtLaunch` tags, which win a key both set, then `aws:autoscalin
 the group's name. `AttachInstances` adds the same group tags and `aws:autoscaling:groupName`,
 overwriting existing tags with the same keys. `DetachInstances` removes only
 `aws:autoscaling:groupName`, and only while it names the group being detached from.
+
+`LaunchInstances` follows the
+[user guide](https://docs.aws.amazon.com/autoscaling/ec2/userguide/launching-instances-synchronous-provisioning.html).
+The group needs a launch template and, with several zones, the request has to name one. A repeat of a
+`ClientToken` within 8 hours gets the first answer and launches nothing, and the same token with other
+parameters is refused with `IdempotentParameterMismatch`. A repeat of a request that was cut short takes over
+the instances it had launched. A group whose `OnDemandPercentageAboveBaseCapacity` is 0 gets Spot Instances
+from this call, while the instances Floci adds to reach desired capacity are always On-Demand. With `retry-with-group-configuration`, a launch
+that fails for lack of capacity raises desired capacity by the whole request, so the reconciler goes on
+trying. `RequestedCapacity` always counts instances, also in a group with a `WeightedCapacity`, because
+Floci does not weigh a group's capacity.
 
 `AttachInstances` does not yet refuse what AWS refuses for the instance's state or zone or for
 the group's `MaxSize`, and does not grow desired capacity by the number of instances attached.
@@ -243,8 +255,9 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 
 | Operation | Notes |
 |---|---|
-| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
+| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields, `StepScaling` with its step adjustments, or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
 | `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking configuration |
+| `ExecutePolicy` | Applies a simple or step policy to the group's desired capacity, within `MinSize` and `MaxSize`. `HonorCooldown` refuses a simple policy with `ScalingActivityInProgress` during the cooldown of the policy that last changed the capacity, or the group's default when it has none or something else did. A disabled policy is refused |
 | `DeletePolicy` | Removes the scaling policy named by ARN, or by name on the group `AutoScalingGroupName` names, in the request's region |
 
 ### Scheduled Actions

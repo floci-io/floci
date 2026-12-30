@@ -159,6 +159,14 @@ public class StorageFactory {
         return named(fileName, opened(accountView(wal)));
     }
 
+    /**
+     * The storage mode {@link #create} builds the stores of a service in: {@code memory}, {@code persistent},
+     * {@code hybrid} or {@code wal}.
+     */
+    public String mode(String serviceName) {
+        return base().mode(serviceName);
+    }
+
     private <V> AccountAwareStorageBackend<V> named(String file, AccountAwareStorageBackend<V> store) {
         namedStores.put(file, store);
         return store;

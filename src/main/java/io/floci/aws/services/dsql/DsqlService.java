@@ -40,6 +40,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Aurora DSQL's control plane: clusters, their tags and resource policies. Each cluster's
  * database is run by {@link DsqlDataPlane}, which reports when it is ready; until then a cluster
@@ -648,10 +650,6 @@ public class DsqlService implements Resettable {
 
     private static String key(String region, String identifier) {
         return region + "::" + identifier;
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** A customer-managed key, or null for AWS's own: blank, or the reserved AWS_OWNED_KMS_KEY (measured). */

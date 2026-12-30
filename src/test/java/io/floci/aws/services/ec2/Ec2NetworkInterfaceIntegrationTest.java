@@ -565,9 +565,8 @@ class Ec2NetworkInterfaceIntegrationTest {
                     equalTo("available"));
 
         // Free again, so it can be attached to a new instance, and this is the assertion that
-        // proves the attachment is really gone, not just the status text: RunInstances resolves
-        // the interface through takeNetworkInterfaceForLaunch, which refuses one that still
-        // carries an attachment with InvalidNetworkInterface.InUse.
+        // proves the attachment is really gone, not just the status text: RunInstances refuses
+        // an interface that still carries an attachment with InvalidNetworkInterface.InUse.
         String replacement = given()
             .formParam("Action", "RunInstances")
             .formParam("ImageId", "ami-amazonlinux2023")

@@ -365,7 +365,7 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 read.countDown();
                 assertTrue(changed.await(15, TimeUnit.SECONDS), "encryption by default must be off before the launch");
                 return made;
-            }).when(resources).made(eq("ec2:RunInstances"), eq("volume"), anyMap(), eq("me-central-1"));
+            }).when(resources).planned(eq("ec2:RunInstances"), anyMap(), eq("me-central-1"));
             String policy = """
                     {"Version":"2012-10-17","Statement":[
                       {"Effect":"Allow","Action":"ec2:RunInstances","NotResource":"arn:aws:ec2:*:*:volume/*"},
@@ -480,7 +480,7 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 read.countDown();
                 assertTrue(changed.await(15, TimeUnit.SECONDS), "the subnet must be gone before the launch");
                 return found;
-            }).when(resources).used(eq("ec2:RunInstances"), eq("security-group"), anyMap(), eq("ap-east-2"));
+            }).when(resources).planned(eq("ec2:RunInstances"), anyMap(), eq("ap-east-2"));
             String policy = """
                     {"Version":"2012-10-17","Statement":[
                       {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},

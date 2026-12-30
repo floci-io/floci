@@ -25,6 +25,8 @@ OPERATIONS = (
     "DeleteNotificationConfiguration",
     "DescribeAccountSettings",
     "DescribeNotificationConfigurations",
+    "ExecutePolicy",
+    "LaunchInstances",
     "PutNotificationConfiguration",
     "RollbackInstanceRefresh",
 )

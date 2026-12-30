@@ -8,7 +8,6 @@ import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -47,6 +46,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 /**
  * AWS Lambda API REST endpoints.
@@ -312,6 +313,9 @@ public class LambdaController {
         String qualifier = uriInfo.getQueryParameters().getFirst("Qualifier");
         String region = regionResolver.resolveRegion(headers);
         String invocationTypeHeader = headers.getHeaderString("X-Amz-Invocation-Type");
+        String logTypeHeader = headers.getHeaderString("X-Amz-Log-Type");
+        LambdaResponseStreamController.validate(blankToNull(logTypeHeader),
+                blankToNull(invocationTypeHeader), qualifier);
         InvocationType type = InvocationType.parse(invocationTypeHeader);
 
         int payloadSize = payload != null ? payload.length : 0;
@@ -327,18 +331,13 @@ public class LambdaController {
                     .entity("{\"__type\":\"RequestTooLargeException\",\"message\":\"The request payload exceeded the Invoke request body JSON input quota.\"}")
                     .build();
         }
-        List<String> qualifierViolations = LambdaService.invokeQualifierViolations(qualifier);
-        if (!qualifierViolations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(qualifierViolations);
-        }
         LambdaPayloads.requireJson(payload);
 
         String clientContext = type == InvocationType.RequestResponse
                 ? decodeClientContext(objectMapper, headers.getHeaderString("X-Amz-Client-Context")) : null;
         String durableExecutionName = headers.getHeaderString("X-Amz-Durable-Execution-Name");
 
-        boolean logTail = type == InvocationType.RequestResponse
-                && "Tail".equals(headers.getHeaderString("X-Amz-Log-Type"));
+        boolean logTail = type == InvocationType.RequestResponse && "Tail".equals(logTypeHeader);
         InvokeResult result = logTail
                 ? lambdaService.invoke(region, functionName, qualifier, payload, type, clientContext,
                         durableExecutionName, headers.getHeaderString("X-Amzn-Trace-Id"), true)
