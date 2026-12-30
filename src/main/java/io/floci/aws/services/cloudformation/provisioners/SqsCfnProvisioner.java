@@ -5,8 +5,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.sqs.SqsQueueTags;
 import io.floci.aws.services.sqs.SqsService;
-import io.floci.aws.services.sqs.model.Queue;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -164,7 +164,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 }
                 Map<String, String> restoreTags = new HashMap<>();
                 snapshot.path("tags").properties().iterator().forEachRemaining(e -> restoreTags.put(e.getKey(), JsonNodes.asText(e.getValue())));
-                reconcileTags(queueUrl, restoreTags, region);
+                sqsService.restoreQueueTags(queueUrl, restoreTags, region);
                 return true;
             } catch (JacksonException e) {
                 LOG.errorv("Could not parse SQS update snapshot for {0}: {1}", resource.getLogicalId(), e.getMessage());
@@ -237,17 +237,24 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         // provision is also the update path. createQueue on a name that exists hands back the
-        // queue only when every attribute matches and answers QueueAlreadyExists otherwise, so the
+        // queue only when every attribute and tag matches and answers QueueAlreadyExists otherwise, so the
         // second UpdateStack that changes VisibilityTimeout must go through SetQueueAttributes, the
         // registry schema's update handler, rather than a second create. The prior physical id is
         // the queue URL SetQueueAttributes addresses. A replacing update derives a different name
         // and still creates.
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String queueUrl;
         if (ctx.isUpdate() && queueName.equals(priorName)) {
             attrs.remove("FifoQueue");
             resetDroppedAttributes(attrs, fifo);
             Map<String, String> currentAttrs = sqsService.getQueueAttributes(ctx.priorPhysicalId(), List.of("All"), ctx.region());
+            if (!fifo) {
+                // A standard queue has no such attribute. One saved with it by an earlier version keeps it.
+                attrs.remove("ContentBasedDeduplication", currentAttrs.get("ContentBasedDeduplication"));
+            }
             Map<String, String> currentTags = sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region());
+            // First, since a shorter retention period can already have dropped messages when the tags are refused.
+            SqsQueueTags.checkReplacement(queueName, currentTags, tags);
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("queueUrl", ctx.priorPhysicalId());
             snapshot.put("region", ctx.region());
@@ -261,15 +268,18 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
             sqsService.setQueueAttributes(ctx.priorPhysicalId(), attrs, ctx.region());
             queueUrl = ctx.priorPhysicalId();
+            // A tag call that fails leaves the queue the attributes and tags it had.
+            CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r),
+                    () -> reconcileTags(queueUrl, tags, ctx.region()));
         } else {
-            Queue queue = sqsService.createQueue(queueName, attrs, ctx.region());
-            queueUrl = queue.getQueueUrl();
+            // With its tags, so that refused ones leave no queue behind.
+            queueUrl = sqsService.createQueue(queueName, attrs, tags, ctx.region()).getQueueUrl();
+            reconcileTags(queueUrl, tags, ctx.region());
         }
         // QueueArn is computed on demand in SqsService#getQueueAttributes and is not stored on the
         // Queue object, so build it here from region + accountId + queueName. Without this,
         // Fn::GetAtt [Queue, Arn] references resolve to an empty string.
         String queueArn = AwsArnUtils.Arn.of("sqs", ctx.region(), ctx.accountId(), queueName).toString();
-        reconcileTags(queueUrl, ctx.resolveTags(props, "Tags"), ctx.region());
         r.setPhysicalId(queueUrl);
         r.getAttributes().put("Arn", queueArn);
         r.getAttributes().put("QueueName", queueName);
@@ -311,9 +321,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
      * queue untagged. SQS has no replace-tags call, so the removal has to be computed, the same
      * shape {@code AcmCfnProvisioner} uses.
      *
-     * <p>Serves the create path too, where {@code listQueueTags} is empty and this is a plain tag.
-     * One path for both keeps a newly created queue and an updated one in the same state for the
-     * same template.
+     * <p>Serves the create path too, where a new queue has its tags already. One path for both keeps
+     * a newly created queue and an updated one in the same state for the same template.
      */
     private void reconcileTags(String queueUrl, Map<String, String> desired, String region) {
         List<String> stale = ProvisionContext.staleTagKeys(sqsService.listQueueTags(queueUrl, region), desired);
