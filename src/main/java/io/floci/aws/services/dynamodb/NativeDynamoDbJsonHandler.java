@@ -946,6 +946,10 @@ public class NativeDynamoDbJsonHandler {
         if (returnValues != null && !VALID_RETURN_VALUES_ITEM_WRITE.contains(returnValues)) {
             throw new AwsException("ValidationException", "ReturnValues can only be ALL_OLD or NONE", 400);
         }
+        requireValidOlderItemAndCondition(request, target);
+    }
+
+    private void requireValidOlderItemAndCondition(JsonNode request, String target) {
         rejectMixedParameters(request, List.of("Expected"), List.of("ConditionExpression"));
         // Only the ExpressionAttributeValues message names the missing expression.
         if (!request.has("ConditionExpression")) {
@@ -1503,15 +1507,6 @@ public class NativeDynamoDbJsonHandler {
         return buildItemCollectionMetrics(keysByTable, region, false);
     }
 
-    private static final String VALIDATION_ENVELOPE = "1 validation error detected: ";
-
-    // DynamoDB reads the values of each request member at its own stage.
-    private static void requireReadableValues(JsonNode values, String prefix) {
-        if (values != null) {
-            DynamoDbAttributeValueValidator.requireStorable(values, prefix);
-        }
-    }
-
     private static void requireReadableStartKey(JsonNode startKey, boolean older) {
         if (startKey == null) {
             return;
@@ -2010,8 +2005,7 @@ public class NativeDynamoDbJsonHandler {
             Map.Entry<String, JsonNode> entry = tables.next();
             List<JsonNode> writes = new ArrayList<>();
             for (JsonNode writeReq : entry.getValue()) {
-                DynamoDbAttributeValueValidator.requireNestingWithinLimit(
-                        writeReq.path("PutRequest").get("Item"), false);
+                DynamoDbAttributeValueValidator.requireNestingWithinLimit(writeReq.path("PutRequest").get("Item"));
                 writes.add(writeReq);
             }
             items.put(entry.getKey(), writes);
@@ -5112,8 +5106,10 @@ public class NativeDynamoDbJsonHandler {
                 ? JsonNodes.asText(record.get("ConditionExpression")) : null;
         JsonNode exprAttrNames = record.get("ExpressionAttributeNames");
         JsonNode exprAttrValues = record.get("ExpressionAttributeValues");
-        requireReadableValues(item, VALIDATION_ENVELOPE);
-        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        if (switchToOlderValidator(record, List.of("Item", "ExpressionAttributeValues"), List.of())) {
+            requireValidOlderItemAndCondition(record, "Item");
+        }
+        requireStorableInEnvelope(item);
         item.forEach(DynamoDbAttributeValueValidator::validate);
         requireValidConditionMembers(record, conditionExpression, exprAttrNames, exprAttrValues);
     }
