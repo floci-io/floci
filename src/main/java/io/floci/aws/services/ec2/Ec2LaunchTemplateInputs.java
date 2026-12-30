@@ -133,7 +133,18 @@ public final class Ec2LaunchTemplateInputs {
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
     }
 
-    public static void validateInstancePrivateIp(String instancePrivateIp, boolean anyInterfaces) {
+    public static void validateInstanceGroups(boolean instanceGroups, boolean interfaceGroups) {
+        if (instanceGroups && interfaceGroups) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level security groups may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInstancePlacement(String subnetId, String instancePrivateIp, boolean anyInterfaces) {
+        if (subnetId != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
+        }
         if (instancePrivateIp != null && anyInterfaces) {
             throw new AwsException("InvalidParameterCombination",
                     "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);

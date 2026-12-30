@@ -72,7 +72,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             // MetadataOptions is read as the template writes it: resolving turns AWS::NoValue into ""
             // first, which the typed read would refuse for the block or the hop limit. A
             // LaunchTemplateData that is absent or an intrinsic call carries no MetadataOptions member.
-            JsonNode written = ctx.engine().omitNoValue(props.get("LaunchTemplateData"));
+            JsonNode written = ctx.engine().resolvePropertyShape(props.get("LaunchTemplateData"));
             JsonNode metadataOptions = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("MetadataOptions") : null;
             data.setMetadataOptions(Ec2CfnMetadataOptions.read("LaunchTemplateData/MetadataOptions",

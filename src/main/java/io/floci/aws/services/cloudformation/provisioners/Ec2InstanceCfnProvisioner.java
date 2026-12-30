@@ -220,12 +220,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // As in RunInstances, supplying interfaces replaces the template's placement.
         LaunchTemplateData.NetworkInterface templatePrimary = suppliedInterfaces || ltData == null
                 ? null : ltData.primaryNetworkInterface();
-        Ec2LaunchTemplateInputs.validateInstancePrivateIp(privateIpAddress,
+        Ec2LaunchTemplateInputs.validateInstancePlacement(subnetId, privateIpAddress,
                 suppliedInterfaces || ltData != null && !ltData.getNetworkInterfaces().isEmpty());
         String launchIp = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "PrivateIpAddress")
                 : templatePrimary.getPrivateIpAddress();
         String networkInterfaceId = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "NetworkInterfaceId")
                 : templatePrimary.getNetworkInterfaceId();
+        Ec2LaunchTemplateInputs.validateInstanceGroups(!securityGroupIds.isEmpty(),
+                networkInterfaceId != null && !networkInterfaceId.isBlank());
         Boolean deleteOnTermination = templatePrimary == null ? ctx.resolveOptionalBoolean(primary, "DeleteOnTermination")
                 : templatePrimary.getDeleteOnTermination();
         Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, deleteOnTermination);

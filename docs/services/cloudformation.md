@@ -641,8 +641,10 @@ When CloudFormation launches an `AWS::EC2::Instance`, it uses the interface at
 `DeviceIndex` 0. The instance's `NetworkInterfaces` replace the launch template's list.
 Set `PrivateIpAddress` on that interface to request an address in its subnet.
 To attach an existing interface, specify its `NetworkInterfaceId` instead.
-Stack deletion and rollback detach the existing interface and preserve its address.
-Floci reads these settings only when it launches an instance.
+Specify the subnet on the interface. An existing interface supplies its own
+security groups. Stack deletion and rollback detach it and preserve its address.
+Floci reads these settings only when it launches an instance. It does not attach
+secondary interfaces or apply the `PrivateIpAddresses` list on this path.
 
 ## EC2 instance block devices
 

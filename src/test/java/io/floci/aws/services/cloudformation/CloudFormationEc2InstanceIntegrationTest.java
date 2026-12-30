@@ -703,7 +703,7 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"instance", "template", "rollback"})
+    @ValueSource(strings = {"instance", "template", "selectedTemplate", "rollback"})
     void existingPrimaryInterfaceReturnsToItsOwner(String scenario) {
         String name = "cfn-ec2-eni-" + Long.toString(System.nanoTime(), 36);
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
@@ -717,20 +717,28 @@ class CloudFormationEc2InstanceIntegrationTest {
                         """.formatted(id);
                 boolean direct = scenario.equals("instance");
                 boolean rollback = scenario.equals("rollback");
+                String launchData = """
+                        {"ImageId":"ami-12345678",%s}
+                        """.formatted(direct ? """
+                                "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"%s","PrivateIpAddress":"172.31.0.80"}]
+                                """.formatted(subnet) : existing);
+                if (scenario.equals("selectedTemplate")) {
+                    launchData = """
+                            {"Fn::Select":[0,[%s]]}
+                            """.formatted(launchData);
+                }
+                String duplicate = rollback ? """
+                        ,"Duplicate":{"Type":"AWS::EC2::Instance","DependsOn":"Server","Properties":{
+                          "ImageId":"ami-12345678",%s}}
+                        """.formatted(existing) : "";
                 String template = """
                         {"Resources":{
-                          "Launch":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":{
-                            "ImageId":"ami-12345678",%s}}},
+                          "Launch":{"Type":"AWS::EC2::LaunchTemplate","Properties":{"LaunchTemplateData":%s}},
                           "Server":{"Type":"AWS::EC2::Instance","Properties":{
                             "LaunchTemplate":{"LaunchTemplateId":{"Ref":"Launch"},"Version":"1"}%s}}
                           %s
                         },"Outputs":{"Id":{"Value":{"Ref":"Server"}},"Ip":{"Value":{"Fn::GetAtt":["Server","PrivateIp"]}}}}
-                        """.formatted(direct ? """
-                                "NetworkInterfaces":[{"DeviceIndex":0,"SubnetId":"%s","PrivateIpAddress":"172.31.0.80"}]
-                                """.formatted(subnet) : existing, direct ? "," + existing : "", rollback ? """
-                                ,"Duplicate":{"Type":"AWS::EC2::Instance","DependsOn":"Server","Properties":{
-                                  "ImageId":"ami-12345678",%s}}
-                                """.formatted(existing) : "");
+                        """.formatted(launchData, direct ? "," + existing : "", duplicate);
                 cfn.createStack(r -> r.stackName(name).templateBody(template));
                 try {
                     if (rollback) {

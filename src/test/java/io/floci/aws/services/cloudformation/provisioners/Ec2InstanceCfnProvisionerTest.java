@@ -15,6 +15,8 @@ import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
@@ -141,6 +143,22 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals(400, error.getHttpStatus());
         assertEquals("InvalidParameterCombination", error.getErrorCode());
         assertEquals("Network interfaces and an instance-level private IP address may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "'\"SubnetId\":\"subnet-1\"', subnet ID",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', security groups"
+    })
+    void existingInterfaceConflictsWithInstancePlacement(String property, String name) {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0","NetworkInterfaceId":"eni-1"}]}
+                """.formatted(property)), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level " + name + " may not be specified on the same request",
                 error.getMessage());
     }
 
