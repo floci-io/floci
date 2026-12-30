@@ -344,8 +344,9 @@ MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
 MEASURED_RESOURCE_TAGS_ON_CREATE: dict[str, tuple[str, str]] = {
     "iam:CreateRole": (
         "iam:TagRole",
-        "CloudTrail recorded tagged CreateRole calls succeeding where the caller's only iam:TagRole grant was "
-        "conditioned on aws:ResourceTag. https://github.com/floci-io/floci/issues/12864",
+        "In us-east-1 on 2026-12-30, a role whose only iam:TagRole grant required "
+        "aws:ResourceTag/team=blue created a role tagged team=blue, and was refused iam:TagRole for one "
+        "tagged team=red. https://github.com/floci-io/floci/issues/12864#issuecomment-8228450340",
     ),
 }
 
