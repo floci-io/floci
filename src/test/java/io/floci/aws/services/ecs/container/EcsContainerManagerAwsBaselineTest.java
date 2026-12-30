@@ -26,6 +26,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -37,11 +38,14 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -241,15 +245,56 @@ class EcsContainerManagerAwsBaselineTest {
         assertNull(task.getStartedAt());
     }
 
-    private List<String> executionEnvEntries(LaunchType launchType, List<KeyValuePair> environment) {
+    @Test
+    void fargateDefaultsBothOpenFileLimits() {
+        startTask(LaunchType.FARGATE, containerDef("app", "app:latest", List.of()));
+
+        verify(builder).withUlimit("nofile", 65535L, 65535L);
+    }
+
+    @Test
+    void fargateKeepsOtherLimitsWhenAddingNofile() {
+        ContainerDefinition app = containerDef("app", "app:latest", List.of());
+        app.setUnparsed(Map.of("ulimits", List.of(Map.of("name", "core", "softLimit", 0, "hardLimit", 0))));
+
+        startTask(LaunchType.FARGATE, app);
+
+        verify(builder).withUlimit("core", 0L, 0L);
+        verify(builder).withUlimit("nofile", 65535L, 65535L);
+    }
+
+    @Test
+    void explicitNofileReplacesTheFargateDefault() {
+        ContainerDefinition app = containerDef("app", "app:latest", List.of());
+        app.setUnparsed(Map.of("ulimits", List.of(Map.of("name", "nofile", "softLimit", 1024, "hardLimit", 2048))));
+
+        startTask(LaunchType.FARGATE, app);
+
+        verify(builder).withUlimit("nofile", 1024L, 2048L);
+        verify(builder, times(1)).withUlimit(anyString(), anyLong(), anyLong());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = LaunchType.class, mode = EnumSource.Mode.EXCLUDE, names = "FARGATE")
+    void otherLaunchTypesKeepTheDaemonDefaults(LaunchType launchType) {
+        startTask(launchType, containerDef("app", "app:latest", List.of()));
+
+        verify(builder, never()).withUlimit(anyString(), anyLong(), anyLong());
+    }
+
+    private void startTask(LaunchType launchType, ContainerDefinition container) {
         TaskDefinition taskDef = new TaskDefinition();
         taskDef.setFamily("test-family");
-        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", environment)));
+        taskDef.setContainerDefinitions(List.of(container));
         EcsTask task = new EcsTask();
         task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
         task.setLaunchType(launchType);
 
         manager.startTask(task, taskDef, null, "us-east-1");
+    }
+
+    private List<String> executionEnvEntries(LaunchType launchType, List<KeyValuePair> environment) {
+        startTask(launchType, containerDef("app", "app:latest", environment));
 
         ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
         verify(builder).withEnv(env.capture());
