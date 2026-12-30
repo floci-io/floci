@@ -291,6 +291,9 @@ public class CloudMapHandler {
     // ──────────────────────────── Discovery ────────────────────────────
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
+        CloudMapRequestShapes.check("DiscoverInstances", request);
+        rejectReservedDiscoveryFilterKeys(request.path("QueryParameters"));
+        rejectReservedDiscoveryFilterKeys(request.path("OptionalParameters"));
         Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
@@ -485,6 +488,16 @@ public class CloudMapHandler {
             attributesNode.properties().iterator().forEachRemaining(e -> attributes.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return attributes;
+    }
+
+    private void rejectReservedDiscoveryFilterKeys(JsonNode filters) {
+        if (filters.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : filters.properties()) {
+                if (entry.getKey().startsWith("AWS_")) {
+                    throw new AwsException("InvalidInput", "AWS_ attributes are not valid discovery filters.", 400);
+                }
+            }
+        }
     }
 
     private Map<String, String> parseTags(JsonNode request) {
