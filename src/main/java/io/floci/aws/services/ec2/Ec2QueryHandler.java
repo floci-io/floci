@@ -7746,6 +7746,7 @@ public class Ec2QueryHandler {
         String snapshotId = inputs.snapshotId();
 
         requireVolumeSize(inputs.sizeParameter(), size, snapshotId, volumeType, iops, throughput);
+        Ec2Service.requireVolumeZone(region, inputs.availabilityZone());
         List<Tag> volumeTags = parseTagsForResource(p, "volume");
         if (dryRun(p) && snapshotId != null && !snapshotId.isBlank()) {
             // A dry run naming a snapshot the Region does not hold, or making a volume outside its type's size range,

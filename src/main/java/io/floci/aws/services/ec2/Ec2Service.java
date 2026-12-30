@@ -233,6 +233,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
             + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final Pattern ZEROED_IGW_ID = Pattern.compile("igw-0+");
+    /** A volume id as AWS forms one; another is malformed rather than missing (measured). */
+    private static final Pattern WELL_FORMED_VOLUME_ID = Pattern.compile("^vol-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern TAGGABLE_RESOURCE_ID = Pattern.compile(TAGGABLE_RESOURCE_TYPES
             + "(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
     private static final Pattern TAGGABLE_RESOURCE_PREFIX = Pattern.compile(TAGGABLE_RESOURCE_TYPES);
@@ -3278,6 +3280,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     public static List<String> modelledAvailabilityZones(String region) {
         return AvailabilityZones.names(region, MODELLED_ZONE_SUFFIXES.length);
+    }
+
+    /**
+     * Refuses a CreateVolume in a zone of the Region no AWS zone name can have, such as {@code us-east-1zz}, with
+     * InvalidZone.NotFound, as AWS refuses it, its dry run included (measured). Any zone name of the Region's shape
+     * (the Region id and a letter, or a Local Zone's {@code us-east-1-bos-1a}) is accepted, as before, whether or
+     * not Floci models it; so is a request that names no zone, or a zone of another Region (not measured).
+     */
+    public static void requireVolumeZone(String region, String zone) {
+        if (isSet(zone) && region != null && zone.startsWith(region) && !zone.startsWith(region + "-")
+                && !AvailabilityZones.isZoneOf(zone, region)) {
+            throw new AwsException("InvalidZone.NotFound", "The zone '" + zone + "' does not exist.", 400);
+        }
     }
 
     public static boolean isModelledAvailabilityZone(String region, String zone) {
@@ -21212,24 +21227,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the volume must still exist and be detached, and the request
-     * is then answered with DryRunOperation, the volume and its backing storage left in place.
+     * As above; with {@code dryRun} the volume must still exist, and the request is then answered with
+     * DryRunOperation whether it is attached or not, as AWS answers it (measured), the volume and its backing
+     * storage left in place. A volume id AWS wouldn't form is refused as malformed, a dry run's included (measured).
      */
     public void deleteVolume(String region, String volumeId, boolean dryRun) {
         if (volumeId == null || volumeId.isBlank()) {
             throw new AwsException("MissingParameter", "The parameter VolumeId is missing", 400);
+        }
+        if (!WELL_FORMED_VOLUME_ID.matcher(volumeId).matches()) {
+            throw new AwsException("InvalidParameterValue", "The volume ID '" + volumeId + "' is malformed", 400);
         }
         withVolumeLock(volumeId, () -> {
             ensureDefaultResources(region);
             Volume volume = volumes.get(key(region, volumeId)).flatMap(v -> settleEndedHolders(region, v))
                     .orElseThrow(() -> new AwsException("InvalidVolume.NotFound",
                             "The volume '" + volumeId + "' does not exist.", 400));
+            // Answered once the volume exists, before its attachments are checked, as AWS answers one deleting an
+            // attached volume (measured).
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if ("in-use".equals(volume.getState()) || !volume.getAttachments().isEmpty()) {
                 throw new AwsException("VolumeInUse",
                         "Volume " + volumeId + " is currently attached to an instance", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             if (volumeBlockDeviceManager != null && volumeBlockDeviceManager.isAvailable()) {
                 if (!deleteVolumeFile(volumeId)) {
@@ -21636,8 +21657,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the volume, the instance and the device pass every check an
-     * attachment makes, and the request is then answered with DryRunOperation, nothing attached.
+     * As above; with {@code dryRun} the volume and the instance must exist and the request be well formed, and it
+     * is then answered with DryRunOperation before the volume's and the device's use are checked, as AWS answers
+     * one attaching a volume in use (measured). Nothing is attached.
      */
     public VolumeAttachment attachVolume(String region, String volumeId, String instanceId, String device,
                                          boolean dryRun) {
@@ -21722,6 +21744,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (creating && !dryRun || "error".equals(volume.getState())) {
             throw new AwsException("IncorrectState", volumeId + " is not 'available'.", 400);
         }
+        // Answered before the volume's and the device's use are checked, as AWS answers one attaching a volume in
+        // use (measured).
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         if (!"available".equals(volume.getState()) && !creating) {
             throw new AwsException("VolumeInUse",
                     "Volume '" + volumeId + "' is already attached", 400);
@@ -21743,9 +21770,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
             }
-        }
-        if (dryRun) {
-            throw dryRunOperation();
         }
 
         if (volumeBlockDeviceManager != null) {

@@ -59,7 +59,8 @@ public final class AvailabilityZones {
         return first(region);
     }
 
-    private static boolean isZoneOf(String zone, String region) {
+    /** Whether {@code zone} has the shape of one of {@code region}'s zone names: the Region id and a letter. */
+    public static boolean isZoneOf(String zone, String region) {
         return zone != null && region != null && zone.length() == region.length() + 1
                 && zone.startsWith(region) && Character.isLowerCase(zone.charAt(zone.length() - 1));
     }
