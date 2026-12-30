@@ -340,11 +340,7 @@ class SsoPermissionSetRoleIntegrationTest {
         trackRoles(target, name);
         inlinePolicy(permissionSet, ALLOW_GET);
         successful("UpdatePermissionSet", request(permissionSet).put("SessionDuration", "PT1H"));
-        String userId = portalUser();
-        ObjectNode assignment = assignment(permissionSet, userId);
-        sso("CreateAccountAssignment", assignment).then().statusCode(200)
-                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
-        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String userId = assignedPortalUser(permissionSet);
         Role role = provisionedRole(target, name);
 
         successful("UpdatePermissionSet", request(permissionSet).put("SessionDuration", "PT2H"));
@@ -360,11 +356,7 @@ class SsoPermissionSetRoleIntegrationTest {
         long expiration = ((Number) portal.path("roleCredentials.expiration")).longValue();
         assertTrue(expiration >= requestedAt + 3_540_000L && expiration <= System.currentTimeMillis() + 3_660_000L,
                 "An unprovisioned duration edit must not change the one-hour provisioned session");
-        AwsSessionCredentials credentials = sessionCredentials(portal);
-        try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
-            assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
-        }
-        assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+        assertSessionOfTheSameRole(portal, target, name, role);
     }
 
     /**
@@ -380,15 +372,12 @@ class SsoPermissionSetRoleIntegrationTest {
         IamClient target = iam(TARGET);
         trackRoles(target, name);
         inlinePolicy(permissionSet, ALLOW_GET);
-        String userId = portalUser();
-        ObjectNode assignment = assignment(permissionSet, userId);
-        sso("CreateAccountAssignment", assignment).then().statusCode(200)
-                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
-        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String userId = assignedPortalUser(permissionSet);
         Role role = provisionedRole(target, name);
         IamRole stored = iamService.findRole(TARGET, role.roleName()).orElseThrow();
         stored.setIdentityCenterRole(false);
-        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin", "ssoadmin-permission-set-provisionings.json",
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin",
+                "ssoadmin-permission-set-provisionings.json",
                 new TypeReference<Map<String, PermissionSetProvisioning>>() {});
         String key = permissionSet + "::" + TARGET;
         PermissionSetProvisioning current = provisionings.get(key).orElseThrow();
@@ -403,11 +392,7 @@ class SsoPermissionSetRoleIntegrationTest {
         assertTrue(iamService.findRole(TARGET, role.roleName()).orElseThrow().isIdentityCenterRole());
         Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
-        AwsSessionCredentials credentials = sessionCredentials(portal);
-        try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
-            assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
-        }
-        assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+        assertSessionOfTheSameRole(portal, target, name, role);
     }
 
     /**
@@ -447,6 +432,25 @@ class SsoPermissionSetRoleIntegrationTest {
                 .queryParam("account_id", TARGET).queryParam("role_name", roleName).get("/federation/credentials");
     }
 
+    /** A portal user assigned the permission set in the target account, which provisions its role there. */
+    private String assignedPortalUser(String permissionSet) {
+        String userId = portalUser();
+        ObjectNode assignment = assignment(permissionSet, userId);
+        sso("CreateAccountAssignment", assignment).then().statusCode(200)
+                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
+        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        return userId;
+    }
+
+    /** The portal's credentials are a session of the role, still the permission set's only role, not a new one. */
+    private void assertSessionOfTheSameRole(Response portal, IamClient target, String permissionSetName, Role role) {
+        try (StsClient sts = AwsTestClients.create(StsClient.builder(), sessionCredentials(portal), Region.US_EAST_1,
+                endpoint)) {
+            assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
+        }
+        assertEquals(role.roleId(), provisionedRole(target, permissionSetName).roleId());
+    }
+
     private static AwsSessionCredentials sessionCredentials(Response portal) {
         return AwsSessionCredentials.create(portal.path("roleCredentials.accessKeyId"),
                 portal.path("roleCredentials.secretAccessKey"), portal.path("roleCredentials.sessionToken"));
@@ -463,11 +467,7 @@ class SsoPermissionSetRoleIntegrationTest {
         trackRoles(target, name);
         inlinePolicy(permissionSet, ALLOW_ALL);
         customerBoundary(permissionSet, boundaryName, "/");
-        String userId = portalUser();
-        ObjectNode assignment = assignment(permissionSet, userId);
-        sso("CreateAccountAssignment", assignment).then().statusCode(200)
-                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
-        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        String userId = assignedPortalUser(permissionSet);
         Role role = provisionedRole(target, name);
         assertEquals(ROLE_PATH, role.path());
 

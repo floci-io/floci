@@ -6,8 +6,9 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 
 /**
  * A provisioning and the role it made. {@code roleId} is held only by a record stored before IAM marked Identity
- * Center's roles, which named its role by ARN and ID: it is read once, at startup, to mark that very role
- * ({@code SsoLegacyRoleStartupHook}), and a record written since leaves it out.
+ * Center's roles, which named its role by ARN and ID: it is read at startup to mark that very role
+ * ({@code SsoLegacyRoleStartupHook}). A new provisioning is written without it; marking a legacy record stale
+ * ({@code SsoAdminService#markPermissionSetProvisioningStale}) keeps it, so the role is still matched by its ID.
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
