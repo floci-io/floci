@@ -113,6 +113,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core RDS business logic — DB instances, clusters, and parameter groups.
  * Starts DB containers and auth proxies on creation.
@@ -3822,10 +3824,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String account = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
-        String selector = names.getFirst();
-        String snapshotName = AwsArnUtils.isArnFor(selector, "rds")
-                ? AwsArnUtils.parse(selector).resource().substring(AwsArnUtils.parse(selector).resource().indexOf(':') + 1)
-                : selector;
         Optional<String> found = switch (type) {
             case "proxy" -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
@@ -3833,17 +3831,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case "proxy-endpoint" -> names.size() == 1
                     ? readScopedResource(proxyEndpoints, account, effectiveRegion, names.getFirst())
                             .map(DbProxyEndpoint::getDbProxyEndpointArn) : Optional.empty();
+            // The target group RDS holds of the proxy, the one it makes with it, or that one where the request
+            // names it too.
             case "target-group" -> names.size() == 1 || names.size() == 2
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
-                            .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
+                            .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
-            case "snapshot" -> names.size() == 1
-                    ? readScopedResource(clusterSnapshots, account, effectiveRegion, snapshotName)
-                            .map(DbClusterSnapshot::getDbClusterSnapshotArn)
-                            .or(() -> readScopedResource(snapshots, account, effectiveRegion, snapshotName)
-                                    .map(DbSnapshot::getDbSnapshotArn))
-                            .filter(value -> !AwsArnUtils.looksLikeArn(selector) || selector.equals(value))
-                    : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
@@ -14355,10 +14348,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         + " is named more than once for DB cluster " + clusterId + ".", 400);
             }
         }
-    }
-
-    private static String blankToNull(String value) {
-        return isBlank(value) ? null : value;
     }
 
     /**

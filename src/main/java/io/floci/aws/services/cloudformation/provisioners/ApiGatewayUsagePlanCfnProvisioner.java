@@ -25,6 +25,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::ApiGateway::UsagePlan} and
  * {@code AWS::ApiGateway::UsagePlanKey}, backed by {@link ApiGatewayService}.
@@ -349,10 +351,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
             throw new AwsException("ValidationError",
                     "Updating " + property + " requires resource replacement, which is not supported.", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static Map<String, String> patch(String op, String path, String value) {

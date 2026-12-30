@@ -49,6 +49,18 @@ class DynamoDbJsonHandlerTest {
     }
 
     @Test
+    void replicaAutoScalingLeavesAnotherAccountToTheBackend() throws Exception {
+        List<Call> calls = new ArrayList<>();
+        DynamoDbJsonHandler handler = handlerRecording(calls);
+        JsonNode request = json("{\"TableName\":\"arn:aws:dynamodb:us-east-1:111111111111:table/orders\"}");
+
+        handler.handle("DescribeTableReplicaAutoScaling", request, null);
+        handler.handle("UpdateTableReplicaAutoScaling", request, null);
+
+        assertEquals(2, calls.size());
+    }
+
+    @Test
     void nullWritesToAnotherAccountAreDeniedBeforeTheBackendRuns() throws Exception {
         List<Call> calls = new ArrayList<>();
         DynamoDbJsonHandler handler = handlerRecording(calls);

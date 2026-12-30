@@ -107,7 +107,8 @@ public class LambdaResponseStreamController {
         }
     }
 
-    private static void validate(String logType, String invocationType, String qualifier) {
+    /** Refuses a log type, an invocation type or a qualifier outside its shape, all in one answer. */
+    static void validate(String logType, String invocationType, String qualifier) {
         List<String> violations = new ArrayList<>();
         addEnumViolation(violations, logType, "logType", LOG_TYPES);
         addEnumViolation(violations, invocationType, "invocationType", INVOCATION_TYPES);

@@ -4480,7 +4480,7 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.Malformed"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceId.Malformed"));
     }
 
     // =========================================================================

@@ -3,10 +3,8 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
 import org.jboss.logging.Logger;
 import org.junit.jupiter.api.Test;
@@ -35,7 +33,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
 
 /**
  * Writers, readers and stream readers share a table that is deleted at the end of each round. Every writer has its own
@@ -69,9 +66,7 @@ class DynamoDbEngineStressTest {
 
     DynamoDbEngineStressTest(DynamoDbNativeEngine engine) {
         service = new DynamoDbService(engine, tables, new InMemoryStorage<>(), regions, streams);
-        handler = new DynamoDbJsonHandler(new NativeDynamoDbBackend(
-                new NativeDynamoDbJsonHandler(service, streams, null, JSON), null, null, service, streams, null, JSON),
-                regions, mock(CreatedServiceLinkedRoles.class), mock(DynamoDbCallerAccess.class));
+        handler = DynamoDbHandlerFixture.handler(service, streams, regions);
     }
 
     @Test

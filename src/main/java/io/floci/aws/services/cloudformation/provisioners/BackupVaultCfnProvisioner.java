@@ -17,6 +17,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::Backup::BackupVault}, backed by {@link BackupService}.
  * {@code Ref} and {@code Fn::GetAtt BackupVaultName} are the vault name and
@@ -143,10 +145,6 @@ public class BackupVaultCfnProvisioner implements CfnResourceProvisioner {
     private static AwsException replacementNotSupported(String property) {
         return new AwsException("ValidationError",
                 "Updating " + property + " requires resource replacement, which is not supported.", 400);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /**

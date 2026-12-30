@@ -13,7 +13,8 @@ import java.util.regex.Pattern;
 
 /**
  * Rewrites Redshift-specific table DDL so a plain PostgreSQL backend accepts it, reads of
- * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift date
+ * {@code pg_attrdef.adsrc} (which Redshift keeps and PostgreSQL 12 removed), Redshift
+ * {@code QUALIFY} clauses via {@link RedshiftQualifySqlRewriter}, Redshift date
  * syntax ({@code DATEADD}, {@code DATEDIFF} bare datepart keywords and bare {@code SYSDATE}) via
  * {@link RedshiftDateSqlRewriter}, Redshift conditional expressions ({@code NVL}, {@code NVL2},
  * {@code DECODE}) via {@link RedshiftConditionalSqlRewriter}, and the aggregate syntax PostgreSQL lacks
@@ -121,7 +122,8 @@ public final class RedshiftSqlInterceptor {
             "(?s)/\\*.*?\\*/|--[^\\n]*|\"[^\"]*\"|[()]|[A-Za-z_][\\w$]*");
     private static final Set<String> CLAUSE_KEYWORDS = Set.of(
             "SELECT", "FROM", "WHERE", "GROUP", "ORDER", "HAVING", "ON", "JOIN", "USING", "VALUES",
-            "RETURNING", "WINDOW", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO", "UNION", "INTERSECT", "EXCEPT");
+            "RETURNING", "WINDOW", "QUALIFY", "PARTITION", "LIMIT", "OFFSET", "SET", "INTO",
+            "UNION", "INTERSECT", "EXCEPT");
 
     /** Non-word, non-whitespace control char that cannot occur in a PostgreSQL statement. */
     private static final String MASK_SENTINEL = String.valueOf((char) 1);
@@ -158,7 +160,8 @@ public final class RedshiftSqlInterceptor {
                 ? unmaskStringLiterals(String.join(";", statements), literals).trim()
                 : sql;
         return RedshiftAggregateSqlRewriter.rewrite(
-                RedshiftConditionalSqlRewriter.rewrite(RedshiftDateSqlRewriter.rewrite(result)));
+                RedshiftConditionalSqlRewriter.rewrite(
+                        RedshiftDateSqlRewriter.rewrite(RedshiftQualifySqlRewriter.rewrite(result))));
     }
 
     private static String rewriteTableDdl(String maskedDdl) {

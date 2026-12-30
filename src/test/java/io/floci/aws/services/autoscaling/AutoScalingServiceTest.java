@@ -98,6 +98,15 @@ class AutoScalingServiceTest {
     }
 
     @Test
+    void aGroupKeepsADefaultCooldownOfZero() {
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "no-cooldown", null, "lt-original", null, "1",
+                null, 0, 3, 1, 0, List.of("us-east-1a"), List.of("subnet-12345678"), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertEquals(0, group.getDefaultCooldown());
+    }
+
+    @Test
     void describeScalingActivitiesFiltersIdsInNewestFirstOrder() {
         ScalingActivity oldest = recordActivityAt(REGION, "test-asg", 0);
         recordActivityAt(REGION, "test-asg", 1);

@@ -24,6 +24,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -192,7 +193,7 @@ class AutoScalingScalingPolicyCfnIntegrationTest {
                 assertEquals(policyName, after.scalingPolicies().getFirst().policyName());
                 assertEquals(policyArn, after.scalingPolicies().getFirst().policyARN());
                 assertEquals(1, after.scalingPolicies().getFirst().scalingAdjustment());
-                assertEquals(300, after.scalingPolicies().getFirst().cooldown());
+                assertNull(after.scalingPolicies().getFirst().cooldown(), "the first template sets no cooldown");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }

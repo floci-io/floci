@@ -313,7 +313,7 @@ class RedshiftSnapshotCopyServiceTest {
         fixture.service(DESTINATION).createTags(copyArn, Map.of("env", "test"));
 
         List<RedshiftService.TaggedResource> tags = fixture.service(DESTINATION)
-                .describeTags(null, "snapshot", null);
+                .describeTags(null, "snapshot", null, null);
 
         assertEquals(List.of(new RedshiftService.TaggedResource(copyArn, "snapshot", "env", "test")), tags);
     }

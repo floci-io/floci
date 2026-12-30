@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.util.Locale;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -94,8 +96,10 @@ class RedshiftSqlInterceptorTest {
         assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
                         + "MINUS SELECT 'x'",
                 RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef MINUS SELECT 'x'"));
-        assertEquals("SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS adsrc FROM pg_attrdef "
-                        + "QUALIFY true",
+        assertEquals("SELECT __floci_q_1.__floci_qcol_1_1 AS adsrc FROM "
+                        + "(SELECT pg_catalog.pg_get_expr(pg_attrdef.adbin, pg_attrdef.adrelid) AS __floci_qcol_1_1, "
+                        + "(true) AS __floci_qpred_1 FROM pg_attrdef) AS __floci_q_1 "
+                        + "WHERE __floci_q_1.__floci_qpred_1",
                 RedshiftSqlInterceptor.rewrite("SELECT pg_attrdef.adsrc FROM pg_attrdef QUALIFY true"));
     }
 
@@ -510,5 +514,15 @@ class RedshiftSqlInterceptorTest {
         String rewritten = RedshiftSqlInterceptor.rewrite(sql);
         assertTrue(!rewritten.contains("ENCODE") && !rewritten.contains("DISTSTYLE"), rewritten);
         assertTrue(rewritten.contains("DEFAULT pg_catalog.sysdate()"), rewritten);
+    }
+
+    @Test
+    void shouldRewriteQualifyTogetherWithTableDdlAndDateadd() {
+        String sql = "CREATE TABLE t DISTSTYLE EVEN AS SELECT id, dt FROM events "
+                + "QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY dateadd(day, 1, dt) DESC) = 1";
+        String rewritten = RedshiftSqlInterceptor.rewrite(sql);
+        assertTrue(!rewritten.contains("DISTSTYLE"), rewritten);
+        assertTrue(!rewritten.toUpperCase(Locale.ROOT).contains("QUALIFY"), rewritten);
+        assertTrue(rewritten.contains("dateadd('day', 1, dt)"), rewritten);
     }
 }

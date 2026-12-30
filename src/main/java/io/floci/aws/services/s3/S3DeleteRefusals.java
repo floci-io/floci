@@ -38,8 +38,8 @@ final class S3DeleteRefusals {
             }
             String versionId = params.first("versionId");
             if ("acl".equals(subresource.getKey()) && versionId != null) {
-                throw new AwsException("InvalidArgument", "This operation does not accept a version-id.", 400,
-                        Map.of("ArgumentName", "versionId", "ArgumentValue", versionId));
+                throw S3ArgumentRefusals.invalidArgument("This operation does not accept a version-id.",
+                        "versionId", versionId);
             }
             throw new AwsException("MethodNotAllowed",
                     "The specified method is not allowed against this resource.", 405,
@@ -58,9 +58,9 @@ final class S3DeleteRefusals {
         }
         String ifMatch = header.apply(IF_MATCH);
         if (ifMatch != null && S3Service.normalizeEntityTag(ifMatch).isEmpty()) {
-            throw new AwsException("InvalidArgument",
-                    "The value provided for the If-Match query parameter cannot be empty for this API.", 400,
-                    Map.of("ArgumentName", IF_MATCH));
+            throw S3ArgumentRefusals.invalidArgument(
+                    "The value provided for the If-Match query parameter cannot be empty for this API.",
+                    IF_MATCH, null);
         }
     }
 
@@ -97,8 +97,7 @@ final class S3DeleteRefusals {
 
     /** The refusal of the header that bypasses a governance lock, given to a bucket without Object Lock. */
     static AwsException bypassWithoutObjectLock() {
-        return new AwsException("InvalidArgument",
-                BYPASS_HEADER + " is only applicable to Object Lock enabled buckets.", 400,
-                Map.of("ArgumentName", BYPASS_HEADER));
+        return S3ArgumentRefusals.invalidArgument(
+                BYPASS_HEADER + " is only applicable to Object Lock enabled buckets.", BYPASS_HEADER, null);
     }
 }

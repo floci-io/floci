@@ -170,6 +170,39 @@ def test_each_page_is_asked_for_when_no_directory_is_named(monkeypatch):
     assert asked == [URL, URL]
 
 
+def test_a_request_to_github_carries_the_token_where_it_is_set_and_no_other_does(monkeypatch):
+    seen = []
+
+    def opener(request, timeout):
+        seen.append((request.full_url, request.get_header("Authorization"),
+                     request.unredirected_hdrs.get("Authorization")))
+        return io.BytesIO(b"the page")
+
+    monkeypatch.delenv(vendored_sources.PAGES_VARIABLE, raising=False)
+    monkeypatch.setenv(vendored_sources.GITHUB_TOKEN_VARIABLE, "job-token")
+    for url in ("https://api.github.com/repos/aws/aws-emulator/contents/x",
+                "https://raw.githubusercontent.com/aws/aws-emulator/main/x",
+                "https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main",
+                "http://api.github.com/repos/aws/x", "https://docs.aws.amazon.com/x.html",
+                "https://api.github.com.pages.test/x"):
+        vendored_sources.fetch_bytes(url, opener=opener)
+    vendored_sources.fetch_bytes("https://api.github.com/x", headers={"Authorization": "Bearer mine"}, opener=opener)
+    monkeypatch.delenv(vendored_sources.GITHUB_TOKEN_VARIABLE)
+    vendored_sources.fetch_bytes("https://api.github.com/y", opener=opener)
+
+    # GitHub's hosts alone, over HTTPS, get the token, and none follows a redirect to another host.
+    assert seen == [
+        ("https://api.github.com/repos/aws/aws-emulator/contents/x", "Bearer job-token", "Bearer job-token"),
+        ("https://raw.githubusercontent.com/aws/aws-emulator/main/x", "Bearer job-token", "Bearer job-token"),
+        ("https://codeload.github.com/aws/api-models-aws/tar.gz/refs/heads/main", "Bearer job-token",
+         "Bearer job-token"),
+        ("http://api.github.com/repos/aws/x", None, None),
+        ("https://docs.aws.amazon.com/x.html", None, None),
+        ("https://api.github.com.pages.test/x", None, None),
+        ("https://api.github.com/x", "Bearer mine", None),
+        ("https://api.github.com/y", None, None)]
+
+
 def test_a_429_is_asked_again_after_the_seconds_its_retry_after_names():
     opener, asked = _answers(_refused(429, "3"), b"the page")
     slept: list[float] = []

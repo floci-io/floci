@@ -1149,8 +1149,10 @@ when the request names none, as ECS does; an attribute on the container instance
 none on any container instance of the cluster; a service deployment or revision by its ARN, which Floci mints under
 its service as AWS does
 (`service-deployment/<cluster>/<service>/<id>`); and a task definition as the revision ECS resolves its reference to, a
-family alone being its latest revision, so `web`, `web:3` and the revision's ARN are the same resource. A service or
-task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
+family alone or an ARN without a revision naming its latest ACTIVE revision. For `RunTask` and `StartTask`,
+IAM checks, including `iam:PassRole`, and the launch use the same revision. Registering a newer revision during the
+request does not change which one runs. Deregistering the selected revision cannot redirect the launch to an older one.
+A service or task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
 that cluster too, which `UpdateService` acts on. A task definition ECS does not have is checked on any revision,
 `task-definition/*:*`. An operation whose action has no
 resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
