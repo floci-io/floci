@@ -39,8 +39,7 @@ record SdkJsonRequest(Map<String, List<String>> headers, JsonNode body, String s
         Map<String, List<String>> headers = Map.of(
                 "content-type", List.of("application/x-amz-json-" + metadata.path("jsonVersion").stringValue()),
                 "x-amz-target", List.of(metadata.path("targetPrefix").stringValue() + "." + operationName));
-        return new SdkJsonRequest(headers, body,
-                metadata.path("signingName").stringValue(metadata.path("endpointPrefix").stringValue()));
+        return new SdkJsonRequest(headers, body, SdkModels.signingName(model));
     }
 
     static JsonNode wire(JsonNode shapes, String shapeName, JsonNode value) {

@@ -39,6 +39,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
     /** The host of the URL of a webhook, under the DNS suffix of any partition or a local one. */
     private static final Pattern WEBHOOK_HOST = Pattern.compile(
             "webhooks\\.amplify\\.[a-z]+(?:-[a-z]+)+-\\d+\\.[a-z0-9.-]+(?::\\d+)?");
+    private static final String WEBHOOK_HOST_START = "webhooks.amplify.";
     private static final String WEBHOOK_URL_PATH = "/prod/webhooks";
 
     // Looked up on use: a pre-matching filter is made at build time, and the service holds a SecureRandom.
@@ -69,7 +70,8 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
         if (host == null || isRouted(request) || Boolean.TRUE.equals(request.getProperty(ROUTED_PROPERTY))) {
             return;
         }
-        if (WEBHOOK_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches()
+        if (host.regionMatches(true, 0, WEBHOOK_HOST_START, 0, WEBHOOK_HOST_START.length())
+                && WEBHOOK_HOST.matcher(host.toLowerCase(Locale.ROOT)).matches()
                 && WEBHOOK_URL_PATH.equals(request.getUriInfo().getRequestUri().getPath())) {
             request.setProperty(ROUTED_PROPERTY, Boolean.TRUE);
             request.setRequestUri(request.getUriInfo().getRequestUriBuilder().replacePath(WEBHOOK_PATH).build());
@@ -84,7 +86,7 @@ public class AmplifySiteFilter implements ContainerRequestFilter {
         int query = uri.indexOf('?');
         String rawPath = query < 0 ? uri : uri.substring(0, query);
         currentVertxRequest.getCurrent().put(VISIT_KEY, new Visit(app.get(),
-                amplify.get().hostedBranch(app.get()), Instant.now(), host.replaceFirst(":\\d+$", ""),
+                amplify.get().hostedBranch(app.get()), Instant.now(), RequestHost.withoutPort(host),
                 rawPath.startsWith("/") ? rawPath : "/",
                 query < 0 ? null : uri.substring(query + 1)));
         request.setProperty(ROUTED_PROPERTY, Boolean.TRUE);

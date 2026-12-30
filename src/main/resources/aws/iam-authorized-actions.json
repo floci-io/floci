@@ -7007,6 +7007,402 @@
           "callerPolicyWhenChained": false
         }
       ]
+    },
+    "wafv2": {
+      "AssociateWebACL": [
+        {
+          "action": "apigateway:SetWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "Stage"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "elasticloadbalancing:CreateWebACLAssociation",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "loadbalancer/app/"
+          ],
+          "or": [
+            "elasticloadbalancing:SetWebAcl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "elasticloadbalancing:CreateProxyWafAssociation",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "elb-proxy"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wafv2:GetPermissionPolicy",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "amplifygen3-app"
+          ],
+          "on": [
+            "WebACLArn"
+          ],
+          "types": [
+            "webacl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wafv2:PutPermissionPolicy",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "amplifygen3-app"
+          ],
+          "on": [
+            "WebACLArn"
+          ],
+          "types": [
+            "webacl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "amplifygen3:AssociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "App"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "appsync:AssociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "api",
+            "graphqlapi"
+          ],
+          "or": [
+            "appsync:SetWebACL"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cognito-idp:AssociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apprunner:AssociateWebAcl",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "service"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:GatewayAssociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "gateway"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ec2:AssociateVerifiedAccessInstanceWebAcl",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "verified-access-instance"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "amplify:AssociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "apps"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wafv2:PutPermissionPolicy",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "amplify-app"
+          ],
+          "on": [
+            "WebACLArn"
+          ],
+          "types": [
+            "webacl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wafv2:GetPermissionPolicy",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "amplify-app"
+          ],
+          "on": [
+            "WebACLArn"
+          ],
+          "types": [
+            "webacl"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "DisassociateWebACL": [
+        {
+          "action": "apigateway:SetWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "Stage"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "elasticloadbalancing:DeleteWebACLAssociation",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "loadbalancer/app/"
+          ],
+          "or": [
+            "elasticloadbalancing:SetWebAcl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "elasticloadbalancing:DeleteProxyWafAssociation",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "elb-proxy"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "amplifygen3:DisassociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "App"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "appsync:DisassociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "api",
+            "graphqlapi"
+          ],
+          "or": [
+            "appsync:SetWebACL"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cognito-idp:DisassociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apprunner:DisassociateWebAcl",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "service"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:GatewayDisassociateWebACL",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "gateway"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ec2:DisassociateVerifiedAccessInstanceWebAcl",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "verified-access-instance"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "GetWebACLForResource": [
+        {
+          "action": "elasticloadbalancing:GetProxyWafAssociation",
+          "member": "ResourceArn",
+          "memberTypes": [
+            "elb-proxy"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "amplifygen3:GetWebACLForResource",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "App"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "cognito-idp:GetWebACLForResource",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "userpool"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "apprunner:DescribeWebAclForService",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "service"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:GatewayGetWebACLForResource",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "gateway"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "ec2:GetVerifiedAccessInstanceWebAcl",
+          "member": "ResourceArn",
+          "on": [
+            "ResourceArn"
+          ],
+          "types": [
+            "verified-access-instance"
+          ],
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "ListResourcesForWebACL": [
+        {
+          "action": "elasticloadbalancing:ListProxyWafAssociations",
+          "member": "ResourceType",
+          "values": [
+            "ELB_PROXY"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "wafv2:GetWebACL",
+          "member": "ResourceType",
+          "values": [
+            "AMPLIFY_GEN_3"
+          ],
+          "on": [
+            "WebACLArn"
+          ],
+          "types": [
+            "webacl"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "amplifygen3:ListResourcesForWebACL",
+          "member": "ResourceType",
+          "values": [
+            "AMPLIFY_GEN_3"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "bedrock-agentcore:GatewayListResourcesForWebACL",
+          "member": "ResourceType",
+          "values": [
+            "AGENTCORE_GATEWAY"
+          ],
+          "anyResource": true,
+          "keys": {},
+          "callerPolicyWhenChained": false
+        }
+      ]
     }
   },
   "perEntry": {
@@ -8993,6 +9389,40 @@
     }
   },
   "serviceGrants": {
+    "amplify": {
+      "s3": [
+        "s3:GetObject",
+        "s3:ListBucket"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "amplify.ap-east-1": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "amplify.eu-south-1": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "amplify.me-south-1": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "amplifybackend": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "amplifygen3": {
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
     "aps": {
       "kms": [
         "kms:Decrypt",
@@ -9015,10 +9445,42 @@
         "ses:SendRawEmail"
       ]
     },
+    "delivery.logs": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "logs": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "s3": [
+        "s3:GetBucketAcl",
+        "s3:PutObject"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ],
+      "xray": [
+        "xray:PutTraceSegments"
+      ]
+    },
     "events": {
       "sns": [
         "sns:Publish"
       ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "firehose": {
       "sts": [
         "sts:AssumeRole"
       ]
@@ -9033,10 +9495,64 @@
         "sns:Publish"
       ]
     },
+    "logs": {
+      "kms": [
+        "kms:Decrypt"
+      ],
+      "secretsmanager": [
+        "secretsmanager:GetSecretValue"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "logs.region": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeCustomKeyStores",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
+    "logs.us-east-1": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeCustomKeyStores",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyPair",
+        "kms:GenerateDataKeyPairWithoutPlaintext",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "s3": [
+        "s3:GetBucketAcl",
+        "s3:PutObject"
+      ],
+      "sts": [
+        "sts:AssumeRole"
+      ]
+    },
     "maintenance.s3tables": {
       "kms": [
         "kms:Decrypt",
         "kms:GenerateDataKey"
+      ]
+    },
+    "network-connectors.amplifygen3": {
+      "sts": [
+        "sts:AssumeRole"
       ]
     },
     "redshift": {
@@ -9136,6 +9652,13 @@
       ],
       "sqs": [
         "sqs:SendMessage"
+      ]
+    },
+    "systemtables.cloudwatch": {
+      "kms": [
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:GenerateDataKey"
       ]
     },
     "systemtables.redshift": {
@@ -9318,6 +9841,57 @@
     ]
   },
   "serviceRoleGrants": {
+    "amplifygen3": {
+      "Environment": {
+        "arnFormats": [
+          "arn:${Partition}:amplifygen3:${Region}:${Account}:app/${AppName}/environment/${EnvironmentName}"
+        ],
+        "grants": {
+          "amplifygen3": [
+            {
+              "type": "Branch",
+              "arnFormats": [
+                "arn:${Partition}:amplifygen3:${Region}:${Account}:app/${AppName}/environment/${EnvironmentName}/branch/${BranchName}"
+              ],
+              "actions": [
+                "amplifygen3:Connect"
+              ]
+            }
+          ],
+          "signin": [
+            {
+              "type": "oauth2-resource-service-principal",
+              "arnFormats": [
+                "arn:${Partition}:signin:${Region}:${Account}:service-principal/${ServicePrincipalName}"
+              ],
+              "actions": [
+                "signin:CreateOAuth2Token"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "logs": {
+      "log-group": {
+        "arnFormats": [
+          "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+        ],
+        "grants": {
+          "logs": [
+            {
+              "type": "log-group",
+              "arnFormats": [
+                "arn:${Partition}:logs:${Region}:${Account}:log-group:${LogGroupName}"
+              ],
+              "actions": [
+                "logs:IntegrateWithS3Table"
+              ]
+            }
+          ]
+        }
+      }
+    },
     "redshift": {
       "cluster": {
         "arnFormats": [
@@ -9498,6 +10072,42 @@
     }
   },
   "guideRoleGrants": {
+    "amplifygen3": [
+      {
+        "page": "https://docs.aws.amazon.com/amplify/latest/userguide/customize-your-app-vpc.html",
+        "grants": {
+          "ec2": [
+            {
+              "type": "security-group",
+              "arnFormats": [
+                "arn:${Partition}:ec2:${Region}:${Account}:security-group/${SecurityGroupId}"
+              ],
+              "actions": [
+                "ec2:CreateNetworkInterface"
+              ]
+            },
+            {
+              "type": "subnet",
+              "arnFormats": [
+                "arn:${Partition}:ec2:${Region}:${Account}:subnet/${SubnetId}"
+              ],
+              "actions": [
+                "ec2:CreateNetworkInterface"
+              ]
+            }
+          ]
+        },
+        "anywhere": {
+          "ec2": [
+            "ec2:DescribeSubnets",
+            "ec2:DescribeSecurityGroups"
+          ]
+        },
+        "trusts": [
+          "network-connectors.amplifygen3"
+        ]
+      }
+    ],
     "redshift": [
       {
         "page": "https://docs.aws.amazon.com/redshift/latest/dg/c-spectrum-iam-policies.html",
@@ -9887,6 +10497,50 @@
             }
           ]
         }
+      }
+    ]
+  },
+  "integrationGrants": {
+    "bedrock": [
+      {
+        "actions": [
+          "bedrock:InvokeModel",
+          "bedrock:InvokeModelWithResponseStream",
+          "bedrock:GetInferenceProfile"
+        ]
+      },
+      {
+        "actions": [
+          "bedrock:ListFoundationModels",
+          "bedrock:GetFoundationModel",
+          "bedrock:GetFoundationModelAvailability",
+          "bedrock:ListInferenceProfiles"
+        ],
+        "anywhere": true
+      }
+    ],
+    "dsql": [
+      {
+        "actions": [
+          "dsql:DbConnectAdmin"
+        ],
+        "user": "admin"
+      },
+      {
+        "actions": [
+          "dsql:DbConnect"
+        ],
+        "otherUser": true
+      }
+    ],
+    "s3": [
+      {
+        "actions": [
+          "s3:GetObject",
+          "s3:PutObject",
+          "s3:DeleteObject",
+          "s3:ListBucket"
+        ]
       }
     ]
   },

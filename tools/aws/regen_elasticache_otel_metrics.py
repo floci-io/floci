@@ -56,7 +56,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+from vendored_sources import fetch_url, member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/elasticache-otel-metrics.json"
@@ -327,14 +327,10 @@ def render(document: dict) -> str:
     lines.extend(f"    {json.dumps(metric)}{',' if m + 1 < len(metrics) else ''}" for m, metric in enumerate(metrics))
     lines.append("  ],")
     lines.append('  "attributeValues": {')
-    values = list(document["attributeValues"].items())
-    lines.extend(f"    {json.dumps(name)}: {json.dumps(listed)}{',' if v + 1 < len(values) else ''}"
-                 for v, (name, listed) in enumerate(values))
+    lines.extend(member_lines(document["attributeValues"], "    "))
     lines.append("  },")
     lines.append('  "baselineBandwidthGbps": {')
-    bandwidths = list(document["baselineBandwidthGbps"].items())
-    lines.extend(f"    {json.dumps(name)}: {json.dumps(gbps)}{',' if b + 1 < len(bandwidths) else ''}"
-                 for b, (name, gbps) in enumerate(bandwidths))
+    lines.extend(member_lines(document["baselineBandwidthGbps"], "    "))
     lines.extend(["  }", "}"])
     return "\n".join(lines) + "\n"
 

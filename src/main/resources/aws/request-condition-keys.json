@@ -3362,6 +3362,7 @@
       "ec2:Region"
     ],
     "ec2:ModifyVpcAttribute": [
+      "ec2:Attribute",
       "ec2:Attribute/EnableDnsHostnames",
       "ec2:Attribute/EnableDnsSupport",
       "ec2:Attribute/EnableNetworkAddressUsageMetrics",
@@ -5570,6 +5571,7 @@
       "rds:ManageMasterUserPassword",
       "rds:MultiAz",
       "rds:Piops",
+      "rds:PubliclyAccessible",
       "rds:StorageSize",
       "rds:Vpc"
     ],
@@ -12309,7 +12311,9 @@
     },
     "ec2:ModifyImageAttribute": {
       "ec2:Attribute": [
-        "Attribute"
+        "Attribute",
+        "Description.Value",
+        "ImdsSupport.Value"
       ],
       "ec2:Attribute/Description": [
         "Description.Value"
@@ -12326,7 +12330,17 @@
     },
     "ec2:ModifyInstanceAttribute": {
       "ec2:Attribute": [
-        "Attribute"
+        "Attribute",
+        "DisableApiStop.Value",
+        "DisableApiTermination.Value",
+        "EbsOptimized.Value",
+        "EnaSupport.Value",
+        "InstanceInitiatedShutdownBehavior.Value",
+        "InstanceType.Value",
+        "Kernel.Value",
+        "Ramdisk.Value",
+        "SourceDestCheck.Value",
+        "SriovNetSupport.Value"
       ],
       "ec2:Attribute/DisableApiStop": [
         "DisableApiStop.Value"
@@ -12805,6 +12819,11 @@
       ]
     },
     "ec2:ModifyVpcAttribute": {
+      "ec2:Attribute": [
+        "EnableDnsHostnames.Value",
+        "EnableDnsSupport.Value",
+        "EnableNetworkAddressUsageMetrics.Value"
+      ],
       "ec2:Attribute/EnableDnsHostnames": [
         "EnableDnsHostnames.Value"
       ],
@@ -16214,6 +16233,9 @@
       ],
       "rds:Piops": [
         "Iops"
+      ],
+      "rds:PubliclyAccessible": [
+        "PubliclyAccessible"
       ],
       "rds:StorageSize": [
         "AllocatedStorage"
@@ -20672,7 +20694,8 @@
       "DBInstanceClass": "String",
       "Iops": "IntegerOptional",
       "ManageMasterUserPassword": "BooleanOptional",
-      "MultiAZ": "BooleanOptional"
+      "MultiAZ": "BooleanOptional",
+      "PubliclyAccessible": "BooleanOptional"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "BooleanOptional"
@@ -24312,7 +24335,8 @@
       "DBInstanceClass": "string",
       "Iops": "integer",
       "ManageMasterUserPassword": "boolean",
-      "MultiAZ": "boolean"
+      "MultiAZ": "boolean",
+      "PubliclyAccessible": "boolean"
     },
     "rds:ModifyTenantDatabase": {
       "ManageMasterUserPassword": "boolean"
@@ -27415,6 +27439,35 @@
     },
     "kms:RevokeGrant": {
       "kms:GrantIsForAWSResource": "true"
+    }
+  },
+  "propertyNames": {
+    "ec2:ModifyImageAttribute": {
+      "ec2:Attribute": {
+        "Description.Value": "Description",
+        "ImdsSupport.Value": "ImdsSupport"
+      }
+    },
+    "ec2:ModifyInstanceAttribute": {
+      "ec2:Attribute": {
+        "DisableApiStop.Value": "DisableApiStop",
+        "DisableApiTermination.Value": "DisableApiTermination",
+        "EbsOptimized.Value": "EbsOptimized",
+        "EnaSupport.Value": "EnaSupport",
+        "InstanceInitiatedShutdownBehavior.Value": "InstanceInitiatedShutdownBehavior",
+        "InstanceType.Value": "InstanceType",
+        "Kernel.Value": "Kernel",
+        "Ramdisk.Value": "Ramdisk",
+        "SourceDestCheck.Value": "SourceDestCheck",
+        "SriovNetSupport.Value": "SriovNetSupport"
+      }
+    },
+    "ec2:ModifyVpcAttribute": {
+      "ec2:Attribute": {
+        "EnableDnsHostnames.Value": "EnableDnsHostnames",
+        "EnableDnsSupport.Value": "EnableDnsSupport",
+        "EnableNetworkAddressUsageMetrics.Value": "EnableNetworkAddressUsageMetrics"
+      }
     }
   },
   "memberNames": {

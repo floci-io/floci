@@ -195,7 +195,6 @@ public class ApsScraperService {
             IamRole role = iam.ensureServiceLinkedRole(SCRAPER_SERVICE,
                     scraperId.substring(SCRAPER_PREFIX.length(), SCRAPER_PREFIX.length() + ROLE_SUFFIX_LENGTH), null);
             scraper.setRoleArn(role.getArn());
-            scraper.setRoleId(role.getRoleId());
             scraper.setStatus(CREATING);
             scraper.setCreatedAt(now);
             scraper.setLastModifiedAt(now);
@@ -505,12 +504,12 @@ public class ApsScraperService {
         try {
             accessEntries.revoke(accountId, region, scraper);
             // "Amazon Managed Service for Prometheus cleans up the resources and deletes the service-linked role for
-            // you" once every collector of the role is deleted, and each scraper has its own. Only the role its create
-            // got is deleted: a role the account deleted already, or one made since under the same name, is left as
-            // it is, as is the role of a scraper stored before its role's id was kept.
-            if (scraper.getRoleId() != null && AwsArnUtils.isArn(scraper.getRoleArn())) {
+            // you" once every collector of the role is deleted, and each scraper has its own. AMP knows the role by
+            // the ARN it describes the scraper with (roleArn, no role ID), so the role of that name is deleted; one the
+            // account deleted already is left as it is.
+            if (AwsArnUtils.isArn(scraper.getRoleArn())) {
                 AwsArnShapes.roleName(AwsArnUtils.parse(scraper.getRoleArn()))
-                        .ifPresent(name -> iam.deleteServiceLinkedRoleIfPresent(name, scraper.getRoleId()));
+                        .ifPresent(iam::deleteServiceLinkedRoleIfPresent);
             }
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not delete the access entry or the service-linked role of AMP scraper {0}; its delete "
@@ -797,7 +796,6 @@ public class ApsScraperService {
         copy.setArn(source.getArn());
         copy.setAlias(source.getAlias());
         copy.setRoleArn(source.getRoleArn());
-        copy.setRoleId(source.getRoleId());
         copy.setStatus(source.getStatus());
         copy.setStatusReason(source.getStatusReason());
         copy.setCreatedAt(source.getCreatedAt());

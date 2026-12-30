@@ -67,6 +67,7 @@ public class AmplifyGen3Controller {
     private final Gen3Aliases aliases;
     private final Gen3Branches branches;
     private final Gen3ApiKeys apiKeys;
+    private final Gen3Restores restores;
     private final Gen3Domains domains;
     private final Gen3Access access;
     private final Gen3NetworkConnectors connectors;
@@ -79,7 +80,7 @@ public class AmplifyGen3Controller {
     @Inject
     public AmplifyGen3Controller(AmplifyGen3Service service, Gen3SourceUploads uploads,
                                  Gen3Deployments deployments, Gen3Aliases aliases, Gen3Branches branches,
-                                 Gen3ApiKeys apiKeys, Gen3Domains domains,
+                                 Gen3ApiKeys apiKeys, Gen3Restores restores, Gen3Domains domains,
                                  Gen3Access access, Gen3NetworkConnectors connectors, Gen3Integrations integrations,
                                  Gen3GitConnections gitConnections, Gen3GitDeliveries gitDeliveries,
                                  RegionResolver regionResolver, ObjectMapper objectMapper) {
@@ -89,6 +90,7 @@ public class AmplifyGen3Controller {
         this.aliases = aliases;
         this.branches = branches;
         this.apiKeys = apiKeys;
+        this.restores = restores;
         this.domains = domains;
         this.access = access;
         this.connectors = connectors;
@@ -167,6 +169,9 @@ public class AmplifyGen3Controller {
         ObjectNode backend = node.putObject("Backend").put("Status", branch.status());
         if (branch.database() != null) {
             backend.set("DatabaseConfig", branch.database());
+        }
+        if (branch.auth() != null) {
+            backend.put("Auth", branch.auth());
         }
         if (described.url() != null) {
             backend.put("Url", described.url());
@@ -373,6 +378,21 @@ public class AmplifyGen3Controller {
     }
 
     @GET
+    @Path("/branches/restore-window")
+    public Response getRestoreWindow(@Context HttpHeaders headers, @QueryParam("branchArn") String branchArn) {
+        ObjectNode node = object();
+        restores.window(branchArn, region(headers)).ifPresent(window -> node
+                .put("EarliestRestorableTime", window.earliest()).put("LatestRestorableTime", window.latest()));
+        return ok(node);
+    }
+
+    @POST
+    @Path("/branches/restore")
+    public Response restoreBranch(@Context HttpHeaders headers, String body) {
+        return ok(object().put("BranchArn", restores.restore(members(body), region(headers)).arn()));
+    }
+
+    @GET
     @Path("/branches/api-keys")
     public Response listApiKeys(@Context HttpHeaders headers, @QueryParam("branchArn") String branchArn,
                                 @QueryParam("status") String status, @QueryParam("maxResults") String maxResults,
@@ -433,6 +453,9 @@ public class AmplifyGen3Controller {
         ArrayNode variables = node.putArray("EnvironmentVariables");
         deployment.variables().entrySet().forEach(variable -> variables.add(variableNode(variable)));
         addSteps(node.putObject("Steps"), deployment);
+        if (deployment.role() != null && deployment.role().sessionPolicy() != null) {
+            node.put("SessionPolicy", deployment.role().sessionPolicy());
+        }
         if (deployment.backend() != null) {
             addBackend(node, deployment);
         }
@@ -1101,8 +1124,9 @@ public class AmplifyGen3Controller {
     }
 
     private ObjectNode connectorSummaryNode(Gen3NetworkConnector connector) {
-        return object().put("NetworkConnectorName", connector.name()).put("NetworkConnectorArn", connector.arn())
-                .put("Status", Gen3NetworkConnector.ACTIVE);
+        ObjectNode node = object().put("NetworkConnectorName", connector.name())
+                .put("NetworkConnectorArn", connector.arn()).put("Status", connector.status());
+        return connector.failure() == null ? node : node.put("StatusReason", connector.failure());
     }
 
     private ObjectNode connectorNode(Gen3NetworkConnector connector) {

@@ -191,6 +191,15 @@ public final class ReplacementCleanup {
                 || key.endsWith("TagKeys") || key.equals(CfnRollback.ECR_EMPTY_ON_DELETE_ATTR);
     }
 
+    /**
+     * Whether {@link #rollback} points {@code r} back without deleting the entity under its new id, which the update
+     * took over rather than created.
+     */
+    public static boolean keepsReplacementOnRollback(StackResource r) {
+        ObjectNode cleanup = read(r);
+        return cleanup != null && JsonNodes.asBoolean(cleanup.path("replacementPreexisting"), false);
+    }
+
     /** Deletes a rolled-back replacement; one whose delete throws stays owed and named for the retry. */
     private static boolean deleteReplacement(StackResource r, ObjectNode cleanup, Deleter deleter,
                                              String resourceType, String replacement) {

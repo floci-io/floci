@@ -8,6 +8,7 @@ import io.floci.aws.services.amplify.BuildContainers.Build;
 import io.floci.aws.services.amplify.BuildContainers.Log;
 import io.floci.aws.services.amplify.RepositoryClone;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
+import io.floci.aws.services.amplify.RoleCredentials;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.GitSource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -77,13 +78,17 @@ public class Gen3Builder {
     }
 
     /** The app of a build, ready in its container. {@code folder} is that of the app, from the source on. */
-    private record Prepared(String folder, Optional<String> config, Gen3BuildSettings settings, Path migrations) {
+    private record Prepared(String folder, Optional<String> config, Gen3BuildSettings settings, Path migrations,
+                            Path emails) {
     }
 
-    /** Hears, before the commands of a build run, where the migrations are. An app without a backend has none. */
+    /**
+     * Hears, before the commands of a build run, where the migrations are, which an app without a backend has none of,
+     * the {@code amplify.jsonc} of the app, and where the templates of its emails are, if it has a backend.
+     */
     @FunctionalInterface
     interface BeforeBuild {
-        void run(Path migrations) throws IOException;
+        void run(Path migrations, Optional<String> config, Path emails) throws IOException;
     }
 
     /** Starts the container of a build and puts the source there. */
@@ -108,7 +113,8 @@ public class Gen3Builder {
             Gen3BuildSettings settings = Gen3BuildSettings.of(config, stored);
             start(build, deployment);
             containers.copySource(build, source, work, log);
-            return new Prepared("./" + source.relativize(app), config, settings, migrationsIn(deployment, source));
+            return new Prepared("./" + source.relativize(app), config, settings, migrationsIn(deployment, source),
+                    emailsIn(deployment, source));
         });
     }
 
@@ -134,13 +140,18 @@ public class Gen3Builder {
             }
             cloned.accept(commit);
             log.line("Building commit " + commit.id());
-            Path migrations = copyMigrations(deployment, build, work);
+            Path migrations = null;
+            Path emails = null;
+            if (deployment.backend() != null) {
+                migrations = copyFolder(deployment, build, migrationsFolder(deployment).toString(), work, "migrations");
+                emails = copyFolder(deployment, build, Gen3EmailTemplates.FOLDER, work, "emails");
+            }
             Optional<String> config = containers.read(build.containerId(),
                     BuildContainers.SOURCE + "/" + folder + "/" + Gen3SiteRules.FILE);
             if (config.isPresent() && config.get().getBytes(StandardCharsets.UTF_8).length > Gen3SiteRules.MAX_BYTES) {
                 throw tooLarge();
             }
-            return new Prepared(folder, config, Gen3BuildSettings.of(config, stored), migrations);
+            return new Prepared(folder, config, Gen3BuildSettings.of(config, stored), migrations, emails);
         });
     }
 
@@ -161,22 +172,24 @@ public class Gen3Builder {
         return deployment.backend() == null ? null : source.resolve(migrationsFolder(deployment));
     }
 
+    /** The folder with the templates of the emails in an uploaded source, or null for an app without a backend. */
+    static Path emailsIn(Gen3Deployment deployment, Path source) {
+        return deployment.backend() == null ? null : source.resolve(Gen3EmailTemplates.FOLDER);
+    }
+
     private static Path migrationsFolder(Gen3Deployment deployment) {
         return inside(deployment.backend().migrationsDirectory(), "The migrations directory ");
     }
 
-    /** Copies the migrations out of the repository, which can have none. */
-    private Path copyMigrations(Gen3Deployment deployment, Build build, Path work) throws IOException {
-        if (deployment.backend() == null) {
-            return null;
-        }
-        Path folder = Files.createDirectories(work.resolve("migrations"));
+    /** Copies the files of a folder out of the repository, which need not have it. */
+    private Path copyFolder(Gen3Deployment deployment, Build build, String name, Path work, String to)
+            throws IOException {
+        Path folder = Files.createDirectories(work.resolve(to));
         try {
             containers.copyOutput(build.containerId(),
-                    BuildContainers.SOURCE + "/" + migrationsFolder(deployment), folder,
-                    file -> file.getNameCount() == 1, false);
+                    BuildContainers.SOURCE + "/" + name, folder, file -> file.getNameCount() == 1, false);
         } catch (NotFoundException e) {
-            LOG.debugv("The repository of {0} has no migrations", deployment.arn());
+            LOG.debugv("The repository of {0} has no folder {1}", deployment.arn(), name);
         }
         return folder;
     }
@@ -188,7 +201,7 @@ public class Gen3Builder {
     private void start(Build build, Gen3Deployment deployment) throws IOException {
         containers.start(build, config.services().amplifygen3().buildImage(),
                 deployment.appName() + "/" + deployment.environmentName() + "/" + deployment.id(),
-                deployment.region(), TIMEOUT);
+                deployment.region(), deployment.role() == null ? null : Gen3Servers.roleOf(deployment, null), TIMEOUT);
     }
 
     private Path build(Gen3Deployment deployment, Path work, BeforeBuild before, Preparation preparation)
@@ -208,7 +221,7 @@ public class Gen3Builder {
         Prepared app;
         try (Log log = new Log(logFile)) {
             app = prepare(build, log, preparation);
-            before.run(app.migrations());
+            before.run(app.migrations(), app.config(), app.emails());
             Gen3BuildSettings settings = app.settings();
             String enter = "cd " + Gen3BuildSettings.quoted(app.folder()) + "\n";
             containers.runScript(build, "build.sh", enter + settings.script(), variables(deployment), work, log);
@@ -226,6 +239,8 @@ public class Gen3Builder {
             throw e;
         } catch (BuildContainers.TimedOutException e) {
             throw new BuildException("BUILD_TIMEOUT", e.getMessage(), e);
+        } catch (RoleCredentials.NotAssumableException e) {
+            throw new BuildException("ROLE_NOT_ASSUMABLE", e.getMessage(), e);
         } catch (IOException e) {
             throw new BuildException("BUILD_FAILED", e.getMessage(), e);
         } finally {
@@ -254,7 +269,7 @@ public class Gen3Builder {
         return !root.startsWith("/") && folder.startsWith(source) && Files.isDirectory(folder) ? folder : source;
     }
 
-    private static Optional<String> text(Path file) throws IOException {
+    static Optional<String> text(Path file) throws IOException {
         if (!Files.exists(file)) {
             return Optional.empty();
         }

@@ -168,6 +168,7 @@ class IamEnforcementFilterTest {
         when(arnBuilder.build(any(), any(), any(), any())).thenReturn("*");
         // Default: scopes are already canonical. Alias handling is asserted explicitly below.
         when(catalog.canonicalCredentialScope(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        when(catalog.servesRestXml(any())).thenCallRealMethod();
         when(evaluator.evaluateResourcePolicyFor(any(), any(), any(), any(), any()))
                 .thenReturn(ResourcePolicyDecision.NEUTRAL);
     }
@@ -3361,6 +3362,28 @@ class IamEnforcementFilterTest {
         String sqs = entityString(IamEnforcementFilter.accessDeniedResponse(
                 "sqs:SendMessage", "sqs", MediaType.APPLICATION_FORM_URLENCODED_TYPE));
         assertTrue(sqs.contains("<Code>AccessDenied</Code>"), sqs);
+    }
+
+    @Test
+    void onlySqsAnswersADeniedJsonRequestWith403() {
+        assertEquals(403, IamEnforcementFilter.accessDeniedResponse("sqs:SendMessage", "sqs",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+        assertEquals(400, IamEnforcementFilter.accessDeniedResponse("dynamodb:PutItem", "dynamodb",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_0).getStatus());
+        assertEquals(400, IamEnforcementFilter.accessDeniedResponse("bedrock:InvokeDataAutomationAsync", "bedrock",
+                MediaType.APPLICATION_JSON_TYPE, null, WireProtocol.AWS_JSON_1_1).getStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"sqs,sqs:SendMessage,sqs:sendmessage", "sns,sns:Publish,SNS:Publish"})
+    void anIntegrationIsAnsweredWithTheActionAsTheServiceWritesIt(String service, String action, String written) {
+        String refusal = "User: x is not authorized to perform: %s on resource: y because no identity-based policy "
+                + "allows the %s action";
+
+        String body = entityString(IamEnforcementFilter.accessDeniedAnswer(service, WireProtocol.AWS_QUERY,
+                refusal.formatted(action, action)));
+
+        assertTrue(body.contains(refusal.formatted(written, written)), body);
     }
 
     @Test

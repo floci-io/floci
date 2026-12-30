@@ -31,9 +31,9 @@ CREATE = f"""{NAMED} It is read-only.
 {json.dumps(POLICY, indent=2)}
 ```
 """
-STOP = ("Because it removes that policy, the caller must also have the `secretsmanager:DeleteResourcePolicy` "
-        "permission. You can further qualify the delete permission with the `secretsmanager:PolicyName` condition "
-        "key.")
+STOP = ("Because `StopReplicationToReplica` removes a resource policy, the caller needs "
+        "`secretsmanager:DeleteResourcePolicy` in addition to `secretsmanager:StopReplicationToReplica`. To limit the "
+        "delete permission to the managed policy, use the `secretsmanager:PolicyName` condition key.")
 PAGES = {f.PERMISSIONS_PAGE: PERMISSIONS, f.CREATE_PAGE: CREATE, f.STOP_PAGE: STOP}
 
 
@@ -64,7 +64,7 @@ def test_each_step_is_copied_with_the_secret_or_key_each_action_is_needed_on():
     (f.CREATE_PAGE, "system-managed resource policy named", "policy named"),
     (f.CREATE_PAGE, SHOWN, SHOWN.replace("replica", "primary")),
     (f.CREATE_PAGE, SHOWN, "**Example**"),
-    (f.STOP_PAGE, "You can further qualify", "You can qualify"),
+    (f.STOP_PAGE, "To limit the delete permission", "To limit it"),
     # Said twice.
     (f.STOP_PAGE, STOP, STOP + "\n" + STOP),
 ])

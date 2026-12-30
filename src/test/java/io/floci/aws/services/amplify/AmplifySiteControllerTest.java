@@ -128,7 +128,7 @@ class AmplifySiteControllerTest {
             visitor.request.headers().add("Cookie", "a=1").add("Connection", "X-Hop").add("X-Hop", "1")
                     .add("X-Forwarded-For", "203.0.113.9").add("Content-Length", "4").add("Expect", "100-continue");
             Server running = running(server);
-            when(visitor.compute.serverOf(any(), any(), any())).thenReturn(running);
+            when(visitor.compute.serverOf(any(), any(), any(), any())).thenReturn(running);
 
             Response response = visitor.controller.post(visitor.headers(), new ByteArrayInputStream("body".getBytes()));
 
@@ -155,7 +155,7 @@ class AmplifySiteControllerTest {
         Visitor visitor = new Visitor(HttpMethod.GET,
                 Optional.of(new Answer(302, null, null, "/fallback", null, Map.of())));
         Server running = running(server);
-        when(visitor.compute.serverOf(any(), any(), any())).thenReturn(running);
+        when(visitor.compute.serverOf(any(), any(), any(), any())).thenReturn(running);
         try {
             assertEquals("/fallback", visitor.controller.get(visitor.headers(),
                     InputStream.nullInputStream()).getHeaderString("Location"));
@@ -164,10 +164,10 @@ class AmplifySiteControllerTest {
         }
 
         assertEquals(500, visitor.controller.get(visitor.headers(), InputStream.nullInputStream()).getStatus());
-        verify(visitor.compute, times(2)).serverOf(any(), any(), any());
+        verify(visitor.compute, times(2)).serverOf(any(), any(), any(), any());
         when(visitor.compute.hasExited(any())).thenReturn(true);
         assertEquals(500, visitor.controller.get(visitor.headers(), InputStream.nullInputStream()).getStatus());
-        verify(visitor.compute, times(4)).serverOf(any(), any(), any());
+        verify(visitor.compute, times(4)).serverOf(any(), any(), any(), any());
     }
 
     @ParameterizedTest
@@ -192,7 +192,7 @@ class AmplifySiteControllerTest {
                 visitor.request.headers().add("Content-Length", length);
             }
             Server running = running(server);
-            when(visitor.compute.serverOf(any(), any(), any())).thenReturn(running);
+            when(visitor.compute.serverOf(any(), any(), any(), any())).thenReturn(running);
 
             visitor.controller.get(visitor.headers(), new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
 

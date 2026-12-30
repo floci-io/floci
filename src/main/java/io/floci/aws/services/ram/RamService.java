@@ -137,9 +137,17 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, region, owningAccountId,
+                Map.of());
+    }
+
+    /** Creates the share with the tags the request carries, as AWS stores them with the share. */
+    public ResourceShare createResourceShare(String name, List<String> principals,
+                                             List<String> resourceArns, boolean allowExternalPrincipals,
+                                             String region, String owningAccountId, Map<String, String> tags) {
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, "resource-share/" + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
-                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals);
+                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals).withTags(tags);
         ResourceShare stored = putForOwner(share);
         inviteAccountPrincipals(stored, principals);
         return stored;
@@ -627,14 +635,13 @@ public class RamService implements StoredResourceArns {
                                                                Function<T, String> cursorOf,
                                                                Integer maxResults, String nextToken,
                                                                Supplier<String> namespace) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 500)) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 500.", 400);
-        }
+        int limit = Pagination.validatePageSize(maxResults, 100, 500, "InvalidParameterException",
+                "maxResults must be between 1 and 500.");
         if (nextToken != null && nextToken.isEmpty()) {
             throw new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400);
         }
         return Pagination.paginate(items.get(), cursorOf,
-                maxResults != null ? maxResults : 100, nextToken, namespace.get(),
+                limit, nextToken, namespace.get(),
                 ignored -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 

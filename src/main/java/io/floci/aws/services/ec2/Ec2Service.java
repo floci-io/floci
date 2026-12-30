@@ -817,7 +817,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             view = resolveRouteStates(isSet(routeTable.getOwnerId()) ? routeTable.getOwnerId() : callerAccountId(),
                     routeTable, new HashMap<>());
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not read the route targets' state for route table {0}", routeTable.getRouteTableId());
+            LOG.warnv(e, "Could not read the route targets'' state for route table {0}", routeTable.getRouteTableId());
             return;
         }
         tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId());
@@ -6749,9 +6749,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The volumes a launch of {@code imageId} applying {@code mappings} makes in {@code availabilityZone}, as EC2 will
      * hold them, without the ids they are given when made ({@link #planLaunchVolumes}): each encrypted where its
-     * mapping or its snapshot is, or the region encrypts new volumes by default. Read without changing what is held.
-     * None where the image's or the launch's mappings refuse the launch, which then makes none. The launch then makes
-     * its volumes with the region's EBS defaults read here ({@link #launchEbsDefaults}), whatever they become between.
+     * mapping or its snapshot is, or the region encrypts new volumes by default, and of the IOPS and throughput its
+     * type raises what it names to ({@link #withBaseline}). Read without changing what is held. None where the image's
+     * or the launch's mappings refuse the launch, which then makes none. The launch then makes its volumes with the
+     * region's EBS defaults read here ({@link #launchEbsDefaults}), whatever they become between.
      */
     List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
                                String availabilityZone) {
@@ -6793,14 +6794,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 : AccountAwareStorageBackend.readInAccount(registeredImages, account, key(region, imageId))
                 .or(() -> imageCatalog.findByIdOrAlias(imageId).map(Ec2ImageCatalog.CatalogImage::toImage))
                 .orElse(null);
-        Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
-                selections.pinnedEbsDefaults(account, region));
-        Ec2EbsEncryptionService.EbsDefaults defaults = pinned != null ? pinned : ebsEncryptionService == null
-                ? Ec2EbsEncryptionService.STARTING_DEFAULTS : ebsEncryptionService.heldEbsDefaults(account, region);
-        launchSelections(selections -> {
-            selections.pinEbsDefaults(account, region, defaults);
-            return null;
-        });
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinnedEbsDefaults(account, region);
         List<LaunchVolume> planned;
         try {
             planned = planLaunchVolumes(image, rootDeviceName(image), mappings, snapshotId ->
@@ -6810,17 +6804,62 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return List.of();
         }
         return planned.stream().filter(volume -> device.test(volume.deviceName())).map(volume -> {
-            Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
-                    volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
-                    defaults.encryptedByDefault(), defaults::kmsKeyId);
+            Volume made = withBaseline(newVolume(region, availabilityZone, volume.volumeType(), volume.size(),
+                    volume.encrypted(), volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
+                    defaults.encryptedByDefault(), defaults::kmsKeyId));
             made.setVolumeId(null);
             return made;
         }).toList();
     }
 
     /**
-     * The EBS defaults the volumes a launch makes take: those its authorization read for them
-     * ({@link #launchVolumes}), else the region's.
+     * The region's EBS defaults as held now, pinned for the rest of the request, so the volumes it makes take the ones
+     * its authorization read for them, whatever they become in between ({@link #launchEbsDefaults}); those already
+     * pinned where the request read them before.
+     */
+    private Ec2EbsEncryptionService.EbsDefaults pinnedEbsDefaults(String account, String region) {
+        Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
+                selections.pinnedEbsDefaults(account, region));
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinned != null ? pinned : ebsEncryptionService == null
+                ? Ec2EbsEncryptionService.STARTING_DEFAULTS : ebsEncryptionService.heldEbsDefaults(account, region);
+        launchSelections(selections -> {
+            selections.pinEbsDefaults(account, region, defaults);
+            return null;
+        });
+        return defaults;
+    }
+
+    /**
+     * The volume a CreateVolume of {@code inputs} makes, as EC2 will hold it, without the id it is given when made
+     * ({@link #createVolume}), as a launch's planned volumes are ({@link #launchVolumes}): in the zone it names, else
+     * the region's first; of the type it names, gp2 for none, and its IOPS and throughput, raised to the type's
+     * baseline as the stored volume is ({@link #withBaseline}); of the size it asks, at least its snapshot's; encrypted
+     * where it asks or its snapshot is ({@link #asksEncryption}), or where the region encrypts new volumes by default,
+     * under the key it names, else the region's default; made from the snapshot it names. Read without changing what
+     * is held, with the region's EBS defaults pinned for the create ({@link #pinnedEbsDefaults}). Empty where it names
+     * a snapshot the region does not hold, which CreateVolume refuses, making none.
+     */
+    Optional<Volume> createdVolume(String region, Ec2CreateVolumeInputs inputs) {
+        String account = callerAccountId();
+        String snapshotId = inputs.snapshotId();
+        Optional<Snapshot> source = isSet(snapshotId)
+                ? AccountAwareStorageBackend.readInAccount(snapshots, account, key(region, snapshotId))
+                : Optional.empty();
+        if (isSet(snapshotId) && source.isEmpty()) {
+            return Optional.empty();
+        }
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinnedEbsDefaults(account, region);
+        Volume made = withBaseline(newVolume(region, inputs.availabilityZone(), inputs.volumeType(),
+                volumeSizeFrom(source.orElse(null), inputs.size()), asksEncryption(inputs.encrypted(),
+                        source.orElse(null)), inputs.kmsKeyId(), inputs.iops() != null ? inputs.iops() : 0,
+                inputs.throughput(), snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId));
+        made.setVolumeId(null);
+        return Optional.of(made);
+    }
+
+    /**
+     * The EBS defaults the volumes a launch or a CreateVolume makes take: those its authorization read for them
+     * ({@link #pinnedEbsDefaults}), else the region's.
      */
     private Ec2EbsEncryptionService.EbsDefaults launchEbsDefaults(String region) {
         Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
@@ -10704,13 +10743,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .sorted()
                 .forEach(az -> entries.add(new VpcEndpointDnsEntry(name + "-" + az + "." + domain, hostedZoneId)));
         if (endpoint.isPrivateDnsEnabled() && !serviceToken.startsWith("vpce-svc-")) {
-            String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-            if (!privateName.isEmpty()) {
-                entries.add(new VpcEndpointDnsEntry(privateName + "." + region + "." + dnsSuffix,
-                        privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
+            String privateName = awsServicePrivateDnsName(endpoint.getServiceName(), region);
+            if (privateName != null) {
+                entries.add(new VpcEndpointDnsEntry(privateName, privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
             }
         }
         return entries;
+    }
+
+    /**
+     * The private DNS name of the interface endpoints of an AWS service, such as
+     * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for
+     * the services AWS serves no private name for. DescribeVpcEndpoints reports it as the private
+     * DnsEntry and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
+     */
+    static String awsServicePrivateDnsName(String serviceName, String region) {
+        String serviceToken = endpointServiceToken(serviceName, region);
+        String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
+        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {
@@ -12418,18 +12468,26 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (accountId == null || region == null || vpcId == null || subnetId == null || serviceName == null) {
             return List.of();
         }
-        List<RouteTable> vpcTables = describeRouteTables(accountId, region, List.of(),
-                Map.of("vpc-id", List.of(vpcId)));
-        Set<String> tables = VpcRoutes.applicableTables(vpcId, List.of(subnetId), vpcTables).stream()
-                .map(RouteTable::getRouteTableId)
-                .collect(Collectors.toSet());
-        return AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId, k -> true).stream()
+        String regionPrefix = key(region, "");
+        List<VpcEndpoint> gateways = AccountAwareStorageBackend.scanInAccount(vpcEndpoints, accountId,
+                        k -> k.startsWith(regionPrefix)).stream()
                 .filter(endpoint -> region.equals(endpoint.getRegion()) && vpcId.equals(endpoint.getVpcId())
                         && serviceName.equals(endpoint.getServiceName())
                         && "Gateway".equalsIgnoreCase(endpoint.getVpcEndpointType())
                         && "available".equals(endpoint.getState())
-                        && endpoint.getRouteTableIds() != null
-                        && endpoint.getRouteTableIds().stream().anyMatch(tables::contains))
+                        && endpoint.getRouteTableIds() != null && !endpoint.getRouteTableIds().isEmpty())
+                .toList();
+        if (gateways.isEmpty()) {
+            return gateways;
+        }
+        List<RouteTable> vpcTables = routeTablesInRegion(accountId, region)
+                .filter(table -> vpcId.equals(table.getVpcId()))
+                .toList();
+        Set<String> tables = VpcRoutes.applicableTables(vpcId, List.of(subnetId), vpcTables).stream()
+                .map(RouteTable::getRouteTableId)
+                .collect(Collectors.toSet());
+        return gateways.stream()
+                .filter(endpoint -> endpoint.getRouteTableIds().stream().anyMatch(tables::contains))
                 .toList();
     }
 
@@ -16294,6 +16352,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return describeCapacityReservations(region, ids, filterList(filters));
     }
 
+    /** Returns one snapshot so the owner's usage and remaining capacity agree during a concurrent launch or stop. */
+    public CapacityReservation getCapacityReservationUsage(String region, String id, Integer maxResults,
+            String nextToken) {
+        Pagination.validatePageSize(maxResults, 1000, 1000, "InvalidParameterValue");
+        // An unshared reservation has a single account row, so this operation never issues a continuation token.
+        if (nextToken != null && !nextToken.isEmpty()) {
+            throw new AwsException("InvalidParameterValue", "Invalid NextToken", 400);
+        }
+        synchronized (capacityReservationLock) {
+            ensureDefaultResources(region);
+            reconcileCapacityMembership(region);
+            return new CapacityReservation(getRequiredCapacityReservation(region, id));
+        }
+    }
+
     List<CapacityReservation> describeCapacityReservations(String region, List<String> ids,
             List<Map.Entry<String, List<String>>> filters) {
         synchronized (capacityReservationLock) {
@@ -16647,16 +16720,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                          List<Map.Entry<String, List<String>>> filters) {
         ensureDefaultResources(region);
         String safeAccount = accountId != null ? accountId : callerAccountId();
-        List<RouteTable> accountRouteTables = routeTables instanceof AccountAwareStorageBackend<RouteTable> aware
-                ? aware.scanForAccount(safeAccount, k -> true)
-                : routeTables.scan(k -> true);
         Map<String, String> targetStates = new HashMap<>();
-        return accountRouteTables.stream()
-                .filter(rt -> rt.getRegion().equals(region))
+        return routeTablesInRegion(safeAccount, region)
                 .filter(rt -> routeTableIds.isEmpty() || routeTableIds.contains(rt.getRouteTableId()))
                 .map(rt -> resolveRouteStates(safeAccount, rt, targetStates))
                 .filter(rt -> matchesFilters(rt, filters, region))
                 .collect(Collectors.toList());
+    }
+
+    private Stream<RouteTable> routeTablesInRegion(String accountId, String region) {
+        String regionPrefix = key(region, "");
+        return AccountAwareStorageBackend.scanInAccount(routeTables, accountId, k -> k.startsWith(regionPrefix)).stream()
+                .filter(table -> region.equals(table.getRegion()));
     }
 
     /**
@@ -19958,6 +20033,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .anyMatch(pattern -> normalizedValue.matches(wildcardToRegex(pattern)));
     }
 
+    private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
+                                      List<String> values) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null) {
+            return false;
+        }
+        String value = property.apply(attachment);
+        return value != null && matchesValue(values, value);
+    }
+
     private boolean matchesFilters(Object resource, List<Map.Entry<String, List<String>>> filters, String region) {
         if (filters == null || filters.isEmpty()) {
             return true;
@@ -20299,8 +20384,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "requester-managed" -> matchesValue(values, String.valueOf(ni.isRequesterManaged()));
                 case "ipv6-addresses.ipv6-address" -> ni.getIpv6Addresses().stream()
                         .anyMatch(address -> matchesValue(values, address));
+                case "attachment.attachment-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachmentId, values);
+                case "attachment.attach-time" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getAttachTime, values);
+                case "attachment.delete-on-termination" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.isDeleteOnTermination()), values);
+                case "attachment.device-index" ->
+                        matchesAttachment(ni, attachment -> String.valueOf(attachment.getDeviceIndex()), values);
                 case "attachment.instance-id" -> ni.getAttachment() != null
                         && matchesValue(values, ni.getAttachment().getInstanceId());
+                case "attachment.instance-owner-id" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getInstanceOwnerId, values);
+                case "attachment.status" ->
+                        matchesAttachment(ni, NetworkInterfaceAttachment::getStatus, values);
                 case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
                                 && ip.getAssociation().getIpOwnerId() != null
@@ -20489,7 +20586,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 return replay.get();
             }
             if (!isSet(snapshotId)) {
-                return startVolumeData(region, storeNewVolume(region, zone, volumeType, size, asksEncrypted,
+                return startVolumeData(region, storeNewVolume(region, zone, volumeType, size,
                         encrypted, kmsKeyId, iops, throughput, null, volumeTags, token, parameters, requestTags));
             }
             // The snapshot is looked up and its data pinned under the lock DeleteSnapshot takes, as a launch does, so
@@ -20501,7 +20598,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Only the lookup, the store and the pin: the backing file, or the copy, is started once it is released.
             Volume vol;
             synchronized (imageRegistryLock) {
-                vol = storeNewVolume(region, zone, volumeType, size, asksEncrypted, encrypted, kmsKeyId, iops,
+                vol = storeNewVolume(region, zone, volumeType, size, encrypted, kmsKeyId, iops,
                         throughput, snapshotId, volumeTags, token, parameters, requestTags);
             }
             return startVolumeData(region, vol);
@@ -20521,8 +20618,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return vol;
     }
 
-    private Volume storeNewVolume(String region, String zone, String volumeType, int size, boolean asksEncrypted,
-                                  Boolean encrypted, String kmsKeyId, Integer iops, Integer throughput, String snapshotId,
+    private Volume storeNewVolume(String region, String zone, String volumeType, int size, Boolean encrypted,
+                                  String kmsKeyId, Integer iops, Integer throughput, String snapshotId,
                                   List<Tag> volumeTags, String token, List<String> parameters,
                                   Map<String, String> requestTags) {
         // A volume from a snapshot is at least the snapshot's size: a smaller Size, or none, is raised to it
@@ -20534,9 +20631,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireCompletedData(source);
         }
         int volumeSize = volumeSizeFrom(source, size);
+        // With the region's EBS defaults its authorization read for it (createdVolume), whatever they became since.
+        Ec2EbsEncryptionService.EbsDefaults defaults = launchEbsDefaults(region);
         Volume vol = withBaseline(newVolume(region, zone, volumeType, volumeSize,
-                asksEncrypted || source != null && source.isEncrypted(), kmsKeyId, iops != null ? iops : 0, throughput,
-                snapshotId));
+                asksEncryption(encrypted, source), kmsKeyId, iops != null ? iops : 0, throughput,
+                snapshotId, defaults.encryptedByDefault(), defaults::kmsKeyId));
         // Only once the request makes a volume: a retry answered with the first, or refused, makes none.
         withKeyArn(vol, region);
         vol.setClientToken(token);
@@ -20657,6 +20756,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // the default size.
         requireCreatableVolume(volumeType, volumeSize > 0 ? volumeSize : DEFAULT_VOLUME_SIZE_GIB, iops, throughput);
         return source;
+    }
+
+    /**
+     * Whether a volume CreateVolume makes is encrypted of itself: where the request asks ({@code encrypted}, null where
+     * it leaves it out), or where the snapshot it is made from ({@code source}, null for none) is. The region's
+     * encryption by default comes on top ({@link #newVolume}).
+     */
+    private static boolean asksEncryption(Boolean encrypted, Snapshot source) {
+        return Boolean.TRUE.equals(encrypted) || source != null && source.isEncrypted();
     }
 
     /** The size of a volume asking {@code size} GiB, made from {@code source} if not null: at least the snapshot's. */
@@ -20857,7 +20965,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
         }
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
-        // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.
+        // Throughput is a gp3 and gp3a attribute; AWS reports 125 MiB/s by default for both, which withBaseline gives
+        // gp3a.
         if ("gp3".equals(effectiveType)) {
             vol.setThroughput(throughput != null && throughput > 0 ? throughput : GP3_BASELINE_THROUGHPUT);
         } else {
@@ -20894,8 +21003,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * to gp3. AWS raises rather than refuses less (measured with real calls: {@code Iops} 100 makes a volume with 3000,
      * {@code Throughput} 124 or 0 one with 125, {@code gp3a} included, from CreateVolume and from a launch's block
      * device mapping alike), though the per-GiB limit still refuses more than the size takes. The volumes a launch's
-     * IAM check plans are left without it, so their {@code ec2:VolumeIops} stays the request's, as CreateVolume's
-     * does.
+     * and a CreateVolume's IAM checks plan take it too, so their {@code ec2:VolumeIops} and
+     * {@code ec2:VolumeThroughput} are what the volume will hold, as a volume EC2 holds gives them.
      */
     private static Volume withBaseline(Volume volume) {
         String type = volume.getVolumeType() != null ? volume.getVolumeType().toLowerCase(Locale.ROOT) : null;
@@ -22877,11 +22986,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Topology lock first, the order a launch takes them: reconciling a gone host takes it inside.
         synchronized (attachmentTopologyLock(region)) {
             synchronized (privateIpAllocationLock) {
-                NetworkInterface ni = requireStandaloneNetworkInterface(region, networkInterfaceId);
-                if (isTaken(ni)) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
-                }
+                NetworkInterface ni = requireDeletableNetworkInterface(region, networkInterfaceId);
                 releaseInterfaceAddresses(region, networkInterfaceId, true);
                 networkInterfaces.delete(key(region, networkInterfaceId));
                 removeTags(region, networkInterfaceId);
@@ -23388,10 +23493,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return volumes.get(storeKey);
     }
 
+    private NetworkInterface requireDeletableNetworkInterface(String region, String networkInterfaceId) {
+        NetworkInterface stored = getNetworkInterface(region, networkInterfaceId);
+        if (stored != null) {
+            NetworkInterface current = releaseIfHostIsGone(region, stored);
+            if (!isTaken(current)) {
+                return current;
+            }
+        } else {
+            // RunInstances keeps a launch-created interface on the instance until it needs a standalone record.
+            InstanceNetworkInterface attached = networkInterfaceId == null ? null
+                    : interfaceHost(region, networkInterfaceId)
+                            .map(host -> instanceCopy(host, networkInterfaceId)).orElse(null);
+            if (attached == null || (attached.getOwnerId() != null
+                    && !callerAccountId().equals(attached.getOwnerId()))) {
+                throw networkInterfaceNotFound(networkInterfaceId);
+            }
+        }
+        throw new AwsException("InvalidParameterValue",
+                "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
+    }
+
+    private static AwsException networkInterfaceNotFound(String networkInterfaceId) {
+        return new AwsException("InvalidNetworkInterfaceID.NotFound",
+                "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
+    }
+
     private NetworkInterface requireStandaloneNetworkInterface(String region, String networkInterfaceId) {
-        NetworkInterface ni = networkInterfaces.get(key(region, networkInterfaceId)).orElseThrow(() ->
-                new AwsException("InvalidNetworkInterfaceID.NotFound",
-                        "The network interface ID '" + networkInterfaceId + "' does not exist", 400));
+        NetworkInterface ni = networkInterfaces.get(key(region, networkInterfaceId))
+                .orElseThrow(() -> networkInterfaceNotFound(networkInterfaceId));
         return releaseIfHostIsGone(region, ni);
     }
 

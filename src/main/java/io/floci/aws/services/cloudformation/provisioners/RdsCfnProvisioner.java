@@ -366,9 +366,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
         Map<String, String> parameters = resolveParameters(props, ctx);
 
         // DBParameterGroupName, Family and Description are all immutable on real AWS (any change
@@ -404,9 +403,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             name = ctx.generatePhysicalName(r.getLogicalId(), 60, true);
         }
-        String family = resolveOptional(props, "Family", engine);
-        String description = firstNonBlank(resolveOptional(props, "Description", engine),
-                "Managed by CloudFormation");
+        String description = CfnPropertyTypes.requireText("Description", resolveOptional(props, "Description", engine));
+        String family = CfnPropertyTypes.requireText("Family", resolveOptional(props, "Family", engine));
         Map<String, String> parameters = resolveParameters(props, ctx);
         if (parameters == null) {
             throw CfnPropertyTypes.modelValidation("#: required key [Parameters] not found)");

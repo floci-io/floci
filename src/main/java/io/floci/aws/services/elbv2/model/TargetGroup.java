@@ -32,7 +32,7 @@ public class TargetGroup {
     private String targetType;
     private String ipAddressType;
     private String region;
-    private Map<String, String> attributes = new LinkedHashMap<>();
+    private volatile Map<String, String> attributes = new LinkedHashMap<>();
     private volatile List<TargetDescription> targets = new ArrayList<>();
 
     public TargetGroup() {}

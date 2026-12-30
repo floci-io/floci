@@ -273,6 +273,17 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The name of the property {@code member} is, which {@code key} holds for {@code action} in place of the member's
+     * value where the request carries it: AWS's managed policies compare {@code ec2:Attribute} on ModifyVpcAttribute to
+     * {@code EnableDnsSupport}, the property whose {@code EnableDnsSupport.Value} the request sets. Null when the key
+     * holds the member's value.
+     */
+    static String propertyName(String action, String key, String member) {
+        JsonNode name = TABLE.path("propertyNames").path(action).path(key).path(member);
+        return name.isMissingNode() ? null : JsonNodes.asText(name);
+    }
+
+    /**
      * The members {@code key} takes the names of where its request has them, of those its member holds:
      * {@code kms:GrantConstraintType}, the encryption context constraints of a grant, not its SourceArn. Empty when the
      * key takes every one.

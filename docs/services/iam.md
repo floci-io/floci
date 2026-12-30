@@ -689,18 +689,19 @@ exactly as it was: what an earlier version accepted still decides what it decide
 When CloudFormation renames an inline policy, Floci releases its tracked old name on
 retained principals before writing the replacement. Failed updates restore the captured
 previous policies, including historical documents saved before these limits were enforced.
-Compensation checks the current principal, document and mutation ownership before restoration.
+Compensation goes to the principal of the name and checks the document and mutation ownership before restoration.
 A later write to the same policy prevents restoration even when it writes the same document;
 nested compensations can still unwind in reverse order. Mutation ownership lasts only within
 the current process and active rollback handles. Historical
 oversized documents can be restored only when the other policies still match their captured
 state. A failed compensation is reported as a rollback failure.
 
-When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each
-policy with the document the update left. A document written since is kept and reported as a rollback
-failure, after the other principals got their previous policies back. A policy the update did not
-change is left as it is. `ContinueUpdateRollback` retries what is still owed, so a document that had
-no room because another policy used the quota returns once that room is free again.
+When a later resource fails the stack update, the rollback of an `AWS::IAM::Policy` compares each policy
+with the document the update left, on the role, user or group of the name the template gives. A document
+written since is kept and reported as a rollback failure, after the other principals got their previous
+policies back. A policy the update did not change is left as it is. `ContinueUpdateRollback` retries
+what is still owed, so a document that had no room because another policy used the quota returns once
+that room is free again.
 
 ### Instance Profiles
 
@@ -2661,6 +2662,11 @@ Setting `enforcement-enabled: true` activates the policy evaluator as a JAX-RS r
 
 The startup banner reports the effective state (`IAM: policy enforcement enabled` / `disabled`). If requests you expect to be denied keep succeeding, check that line first: the flag is only read under the name below, and any other spelling (for example `FLOCI_IAM_STRICT_VALIDATION`, which does not exist) is silently ignored, leaving the permissive default in place.
 
+With enforcement on, or with `FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than 1,024 query parameters is
+refused with status 414 and the code `InvalidRequest`, except by endpoints that Floci serves outside its REST routes,
+such as CodeArtifact's npm registry. An HTTP/1.1 request line of more than 4,096 characters is refused before that,
+with a 414 that has no body.
+
 Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
 context, including calls made with service-role credentials or directly by service principals: the IAM User Guide
 says of each that "The request context key also returns false when the principal makes the call directly", and the
@@ -2714,7 +2720,8 @@ gzip and its `Content-Encoding` says so. In JSON, a replacement character (U+FFF
 UTF-8. A body that is no document names nothing: the operation refuses it, or takes it as its payload.
 
 IAM authorization denials return HTTP 400 `AccessDeniedException` for AWS JSON 1.0/1.1
-requests. REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
+requests, except SQS's, which return HTTP 403.
+REST-JSON requests return HTTP 403 `AccessDeniedException`; AWS Query and S3
 requests retain HTTP 403 XML `AccessDenied` responses, except SNS's, which return HTTP 403
 `AuthorizationError`, the error every SNS operation lists for a caller denied access, whichever
 action is denied. The routed protocol determines the status, not just the request's content type.
@@ -2725,7 +2732,8 @@ The message names the caller, the action, the resource and the policy type that 
 in the format the IAM User Guide gives most denials ("Access denied error message examples"):
 `User: <caller ARN> is not authorized to perform: <action> on resource: <resource> because no
 identity-based policy allows the <action> action`, or `... with an explicit deny in an identity-based
-policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. The caller is an
+policy: <policy ARN>` for an explicit deny, with no ARN when an inline policy denies. SQS writes the action in
+lower case (`sqs:sendmessage`), and SNS writes its namespace in upper case (`SNS:Publish`). The caller is an
 IAM user, the account root, or an assumed role's session (`assumed-role/<role>/<session>`). The policy
 type is the first that refuses, by its explicit deny or by the allow it lacks, in the order AWS was
 recorded naming them: service control policies, identity-based policies, the permissions boundary,
@@ -2947,19 +2955,28 @@ its launch template's, and its root device type (`ec2:InstanceType`, `ec2:EbsOpt
 the zone it is placed in, that zone's id as a subnet in it reports it, and the tenancy it names, host tenancy for a
 launch onto a host naming none, from the placement it will hold (`ec2:AvailabilityZone`, `ec2:AvailabilityZoneId`,
 `ec2:Tenancy`), and on its metadata options, the launch's own over its launch template's over the launch defaults
-(`ec2:InstanceMetadataTags`), the
+(`ec2:InstanceMetadataTags`, `ec2:MetadataHttpTokens`), the
 interface on the subnet, VPC and zone it is placed in (`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on
 its type, size, IOPS, throughput, zone, encryption, key and the snapshot it is made from as the image's block device
 mappings, the launch's own over them, its snapshot and the Region's encryption by default give it (`ec2:VolumeType`,
 `ec2:VolumeSize`, `ec2:VolumeIops`, `ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as
-the snapshot's ARN), a volume made with no IOPS, throughput or snapshot, as `DescribeVolumes` answers it, carrying no
-key for it. So the guide's policy that "allows users to launch instances using only the t2.micro or t2.small instance
-type" refuses a launch of another type, its policy keeping launches to one subnet "by denying permission to create a
-network interface, except where subnet subnet-12345678 is specified" lets a launch into that subnet through, its policy
-that "allows users to launch instances only if the EBS volumes for the instance are encrypted" refuses a launch making
-any volume that is not, and the EBS User Guide's condition allowing a volume "only if the volume size is less than 20
-GiB" refuses a launch making a larger one. The launch then makes its volumes with the Region's encryption by default and
-default key the check read, whatever they become in between.
+the snapshot's ARN), its IOPS and throughput raised to its type's baseline as the stored volume's are (a gp2 volume's
+IOPS for its size, a gp3 volume's 3000 IOPS and 125 MiB/s), and a volume made with no IOPS, throughput or snapshot, as
+`DescribeVolumes` answers it, carrying no key for it. So the guide's policy that "allows users to launch instances using
+only the t2.micro or t2.small instance type" refuses a launch of another type, its policy keeping launches to one subnet
+"by denying permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch
+into that subnet through, its policy that "allows users to launch instances only if the EBS volumes for the instance are
+encrypted" refuses a launch making any volume that is not, and the EBS User Guide's condition allowing a volume "only if
+the volume size is less than 20 GiB" refuses a launch making a larger one. The launch then makes its volumes with the
+Region's encryption by default and default key the check read, whatever they become in between.
+A `CreateVolume` is checked the same way on the volume it makes, as EC2 will hold it: of the size it asks, at least its
+snapshot's, of the type, IOPS and throughput it asks, raised to the type's baseline, gp2 for no type, in the zone it
+names, encrypted where it asks, where its snapshot is or where the Region encrypts new volumes by default, under the key
+it names, else the Region's default, and made from the snapshot it names (`ec2:ParentSnapshot`); one naming a snapshot
+the Region does not hold makes none. So the EBS User Guide's Create a volume policy ("The user is allowed to create a
+volume only if the volume is encrypted and only if the volume size is less than 20 GiB") refuses a large or an
+unencrypted one. `CreateVolume` reads its parameters as its check does, and makes the volume with the Region's
+encryption by default and default key the check read, as a launch does.
 A create is checked as well on each type the reference stars in its action's own row, as required, that its request
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
@@ -2988,6 +3005,12 @@ a type no other member names and the request does not make: `RunInstances`, `Req
 `ModifySecurityGroupRules` on the prefix list of each rule, `RequestSpotInstances` on each network interface its
 launch specification attaches, and an application status check on the subnet and security group of each path's source
 and of each of its destinations. A type more than one such field names is checked on the resource each one names.
+A member botocore documents as one its service does not take ("Not supported.", "Not Implemented", "Reserved for
+future use") names nothing, so the member beside it named for the same type is the one read: `RequestSpotInstances`
+is checked on each security group its launch specification's `SecurityGroupIds` names ("The IDs of the security
+groups"), its `SecurityGroups` being "Not supported.". Its launch specification's `KeyName` ("The name of the key
+pair") is not read yet: a field of a top-level structure is read by its documentation only in a launch botocore
+documents as overriding a template or given instead of one, and it documents this one as neither.
 `CreateImage`, which makes a snapshot of each of its instance's volumes, is
 checked on `snapshot/*` alone. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make
@@ -4094,6 +4117,23 @@ when the caller may not pass the role.
   the `RoleARN` of each realtime log endpoint), FIS, GuardDuty and Macie are; one it does not route
   yet is not read.
 
+A role of another account is not passed whatever the caller's grant says, as the IAM user guide has "You can only use
+the PassRole permission to pass an IAM role to a service that shares the same AWS account". Some services refuse such a
+role themselves, before IAM decides, and Floci gives their answer on every request, with IAM enforcement on or off:
+AWS's evaluation suite records "Cross-account pass role is not allowed." from EKS, SNS's delivery feedback roles,
+Cognito Identity, DLM, Transfer Family and others, some refusing a value that is no ARN too. The table of them,
+`src/main/resources/aws/cross-account-pass-role.json`, is fetched from those recordings by
+`tools/aws/fetch_cross_account_pass_role.py`, each operation keyed as the passed roles table keys it, with the
+recorded error code, HTTP status and message and the kinds of value refused. Under IAM enforcement such a role is
+answered by its service, not by the `iam:PassRole` check. Where AWS gives the refusal after checks of the service's
+own, the service raises it at that point, whichever way the call reaches it, a request, a stack or a state machine's
+task: Scheduler after the request's model constraints, Bedrock's invocation logging configuration before its
+constraint violations, Lambda Web Functions after the shape checks and the function name. A service role checked again when the service uses it, as Firehose's delivery roles are, is looked up in the
+account its ARN names. A Lambda network connector of another account is refused the same way: Lambda Web Functions
+answer "Cross-account pass lambda-network-connector is not allowed." after the cross-account role and the connector
+ARN's checks, as measured on AWS ([#6647](https://github.com/floci-io/floci/pull/6647)), and the same table holds
+that answer under `networkConnectors`, for the operations the passed network connectors table below reads.
+
 A request that names a Lambda network connector also needs `lambda:PassNetworkConnector` on it. The
 Lambda developer guide has "The caller must have `lambda:PassNetworkConnector` on the referenced
 connector whenever a `create-web-function` or `create-web-function-revision` call sets
@@ -4112,7 +4152,8 @@ perform: lambda:PassNetworkConnector on resource: <connector> <reason>"}`. The r
 policy type that refuses, in the order service control policies, identity policies, permissions
 boundary, session policy, by its explicit deny or by the allow it lacks, and an explicit deny in a
 managed policy or a boundary also names that policy's ARN. The check runs before the request reaches
-Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. AppSync's
+Lambda, so it comes before Lambda's own checks of the connector ARN, which AWS runs first. A connector of another
+account that Lambda refuses is not checked: Lambda's refusal, above, comes first. AppSync's
 `CreateDataSource` and `UpdateDataSource` are listed too, but botocore's model has no member for their
 connector, so they are not read, for the reason the generator derives from the model.
 
@@ -5213,14 +5254,20 @@ floci populates:
   field of a structure it holds, by the field's name: an instance's `ec2:AvailabilityZone` and `ec2:Tenancy` are its
   `Placement.AvailabilityZone` and `Placement.Tenancy`. A key one of the shape's own members ends as, or one two
   structures hold, names none. A key whose Service Authorization Reference row says what it holds of the type is the one
-  member botocore documents as that, and one whose row gives a few values is the one member whose enum holds them all,
-  from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's `ec2:VolumeSize` ("the size of the volume, in
-  GiB") is its `Size` ("The size of the volume, in GiBs"), its `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a
-  security group's `ec2:SecurityGroupID` its `GroupId`, a placement group's `ec2:PlacementGroupStrategy` ("cluster,
-  spread, or partition") its `Strategy`, and a VPC's `ec2:Tenancy` its `InstanceTenancy`. Known gap: an instance's
-  `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and `ec2:InstanceBandwidthWeighting` are not read. Their rows
-  ("the state of AMD SEV-SNP CPU Options", "whether the instance type supports auto recovery", "the bandwidth weighting
-  of an instance") name no member botocore documents so, and no page says which member holds them: each needs a source.
+  member botocore documents as that, and one whose row gives a few values is the one member, or field of a structure the
+  type's shape holds, whose enum holds them all, from the rows `tools/aws/fetch_ec2_conditions.py` vendors: a volume's
+  `ec2:VolumeSize` ("the size of the volume, in GiB") is its `Size` ("The size of the volume, in GiBs"), its
+  `ec2:VolumeIops` its `Iops`, by the "(IOPS)" both give, a security group's `ec2:SecurityGroupID` its `GroupId`, a
+  placement group's `ec2:PlacementGroupStrategy` ("cluster, spread, or partition") its `Strategy`, a VPC's `ec2:Tenancy`
+  its `InstanceTenancy`, and an instance's `ec2:MetadataHttpTokens` ("optional or required") its
+  `MetadataOptions.HttpTokens`. Known gap: an instance's `ec2:CpuOptionsAmdSevSnp`, `ec2:InstanceAutoRecovery` and
+  `ec2:InstanceBandwidthWeighting` are not read. Their rows ("the state of AMD SEV-SNP CPU Options", "whether the
+  instance type supports auto recovery", "the bandwidth weighting of an instance") name no member botocore documents so,
+  and no page says which member holds them: each needs a source. Nor are its `ec2:MetadataHttpEndpoint` and
+  `ec2:MetadataHttpPutResponseHopLimit`: their rows ("whether the HTTP endpoint is enabled for the instance metadata
+  service", "the allowed number of hops when calling the instance metadata service") give no values, and name nothing
+  botocore documents so ("Indicates whether the HTTP metadata endpoint on your instances is enabled or disabled", "The
+  maximum number of hops that the metadata token can travel"): each needs a source.
   Floci makes no interruptible Capacity Reservation allocation, so a reservation's
   `ec2:InterruptibleCapacityReservationId` and `ec2:TargetInstanceCount` are absent, as for a reservation with none. A
   batch is evaluated once per resource, each with its own keys. An image's `ec2:Owner`, which the Service Authorization
@@ -5883,6 +5930,24 @@ floci populates:
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
+  The Service Reference also lists `ec2:Attribute` on actions whose request has no `Attribute` property
+  (`ModifyVpcAttribute` among them), and no page says what it holds there. Policies AWS gives show it on three: the
+  guide's example denies `ec2:ModifyImageAttribute` where `ec2:Attribute` is `Description` ("The condition key denies
+  all requests that attempt to modify an image's description"), the managed policy
+  `AWS-SSM-RemediationAutomation-ExecutionRolePolicy` allows `ec2:ModifyVpcAttribute` where it is `EnableDnsSupport` or
+  `EnableDnsHostnames`, and `AmazonRDSCustomServiceRolePolicy` `ec2:ModifyInstanceAttribute` where it is `InstanceType`,
+  each the name of a property the request sets, an `AttributeValue` object holding only a `Value`. On an action such a
+  policy compares the key to such names alone, it holds the name of each property of that kind the request carries an
+  `ec2:Attribute/<name>` key for (`propertyNames`, read from the guide's example policies, which
+  `fetch_ec2_attribute_key.py` vendors with its sentences, and from the vendored managed policy documents), after the
+  attribute its `Attribute` property names where it has one. A primitive property is not of that kind: a
+  `ModifyInstanceAttribute` sending `Attribute` and `Value` holds `instanceType` alone, as `Value` sets the attribute
+  `Attribute` names. The key is a `String`, which holds one value, and AWS takes "only one attribute at a time":
+  `ModifyInstanceAttribute` refuses a request naming two (`InvalidParameterCombination`), and `ModifyVpcAttribute` one
+  setting both DNS properties, so no request changes an attribute beside the one its check compared. On the other
+  actions the reference lists the key on, 58 of them, it stays unread, and a policy conditioned on it refuses them: no
+  source says what it holds there. The `Attribute` property is held as the request sends it (`description`), so the
+  guide's example, which names the property `Description`, does not deny a request naming the attribute that way.
 - `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action, each
   of which the Service Reference lists the key on ("Filters access by the name of the AWS Region"). The [EC2 User
   Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html) says which Region:
@@ -6854,6 +6919,29 @@ so the guard the ten share stands at eleven call sites.
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard
 standing on the duration.
+
+## IAM Identity Center roles
+
+The roles IAM Identity Center makes in an account for a permission set are protected as well. Its
+user guide gives them by their path and name prefix, "on roles on the path
+"/aws-reserved/sso.amazonaws.com/" and with the name prefix "AWSReservedSSO_"", and says a change to
+one "will result in the following error": `Cannot perform the operation on the protected role
+'<roleName>' - this role is only modifiable by AWS`. AWS's evaluation suite records that message
+under `UnmodifiableEntity`, and the operations refusing such a role are the twelve botocore's IAM
+model answers `UnmodifiableEntity` from on a `RoleName`: `AttachRolePolicy`, `DetachRolePolicy`,
+`PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `UpdateRole`, `UpdateRoleDescription`,
+`AddRoleToInstanceProfile`, `RemoveRoleFromInstanceProfile` and `DeleteRole`. Unlike a
+service-linked role's, the description is not carved out, as the guide carves out nothing.
+The guide's error is for "the roles which the IAM Identity Center service has created in the
+account", so only a role Identity Center made is refused: a role the account creates on that path
+with that prefix itself takes every change, and its `DeleteRole`, as any other role does.
+`src/main/resources/aws/identity-center-guide.json` holds the path, the prefix, the message, its
+code and the operations, vendored by `tools/aws/fetch_identity_center_guide.py` from every page of
+the guide with every paragraph of it naming an action, an action being one the Service Reference
+lists or an AWS managed policy names. Identity Center makes its roles on that path with that prefix,
+and changes and deletes them, which its service-linked role is allowed on them, through a path no
+IAM action reaches.
 
 ## Partitions
 

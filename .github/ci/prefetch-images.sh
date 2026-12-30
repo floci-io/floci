@@ -255,7 +255,7 @@ starts EmrContainersGatewayNightlyIntegrationTest \
 # The nightly GlueRedshiftEtlDockerNightlyIntegrationTest runs a Glue Spark job in the image glue.image pins,
 # AWS's Glue 5.0 image, several GB, so its pull overlaps compilation rather than the test's wait.
 GLUE_IMAGE="$(bash .github/ci/service-image.sh glue image)"
-starts GlueRedshiftEtlDockerNightlyIntegrationTest && [ -n "$GLUE_IMAGE" ] && ecr "$GLUE_IMAGE"
+starts GlueRedshiftEtlDockerNightlyIntegrationTest && [ -n "$GLUE_IMAGE" ] && pull "$GLUE_IMAGE"
 
 # package token in shard.txt -> images its tests are known to launch
 # (measured inline pulls; update alongside image-catalog changes)
@@ -312,6 +312,8 @@ AMPLIFYGEN3_DATABASE_IMAGE="$(grep -oE '^ +database-image: *"postgres:[^"]+"' sr
 starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_DATABASE_IMAGE" ] && pull "$AMPLIFYGEN3_DATABASE_IMAGE"
 AMPLIFYGEN3_DATA_API_IMAGE="$(grep -oE 'data-api-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_DATA_API_IMAGE" ] && pull "$AMPLIFYGEN3_DATA_API_IMAGE"
+AMPLIFYGEN3_AUTH_IMAGE="$(grep -oE ' auth-image: *"node:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
+starts AmplifyGen3BuildDockerNightlyIntegrationTest && [ -n "$AMPLIFYGEN3_AUTH_IMAGE" ] && pull "$AMPLIFYGEN3_AUTH_IMAGE"
 # RdsAwsDockerNightlyIntegrationTest is the one class that starts SQL Server (about 1.5 GB); the pin lives in
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

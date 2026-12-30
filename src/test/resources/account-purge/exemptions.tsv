@@ -12,6 +12,7 @@ services.account.AccountService	storage only
 services.amplify.AmplifyDeploymentService	storage only
 services.amplifybackend.AmplifyBackendService	storage only
 services.amplifygen3.AmplifyGen3Service	storage only
+services.amplifygen3.Gen3AuthSidecar	no account state: one stateless container that every account shares
 services.amplifygen3.Gen3Deployments	storage only
 services.amplifygen3.Gen3SourceUploads	storage only
 services.amplifyuibuilder.AmplifyUiBuilderService	storage only
@@ -131,6 +132,7 @@ services.rds.telemetry.PostgresTelemetryCollector	to do: the telemetry history i
 services.rdsdata.RdsDataService	to do: open transactions
 services.redshift.RedshiftCredentialBroker	to do: temporary database credentials
 services.redshift.RedshiftDynamoDbZeroEtlConsumer	to do: integration timers and stream positions
+services.redshift.RedshiftEndpointAccessService	storage only
 services.redshift.RedshiftS3AutoCopyConsumer	to do: queued COPY jobs
 services.redshift.RedshiftScheduledActionScheduler	no account state: a sweep over stored records
 services.redshift.RedshiftScheduledActionService	storage only

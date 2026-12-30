@@ -4169,7 +4169,8 @@ VOLUME_ROWS = [
     {"key": "ec2:VolumeAge", "describes": "age of the volume"},
     {"key": "ec2:VolumeCount", "describes": "number of reads of the volume"},
     {"key": "ec2:PlacementGroupStrategy", "values": ["cluster", "spread", "partition"]},
-    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]}]
+    {"key": "ec2:Tenancy", "values": ["default", "dedicated", "host"]},
+    {"key": "ec2:MetadataHttpTokens", "values": ["optional", "required"]}]
 
 
 def with_documentation(text: str, shape: str = "Integer") -> dict:
@@ -4214,20 +4215,29 @@ def test_a_key_whose_row_gives_its_values_reads_the_member_whose_enum_holds_them
             "Strategy": {"shape": "PlacementStrategy"}, "SpreadLevel": {"shape": "SpreadLevel"}}},
         "Vpc": {"type": "structure", "members": {
             "InstanceTenancy": {"shape": "Tenancy"}, "DefaultTenancy": {"shape": "Tenancy"}}},
+        "Instance": {"type": "structure", "members": {"MetadataOptions": {"shape": "MetadataOptions"}}},
+        "Fleet": {"type": "structure", "members": {
+            "Tokens": {"shape": "HttpTokensState"}, "Options": {"shape": "MetadataOptions"}}},
+        "MetadataOptions": {"type": "structure", "members": {
+            "HttpTokens": {"shape": "HttpTokensState"}, "HttpEndpoint": {"shape": "EndpointState"}}},
         "PlacementStrategy": {"type": "string", "enum": ["cluster", "spread", "partition"]},
         "SpreadLevel": {"type": "string", "enum": ["host", "rack"]},
-        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]}}}
+        "Tenancy": {"type": "string", "enum": ["default", "dedicated", "host"]},
+        "HttpTokensState": {"type": "string", "enum": ["optional", "required"]},
+        "EndpointState": {"type": "string", "enum": ["disabled", "enabled"]}}}
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model})
     rows = tmp_path / "ec2-condition-keys.json"
     rows.write_text(json.dumps({"keys": VOLUME_ROWS}), encoding="utf-8")
     monkeypatch.setattr(r, "ROW_KEY_SOURCES", (rows,))
-    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy"]
+    keys = ["ec2:PlacementGroupStrategy", "ec2:Tenancy", "ec2:MetadataHttpTokens"]
     document = {"Name": "ec2", "ConditionKeys": [{"Name": key, "Types": ["String"]} for key in keys], "Resources": [
         {"Name": kind, "ARNFormats": [f"arn:${{Partition}}:ec2:${{Region}}:${{Account}}:{kind}/${{Id}}"],
-         "ConditionKeys": keys} for kind in ("placement-group", "vpc")]}
-    # The one member whose enum holds every value; two such members (a VPC's) name none.
-    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"placement-group": {
-        "ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
+         "ConditionKeys": keys} for kind in ("placement-group", "vpc", "instance", "fleet")]}
+    # The one member, or field of a structure the shape holds (an instance's `MetadataOptions.HttpTokens`), whose enum
+    # holds every value; two such members (a VPC's), or a member and a field (a fleet's), name none.
+    assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {
+        "instance": {"ec2:MetadataHttpTokens": {"member": "MetadataOptions.HttpTokens"}},
+        "placement-group": {"ec2:PlacementGroupStrategy": {"member": "Strategy"}}}}
 
 
 def test_a_ram_key_of_a_thing_with_the_specified_name_reads_the_member_documented_as_its_name(monkeypatch, tmp_path):
@@ -4255,6 +4265,7 @@ def test_the_vendored_table_reads_the_keys_the_rows_say_what_they_hold():
     assert keys["ec2"]["volume"]["ec2:VolumeIops"] == {"member": "Iops"}
     assert keys["ec2"]["volume"]["ec2:VolumeThroughput"] == {"member": "Throughput"}
     assert keys["ec2"]["placement-group"]["ec2:PlacementGroupStrategy"] == {"member": "Strategy"}
+    assert keys["ec2"]["instance"]["ec2:MetadataHttpTokens"] == {"member": "MetadataOptions.HttpTokens"}
     assert keys["ec2"]["reserved-instances"]["ec2:ReservedInstancesOfferingType"] == {"member": "OfferingType"}
     assert keys["ec2"]["vpc"]["ec2:Tenancy"] == {"member": "InstanceTenancy"}
     assert keys["ec2"]["security-group"]["ec2:SecurityGroupID"] == {"member": "GroupId"}
@@ -4675,6 +4686,18 @@ DOCUMENTED = {"pipeline": "arn:${Partition}:svc:${Region}:${Account}:pipeline/${
               "dashboard": "arn:${Partition}:svc:${Region}:${Account}:dashboard/${DashboardName}"}
 
 
+def test_a_member_documented_as_not_supported_names_nothing_beside_the_one_that_does():
+    groups = {"security-group": "arn:${Partition}:svc:${Region}:${Account}:security-group/${SecurityGroupId}"}
+    built = documented("StartLaunch", {"Spec": ("Spec", "The launch specification.")})
+    built["shapes"]["Spec"] = {"type": "structure", "members": {
+        "SecurityGroupIds": {"shape": "Strings", "documentation": "<p>The IDs of the security groups.</p>"},
+        "SecurityGroups": {"shape": "Strings", "documentation": "<p>Not supported.</p>"}}}
+    assert r.with_documented("svc:StartLaunch", ["security-group"], groups, {"svc": built}, []) == [
+        {"type": "security-group", "fill": {"SecurityGroupId": "Spec.SecurityGroupIds[]"}}]
+    # Without it, the two members named for the type are two candidates, and neither is read.
+    built["shapes"]["Spec"]["members"]["SecurityGroups"]["documentation"] = "<p>The security groups.</p>"
+    assert r.with_documented("svc:StartLaunch", ["security-group"], groups, {"svc": built}, []) == []
+
 def test_a_member_whose_documentation_names_the_type_fills_it_or_is_found_by_its_service():
     starts = {"svc": documented("StartPipelineExecution", {"name": ("String", "The name of the pipeline to start.")})}
     assert r.with_documented("svc:StartPipelineExecution", ["pipeline"], DOCUMENTED, starts, []) == [
@@ -4905,6 +4928,30 @@ def test_a_resource_one_optional_member_qualifies_is_named_only_when_the_request
     assert r.with_optional_qualifier(resources, {"ClusterIdentifier", "DbName"}) == [
         dict(resources[0], unless={"DbName": [None]}), resources[1]]
     assert r.with_optional_qualifier(resources, {"ClusterIdentifier"}) == resources
+
+
+def test_an_id_the_service_makes_for_a_request_leaving_it_out_is_open():
+    # Amplify's StartJob retries the job of its jobId, or starts a new one, which its response names.
+    text = {"shape": "String"}
+    models = {"amplify": {"operations": {"StartJob": {"input": {"shape": "In"}, "output": {"shape": "Out"}}},
+                          "shapes": {
+        "String": {"type": "string"}, "In": {"type": "structure", "members": {"jobId": text, "branchName": text}},
+        "Out": {"type": "structure", "members": {"jobSummary": {"shape": "Job"}}},
+        "Job": {"type": "structure", "members": {"jobId": text}}}}}
+    answered = r.answered_members(models, "StartJob")
+    assert answered == {"jobId"}
+    job = {"type": "jobs", "fill": {"BranchName": "branchName", "JobId": "jobId"}}
+    assert r.with_optional_qualifier([job], {"jobId"}, answered) == [
+        {"type": "jobs", "fill": {"BranchName": "branchName"}, "when": {"jobId": [None]}},
+        dict(job, unless={"jobId": [None]})]
+    # Not where the response does not answer it, nor beside another resource, nor for what is no id of the type.
+    assert r.with_optional_qualifier([job], {"jobId"}) == [dict(job, unless={"jobId": [None]})]
+    branch = {"type": "branches", "fill": {"BranchName": "branchName"}}
+    assert r.with_optional_qualifier([job, branch], {"jobId"}, answered) == [
+        dict(job, unless={"jobId": [None]}), branch]
+    package = {"type": "package", "fill": {"PackageName": "package", "PackageNamespace": "namespace"}}
+    assert r.with_optional_qualifier([package], {"namespace"}, {"namespace"}) == [
+        dict(package, unless={"namespace": [None]})]
 
 
 CLUSTERS = {"cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
@@ -10139,3 +10186,21 @@ def test_each_operation_read_in_its_functions_account_has_a_test_of_its_handler_
 
 def test_no_two_operations_share_a_foreign_arn_pin():
     assert len(set(FOREIGN_ARN_PINS.values())) == len(FOREIGN_ARN_PINS)
+
+
+@pytest.mark.parametrize("route, types, expected", [
+    ("/backend/{appId}/auth/{environment}/details", ["auth", "backend", "environment"],
+     [{"type": "auth", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/job/{environment}/{jobId}", ["backend", "job"], [{"type": "job", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/details", ["backend", "environment"], [{"type": "backend", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{jobId}/details", ["backend"], None),
+    ("/other/{appId}/auth", ["auth", "backend"], None),
+])
+def test_an_operation_acts_on_the_type_whose_path_its_route_follows_furthest(route, types, expected):
+    formats = {kind: "arn:${Partition}:ab:${Region}:${Account}:/backend/${AppId}/" + path for kind, path in
+               {"auth": "auth/*", "backend": "*", "environment": "environments/*", "job": "job/*"}.items()}
+    members = {"AppId": {"shape": "S", "location": "uri", "locationName": "appId"},
+               "JobId": {"shape": "S", "location": "uri", "locationName": "jobId"}}
+    models = {"ab": {"operations": {"Get": {"http": {"requestUri": route}, "input": {"shape": "In"}}},
+                     "shapes": {"In": {"type": "structure", "members": members}, "S": {"type": "string"}}}}
+    assert r.routed_resource(models, "Get", types, formats) == expected

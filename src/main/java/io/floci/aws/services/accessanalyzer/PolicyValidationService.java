@@ -54,9 +54,8 @@ public class PolicyValidationService {
     }
 
     public ObjectNode validate(JsonNode request, Integer maxResults, String nextToken) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw invalid("maxResults must be between 1 and 1000.");
-        }
+        int pageSize = Pagination.validatePageSize(maxResults, 100, 1000,
+                "ValidationException", "maxResults must be between 1 and 1000.");
         if (nextToken != null && (nextToken.isBlank() || nextToken.length() > 2048)) {
             throw invalid("Invalid nextToken.");
         }
@@ -89,7 +88,7 @@ public class PolicyValidationService {
         String namespace = "validate-policy:" + digest(document + "\u0000" + type + "\u0000"
                 + (resourceType == null ? "" : resourceType) + "\u0000" + (locale == null ? "EN" : locale));
         PaginatedResult<Finding> page = Pagination.paginate(findings, Finding::cursor,
-                maxResults == null ? 100 : maxResults, nextToken, markers, namespace + ":",
+                pageSize, nextToken, markers, namespace + ":",
                 token -> invalid("Invalid nextToken."));
         ObjectNode result = mapper.createObjectNode();
         ArrayNode items = result.putArray("findings");

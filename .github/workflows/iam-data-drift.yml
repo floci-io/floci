@@ -401,6 +401,12 @@ on:
       - 'tools/aws/fetch_vended_log_delivery_permissions.py'
       - 'tools/aws/sources/vended-log-delivery-permissions.json'
       - 'tools/aws/test_fetch_vended_log_delivery_permissions.py'
+      - 'tools/aws/fetch_wafv2_association_permissions.py'
+      - 'tools/aws/sources/wafv2-association-permissions.json'
+      - 'tools/aws/test_fetch_wafv2_association_permissions.py'
+      - 'tools/aws/fetch_amplifygen3_integration_permissions.py'
+      - 'tools/aws/sources/amplifygen3-integration-permissions.json'
+      - 'tools/aws/test_fetch_amplifygen3_integration_permissions.py'
       - 'tools/aws/fetch_secretsmanager_kms_permissions.py'
       - 'tools/aws/sources/secretsmanager-kms-permissions.json'
       - 'tools/aws/test_fetch_secretsmanager_kms_permissions.py'
@@ -673,6 +679,12 @@ on:
       - 'src/main/resources/iam/service-linked-role-refusals.json'
       - 'tools/aws/fetch_iam_slr_refusals.py'
       - 'tools/aws/test_fetch_iam_slr_refusals.py'
+      - 'src/main/resources/aws/identity-center-guide.json'
+      - 'tools/aws/fetch_identity_center_guide.py'
+      - 'tools/aws/test_fetch_identity_center_guide.py'
+      - 'src/main/resources/aws/cross-account-pass-role.json'
+      - 'tools/aws/fetch_cross_account_pass_role.py'
+      - 'tools/aws/test_fetch_cross_account_pass_role.py'
       - 'tools/aws/requirements.txt'
       - 'src/main/resources/aws/resource-policy-requirements.json'
       - 'tools/aws/fetch_resource_policy_requirements.py'
@@ -719,6 +731,9 @@ on:
       - 'src/main/resources/aws/s3-policy-refusals.json'
       - 'tools/aws/fetch_s3_policy_refusals.py'
       - 'tools/aws/test_fetch_s3_policy_refusals.py'
+      - 'src/main/resources/aws/sts-policy-arn-answers.json'
+      - 'tools/aws/fetch_sts_policy_arn_answers.py'
+      - 'tools/aws/test_fetch_sts_policy_arn_answers.py'
       - 'tools/aws/sources/dynamodb-stream-view-type.json'
       - 'tools/aws/fetch_dynamodb_stream_view_type.py'
       - 'tools/aws/test_fetch_dynamodb_stream_view_type.py'
@@ -796,9 +811,11 @@ jobs:
 
       # A pull request checks the files it changes; the weekly and manual runs check every file. A
       # diff that cannot be read leaves CHANGED empty, which checks every file too.
+      # Most checks read some of the same pages, so they share those they have read.
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
+          FLOCI_AWS_PAGES: ${{ runner.temp }}/aws-pages
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then
             changed_file="$RUNNER_TEMP/iam-changed-paths.txt"

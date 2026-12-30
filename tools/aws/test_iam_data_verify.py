@@ -55,12 +55,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(59, len(calls))
+        self.assertEqual(62, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(59, len(calls))
+        self.assertEqual(62, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -94,7 +94,8 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_aps_prometheus_apis_check_covers_its_generator(self):
         # The quota, default scraper configuration, scraper access entry and EKS access policy generators read
         # pages with this generator's helpers, so they are verified with it; so are the documented routes, whose APS fetcher joins this generator's table,
-        # and every table reading them, the resource policy requirements among them.
+        # and every table reading them, the resource policy requirements among them, and the STS policy ARN answers,
+        # whose fetcher places them by the request resources generator's format pattern.
         result, calls = self.run_gate(self.changed_file("tools/aws/regen_aps_prometheus_apis.py\n"))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(["iam-authorized-actions-verify", "iam-passed-roles-verify",
@@ -106,7 +107,7 @@ class IamDataVerifyTest(unittest.TestCase):
                           "aps-eks-access-entry-verify", "eks-access-policy-permissions-verify",
                           "aps-scraper-limitations-verify", "aps-cloudwatch-metrics-verify",
                           "sts-session-limits-verify",
-                          "resource-policy-requirements-verify"], calls)
+                          "resource-policy-requirements-verify", "sts-policy-arn-answers-verify"], calls)
 
     def test_the_documented_routes_check_covers_the_aps_routes_fetcher(self):
         for path in ("tools/aws/fetch_aps_prometheus_routes.py", "tools/aws/sources/aps-prometheus-routes.json"):
@@ -456,6 +457,10 @@ class IamDataVerifyTest(unittest.TestCase):
             # change to that one too.
             if path == "tools/aws/fetch_iam_slr_refusals.py":
                 self.assertEqual(["slr-refusals-verify", "s3-policy-refusals-verify"], calls, path)
+            # The Identity Center guide's fetcher takes the code of the guide's error from these refusals, so a change
+            # to them is a change to that one too.
+            elif path == "src/main/resources/iam/service-linked-role-refusals.json":
+                self.assertEqual(["slr-refusals-verify", "identity-center-guide-verify"], calls, path)
             else:
                 self.assertEqual(["slr-refusals-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
@@ -583,6 +588,12 @@ class IamDataVerifyTest(unittest.TestCase):
                            "tools/aws/fetch_iam_delegation_owner_permissions.py",
                            "tools/aws/test_fetch_iam_delegation_owner_permissions.py")
 
+    def test_the_identity_center_guide_check_covers_its_fetcher(self):
+        self.assert_covers("identity-center-guide-verify",
+                           "src/main/resources/aws/identity-center-guide.json",
+                           "tools/aws/fetch_identity_center_guide.py",
+                           "tools/aws/test_fetch_identity_center_guide.py")
+
     def test_the_sam_policies_check_covers_its_fetcher(self):
         self.assert_covers("sam-policies-verify",
                            "src/main/resources/aws/sam-policies.json",
@@ -609,6 +620,21 @@ class IamDataVerifyTest(unittest.TestCase):
                            "src/main/resources/aws/s3-policy-refusals.json",
                            "tools/aws/fetch_s3_policy_refusals.py",
                            "tools/aws/test_fetch_s3_policy_refusals.py")
+
+    def test_the_sts_policy_arn_answers_check_covers_its_fetcher(self):
+        self.assert_covers("sts-policy-arn-answers-verify",
+                           "src/main/resources/aws/sts-policy-arn-answers.json",
+                           "tools/aws/fetch_sts_policy_arn_answers.py",
+                           "tools/aws/test_fetch_sts_policy_arn_answers.py")
+
+    def test_the_sts_policy_arn_answers_check_covers_the_tables_its_fetcher_places_answers_by(self):
+        for path in ("src/main/resources/aws/sts-request-shapes.json", "src/main/resources/aws/iam-request-shapes.json",
+                     "src/main/resources/aws/iam-request-resources.json", "tools/aws/requirements.txt",
+                     "tools/aws/fetch_access_denied_forms.py", "tools/aws/regen_iam_request_resources.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("sts-policy-arn-answers-verify", calls, path)
 
     def test_the_dynamodb_stream_view_type_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]

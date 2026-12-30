@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
@@ -250,11 +251,15 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
      * ({@link Ec2Service#launchInstance}), one standing for them all as each holds the same keys; the network interface
      * it makes where it is placed on none, in the subnet, VPC and zone it is placed in; and each volume its image and
      * block device mappings give it, in that zone
-     * ({@link Ec2Service#launchVolumes}); and the instances a CreateFleet request launches ({@link #fleetInstances})
-     * and the volumes its overrides define ({@link #fleetVolumes}). None for another operation, or another type.
+     * ({@link Ec2Service#launchVolumes}); the instances a CreateFleet request launches ({@link #fleetInstances})
+     * and the volumes its overrides define ({@link #fleetVolumes}); and the volume a CreateVolume request makes
+     * ({@link #createdVolume}). None for another operation, or another type.
      */
     @Override
     public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if ("ec2:CreateVolume".equals(operation)) {
+            return "volume".equals(type) ? createdVolume(request, region) : List.of();
+        }
         if ("ec2:CreateFleet".equals(operation)) {
             return switch (type) {
                 case "instance" -> fleetInstances(request, region);
@@ -302,6 +307,23 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                 : launch.taken() == null ? null : launch.taken().getImageId();
         return List.copyOf(ec2.launchVolumes(region, imageId, mappings.get(),
                 placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
+    }
+
+    /**
+     * The volume a CreateVolume request makes, as EC2 will hold it once made ({@link Ec2Service#createdVolume}), of the
+     * parameters its handler reads ({@link Ec2CreateVolumeInputs}); none where the handler refuses a parameter that is
+     * not a number, making none.
+     */
+    private List<Object> createdVolume(Map<String, String> request, String region) {
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        Ec2CreateVolumeInputs inputs;
+        try {
+            inputs = Ec2CreateVolumeInputs.from(sent);
+        } catch (NumberFormatException | AwsException expected) {
+            return List.of();
+        }
+        return ec2.createdVolume(region, inputs).<List<Object>>map(List::of).orElse(List.of());
     }
 
     /**

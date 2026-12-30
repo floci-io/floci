@@ -16,6 +16,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
@@ -1340,6 +1341,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
     private static final String STAGE_VARIABLE_PATH = "/variables/";
+    private static final String CANARY_STAGE_VARIABLE_PATH = "/canarySettings/stageVariableOverrides/";
     private static final String CLIENT_CERTIFICATE_PATH = "/clientCertificateId";
     private static final String DOCUMENTATION_VERSION_PATH = "/documentationVersion";
     private static final String DESCRIPTION_PATH = "/description";
@@ -1792,17 +1794,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * Applies a method-settings patch operation in the form
      * <code>/{resourcePath}/{httpMethod}/{settingKey}</code>, e.g.
      * <code>/*&#47;*&#47;metrics/enabled</code> or
-     * <code>/pets/GET/throttling/burstLimit</code>. Unknown setting keys are
-     * silently ignored to match real API Gateway's lenient PATCH semantics.
+     * <code>/pets/GET/throttling/burstLimit</code>. AWS refuses an unknown or malformed
+     * method setting path rather than silently applying the other operations.
      */
     private void applyMethodSettingPatch(Stage stage, String path, String value) {
         for (String settingKey : METHOD_SETTING_KEYS) {
             String suffix = "/" + settingKey;
             if (!path.endsWith(suffix)) continue;
 
-            String methodKey = path.substring(1, path.length() - suffix.length());
-            if (methodKey.lastIndexOf('/') < 0) {
-                return;
+            int settingStart = path.length() - suffix.length();
+            if (!path.startsWith("/") || settingStart <= 1) {
+                throw invalidMethodSettingPath(path);
+            }
+            String methodKey = path.substring(1, settingStart);
+            int methodSeparator = methodKey.lastIndexOf('/');
+            if (methodSeparator < 0 || methodSeparator == methodKey.length() - 1) {
+                throw invalidMethodSettingPath(path);
             }
 
             MethodSetting setting = stage.getMethodSettings()
@@ -1810,6 +1817,44 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             applyMethodSettingValue(setting, settingKey, value);
             return;
         }
+        // These documented stage paths have no implementation yet. Keep their existing behavior
+        // rather than misidentify them as unknown method settings; operation support is separate.
+        if (!isUnimplementedStagePatchPath(path)) {
+            throw invalidMethodSettingPath(path);
+        }
+    }
+
+    private static final Set<String> UNIMPLEMENTED_STAGE_PATCH_PATHS = Set.of(
+            "/accessLogSettings", "/accessLogSettings/*", "/canarySettings", "/canarySettings/deploymentId",
+            "/canarySettings/percentTraffic", "/canarySettings/stageVariableOverrides", "/canarySettings/useStageCache",
+            "/methodSettings", "/variables");
+
+    private static boolean isUnimplementedStagePatchPath(String path) {
+        // AWS's canary guide also documents patching individual override map entries.
+        return UNIMPLEMENTED_STAGE_PATCH_PATHS.contains(path)
+                || (path.startsWith(CANARY_STAGE_VARIABLE_PATH)
+                    && STAGE_VARIABLE_NAME.matcher(path.substring(CANARY_STAGE_VARIABLE_PATH.length())).matches());
+    }
+
+    private static AwsException invalidMethodSettingPath(String path) {
+        // AWS's message has missing delimiters between some paths, as captured in
+        // https://github.com/hashicorp/terraform-provider-aws/issues/15855.
+        String validPaths = "[/deploymentId, /description, "
+                + "/cacheClusterEnabled, /cacheClusterSize, /clientCertificateId, /accessLogSettings, "
+                + "/accessLogSettings/destinationArn, /accessLogSettings/format, "
+                + "/{resourcePath}/{httpMethod}/metrics/enabled, /{resourcePath}/{httpMethod}/logging/dataTrace, "
+                + "/{resourcePath}/{httpMethod}/logging/loglevel, /{resourcePath}/{httpMethod}/throttling/burstLimit"
+                + "/{resourcePath}/{httpMethod}/throttling/rateLimit"
+                + "/{resourcePath}/{httpMethod}/caching/ttlInSeconds, /{resourcePath}/{httpMethod}/caching/enabled, "
+                + "/{resourcePath}/{httpMethod}/caching/dataEncrypted, "
+                + "/{resourcePath}/{httpMethod}/caching/requireAuthorizationForCacheControl, "
+                + "/{resourcePath}/{httpMethod}/caching/unauthorizedCacheControlHeaderStrategy, "
+                + "/*/*/metrics/enabled, /*/*/logging/dataTrace, /*/*/logging/loglevel, /*/*/throttling/burstLimit "
+                + "/*/*/throttling/rateLimit /*/*/caching/ttlInSeconds, /*/*/caching/enabled, /*/*/caching/dataEncrypted, "
+                + "/*/*/caching/requireAuthorizationForCacheControl, /*/*/caching/unauthorizedCacheControlHeaderStrategy, "
+                + "/variables/{variable_name}, /tracingEnabled]";
+        return new AwsException("BadRequestException", "Invalid method setting path: " + path
+                + ". Must be one of: " + validPaths, 400);
     }
 
     /**
@@ -4611,20 +4656,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByHost(String host) {
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
         return domain != null ? domain : findDomainByName(hostname);
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePort = host.substring(colonIndex + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     /**

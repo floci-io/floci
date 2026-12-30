@@ -50,9 +50,22 @@ public class AwsRouteClaimFilter implements ContainerRequestFilter {
 
     @Override
     public void filter(ContainerRequestContext ctx) {
+        ProtocolClaim claim = claim(ctx, resourceInfo, claimer);
+        if (claim != null && claim.protocol() == WireProtocol.REST) {
+            AwsProtocolClaimFilter.refuseUnknownServiceScope(ctx, ClaimSignals.from(ctx), catalog,
+                    configProvider.get());
+        }
+    }
+
+    /**
+     * Claims the request by its route and returns the claim, or null when it has one already or no route.
+     * {@link QueryNameFilter} calls this too, since it answers a request it refuses, ahead of this filter, in the
+     * claim's error format.
+     */
+    static ProtocolClaim claim(ContainerRequestContext ctx, ResourceInfo resourceInfo, ProtocolClaimer claimer) {
         Class<?> resourceClass = RoutedResource.resourceClass(resourceInfo);
         if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim || resourceClass == null) {
-            return;
+            return null;
         }
         ClaimSignals signals = ClaimSignals.from(ctx);
         ProtocolClaim claim = claimer.routeClaim(resourceClass, signals, ctx.getUriInfo().getPathParameters());
@@ -60,8 +73,6 @@ public class AwsRouteClaimFilter implements ContainerRequestFilter {
                 ctx.getUriInfo().getPath(), claim.protocol(),
                 claim.service() != null ? claim.service().externalKey() : null, claim.operation());
         ctx.setProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY, claim);
-        if (claim.protocol() == WireProtocol.REST) {
-            AwsProtocolClaimFilter.refuseUnknownServiceScope(ctx, signals, catalog, configProvider.get());
-        }
+        return claim;
     }
 }

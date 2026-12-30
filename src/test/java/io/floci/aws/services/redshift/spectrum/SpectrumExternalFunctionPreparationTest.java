@@ -49,8 +49,8 @@ class SpectrumExternalFunctionPreparationTest {
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory(ACCOUNT)), functions,
-                udfEvaluator, mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
-                new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()), new ExternalCatalogLocks(), views, mskViews,
+                udfEvaluator, mock(ExternalTableMaterializer.class), new ExternalStatementParser(), UncheckedGlueCatalog.of(glue),
+                new ExternalMetadataWriter(UncheckedGlueCatalog.of(glue), JacksonConfig.jsonMapper()), new ExternalCatalogLocks(), views, mskViews,
                 (accountId, clusterIdentifier) -> null);
     }
 

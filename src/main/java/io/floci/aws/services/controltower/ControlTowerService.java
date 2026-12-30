@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -776,13 +777,15 @@ public class ControlTowerService {
 
     private static int readLandingZoneOperationsMaxResults(JsonNode request) {
         JsonNode value = request.get("maxResults");
-        if (value == null || value.isNull()) {
-            return 100;
+        Integer parsed = null;
+        if (value != null && !value.isNull()) {
+            if (!value.isIntegralNumber()) {
+                throw validation("maxResults must be between 1 and 100.");
+            }
+            parsed = JsonNodes.intValue(value);
         }
-        if (!value.isIntegralNumber() || JsonNodes.intValue(value) < 1 || JsonNodes.intValue(value) > 100) {
-            throw validation("maxResults must be between 1 and 100.");
-        }
-        return JsonNodes.intValue(value);
+        return Pagination.validatePageSize(parsed, 100, 100, "ValidationException",
+                "maxResults must be between 1 and 100.");
     }
 
     private static Set<String> readLandingZoneOperationFilter(

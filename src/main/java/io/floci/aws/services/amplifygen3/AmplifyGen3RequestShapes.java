@@ -28,9 +28,19 @@ final class AmplifyGen3RequestShapes {
     private AmplifyGen3RequestShapes() {
     }
 
+    /** Checks a {@code RestoreBranch} request, whose time the model says nothing about but that it is required. */
+    static void checkRestore(JsonNode request) {
+        List<String> members = request.hasNonNull("RestoreToTime") ? List.of("BranchArn")
+                : List.of("BranchArn", "RestoreToTime");
+        refuse(CHECK.violations("RestoreBranch", members, request));
+    }
+
     /** Checks {@code request}, the members of {@code operation} its path, query and body carry together. */
     static void check(String operation, JsonNode request) {
-        List<String> violations = CHECK.violations(operation, request);
+        refuse(CHECK.violations(operation, request));
+    }
+
+    private static void refuse(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

@@ -181,6 +181,15 @@ class PaginationTest {
     }
 
     @Test
+    void validatePageSize_preservesAnOperationSpecificErrorMessage() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> Pagination.validatePageSize(0, 100, 1000, "InvalidParameterException",
+                        "maxResults must be between 1 and 1000."));
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("maxResults must be between 1 and 1000.", error.getMessage());
+    }
+
+    @Test
     void tokenStartsWith_matchesTheDecodedCursorPrefix() {
         String token = page(1, null, "ns").nextToken();
 

@@ -546,6 +546,7 @@ from regen_rest_routes import scopes as rest_scopes
 from served_namespaces import reference_namespaces
 from request_shapes import load_model as load_service_model
 from request_shapes import reached, referred
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The botocore models whose routes tell a request's operation apart.
@@ -1712,7 +1713,8 @@ def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[
     ID, from which the ARN is made (`_documented_member`); one of `accounts` is the member documented as the ID of an
     account (`_account_member`). Any other key no member or field is named as is, where its row says what it holds
     (`rows["described"]`), the member documented as that of the type (`_described_member`), and where its row gives a
-    few values (`rows["valued"]`), the member whose enum holds them all (`_valued_member`)."""
+    few values (`rows["valued"]`), the member, or field of a structure the shape holds, whose enum holds them all
+    (`_valued_member`)."""
     rows = rows or {"described": {}, "valued": {}}
     shape_name = _shape_name(resource["Name"])
     shape = shapes.get(shape_name)
@@ -1929,11 +1931,17 @@ ABBREVIATION_RE = re.compile(r"\(([a-z0-9]+)\)")
 
 
 def _valued_member(values: list[str], shape: dict, shapes: dict) -> tuple[str, str] | None:
-    """The one string member of `shape`, with its shape, whose botocore enum holds every one of `values`, those a key's
-    row gives it (`valued_keys`): a placement group's `Strategy`, of `cluster`, `spread` and `partition`; None for no
-    such member, or for more than one."""
-    found = [(name, spec["shape"]) for name, spec in shape.get("members", {}).items()
-             if set(values) <= set(shapes.get(spec["shape"], {}).get("enum", []))]
+    """The one string member of `shape`, or field of a structure it holds as `Structure.Field`, with its shape, whose
+    botocore enum holds every one of `values`, those a key's row gives it (`valued_keys`): a placement group's
+    `Strategy`, of `cluster`, `spread` and `partition`, an instance's `MetadataOptions.HttpTokens`, of `optional` and
+    `required`; None for no such member or field, or for more than one, a member and a field alike."""
+    candidates = []
+    for name, spec in shape.get("members", {}).items():
+        candidates.append((name, spec["shape"]))
+        held = shapes.get(spec["shape"], {})
+        if held.get("type") == "structure":
+            candidates += [(f"{name}.{field}", inner["shape"]) for field, inner in held.get("members", {}).items()]
+    found = [(name, kind) for name, kind in candidates if set(values) <= set(shapes.get(kind, {}).get("enum", []))]
     return found[0] if len(found) == 1 else None
 
 
@@ -2546,14 +2554,16 @@ def format_within(inner: str, outer: str) -> bool:
     return True
 
 
-def format_pattern(format_: str) -> re.Pattern:
-    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`)."""
+def format_pattern(format_: str, own: str | None = None) -> re.Pattern:
+    """The format's pattern as the reader builds it (`RequestResourceMembers.pattern`), a variable taking a line break
+    too, as the reader's does. The variable `own`, where given, is captured as `value`."""
     parts, at = [], 0
     for variable in VARIABLE_RE.finditer(format_):
         colon, least = FORMAT_VARIABLE_CLASSES.get(variable.group(1), ANY_VARIABLE_CLASS)
-        parts += [re.escape(format_[at:variable.start()]), ("." if colon else "[^:]") + ("+" if least else "*")]
+        taken = ("." if colon else "[^:]") + ("+" if least else "*")
+        parts += [re.escape(format_[at:variable.start()]), f"(?P<value>{taken})" if variable.group(1) == own else taken]
         at = variable.end()
-    return re.compile("".join(parts) + re.escape(format_[at:]))
+    return re.compile("".join(parts) + re.escape(format_[at:]), re.S)
 
 
 def format_sample(format_: str) -> str:
@@ -3195,6 +3205,12 @@ def created_aliases(models: dict[str, dict]) -> dict[str, str]:
     return aliases
 
 
+# A member botocore documents as one the service does not take: RequestSpotInstances' `LaunchSpecification
+# .SecurityGroups`, "Not supported.", beside its `SecurityGroupIds`, and Kinesis's `StreamId`, "Not Implemented.
+# Reserved for future use".
+UNSUPPORTED_RE = re.compile(r"(?:not supported|not implemented|reserved for future use)\b")
+
+
 def with_documented(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict],
                     resources: list[dict]) -> list[dict]:
     """The resources, completed from what botocore's shapes and documentation say each member names.
@@ -3218,7 +3234,9 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
     - A field of a structure named as a top-level member filling the same variable fills it only when that member
       is absent or null (Cloud Map's `DnsConfig.NamespaceId`).
     - A bare id of the type a non-create operation is about, which its action does not act on, names the types the
-      action acts on through their service (`through`): a CodeBuild build id, its project."""
+      action acts on through their service (`through`): a CodeBuild build id, its project.
+    - A member documented as one its service does not take (`UNSUPPORTED_RE`) names nothing: RequestSpotInstances'
+      `LaunchSpecification.SecurityGroups`, "Not supported.", leaves its `SecurityGroupIds` the one member read."""
     name = operation.split(":", 1)[1]
     made = stem(CREATING_RE.sub("", name)) if CREATING_RE.match(name) else None
     # A create makes a type of its namespace: `AddTags` makes no tag, `RegisterUser` a user.
@@ -3308,7 +3326,7 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         kind_stem = stem(kind)
         candidates = []
         for path, fact in sorted(facts.items()):
-            if path in used or re.search(r"arns?$", path, re.IGNORECASE) \
+            if path in used or re.search(r"arns?$", path, re.IGNORECASE) or UNSUPPORTED_RE.match(fact["lead"]) \
                     or any(resource.get("through") == fact["path"] for resource in resources):
                 continue
             field = path.split(".")[-1]
@@ -3567,6 +3585,39 @@ def _spelled_pairs(segments: list[str], template: list[str], labelled: dict[str,
         elif label is not None or "$" in part or segment.lower() not in _spellings(part.lower()):
             return None
     return pairs or None
+
+
+def routed_resource(models: dict[str, dict], operation: str, types: list[str],
+                    formats: dict[str, str]) -> list[dict] | None:
+    """The one of the action's types whose ARN format is the operation's REST route up to a trailing `/*`, literal for
+    literal, each variable the label in its place of the same name, or None where no format is. Of several it is the
+    one the route follows furthest: the reference gives Amplify Backend's `GetBackendAuth` the types `backend`,
+    `/backend/${AppId}/*`, `auth`, `/backend/${AppId}/auth/*`, and `environment`, `/backend/${AppId}/environments/*`,
+    and its route, `/backend/{appId}/auth/{backendEnvironmentName}/details`, is under the `auth` one alone."""
+    found: dict[str, tuple[int, dict[str, str]]] = {}
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or "http" not in spec:
+            continue
+        segments = _route_path(spec)
+        labelled = _path_members(model, spec)
+        for kind in types:
+            template = _format_path(formats.get(kind, "")) or []
+            if len(template) < 2 or template[-1] != "*" or len(template) - 1 > len(segments):
+                continue
+            fill: dict[str, str] = {}
+            for part, segment in zip(template[:-1], segments):
+                variable = ONE_VARIABLE_SEGMENT_RE.fullmatch(part)
+                member = labelled.get(_route_label(segment) or "")
+                if variable is not None and member is not None and member.lower() == variable.group("variable").lower():
+                    fill[variable.group("variable")] = member
+                elif part != segment:
+                    break
+            else:
+                found[kind] = (len(template), fill)
+    furthest = max((length for length, _ in found.values()), default=0)
+    kinds = [kind for kind, (length, _) in found.items() if length == furthest]
+    return [{"type": kinds[0], "fill": found[kinds[0]][1]}] if len(kinds) == 1 else None
 
 
 def _spellings(word: str) -> set[str]:
@@ -9539,6 +9590,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     labels = path_labels(models, name)
     resources = picked_by_enum(operation, types, formats, members, enum_members(models, name), models, arn_members, labels)
     if resources is None:
+        resources = routed_resource(models, name, types, formats)
+    if resources is None:
         resources = with_through(with_found(with_parent_ids(resources_for(operation, types, formats, members,
                                                                           arn_members, labels,
                                                                           member_shapes(models, name),
@@ -9587,7 +9640,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_enum_named(operation, resources, formats, models)
     resources = with_subject_through(operation, resources, members, map_fields(models, name), optional, models)
     resources = with_documented_defaults(resources, formats, defaulted_members(models, name))
-    resources = with_optional_qualifier(resources, optional)
+    resources = with_optional_qualifier(resources, optional, answered_members(models, name))
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
     resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
@@ -10152,11 +10205,34 @@ def with_documented_defaults(resources: list[dict], formats: dict[str, str], def
     return found
 
 
-def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[dict]:
+def answered_members(models: dict[str, dict], name: str) -> set[str]:
+    """The string members of an operation's request that its response answers under the same name and of the same
+    shape, at its top or in a structure there: Amplify's StartJob takes a `jobId` and answers a `jobSummary` with
+    one."""
+    found: set[str] = set()
+    for model in models.values():
+        spec = model["operations"].get(name, {})
+        if "input" not in spec or "output" not in spec:
+            continue
+        shapes = model["shapes"]
+        answer = shapes[spec["output"]["shape"]].get("members", {})
+        answered = {(member, held["shape"]) for member, held in answer.items()}
+        for held in answer.values():
+            answered |= {(member, inner["shape"]) for member, inner in shapes[held["shape"]].get("members", {}).items()}
+        found |= {member for member, held in shapes[spec["input"]["shape"]].get("members", {}).items()
+                  if (member, held["shape"]) in answered and shapes[held["shape"]].get("type") == "string"}
+    return found
+
+
+def with_optional_qualifier(resources: list[dict], optional: set[str],
+                            answered: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """The resources, one filling a variable from an optional member no other resource reads, beside another it
     fills from a member that is, named only when the request gives that member: Redshift's `GetClusterCredentials`
     checks the database it names only 'If the DbName parameter is specified'. A member naming its service's default
-    when left out (`defaults`) names one then."""
+    when left out (`defaults`) names one then. Where the operation acts on that resource alone, the variable is the id
+    named after its type and the response answers the member (`answered`, `answered_members`), a request leaving it out
+    acts on one its service makes, its id open: an Amplify StartJob without a `jobId` starts a new job of the branch,
+    `jobs/*`."""
     read = [path for resource in resources for path in resource.get("fill", {}).values()]
     found = []
     for resource in resources:
@@ -10165,6 +10241,11 @@ def with_optional_qualifier(resources: list[dict], optional: set[str]) -> list[d
                and path not in resource.get("defaults", {})]
         if len(fill) >= 2 and len(own) == 1 and len(own) < len(fill) \
                 and not {"when", "unless", "find", "whenDefault", "unlessDefault"} & set(resource):
+            variable = next(variable for variable, path in fill.items() if path == own[0])
+            if len(resources) == 1 and own[0] in answered and variable.endswith("Id") \
+                    and stem(variable[:-2]) == stem(resource.get("type", "")):
+                found.append(dict(resource, fill={variable: path for variable, path in fill.items() if path != own[0]},
+                                  when={own[0]: [None]}))
             resource = dict(resource, unless={own[0]: [None]})
         found.append(resource)
     return found
@@ -11838,17 +11919,11 @@ def render(document: dict) -> str:
                 "statementActions", "statements", "responseActions", "conditionValueGroups", "conditionValues"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
-    operations = list(document["operations"].items())
-    for index, (operation, entry) in enumerate(operations):
-        tail = "," if index < len(operations) - 1 else ""
-        lines.append(f"    {json.dumps(operation)}: {json.dumps(entry)}{tail}")
+    lines += member_lines(document["operations"], "    ")
     lines.append("  }," if "unreadActions" in document else "  }")
     if "unreadActions" in document:
         lines.append('  "unreadActions": {')
-        unread = list(document["unreadActions"].items())
-        for index, (operation, actions) in enumerate(unread):
-            tail = "," if index < len(unread) - 1 else ""
-            lines.append(f"    {json.dumps(operation)}: {json.dumps(actions)}{tail}")
+        lines += member_lines(document["unreadActions"], "    ")
         lines.append("  }")
     lines.append("}")
     return "\n".join(lines) + "\n"

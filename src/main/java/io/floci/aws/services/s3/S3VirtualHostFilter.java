@@ -449,7 +449,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (host == null) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes) || isIpv4Address(hostname)) {
             return null;
         }
@@ -580,7 +580,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         }
 
         // Strip port if present
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         if (isEndpointRoot(hostname, baseHostname, serviceHostSuffixes)) {
             return null;
         }
@@ -639,7 +639,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     }
 
     private static boolean isEndpointRoot(String host, String baseHostname, Set<String> serviceHostSuffixes) {
-        String withoutPort = stripPort(host);
+        String withoutPort = RequestHost.withoutPort(host);
         String hostname = withoutPort.endsWith(".")
                 ? withoutPort.substring(0, withoutPort.length() - 1) : withoutPort;
         return hostname.equalsIgnoreCase(baseHostname)
@@ -932,7 +932,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (host == null || s3Service == null) {
             return null;
         }
-        String hostname = stripPort(host);
+        String hostname = RequestHost.withoutPort(host);
         String[] labels = hostname.split("\\.", -1);
         if (labels.length < 2) {
             return null;
@@ -1046,7 +1046,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
 
     /** The first Region a label of {@code host} from index {@code first} on names, as {@code s3-<region>} or itself. */
     private static String regionFrom(String host, int first) {
-        String[] labels = stripPort(host).split("\\.");
+        String[] labels = RequestHost.withoutPort(host).split("\\.");
         for (int i = first; i < labels.length; i++) {
             String label = DomainNames.asciiLowerCase(labels[i]);
             String region = label.startsWith("s3-") ? label.substring("s3-".length()) : label;
@@ -1055,17 +1055,6 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             }
         }
         return null;
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePart = host.substring(colonIndex + 1);
-            if (!maybePart.isEmpty() && maybePart.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     private static boolean isIpv4Address(String hostname) {

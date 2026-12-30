@@ -24,12 +24,12 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.junit.jupiter.api.Assertions.*;
 
 class S3VectorsServiceTest {
@@ -102,7 +102,7 @@ class S3VectorsServiceTest {
         for (Map<String, String> tags : List.of(
                 Map.of("", "value"), Map.of("invalid!", "value"), Map.of("aws:reserved", "value"),
                 Map.of("x".repeat(129), "value"), Map.of("key", "x".repeat(257)),
-                Map.of("key", "invalid!"), numberedTags(51))) {
+                Map.of("key", "invalid!"), numberedTags(0, 51))) {
             AwsException createError = assertThrows(AwsException.class, () -> {
                 if (index) {
                     service.createIndex("bucket", "new-index", 2, "float32", "euclidean", List.of(), List.of(), null,
@@ -133,9 +133,9 @@ class S3VectorsServiceTest {
         VectorIndex vectorIndex = service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(), REGION);
         // Seed an old stored record that predates tag validation.
         if (index) {
-            vectorIndex.setTags(numberedTags(52));
+            vectorIndex.setTags(numberedTags(0, 52));
         } else {
-            bucket.setTags(numberedTags(52));
+            bucket.setTags(numberedTags(0, 52));
         }
         String arn = index ? vectorIndex.getIndexArn() : bucket.getVectorBucketArn();
         assertEquals(52, service.listTagsForResource(arn, REGION).size());
@@ -148,14 +148,6 @@ class S3VectorsServiceTest {
         service.tagResource(arn, Map.of("key0", "changed"), REGION);
         assertEquals(50, service.listTagsForResource(arn, REGION).size());
         assertEquals("changed", service.listTagsForResource(arn, REGION).get("key0"));
-    }
-
-    private static Map<String, String> numberedTags(int count) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = 0; i < count; i++) {
-            tags.put("key" + i, "value");
-        }
-        return tags;
     }
 
     /**

@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -178,6 +179,7 @@ public final class IamAuthorizedActions {
                  Map<String, Map<String, String>> regionalServicePrincipals,
                  Map<String, Map<String, Map<String, String>>> optInServicePrincipals,
                  Map<String, List<GuideRole>> guideRoleGrants,
+                 Map<String, List<IntegrationGrant>> integrationGrants,
                  Map<String, List<ServiceKeyUse>> serviceKeyUses,
                  Map<String, CrossAccountReplication> crossAccountReplication,
                  Map<String, Map<String, Map<String, List<RunRequest>>>> callerRunRequests,
@@ -332,15 +334,24 @@ public final class IamAuthorizedActions {
 
     /**
      * A role a service uses, as one page of the service's guide gives its policy: what it needs by the namespace of the
-     * resource ({@code grants}), and the actions it needs that act on no resource, by their namespace
-     * ({@code anywhere}).
+     * resource ({@code grants}), the actions it needs that act on no resource, by their namespace ({@code anywhere}),
+     * and the services the page has the role trust ({@code trusts}), none where it gives no trust policy.
      */
-    public record GuideRole(String page, Map<String, List<RoleGrant>> grants, Map<String, List<String>> anywhere) {
+    public record GuideRole(String page, Map<String, List<RoleGrant>> grants, Map<String, List<String>> anywhere,
+                            List<String> trusts) {
 
         /** What the role needs on {@code resourceArn}, by the one type of {@code namespace} describing it, if any. */
         private List<String> actionsOn(String namespace, String resourceArn) {
             return roleActionsOn(grants, namespace, resourceArn);
         }
+    }
+
+    /**
+     * What an integration grants an Amplify app, as the page of the integration in Amplify's user guide says:
+     * {@code actions} on the resource it is of, or on any ({@code anywhere}), and where the page names the database
+     * user they are for, only when it connects as {@code user}, or as one no other grant names ({@code otherUser}).
+     */
+    public record IntegrationGrant(List<String> actions, boolean anywhere, String user, boolean otherUser) {
     }
 
     /** The actions of the one grant {@code grants} gives on {@code namespace} describing the ARN; none for several. */
@@ -1258,13 +1269,31 @@ public final class IamAuthorizedActions {
      * record of each resource the request names ({@code on}) holds: a PutSubscriptionFilter naming the secret of its
      * OTLP endpoint needs {@code secretsmanager:GetSecretValue} on the secret and {@code kms:Decrypt} on its key, which
      * Secrets Manager asks AWS KMS for.
+     *
+     * <p>With {@code memberTypes}, only a request whose member names a resource of one of those types of the
+     * operation's namespace needs it: an AssociateWebACL whose {@code ResourceArn} is an Amplify app needs
+     * {@code wafv2:PutPermissionPolicy} on the web ACL. With {@code or}, a caller that lacks the action may have any of
+     * those in its place: {@code appsync:SetWebACL} for {@code appsync:AssociateWebACL}, the old and the new
+     * permission setting of the AWS WAF developer guide.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
                             boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
                             String held, String keyResource, Map<String, String> regions, boolean namesRegion,
-                            HeldForwarded forwarded) {
+                            HeldForwarded forwarded, List<String> memberTypes, List<String> or) {
+
+        /** A companion that every value of its member calls for and no other action stands in for. */
+        public Companion(String action, String member, String attribute, String claim, String key,
+                         String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                         String header, List<String> values, boolean source, String defaultValue,
+                         boolean copied, boolean anyResource, Map<String, CompanionKey> keys, List<String> on,
+                         String held, String keyResource, Map<String, String> regions, boolean namesRegion,
+                         HeldForwarded forwarded) {
+            this(action, member, attribute, claim, key, carried, callerPolicyWhenChained, always, types, header,
+                    values, source, defaultValue, copied, anyResource, keys, on, held, keyResource, regions,
+                    namesRegion, forwarded, List.of(), List.of());
+        }
 
         /** A companion whose action has its service ask nothing of another, as all but one kind are. */
         public Companion(String action, String member, String attribute, String claim, String key,
@@ -1473,6 +1502,9 @@ public final class IamAuthorizedActions {
         }
         if (table.guideRoleGrants().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no guideRoleGrants");
+        }
+        if (table.integrationGrants().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no integrationGrants");
         }
         if (table.serviceKeyUses().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no serviceKeyUses");
@@ -1899,14 +1931,7 @@ public final class IamAuthorizedActions {
      */
     public static List<ServiceRoleAuthorizer.Permission> guideRolePermissions(String service, String namespace,
                                                                               List<String> resourceArns) {
-        List<GuideRole> roles = Holder.TABLE.guideRoleGrants().getOrDefault(service, List.of()).stream()
-                .filter(role -> resourceArns.stream().noneMatch(arn -> role.actionsOn(namespace, arn).isEmpty()))
-                .toList();
-        if (resourceArns.isEmpty() || roles.size() != 1) {
-            throw new IllegalStateException(RESOURCE_NAME + " gives " + roles.size() + " roles of " + service
-                    + " for " + resourceArns + ", not one");
-        }
-        GuideRole role = roles.getFirst();
+        GuideRole role = guideRole(service, namespace, resourceArns);
         List<ServiceRoleAuthorizer.Permission> permissions = new ArrayList<>();
         for (String arn : resourceArns) {
             role.actionsOn(namespace, arn).forEach(action ->
@@ -1915,6 +1940,50 @@ public final class IamAuthorizedActions {
         role.anywhere().getOrDefault(namespace, List.of()).forEach(action ->
                 permissions.add(new ServiceRoleAuthorizer.Permission(action, "*")));
         return List.copyOf(permissions);
+    }
+
+    /**
+     * The service the role of {@link #guideRolePermissions} trusts, as the same page gives its trust policy:
+     * {@code network-connectors.amplifygen3} for the role an Amplify network connector makes its interfaces as.
+     *
+     * @throws IllegalStateException where no page, or more than one, gives such a role, or its trust is not of one
+     *                               service
+     */
+    public static String guideRoleTrusts(String service, String namespace, List<String> resourceArns) {
+        List<String> trusts = guideRole(service, namespace, resourceArns).trusts();
+        if (trusts.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " has the role of " + service + " for " + resourceArns
+                    + " trust " + trusts + ", not one service");
+        }
+        return trusts.getFirst();
+    }
+
+    /** What an integration of a resource of {@code service} grants an Amplify app, none for one without such a page. */
+    public static List<IntegrationGrant> integrationGrants(String service) {
+        return Holder.TABLE.integrationGrants().getOrDefault(service, List.of());
+    }
+
+    /**
+     * What the role {@code service} assumes for {@code sourceArn} needs, by the resource type it is on, as
+     * {@link #roleGrantedOn} gives it for one resource: amplifygen3:Connect on the branches of the environment an
+     * Amplify app's role is trusted for. In the order of the namespaces, and none where the guide gives no such role.
+     */
+    public static List<RoleGrant> roleGrantsFor(String service, String sourceArn) {
+        List<SourceRole> roles = Holder.TABLE.serviceRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> describedBy(role.arnFormats(), sourceArn)).toList();
+        return roles.size() != 1 ? List.of()
+                : new TreeMap<>(roles.getFirst().grants()).values().stream().flatMap(List::stream).toList();
+    }
+
+    private static GuideRole guideRole(String service, String namespace, List<String> resourceArns) {
+        List<GuideRole> roles = Holder.TABLE.guideRoleGrants().getOrDefault(service, List.of()).stream()
+                .filter(role -> resourceArns.stream().noneMatch(arn -> role.actionsOn(namespace, arn).isEmpty()))
+                .toList();
+        if (resourceArns.isEmpty() || roles.size() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + roles.size() + " roles of " + service
+                    + " for " + resourceArns + ", not one");
+        }
+        return roles.getFirst();
     }
 
     /**
@@ -2635,6 +2704,21 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The names a request authorized under {@code namespace} is signed or routed under ({@link #namespaceOf}): the
+     * namespace itself first, then each the file gives that namespace, in order, as CloudWatch's requests authorized
+     * under {@code cloudwatch} are signed {@code monitoring}.
+     */
+    public static List<String> scopesOf(String namespace) {
+        List<String> scopes = new ArrayList<>(List.of(namespace));
+        Holder.TABLE.scopeNamespaces().entrySet().stream()
+                .filter(entry -> entry.getValue().equals(namespace))
+                .map(Map.Entry::getKey)
+                .sorted()
+                .forEach(scopes::add);
+        return List.copyOf(scopes);
+    }
+
+    /**
      * The namespace a request of {@code operation}, served under {@code namespace} and checked as {@code action}, is
      * authorized under: the action's, when the action is the operation's own name under another namespace (the Jobs
      * data plane's StartCommandExecution, served under {@code iotjobsdata}, is {@code iot:StartCommandExecution}, on
@@ -2737,6 +2821,7 @@ public final class IamAuthorizedActions {
                 regionalServicePrincipals(document.path("regionalServicePrincipals")),
                 optInServicePrincipals(document.path("optInServicePrincipals")),
                 guideRoleGrants(document.path("guideRoleGrants")),
+                integrationGrants(document.path("integrationGrants")),
                 serviceKeyUses(document.path("serviceKeyUses")),
                 crossAccountReplication(document.path("crossAccountReplication")),
                 callerRunRequests(document.path("callerRunRequests")),
@@ -3213,12 +3298,31 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives a role of " + service.getKey()
                             + " no page or nothing it needs");
                 }
-                roles.add(new GuideRole(page, grants, Map.copyOf(anywhere)));
+                roles.add(new GuideRole(page, grants, Map.copyOf(anywhere), texts(role.path("trusts"))));
             });
             if (roles.isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + service.getKey() + " no guide role");
             }
             found.put(service.getKey(), List.copyOf(roles));
+        });
+        return Map.copyOf(found);
+    }
+
+    private static Map<String, List<IntegrationGrant>> integrationGrants(JsonNode services) {
+        Map<String, List<IntegrationGrant>> found = new LinkedHashMap<>();
+        services.properties().forEach(service -> {
+            List<IntegrationGrant> grants = new ArrayList<>();
+            service.getValue().forEach(grant -> {
+                List<String> actions = texts(grant.path("actions"));
+                if (actions.isEmpty()
+                        || actions.stream().anyMatch(action -> !action.startsWith(service.getKey() + ":"))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " has an integration of " + service.getKey()
+                            + " grant no action, or one of another namespace");
+                }
+                grants.add(new IntegrationGrant(actions, grant.path("anywhere").asBoolean(false),
+                        JsonNodes.asText(grant.path("user"), null), grant.path("otherUser").asBoolean(false)));
+            });
+            found.put(service.getKey(), List.copyOf(grants));
         });
         return Map.copyOf(found);
     }
@@ -4629,10 +4733,19 @@ public final class IamAuthorizedActions {
                 }
                 List<String> values = new ArrayList<>();
                 companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
+                List<String> memberTypes = texts(companion.path("memberTypes"));
+                if (!memberTypes.isEmpty()
+                        && (member == null || !RequestResources.hasTypes(namespace.getKey(), memberTypes))) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion for a resource that is of none of its types");
+                }
+                List<String> or = new ArrayList<>();
+                companion.path("or").forEach(other -> or.add(anyAction(namespace.getKey(), operation.getKey(), other)));
                 if (anyResource) {
                     // One checked on * that a member's value calls for, of a label of the request's URI or a path
                     // into its body, or one of some values of a member of its body or Query form named on its own.
                     if (member == null || !member.startsWith("/") && member.indexOf('.') < 0 && values.isEmpty()
+                            && memberTypes.isEmpty()
                             || attribute != null
                             || claim != null || key != null || carried != null || companion.has("header")
                             || companion.has("types") || companion.has("on") || values.contains("")) {
@@ -4642,7 +4755,8 @@ public final class IamAuthorizedActions {
                     needed.add(new Companion(anyAction(namespace.getKey(), operation.getKey(),
                             companion.path("action")), member, null, null, null, null, false, false, List.of(), null,
                             List.copyOf(values), false, null, false, true, companionKeys(namespace.getKey() + ":"
-                            + operation.getKey(), companion.path("keys")), List.of(), null, null));
+                            + operation.getKey(), companion.path("keys")), List.of(), null, null, Map.of(), false,
+                            null, memberTypes, List.copyOf(or)));
                     continue;
                 }
                 // One a member calls for on the operation's own resource carries a key only as a value of its own: the
@@ -4685,7 +4799,8 @@ public final class IamAuthorizedActions {
                         texts(companion.path("types")),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, keys, on,
-                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on)));
+                        null, null, Map.of(), false, heldForwarded(action, companion.path("forwarded"), on),
+                        memberTypes, List.copyOf(or)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

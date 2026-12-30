@@ -47,6 +47,12 @@ previous document as a new default version and restores the attachments the upda
 failed update published stays on the policy, and `DefaultVersionId` returns the new version ID. Like an
 update, the rollback deletes the oldest version when the policy already has IAM's limit of five.
 
+The stack acts on the policy its ARN names, the schema's `primaryIdentifier`, and on the roles, users and
+groups by the names the template gives them ("The name (friendly name, not ARN)"). A policy deleted and
+created again under the ARN is the one an update, its rollback or a delete goes to, whatever its `PolicyId`,
+and a principal of a name the update attached to or detached from is the one the rollback detaches or attaches
+again: one renamed since keeps what it has, and one created again under the name gets the policy back.
+
 ## IAM role tags
 
 `AWS::IAM::Role` attaches the template's `Tags` to the role on creation and
@@ -62,33 +68,38 @@ of the touched keys back.
 When a later resource fails an update of an `AWS::IAM::Role`, the rollback also puts back
 `ManagedPolicyArns`, `Policies`, `AssumeRolePolicyDocument` and `PermissionsBoundary`. A managed
 policy the update attached is detached, and one it detached is attached again. A policy that was
-attached outside the stack before the update stays, also when the update declared it. If a policy
-to put back was deleted and recreated under the same ARN in the meantime, the rollback does not give
-the role the new one, and the stack ends in `UPDATE_ROLLBACK_FAILED`. The same happens when a policy
-the update attached was recreated under the same ARN and attached again, or when an inline policy, the
-trust policy or the boundary that the update changed was changed again afterwards: the later change
-stays. An edit to anything the update did not change also stays, and does not fail the rollback.
+attached outside the stack before the update stays, also when the update declared it. A managed policy
+and a boundary go by their ARN, as `ManagedPolicyArns` and `PermissionsBoundary` name them, so one
+deleted and recreated under the ARN in the meantime is the one the rollback detaches or puts back. When
+an inline policy, the trust policy or the boundary that the update changed was changed again afterwards,
+the later change stays and the stack ends in `UPDATE_ROLLBACK_FAILED`. An edit to anything the update did
+not change also stays, and does not fail the rollback.
 
 Policies the update removed or replaced return only once their old permissions boundary is back. A
-boundary the update set stays while a managed policy the update attached, or one recreated under its
-ARN, is still attached, or while an inline policy the update wrote could not be put back.
+boundary the update set stays while a managed policy the update attached is still attached, or while an
+inline policy the update wrote could not be put back.
 `ContinueUpdateRollback` finishes the rollback once the cause is gone.
 
-An update that fails on the role itself is undone in the same way. A role that was deleted and
-recreated under the same name is left alone.
+An update that fails on the role itself is undone in the same way. The stack acts on the role its
+`RoleName` names, the schema's `primaryIdentifier` and all a handler is given, so a role deleted and
+created again under the name is the one an update, its rollback or a delete goes to; the `RoleId` the
+stack recorded has no say. The same holds for an `AWS::IAM::ServiceLinkedRole`.
 
-Deleting the stack, rolling back its creation or dropping the role from the template also leaves such a
-recreated role alone, with its policies, and reports the resource `DELETE_COMPLETE`. A stored stack
-without the role's ID deletes the role by name, and so does Cloud Control's `DeleteResource`.
+Deleting the stack, rolling back its creation or dropping the role from the template detaches the managed
+policies of the role of that name, deletes its inline ones and deletes it, and so does Cloud Control's
+`DeleteResource`.
 
 ## IAM user update rollback
 
 An `AWS::IAM::User` is rolled back the same way, for `ManagedPolicyArns`, `Policies`,
-`PermissionsBoundary`, `Groups`, `Path` and `Tags`. The rollback finds a group by its ID: it follows
-one that was renamed after the update, and does not add the user to one that was recreated under the
-same name. A tag or path that was changed again after the update stays and fails the rollback, like
-an inline policy. `ContinueUpdateRollback` tries again what could not be restored, such as an inline
-policy or tag that had no room under the IAM quota.
+`PermissionsBoundary`, `Groups`, `Path` and `Tags`, on the user its `UserName` names, as the schema
+gives a user no ID at all. A group goes by its name, as `Groups` lists "group names": the rollback adds
+the user back to the group that holds the name, also one recreated under it. A group the update took the
+user out of and that was renamed since is not found under its old name, which fails the rollback, and
+one the update added the user to and that was renamed since keeps the user. A tag or path that was
+changed again after the update stays and fails the rollback, like an inline policy.
+`ContinueUpdateRollback` tries again what could not be restored, such as an inline policy or tag that
+had no room under the IAM quota.
 
 One step that fails does not stop the others, except where the user would end up with more rights.
 Policies and groups the update removed or replaced return only once their old permissions boundary is
@@ -160,6 +171,65 @@ template resource of a type `ResourceTypes` leaves out fails the stack when its 
 is provisioned (`ROLLBACK_COMPLETE` for a create, `UPDATE_ROLLBACK_COMPLETE` for an update), as AWS fails a stack
 whose list does not include a resource it creates or updates. A name ending in `::*` covers every type under it
 (`AWS::*`, `AWS::EC2::*`, `Custom::*`); a resource whose condition is false needs no naming.
+
+A stack operation naming a role in `RoleARN`, and a `CreateStackSet` or `UpdateStackSet` naming one in
+`AdministrationRoleARN`, needs a role CloudFormation can assume; one it cannot fails the request with
+`ValidationError` "Role <arn> is invalid or cannot be assumed", as AWS's emulator refuses it (in
+`src/main/resources/aws/cfn-handler-refusals.json`), before anything changes. The role stays the stack's
+for its later operations, as `DescribeStacks` shows in `RoleARN`, until another names one; a change set's role is the
+stack's once the change set executes. The call each resource's handler makes to the service behind it
+(`sqs:CreateQueue` for an `AWS::SQS::Queue`) is then made as that role's session
+(`assumed-role/<role>/AWSCloudFormation`), or, for a stack with no role, as the caller, holding
+`cloudformation.amazonaws.com` under `aws:CalledVia`. The calls
+decided are the ones Cloud Control API decides, for the resource types and handlers
+`src/main/resources/aws/cloudcontrol-handler-requests.json` gives (see [Cloud Control API](cloudcontrol.md)): a
+create on the name the resource gets, a name the stack generates for it (`<stack>-<logical id>-<suffix>`) included;
+an update in place on the resource; a replacement as a create; a delete, from `DeleteStack`, a failed create's
+rollback or an update's cleanup of what it replaced, on the identifier the resource was created with; and the calls
+of a rollback itself: the update handler's call that puts a resource back with the properties it had, a resource
+whose own update was the one refused included, and the delete of a replacement. A refused call fails the resource
+(`CREATE_FAILED`, `UPDATE_FAILED`, `DELETE_FAILED`) and makes nothing, and a refused rollback call leaves the stack
+`UPDATE_ROLLBACK_FAILED` for `ContinueUpdateRollback`, with another role or `ResourcesToSkip`. The reason is worded
+as CloudFormation words it: `Resource handler returned message: "User: <session> is not authorized to perform:
+sqs:createqueue on resource: <arn> because no identity-based policy allows the sqs:createqueue action (Service: Sqs,
+Status Code: 403, Request ID: <id>) (SDK Attempt Count: 1)" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`, the
+service's name, the shape of its part in parentheses, the status and the spelling of the action following
+`src/main/resources/aws/cfn-handler-refusals.json`, which `make cfn-handler-refusals-fetch` vendors from AWS's
+emulator of CloudFormation and what AWS's evaluation suite records on AWS. A service the suite records no refusal of
+is reported with status 403.
+
+An update in place that changes a resource's `Tags` also makes the tagging calls: one for the tags it adds or gives
+another value, checked with them as `aws:RequestTag/<key>` and `aws:TagKeys`, then one for the keys it drops, with
+them as `aws:TagKeys` (`sqs:TagQueue` and `sqs:UntagQueue` for a queue). A rollback that puts an applied update back
+makes them too, the other way round. The table's `tagging` gives each type's two calls: the tagging permission of the
+type's schema whose request takes tags, and the one whose request takes tag keys alone, read from botocore through
+`src/main/resources/aws/iam-tag-on-create.json`; a type whose schema says its tags are not updated has none, and
+`leftOut` says why for the rest (an SNS topic or a state machine, named by an ARN no format of theirs builds from
+their identifier). A refused one is reported as CloudFormation reports a tagging call: `Resource handler returned
+message: "Encountered a permissions error performing a tagging operation, please add required tag permissions. See
+https://repost.aws/knowledge-center/cloudformation-tagging-permission-error for how to resolve. Resource handler
+returned message: "User: <session> is not authorized to perform: sqs:tagqueue ..."" (RequestToken: <id>,
+HandlerErrorCode: UnauthorizedTaggingOperation)`. Floci applies a stack's own tags to its nested stacks alone (see
+[nested stack tags](#nested-stack-tags)), so a change to them makes no tagging call on its other resources.
+
+Before a stack with no role creates or updates a resource of a type Floci provisions, a nested stack included, the
+caller needs `iam:PassRole` on each role the resource's properties hand to its service, as AWS's emulator decides it
+(the table's `passRole`): a property whose name, less an `Arn` or `ARN` suffix, ends in `Role` and whose value is the
+ARN of a role, eight levels deep at most (`RoleArn` of an `AWS::StepFunctions::StateMachine`, `Targets[].RoleArn` of
+an `AWS::Events::Rule`). It is checked with `iam:PassedToService` naming the service the roles go to, where every call
+the type's handler makes that passes a role passes it to the same service (`states.amazonaws.com` for a state
+machine), read from `src/main/resources/aws/iam-passed-roles.json`, and with none otherwise. A refusal fails the
+resource before its provisioner runs, worded with no call's part in parentheses: `Resource handler returned message:
+"User: <caller> is not authorized to perform: iam:PassRole on resource: <role> because no identity-based policy allows
+the iam:PassRole action" (RequestToken: <id>, HandlerErrorCode: AccessDenied)`; the types the table's `ownWords`
+gives, which CloudFormation reports in its own words (a nested stack, an ELB listener certificate and the Access
+Analyzer types), report the refusal as it reads. A stack with a role passes the roles as that role, which the emulator
+does not decide, and neither does Floci.
+
+The other calls a handler makes only for some requests are not decided, as Cloud Control's are not. Nor are the calls
+of a resource type the table gives none for, or those of a stack set's instances, which AWS makes as the stack set's
+execution role and Floci deploys without it, as AWS's emulator does: no source names the session those calls are made
+under, which a refusal would name.
 
 ## StackSets compatibility
 
@@ -311,7 +381,7 @@ cross-resource references.
 | SQS | `Queue`, `QueuePolicy` (accepted; policy not enforced) |
 | SNS | `Topic` (`Tags` are applied on create and updated in place, keeping tags added outside the stack), `Subscription`, `TopicPolicy` |
 | SES | `ConfigurationSet` (Ref returns the set name; `Tags` and every option property are applied on create and updated in place, a dropped option goes back to its default and only the tag keys the stack declared are removed; `SuppressionOptions.ValidationOptions` is accepted and not stored), `ConfigurationSetEventDestination`, `EmailIdentity` (BYODKIM is not supported by this resource; Easy DKIM DNS attributes use the shared emulator signing zone `dkim.amazonses.com` rather than AWS's region- and identity-specific zone assignment), `ReceiptRule` (stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery) |
-| DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update, and enabling it has DynamoDB create the `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication` service-linked role where the account has none yet, as a direct `EnableKinesisStreamingDestination` does; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting. `PointInTimeRecoverySpecification` applied on create and update; the DynamoDB Local backend keeps recovery off), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read. `PointInTimeRecoverySpecification` applied from the replica in the stack's region) |
+| DynamoDB | `Table` (`ResourcePolicy` applied on create and update, and detached when an update removes it; the DynamoDB Local backend refuses a declared one. `TimeToLiveSpecification` applied on create and update; to rename an enabled TTL attribute, disable TTL in one update and enable the new attribute in a later one. `KinesisStreamSpecification` applied on create and update, and enabling it has DynamoDB create the `AWSServiceRoleForDynamoDBKinesisDataStreamsReplication` service-linked role where the account has none yet, as a direct `EnableKinesisStreamingDestination` does; with the DynamoDB Local backend, `StreamArn` is checked as on AWS but nothing is forwarded. `SSESpecification` applied on create, not on update; the DynamoDB Local backend keeps no encryption setting. `PointInTimeRecoverySpecification` applied on create and update; the DynamoDB Local backend keeps recovery off. `DeletionProtectionEnabled` applied on create and update; while it is on, the table outlives a stack delete, a rollback, its removal from the template and its replacement, and that delete is reported as `DELETE_FAILED`), `GlobalTable` (`SSESpecification` applied on create, not on update, with the AWS managed key; a replica's own `SSESpecification` is not read. `PointInTimeRecoverySpecification` applied from the replica in the stack's region) |
 | Lambda | `Function` (Zip via S3/inline `ZipFile`, Image, and the `hot-reload` bind-mount bucket), `LayerVersion`, `EventSourceMapping` (SQS, Kinesis, DynamoDB Streams; a changed `EventSourceArn`, `StartingPosition`, `StartingPositionTimestamp` or `SelfManagedEventSource` replaces the mapping; `ParallelizationFactor` and `TumblingWindowInSeconds` are ignored), `Version`, `Alias` (also what SAM's `AutoPublishAlias` expands into), `Permission`, `CodeSigningConfig`, `EventInvokeConfig` (also what a SAM function's `EventInvokeConfig` expands into), `MicrovmImage`, `NetworkConnector`, `ResourcePolicy` (full function, version and alias ARNs only, as Lambda takes them; overwrites the target's existing policy, and a rollback puts it back (see [Lambda resource policies](#lambda-resource-policies))), `Url`, `WebFunction` (control plane only; the endpoint domain does not serve requests yet), `WebFunctionEndpoint`, `WebFunctionRevision` (every property is createOnly, so a change mints a new revision). Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module AWS injects for that code path, so Solutions-style custom-resource handlers work. |
 | Signer | `SigningProfile` (identifiers only; Floci has no Signer API) |
 | IAM | `Role`, `User` (template `LoginProfile` is ignored; an API-created login profile is removed on delete), `AccessKey`, `Policy`, `ManagedPolicy`, `InstanceProfile`, `ServiceLinkedRole` |
@@ -1152,6 +1222,12 @@ created, with `ValidationError` `Template format error: JSON not well-formed. (l
 when it starts with `{` and ends with `}`, and `Template format error: YAML not well-formed. (line
 L, column C)` otherwise, at the position where the parser stopped. A body that reads as a scalar or
 a list is `Template format error: unsupported structure.`
+
+When a resource's `Metadata` reads another resource through `Ref`, `Fn::GetAtt` or `Fn::Sub`,
+Floci creates the referenced resource first and deletes the reader first. These reads count
+when checking for a circular dependency. During creation or update, a read inside `Fn::If`
+counts only when its branch is selected. During cleanup, Floci also considers the other
+branch because a failed update can leave resources from an earlier deployment.
 
 ## Attribute types
 

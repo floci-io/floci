@@ -158,14 +158,17 @@ class DynamoDbNativeBackendTest {
     }
 
     @Test
-    void rawDeleteTableHonoursDeletionProtectionWhileTypedDeleteDoesNot() throws Exception {
+    void rawAndTypedDeleteTableHonourDeletionProtection() throws Exception {
         createTable(",\"DeletionProtectionEnabled\":true");
 
         AwsException refused = assertThrows(AwsException.class,
                 () -> call(Api.DYNAMODB, "DeleteTable", json("{\"TableName\":\"" + TABLE + "\"}")));
         assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals(refused.getMessage(), assertThrows(AwsException.class,
+                () -> backend.deleteTable(SCOPE, TABLE)).getMessage());
         assertTrue(backend.findTable(SCOPE, TABLE).isPresent());
 
+        backend.setDeletionProtection(SCOPE, TABLE, false);
         backend.deleteTable(SCOPE, TABLE);
 
         assertTrue(backend.findTable(SCOPE, TABLE).isEmpty());

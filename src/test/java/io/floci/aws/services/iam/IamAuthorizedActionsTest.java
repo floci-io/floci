@@ -4,6 +4,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.TaggingApiActions;
 import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
+import io.floci.aws.services.iam.IamAuthorizedActions.Companion;
+import io.floci.aws.services.iam.IamAuthorizedActions.IntegrationGrant;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -2066,7 +2068,8 @@ class IamAuthorizedActionsTest {
             "optInServicePrincipals": {"redshift": {"s3": {"af-south-1": "redshift.af-south-1.amazonaws.com"}}},
             "guideRoleGrants": {"redshift": [{"page": "https://docs/kinesis", "grants": {"kinesis": [{"type": "stream",
                 "arnFormats": ["arn:${Partition}:kinesis:${Region}:${Account}:stream/${StreamName}"],
-                "actions": ["kinesis:GetRecords"]}]}}]}""";
+                "actions": ["kinesis:GetRecords"]}]}}]},
+            "integrationGrants": {"dsql": [{"actions": ["dsql:DbConnectAdmin"], "user": "admin"}]}""";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -2343,6 +2346,12 @@ class IamAuthorizedActionsTest {
                 .get("redshift").getFirst().grants().get("kinesis").getFirst().actions());
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
                 json(complete.replace("guideRoleGrants", "guideRoleGrantsGone"))));
+        assertEquals(new IntegrationGrant(List.of("dsql:DbConnectAdmin"), false, "admin", false), IamAuthorizedActions
+                .vendored(json(complete)).integrationGrants().get("dsql").getFirst());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("integrationGrants", "integrationGrantsGone"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(
+                json(complete.replace("[\"dsql:DbConnectAdmin\"]", "[\"s3:GetObject\"]"))));
         String grants = "\"grants\": {\"kinesis\"";
         String anywhere = "\"anywhere\": {\"kinesis\": [\"kinesis:ListStreams\"]}, ";
         assertEquals(Map.of("kinesis", List.of("kinesis:ListStreams")), IamAuthorizedActions.vendored(
@@ -2906,6 +2915,41 @@ class IamAuthorizedActionsTest {
             JsonNode sync = JacksonConfig.jsonMapper().readTree(committed).path("stepFunctionsTasks").path("sync");
             assertEquals(List.of(cancel), sync.path(own).path("cancel").valueStream().map(JsonNode::asString).toList());
         }
+    }
+
+    /**
+     * A web ACL is put on a resource with an action of the resource's own service, or where the AWS WAF developer
+     * guide has an old and a new permission setting, with that of either.
+     */
+    @Test
+    void aWebAclNeedsAnActionOfTheServiceOfItsResource() {
+        List<Companion> companions = IamAuthorizedActions.companions("wafv2:AssociateWebACL");
+        Companion balancer = companions.stream().filter(companion -> companion.action()
+                .equals("elasticloadbalancing:CreateWebACLAssociation")).findFirst().orElseThrow();
+        assertEquals(List.of("elasticloadbalancing:SetWebAcl"), balancer.or());
+        assertEquals(List.of("ResourceArn"), balancer.on());
+        assertEquals(List.of(List.of("amplifygen3-app"), List.of("amplify-app")), companions.stream()
+                .filter(companion -> companion.action().equals("wafv2:PutPermissionPolicy"))
+                .peek(companion -> assertEquals(List.of("WebACLArn"), companion.on()))
+                .map(Companion::memberTypes).toList());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"sqs": {"A": "sqs:B"}}, "actionsWithoutResourceTypes": {},
+                 "authorizedByMethod": {}, "companions": {"wafv2": {"AssociateWebACL": [{
+                 "action": "wafv2:PutPermissionPolicy", "member": "ResourceArn", "memberTypes": ["unknown"],
+                 "on": ["WebACLArn"], "types": ["webacl"]}]}}}""")));
+    }
+
+    /** What an Amplify app's role needs for the environment that is its source, and its session for an integration. */
+    @Test
+    void anAmplifyAppReachesItsBranchesAndWhatItsIntegrationsAreOf() {
+        String environment = "arn:aws:amplifygen3:us-east-1:000000000000:app/shop/environment/preview";
+        assertEquals(List.of(List.of("amplifygen3:Connect"), List.of("signin:CreateOAuth2Token")),
+                IamAuthorizedActions.roleGrantsFor("amplifygen3", environment).stream()
+                        .map(IamAuthorizedActions.RoleGrant::actions).toList());
+        assertEquals(List.of(), IamAuthorizedActions.roleGrantsFor("amplifygen3", "arn:aws:s3:::files"));
+        assertEquals(List.of(new IntegrationGrant(List.of("s3:GetObject", "s3:PutObject", "s3:DeleteObject",
+                "s3:ListBucket"), false, null, false)), IamAuthorizedActions.integrationGrants("s3"));
+        assertEquals(List.of(), IamAuthorizedActions.integrationGrants("sqs"));
     }
 
     /** A Data API request reads the secret it names as its caller, as the Aurora user guide says. */

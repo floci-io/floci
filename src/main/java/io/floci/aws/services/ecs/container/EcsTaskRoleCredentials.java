@@ -82,7 +82,16 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
                                                String sessionName, Instant now) {
-        return issue(workloadArn, roleArn, accountId, sessionName, false, null, now);
+        return issue(workloadArn, roleArn, accountId, sessionName, false, null, null, now);
+    }
+
+    /**
+     * As {@link #issue(String, String, String, String, Instant)}, with each session limited to what
+     * {@code sessionPolicy} allows too, or only by the role when it is null.
+     */
+    public synchronized Optional<String> issueLimited(String workloadArn, String roleArn, String accountId,
+                                                      String sessionName, String sessionPolicy, Instant now) {
+        return issue(workloadArn, roleArn, accountId, sessionName, false, null, sessionPolicy, now);
     }
 
     /**
@@ -93,7 +102,7 @@ public class EcsTaskRoleCredentials {
      */
     public synchronized Optional<String> issue(String workloadArn, String roleArn, String accountId,
                                                String sessionName, BooleanSupplier renewable, Instant now) {
-        return issue(workloadArn, roleArn, accountId, sessionName, false, renewable, now);
+        return issue(workloadArn, roleArn, accountId, sessionName, false, renewable, null, now);
     }
 
     /**
@@ -103,12 +112,14 @@ public class EcsTaskRoleCredentials {
     public synchronized Optional<String> issueAcrossRestarts(String workloadArn, String roleArn, String accountId,
                                                              String sessionName, Instant now) {
         takeOver(workloadArn, accountId);
-        return issue(workloadArn, roleArn, accountId, sessionName, true, null, now);
+        return issue(workloadArn, roleArn, accountId, sessionName, true, null, null, now);
     }
 
-    // renewable null keeps the workload's check, or none for a workload issued its first session.
+    // renewable null keeps the workload's check, or none for a workload issued its first session, and so does
+    // sessionPolicy its policy.
     private Optional<String> issue(String workloadArn, String roleArn, String accountId, String sessionName,
-                                   boolean outlivesFloci, BooleanSupplier renewable, Instant now) {
+                                   boolean outlivesFloci, BooleanSupplier renewable, String sessionPolicy,
+                                   Instant now) {
         Issued current = workloadArn == null ? null : byWorkloadArn.get(workloadArn);
         if (current != null && (!current.session.getRoleArn().equals(roleArn)
                 || !current.session.getOriginAccountId().equals(accountId))) {
@@ -150,7 +161,8 @@ public class EcsTaskRoleCredentials {
 
         SessionCredential session = new SessionCredential(
                 "ASIA" + random(UPPER_ALPHANUMERIC, 16), randomBase64(30), randomBase64(48),
-                roleArn, now.plusSeconds(ttlSeconds), null, accountId);
+                roleArn, now.plusSeconds(ttlSeconds), sessionPolicy != null || current == null ? sessionPolicy
+                        : current.session.getSessionPolicyDocument(), accountId);
         session.setEcsTaskArn(workloadArn);
         session.setWorkloadOutlivesFloci(outlivesFloci);
         session.setRoleSessionName(sessionName);
@@ -188,7 +200,7 @@ public class EcsTaskRoleCredentials {
         }
         return issue(issued.session.getEcsTaskArn(), issued.session.getRoleArn(),
                 issued.session.getOriginAccountId(), issued.session.getRoleSessionName(),
-                issued.session.isWorkloadOutlivesFloci(), null, now)
+                issued.session.isWorkloadOutlivesFloci(), null, null, now)
                 .map(renewedPath -> byPath.get(renewedPath).session);
     }
 

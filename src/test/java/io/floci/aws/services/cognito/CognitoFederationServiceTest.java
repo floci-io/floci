@@ -65,6 +65,7 @@ class CognitoFederationServiceTest {
 
     private HttpServer oidcServer;
     private CognitoService cognitoService;
+    private InMemoryStorage<String, CognitoUser> userStore;
     private CognitoFederationStateStore stateStore;
     private CognitoFederationService federationService;
     private UserPool pool;
@@ -82,13 +83,14 @@ class CognitoFederationServiceTest {
         oidcServer.createContext("/userinfo", this::handleClaims);
         oidcServer.start();
 
+        userStore = new InMemoryStorage<>();
         cognitoService = new CognitoService(
                 new InMemoryStorage<String, UserPool>(),
                 new InMemoryStorage<String, UserPoolClient>(),
                 new InMemoryStorage<String, ResourceServer>(),
                 new InMemoryStorage<String, UserPoolDomain>(),
                 new InMemoryStorage<String, IdentityProvider>(),
-                new InMemoryStorage<String, CognitoUser>(),
+                userStore,
                 new InMemoryStorage<String, CognitoGroup>(),
                 new InMemoryStorage<String, RevokedTokenInfo>(),
                 "http://localhost:4566",
@@ -579,7 +581,8 @@ class CognitoFederationServiceTest {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
         String username = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of()).getUsername();
-        cognitoService.adminUpdateUserAttributes(pool.getId(), username, Map.of("identities", """
+        CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), username,
+                user -> user.getAttributes().put("identities", """
                 [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
                   "primary":false,"dateCreated":1642699117273}]
                 """));

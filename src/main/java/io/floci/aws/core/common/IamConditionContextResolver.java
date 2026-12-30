@@ -1073,6 +1073,14 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The keys of the tags a request removes as the key it carries them as, {@code aws:TagKeys}, as
+     * {@link #requestTagKeys} writes the keys of those it passes. Empty for no keys.
+     */
+    public static Map<String, List<String>> removedTagKeys(Collection<String> keys) {
+        return keys == null || keys.isEmpty() ? Map.of() : TagOnCreate.removedTagContext(keys);
+    }
+
+    /**
      * The tagging actions the generated tag-on-create table gives {@code operation} for the tags its request passes,
      * every one of which it needs ({@code sts:TagSession} for an AssumeRole), or none for an operation it gives none.
      */
@@ -1772,6 +1780,15 @@ public class IamConditionContextResolver {
             boolean arns = RequestConditionKeys.takesArns(key);
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
+                String property = RequestConditionKeys.propertyName(action, key, member);
+                if (property != null) {
+                    // The key holds the name of the property the request sets, not its value: ec2:Attribute on a
+                    // ModifyVpcAttribute setting EnableDnsSupport.Value is EnableDnsSupport.
+                    if (carried.test(member)) {
+                        addConditions(conditions, key, List.of(property), false, null, null, false);
+                    }
+                    continue;
+                }
                 if (!member.contains(FILLING_STEP)) {
                     Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
                     if (!taken.isEmpty()) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.amplifygen3.model.Gen3App;
 import io.floci.aws.services.amplifygen3.model.Gen3Environment;
 import io.floci.aws.services.amplifygen3.model.Gen3NetworkConnector;
@@ -12,6 +13,9 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.ServiceCaller;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -24,7 +28,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * The network connectors of the account. Each has a network interface in every one of its subnets. The builds and the
@@ -41,16 +47,19 @@ public class Gen3NetworkConnectors {
     private final AmplifyGen3Service gen3;
     private final Gen3ConnectStore store;
     private final Ec2Service ec2;
+    private final ServiceRoleAuthorizer roles;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
     @Inject
     public Gen3NetworkConnectors(AmplifyGen3Service gen3, Gen3ConnectStore store, Ec2Service ec2,
-                                 RegionResolver regionResolver, ObjectMapper objectMapper, Clock clock) {
+                                 ServiceRoleAuthorizer roles, RegionResolver regionResolver,
+                                 ObjectMapper objectMapper, Clock clock) {
         this.gen3 = gen3;
         this.store = store;
         this.ec2 = ec2;
+        this.roles = roles;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.clock = clock;
@@ -73,9 +82,11 @@ public class Gen3NetworkConnectors {
                 throw new AwsException("ConflictException", "Network connector '" + name + "' already exists", 409);
             }
             vpcOf(subnets, groups, region);
+            String failure = refusal(role, subnets, groups, region).orElse(null);
             Gen3NetworkConnector connector = new Gen3NetworkConnector(region, name,
                     regionResolver.buildArn(AmplifyGen3Service.SERVICE, region, "network-connector/" + name), subnets,
-                    groups, role, createInterfaces(name, subnets, groups, region), now(), null, tags);
+                    groups, role, failure == null ? createInterfaces(name, subnets, groups, region) : List.of(),
+                    now(), null, tags, failure);
             store.put(connector);
             return connector;
         }
@@ -94,8 +105,8 @@ public class Gen3NetworkConnectors {
         }
         AmplifyGen3RequestShapes.check("ListNetworkConnectors",
                 AmplifyGen3Service.paged(request, maxResults, nextToken));
-        List<Gen3NetworkConnector> all = status == null || Gen3NetworkConnector.ACTIVE.equals(status)
-                ? store.connectors(region) : List.of();
+        List<Gen3NetworkConnector> all = store.connectors(region).stream()
+                .filter(connector -> status == null || status.equals(connector.status())).toList();
         return AmplifyGen3Service.page(all, Gen3NetworkConnector::name, maxResults, nextToken);
     }
 
@@ -111,7 +122,14 @@ public class Gen3NetworkConnectors {
                     : before.subnetIds();
             List<String> groups = request.hasNonNull("SecurityGroupIds") ? strings(request.get("SecurityGroupIds"))
                     : before.securityGroupIds();
-            if (subnets.equals(before.subnetIds()) && groups.equals(before.securityGroupIds())) {
+            Optional<String> failure = refusal(role, subnets, groups, region);
+            if (failure.isPresent()) {
+                Gen3NetworkConnector failed = before.failed(failure.get(), now());
+                store.put(failed);
+                return failed;
+            }
+            if (Gen3NetworkConnector.ACTIVE.equals(before.status()) && subnets.equals(before.subnetIds())
+                    && groups.equals(before.securityGroupIds())) {
                 Gen3NetworkConnector changed = before.with(subnets, groups, role, before.interfaceIds(), now());
                 store.put(changed);
                 return changed;
@@ -142,7 +160,7 @@ public class Gen3NetworkConnectors {
                     before.region());
             store.put(new Gen3NetworkConnector(before.region(), before.name(), before.arn(), before.subnetIds(),
                     before.securityGroupIds(), before.roleArn(), interfaces, before.createdAt(), before.updatedAt(),
-                    before.tags()));
+                    before.tags(), before.failure()));
             deleteInterfaces(current.interfaceIds(), before.region());
         }
     }
@@ -209,6 +227,29 @@ public class Gen3NetworkConnectors {
                 throw Gen3Settings.invalid("The " + kind + " '" + id + "' does not exist.");
             }
         }
+    }
+
+    /**
+     * Why Amplify cannot make the network interfaces as {@code role}, in the words of the Amplify User Guide ("Connect
+     * to your VPC", troubleshooting), or empty when it can. Amplify assumes it for no resource or account: "Amplify
+     * cannot assume a role that has" an {@code aws:SourceAccount} condition.
+     */
+    private Optional<String> refusal(String role, List<String> subnets, List<String> groups, String region) {
+        if (!roles.enforces()) {
+            return Optional.empty();
+        }
+        String account = regionResolver.getAccountId();
+        List<String> resources = Stream.concat(
+                subnets.stream().map(id -> regionResolver.buildArn("ec2", region, "subnet/" + id)),
+                groups.stream().map(id -> regionResolver.buildArn("ec2", region, "security-group/" + id))).toList();
+        ServiceCaller amplify = ServiceCaller.of(ServicePrincipals.of(IamAuthorizedActions.guideRoleTrusts(
+                AmplifyGen3Service.SERVICE, "ec2", resources)), null, null);
+        if (roles.refusal(role, account, amplify, List.of()).isPresent()) {
+            return Optional.of("The service is unable to assume the provided NetworkConnectorOperatorRole");
+        }
+        return roles.refusal(role, account, amplify, IamAuthorizedActions.guideRolePermissions(
+                AmplifyGen3Service.SERVICE, "ec2", resources)).map(refused ->
+                "unauthorized operation while calling EC2 due to invalid ConnectorOperatorRole permissions");
     }
 
     private void checkRole(String role) {

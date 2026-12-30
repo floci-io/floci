@@ -35,6 +35,9 @@ import java.util.function.BooleanSupplier;
 @ApplicationScoped
 public class Gen3DataApi {
 
+    /** The claims of a request that is signed, and so not of a user. */
+    static final JsonNode SERVICE = AmplifyGen3Service.object().put("role", "service_role");
+
     private static final Logger LOG = Logger.getLogger(Gen3DataApi.class);
     /** Not PostgREST's to see, or, as {@code Range}, not used by Amplify. PostgREST would answer CORS on its own. */
     private static final Set<String> KEPT_BACK =
@@ -70,18 +73,18 @@ public class Gen3DataApi {
     /**
      * Blocks while the database and the PostgREST of the branch start.
      *
-     * @param call    the request, with the path after {@code /rest}
-     * @param body    its whole body, or null for none
-     * @param service whether it runs as {@code service_role}, and not as {@code anon}
+     * @param call   the request, with the path after {@code /rest}
+     * @param body   its whole body, or null for none
+     * @param claims what it runs as: the claims of a user's token, {@link #SERVICE}, or null for {@code anon}
      */
-    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, boolean service) {
+    Response.ResponseBuilder answer(Gen3Branch branch, Call call, byte[] body, JsonNode claims) {
         Response.ResponseBuilder refusal = refusal(call);
         if (refusal != null) {
             return refusal;
         }
         BooleanSupplier wanted = () -> branches.inAnyAccount(branch.id()).isPresent();
         try {
-            return response(ask(branch, wanted, call, body, service), service);
+            return response(ask(branch, wanted, call, body, claims), claims == SERVICE);
         } catch (SocketTimeoutException e) {
             LOG.warnv("The Data API of {0} did not answer in time", branch.arn());
             return error(504, "GATEWAY_TIMEOUT", "The backend did not answer in time.");
@@ -110,12 +113,12 @@ public class Gen3DataApi {
     }
 
     /** Asks again after a start when PostgREST, or its database, has stopped. Neither has run the request then. */
-    private Answered ask(Gen3Branch branch, BooleanSupplier wanted, Call call, byte[] body, boolean service)
+    private Answered ask(Gen3Branch branch, BooleanSupplier wanted, Call call, byte[] body, JsonNode claims)
             throws IOException, SQLException {
         Api api = databases.api(branch, wanted);
         Answered answered;
         try {
-            answered = send(api, call, body, service);
+            answered = send(api, call, body, claims);
             if (!NO_DATABASE.contains(answered.code())) {
                 return answered;
             }
@@ -123,14 +126,14 @@ public class Gen3DataApi {
             answered = null;
         }
         Api revived = databases.revived(branch, api, wanted);
-        return answered != null && revived == api ? answered : send(revived, call, body, service);
+        return answered != null && revived == api ? answered : send(revived, call, body, claims);
     }
 
-    private Answered send(Api api, Call call, byte[] body, boolean service) throws IOException {
+    private Answered send(Api api, Call call, byte[] body, JsonNode claims) throws IOException {
         List<Map.Entry<String, String>> headers = new ArrayList<>(call.headers());
         headers.removeIf(header -> KEPT_BACK.contains(header.getKey().toLowerCase(Locale.ROOT)));
-        if (service) {
-            headers.add(Map.entry(HttpHeaders.AUTHORIZATION, "Bearer " + api.serviceToken()));
+        if (claims != null) {
+            headers.add(Map.entry(HttpHeaders.AUTHORIZATION, "Bearer " + api.token(claims)));
         }
         Reply reply = proxy.send(api.endpoint(), new Call(call.method(), call.host(), call.uri(), headers,
                 body == null ? null : new ByteArrayInputStream(body), body == null ? -1 : body.length,
@@ -179,5 +182,9 @@ public class Gen3DataApi {
         body.putNull("details");
         body.putNull("hint");
         return Response.status(status).type(MediaType.APPLICATION_JSON_TYPE).entity(body.toString());
+    }
+
+    static Response.ResponseBuilder notFound(String path) {
+        return error(404, "NOT_FOUND", "The backend has nothing at " + path + ".");
     }
 }

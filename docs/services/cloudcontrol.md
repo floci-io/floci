@@ -88,23 +88,40 @@ Cloud Control.
   Cloud Control API to use when performing this resource operation", also needs
   `iam:PassRole` on that role for `cloudformation.amazonaws.com`; one naming no role
   passes none.
-  A role CloudFormation cannot assume fails the request with `AccessDeniedException`.
+  A role CloudFormation cannot assume fails the request with `AccessDeniedException` (HTTP
+  403), `Unable to assume role <arn>: the role is either invalid or does not grant
+  CloudFormation permission to assume it`, as AWS's evaluation suite records it.
   The call a resource's handler makes to the service behind it (`sqs:CreateQueue` for an
   `AWS::SQS::Queue`) has to be allowed to that role, or to the caller when the request names
-  none, on the resource it acts on. A refused call is reported as AWS's handlers report it:
-  `CreateResource` ends `FAILED` with the `ErrorCode` `AccessDenied` and makes nothing,
-  `DeleteResource` ends `FAILED` with `GeneralServiceException` and deletes nothing, and
-  `GetResource` fails with `AccessDeniedException`.
+  none, on the resource it acts on. A call made as the role is made as a session of it named
+  for the request, as AWS's emulator mints one, and a refusal names that session
+  (`assumed-role/<role>/<id>`). A refused call is reported as AWS's handlers report it, each
+  code, error and status the one AWS's emulator gives that path: `CreateResource` ends
+  `FAILED` with the `ErrorCode` `AccessDenied` and makes nothing, `DeleteResource` ends
+  `FAILED` with `GeneralServiceException` and deletes nothing, `GetResource` fails with
+  `AccessDeniedException` (HTTP 403), and `ListResources`, whose handler's call
+  (`logs:DescribeLogGroups` for `AWS::Logs::LogGroup`) is decided before anything is listed,
+  fails with `InvalidRequestException` (HTTP 400). The `StatusMessage` and the error message
+  are worded as AWS's emulator words them, in the table's `refusals`: a create whose handler
+  relays its SDK client's refusal carries the client's rendering (`... (Service: Sqs, Status
+  Code: 403, Request ID: <id>) (SDK Attempt Count: 1)`), any other create or delete states
+  `Error occurred during operation 'PutParameter'.`, a read states `<type> Handler returned
+  status FAILED: Access denied for operation '<call>'. (HandlerErrorCode: AccessDenied,
+  RequestToken: <id>)`, and a listing carries the account its handler gives of the called
+  service's refusal (`... (Service: CloudWatchLogs, Status Code: 400, ...)`), or else the
+  handler's own sentence, in that envelope with `HandlerErrorCode: InvalidRequest`.
   A create's call carries the resource's tags as `aws:RequestTag` and `aws:TagKeys`, and
   the other condition keys a property gives by name (`cloudwatch:AlarmActions`). A condition
   on any other input of the call, such as `s3:locationconstraint`, finds no key.
-  A handler is checked only where AWS says which single call it makes: 18 resource types,
+  A handler is checked only where AWS says which single call it makes: 20 resource types,
   in `src/main/resources/aws/cloudcontrol-handler-requests.json`, whose `leftOut` gives the
   reason for each handler left out. `make cloudcontrol-handler-requests-sync` regenerates it
-  from what AWS publishes. The other types' handlers, `ListResources` and the calls a
-  handler makes only for some requests (tagging, `iam:PassRole` on a role in
-  `DesiredState`) are not checked, since the schema's permission list says what a handler
-  may call and not what a request needs.
+  from what AWS publishes. The other types' handlers and the calls a handler makes only for
+  some requests (`iam:PassRole` on a role in `DesiredState`) are not
+  checked, since the schema's permission list says what a handler may call and not what a
+  request needs. The table also gives each type the tagging calls an update changing its
+  tags makes (`tagging`), which a stack's update decides; Floci does not serve
+  `UpdateResource`.
 
 ## Configuration
 
