@@ -33,9 +33,30 @@ public class DynamoDbBackendSelector {
                     "floci.services.dynamodb.backend must be 'native' or 'local', got '" + configured + "'");
         };
         // DynamoDB Local applies its own transactions, so Floci has nothing to emulate the conflicts in.
-        if ("local".equals(selected) && config.services().dynamodb().transactionConflictsEnabled()) {
-            throw new IllegalStateException("floci.services.dynamodb.transaction-conflicts-enabled needs the native "
-                    + "backend; floci.services.dynamodb.backend is 'local'");
+        if (config.services().dynamodb().transactionConflictsEnabled()) {
+            requireNativeBackend("transaction-conflicts-enabled");
+        }
+        // Checked here because the native service is not built for the local backend.
+        requireValidPartitionLimit("partition-write-units-per-second",
+                config.services().dynamodb().partitionWriteUnitsPerSecond());
+        requireValidPartitionLimit("partition-read-units-per-second",
+                config.services().dynamodb().partitionReadUnitsPerSecond());
+    }
+
+    private void requireValidPartitionLimit(String setting, int unitsPerSecond) {
+        if (unitsPerSecond < 0) {
+            throw new IllegalStateException("floci.services.dynamodb." + setting + " must be 0 (off) or more, got "
+                    + unitsPerSecond);
+        }
+        if (unitsPerSecond > 0) {
+            requireNativeBackend(setting);
+        }
+    }
+
+    private void requireNativeBackend(String setting) {
+        if ("local".equals(selected)) {
+            throw new IllegalStateException("floci.services.dynamodb." + setting + " needs the native backend; "
+                    + "floci.services.dynamodb.backend is 'local'");
         }
     }
 

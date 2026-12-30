@@ -145,6 +145,18 @@ public class NativeDynamoDbJsonHandler {
                 objectMapper, null, false, null, null, null);
     }
 
+    /** Refuses the read of a hot partition key, or counts it for Contributor Insights. */
+    private void chargeRead(String tableName, String region, Function<TableDefinition, DynamoDbKeyCharge> charge) {
+        if (!dynamoDbService.chargesReads()) {
+            return;
+        }
+        dynamoDbService.findTableForItemCall(tableName, region).ifPresent(table -> {
+            List<DynamoDbKeyCharge> charges = List.of(charge.apply(table));
+            dynamoDbService.readLimit().admit(charges);
+            dynamoDbService.keyUsage().count(charges);
+        });
+    }
+
     /** Runs the write of one item. A failed condition counts for the key too. */
     private <T> T writeItem(String tableName, String region, JsonNode key, Supplier<T> call) {
         try {
@@ -1210,8 +1222,7 @@ public class NativeDynamoDbJsonHandler {
         }
         double units = DynamoDbReadCapacity.units(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false));
         addConsumedCapacity(response, request, tableName, units, 0.0, null);
-        dynamoDbService.findTableWithCountedKeys(tableName, region).ifPresent(table -> dynamoDbService.keyUsage()
-                .count(List.of(DynamoDbKeyCharge.read(table, null, key, units))));
+        chargeRead(tableName, region, table -> DynamoDbKeyCharge.read(table, null, key, units));
         return Response.ok(response).build();
     }
 
@@ -1457,11 +1468,11 @@ public class NativeDynamoDbJsonHandler {
         return table.getLocalSecondaryIndexes() != null && !table.getLocalSecondaryIndexes().isEmpty();
     }
 
-    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable, String region,
-                                                  boolean plainSpelling) {
+    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable,
+                                                  Function<String, TableDefinition> tables, boolean plainSpelling) {
         ObjectNode result = objectMapper.createObjectNode();
         for (Map.Entry<String, List<JsonNode>> entry : keysByTable.entrySet()) {
-            TableDefinition table = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            TableDefinition table = tables.apply(entry.getKey());
             if (!hasItemCollections(table)) {
                 continue;
             }
@@ -1502,7 +1513,8 @@ public class NativeDynamoDbJsonHandler {
             keysByTable.computeIfAbsent(tableArns.getOrDefault(resolved, resolved),
                     k -> new ArrayList<>()).add(keyNode);
         }
-        return buildItemCollectionMetrics(keysByTable, region, false);
+        return buildItemCollectionMetrics(keysByTable,
+                name -> dynamoDbService.requireTableForItemCall(name, region), false);
     }
 
     private static void requireReadableStartKey(JsonNode startKey, boolean older) {
@@ -1721,13 +1733,10 @@ public class NativeDynamoDbJsonHandler {
         double units = DynamoDbReadCapacity.units(result.scannedBytes(), consistentQuery);
         double fetchedUnits = DynamoDbReadCapacity.units(result.fetchedBytes(), consistentQuery);
         addConsumedCapacity(response, request, tableName, units, fetchedUnits, queryAccessPath);
-        TableDefinition counted = dynamoDbService.findTableWithCountedKeys(tableName, region).orElse(null);
-        if (counted != null) {
-            JsonNode key = new DynamoDbQuery(queryAccessPath, keyConditions, keyConditionExpr, exprAttrValues,
-                    exprAttrNames, true).partitionKey();
-            dynamoDbService.keyUsage().count(List.of(DynamoDbKeyCharge.read(counted,
-                    queryAccessPath.isGlobalSecondaryIndex() ? indexName : null, key, units + fetchedUnits)));
-        }
+        chargeRead(tableName, region, table -> DynamoDbKeyCharge.read(table,
+                queryAccessPath.isGlobalSecondaryIndex() ? indexName : null,
+                new DynamoDbQuery(queryAccessPath, keyConditions, keyConditionExpr, exprAttrValues,
+                        exprAttrNames, true).partitionKey(), units + fetchedUnits));
         return Response.ok(response).build();
     }
 
@@ -2067,9 +2076,10 @@ public class NativeDynamoDbJsonHandler {
         dynamoDbService.keyUsage().count(charges);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("UnprocessedItems", objectMapper.createObjectNode());
+        ObjectNode unprocessed = response.putObject("UnprocessedItems");
+        result.unprocessedItems().forEach((table, writes) -> unprocessed.putArray(table).addAll(writes));
         if (wantsItemCollectionMetrics(request)) {
-            response.set("ItemCollectionMetrics", buildItemCollectionMetrics(writtenKeys, region, true));
+            response.set("ItemCollectionMetrics", buildItemCollectionMetrics(writtenKeys, tablesWritten::get, true));
         }
         if (returnsCosts) {
             ArrayNode ccArray = objectMapper.createArrayNode();
@@ -2213,7 +2223,8 @@ public class NativeDynamoDbJsonHandler {
             }
         }
         response.set("Responses", responses);
-        response.set("UnprocessedKeys", objectMapper.createObjectNode());
+        ObjectNode unprocessed = response.putObject("UnprocessedKeys");
+        result.unprocessedKeys().forEach(unprocessed::set);
         addBatchConsumedCapacity(response, request, unitsByTable);
         return Response.ok(response).build();
     }
@@ -4026,6 +4037,7 @@ public class NativeDynamoDbJsonHandler {
             }
             return Response.status(400).entity(body).build();
         }
+        dynamoDbService.readLimit().admit(result.charges());
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode responsesArray = objectMapper.createArrayNode();
@@ -5298,6 +5310,7 @@ public class NativeDynamoDbJsonHandler {
 
         DynamoDbService.TransactGetResult result = dynamoDbService.transactGetItems(getItems, region);
         requireOneReadPerItem(getItems, region);
+        dynamoDbService.readLimit().admit(result.charges());
         List<JsonNode> results = result.items();
         ArrayNode responses = objectMapper.createArrayNode();
         for (int i = 0; i < results.size(); i++) {
@@ -5416,6 +5429,9 @@ public class NativeDynamoDbJsonHandler {
         if ("ValidationException".equals(errorCode)) {
             return "ValidationError";
         }
+        if ("ThrottlingException".equals(errorCode)) {
+            return "ThrottlingError";
+        }
         return errorCode.endsWith("Exception")
                 ? errorCode.substring(0, errorCode.length() - "Exception".length())
                 : errorCode;
@@ -5423,6 +5439,7 @@ public class NativeDynamoDbJsonHandler {
 
     private static boolean batchMemberReachedItsTable(AwsException e) {
         return e instanceof ItemNestingExceededException
+                || e instanceof DynamoDbThrottledException
                 || "ConditionalCheckFailedException".equals(e.getErrorCode())
                 || "DuplicateItemException".equals(e.getErrorCode());
     }
