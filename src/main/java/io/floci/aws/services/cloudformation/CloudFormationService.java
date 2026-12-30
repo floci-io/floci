@@ -5767,6 +5767,8 @@ public class CloudFormationService implements ResourceProvider {
             for (Map.Entry<String, JsonNode> entry : unconditional.properties()) {
                 if (entry.getValue() instanceof ObjectNode definition) {
                     definition.remove("Condition");
+                    // Older stacks may have a metadata cycle. Keep their other dependencies in deletion order.
+                    definition.remove("Metadata");
                 }
             }
             ObjectNode everyBranch = unconditional.deepCopy();
@@ -7548,6 +7550,12 @@ public class CloudFormationService implements ResourceProvider {
             throw unresolvedDependenciesError(unresolved);
         }
         dependencies.keySet().retainAll(activeIds);
+
+        // Metadata orders the resources participating in this operation. A reference to an
+        // inactive resource does not introduce another provisioning prerequisite.
+        for (String id : activeIds) {
+            collectDependencies(resources.path(id).path("Metadata"), activeIds, dependencies.get(id), conditions);
+        }
 
         Map<String, Integer> inDegree = new HashMap<>();
         for (String id : activeIds) {

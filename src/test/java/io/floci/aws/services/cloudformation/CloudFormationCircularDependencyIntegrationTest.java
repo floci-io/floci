@@ -1,12 +1,19 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ResourceStatus;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+
+import java.util.List;
 
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
 import static io.restassured.RestAssured.given;
@@ -14,9 +21,13 @@ import static org.hamcrest.Matchers.anyOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class CloudFormationCircularDependencyIntegrationTest {
+
+    @RegisterExtension
+    final CfnTestStack stack = new CfnTestStack("cfn-metadata-order");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -164,6 +175,48 @@ class CloudFormationCircularDependencyIntegrationTest {
             .body("ErrorResponse.Error.Message", not(containsString("Downstream")));
     }
 
+    @Test
+    void validateTemplateRejectsASelfReferenceInResourceMetadata() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {
+                      "Type": "AWS::SQS::Queue",
+                      "Metadata": { "self": { "Fn::Sub": "${Queue.Arn}" } }
+                    }
+                  }
+                }
+                """;
+
+        validateTemplate(template)
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+            .body("ErrorResponse.Error.Message", equalTo("Circular dependency between resources: [Queue]"));
+    }
+
+    @Test
+    void createStackCreatesTheResourceReadByMetadataFirst() {
+        stack.create("""
+                {
+                  "Resources": {
+                    "Reader": {
+                      "Type": "AWS::SQS::Queue",
+                      "Metadata": { "queue": { "Fn::GetAtt": ["Provider", "Arn"] } }
+                    },
+                    "Provider": { "Type": "AWS::SQS::Queue" }
+                  }
+                }
+                """);
+
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        List<String> completions = cfn.describeStackEvents(request -> request.stackName(stack.name())).stackEvents()
+                .stream().filter(event -> event.resourceStatus() == ResourceStatus.CREATE_COMPLETE)
+                .filter(event -> "AWS::SQS::Queue".equals(event.resourceType()))
+                .map(StackEvent::logicalResourceId).toList();
+        // DescribeStackEvents returns the most recent event first.
+        assertEquals(List.of("Reader", "Provider"), completions);
+    }
+
     /**
      * ValidateTemplate is given no parameter values, so a cycle that a resource's Condition or an
      * Fn::If may open passes it; CreateStack refuses it once the values given close it.
@@ -171,6 +224,7 @@ class CloudFormationCircularDependencyIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "\"Condition\": \"IsEnabled\", \"DependsOn\": \"SecondQueue\"",
+        "\"Metadata\": { \"peer\": { \"Fn::If\": [\"IsEnabled\", { \"Ref\": \"SecondQueue\" }, \"none\"] } }",
         "\"Properties\": { \"Tags\": [{ \"Key\": \"peer\", \"Value\":"
                 + " { \"Fn::If\": [\"IsEnabled\", { \"Ref\": \"SecondQueue\" }, \"none\"] } }] }"
     })

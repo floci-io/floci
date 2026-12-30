@@ -928,6 +928,38 @@ class CloudFormationServiceRollbackTest {
     }
 
     @Test
+    void deleteStack_savedWithACycleThroughMetadata_deletesInTheOrderOfTheOtherDependencies() {
+        Stack stack = new Stack();
+        stack.setStackName("delete-saved-metadata-cycle");
+        stack.setStackId("stack-id");
+        stack.setRegion(REGION);
+        stack.setStatus("UPDATE_COMPLETE");
+        stack.setTemplateBody("""
+                {"Resources": {
+                  "Listener": {"Type": "AWS::ElasticLoadBalancingV2::Listener",
+                               "Properties": {"DefaultActions": [{"Type": "forward",
+                                   "TargetGroupArn": {"Ref": "TargetGroup"}}]}},
+                  "TargetGroup": {"Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+                                  "Metadata": {"listener": {"Ref": "Listener"}}}
+                }}""");
+        StackResource listener = resource("Listener", "listener-arn", "AWS::ElasticLoadBalancingV2::Listener",
+                "CREATE_COMPLETE");
+        StackResource targetGroup = resource("TargetGroup", "target-group-arn",
+                "AWS::ElasticLoadBalancingV2::TargetGroup", "CREATE_COMPLETE");
+        for (StackResource resource : List.of(listener, targetGroup)) {
+            stack.getResources().put(resource.getLogicalId(), resource);
+        }
+        when(provisioner.completeDeleteCleanup(any())).thenReturn(UpdateCleanupResult.notApplicable());
+
+        service.deleteStackResources(stack, REGION, ACCOUNT);
+
+        InOrder deletes = inOrder(provisioner);
+        deletes.verify(provisioner).delete(listener, REGION);
+        deletes.verify(provisioner).delete(targetGroup, REGION);
+        assertEquals("DELETE_COMPLETE", stack.getStatus());
+    }
+
+    @Test
     void deleteStack_savedWithCircularTemplate_deletesResourcesDependingOnTheCycleInDependencyOrder() {
         // The target group depends on a queue in the cycle, so it cannot be ordered either; the
         // listener using it comes first in the template, yet must still be deleted first.
