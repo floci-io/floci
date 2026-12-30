@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -33,7 +32,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
@@ -2495,17 +2493,10 @@ final class CognitoAuthFlowHandler {
         Map<String, Object> claimsToAddOrOverride = asStringObjectMap(details.get("claimsToAddOrOverride"));
         List<String> claimsToSuppress = asStringList(details.get("claimsToSuppress"));
 
-        List<String> groupsToOverride = null;
-        List<String> iamRolesToOverride = null;
-        String preferredRole = null;
-        if (details.get("groupOverrideDetails") instanceof Map<?, ?> g) {
-            groupsToOverride = asStringList(g.get("groupsToOverride"));
-            iamRolesToOverride = asStringList(g.get("iamRolesToOverride"));
-            if (g.get("preferredRole") instanceof String pr) preferredRole = pr;
-        }
+        CognitoService.GroupClaims groups = groupOverride(details);
 
         if (claimsToAddOrOverride == null && claimsToSuppress == null
-                && groupsToOverride == null && iamRolesToOverride == null && preferredRole == null) {
+                && groups == null) {
             return null;
         }
         // V1 applies the same claims map to both id and access tokens.
@@ -2513,7 +2504,7 @@ final class CognitoAuthFlowHandler {
                 claimsToAddOrOverride, claimsToSuppress,
                 claimsToAddOrOverride, claimsToSuppress,
                 null, null,
-                groupsToOverride, iamRolesToOverride, preferredRole);
+                groups);
     }
 
     private static CognitoService.ClaimsOverride parseV2Override(Map<?, ?> details) {
@@ -2535,24 +2526,39 @@ final class CognitoAuthFlowHandler {
             scopesToSuppress = asStringList(at.get("scopesToSuppress"));
         }
 
-        List<String> groupsToOverride = null;
-        List<String> iamRolesToOverride = null;
-        String preferredRole = null;
-        if (details.get("groupOverrideDetails") instanceof Map<?, ?> g) {
-            groupsToOverride = asStringList(g.get("groupsToOverride"));
-            iamRolesToOverride = asStringList(g.get("iamRolesToOverride"));
-            if (g.get("preferredRole") instanceof String pr) preferredRole = pr;
-        }
+        CognitoService.GroupClaims groups = groupOverride(details);
 
         if (idAdd == null && idSuppress == null && accessAdd == null && accessSuppress == null
                 && scopesToAdd == null && scopesToSuppress == null
-                && groupsToOverride == null && iamRolesToOverride == null && preferredRole == null) {
+                && groups == null) {
             return null;
         }
         return new CognitoService.ClaimsOverride(
                 idAdd, idSuppress, accessAdd, accessSuppress,
                 scopesToAdd, scopesToSuppress,
-                groupsToOverride, iamRolesToOverride, preferredRole);
+                groups);
+    }
+
+    /**
+     * The group configuration a trigger answers with, which replaces the user's whole one: what it leaves out is in
+     * neither token. Null where it answers with none, which keeps the user's.
+     */
+    private static CognitoService.GroupClaims groupOverride(Map<?, ?> details) {
+        if (!(details.get("groupOverrideDetails") instanceof Map<?, ?> override)) {
+            return null;
+        }
+        Object preferredRole = override.get("preferredRole");
+        Object groupNames = override.get("groupsToOverride");
+        Object roleArns = override.get("iamRolesToOverride");
+        if ((preferredRole != null && !(preferredRole instanceof String))
+                || (groupNames != null && !(groupNames instanceof List))
+                || (roleArns != null && !(roleArns instanceof List))) {
+            throw new AwsException("InvalidLambdaResponseException", "Unrecognizable lambda output", 400);
+        }
+        List<String> groups = asStringList(groupNames);
+        List<String> roles = asStringList(roleArns);
+        return new CognitoService.GroupClaims(groups == null ? List.of() : groups, roles == null ? List.of() : roles,
+                (String) preferredRole);
     }
 
     private static Map<String, Object> asStringObjectMap(Object o) {
@@ -2574,34 +2580,12 @@ final class CognitoAuthFlowHandler {
      * IAM roles of those groups, and the preferred role Cognito would put in the token.
      */
     private Map<String, Object> buildGroupConfiguration(UserPool pool, CognitoUser user) {
-        List<String> names = user.getGroupNames() == null ? List.of() : new ArrayList<>(user.getGroupNames());
-        // One read of the pool's groups; a membership whose group is gone carries no role.
-        List<CognitoGroup> groups = names.isEmpty() ? List.of() : service.listGroups(pool.getId()).stream()
-                .filter(group -> names.contains(group.getGroupName())).toList();
+        CognitoService.GroupClaims groups = service.groupClaims(pool, user);
         Map<String, Object> cfg = new HashMap<>();
-        cfg.put("groupsToOverride", names);
-        cfg.put("iamRolesToOverride", groups.stream().map(CognitoGroup::getRoleArn)
-                .filter(role -> role != null && !role.isBlank()).distinct().toList());
-        cfg.put("preferredRole", preferredRole(groups));
+        cfg.put("groupsToOverride", groups.groups());
+        cfg.put("iamRolesToOverride", groups.roles());
+        cfg.put("preferredRole", groups.preferredRole());
         return cfg;
-    }
-
-    /**
-     * The role of the group with the lowest Precedence among the groups that have a role; a group
-     * without a Precedence ranks after every group with one. When the groups tied at that rank
-     * name different roles, AWS sets no preferred role.
-     */
-    static String preferredRole(List<CognitoGroup> groups) {
-        List<CognitoGroup> withRole = groups.stream()
-                .filter(group -> group.getRoleArn() != null && !group.getRoleArn().isBlank()).toList();
-        if (withRole.isEmpty()) {
-            return null;
-        }
-        Integer best = withRole.stream().map(CognitoGroup::getPrecedence).filter(Objects::nonNull)
-                .min(Integer::compare).orElse(null);
-        List<String> roles = withRole.stream().filter(group -> Objects.equals(group.getPrecedence(), best))
-                .map(CognitoGroup::getRoleArn).distinct().toList();
-        return roles.size() == 1 ? roles.get(0) : null;
     }
 
     private CognitoUser tryUserMigration(UserPool pool, UserPoolClient client, String username, String password,

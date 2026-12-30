@@ -5353,7 +5353,7 @@ class CognitoServiceTest {
                 pool.getId(), "c", false, false, List.of(), List.of());
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         CognitoService.ClaimsOverride suppressUsername = new CognitoService.ClaimsOverride(
-                null, List.of("cognito:username"), null, List.of("username"), null, null, null, null, null);
+                null, List.of("cognito:username"), null, List.of("username"), null, null, null);
         String accessToken = service.generateSignedJwt(user, pool, "access", client, suppressUsername);
         String idToken = service.generateSignedJwt(user, pool, "id", client, suppressUsername);
         assertEquals("access", service.verifyApiGatewayToken(accessToken).tokenUse());
@@ -5377,11 +5377,11 @@ class CognitoServiceTest {
         CognitoService.ClaimsOverride suppress = new CognitoService.ClaimsOverride(
                 null, List.of("sub", "cognito:username", "auth_time"),
                 null, List.of("sub", "username", "auth_time"),
-                null, null, null, null, null);
+                null, null, null);
         CognitoService.ClaimsOverride replace = new CognitoService.ClaimsOverride(
                 Map.<String, Object>of("sub", "other", "cognito:username", "bob", "auth_time", 1L), null,
                 Map.<String, Object>of("sub", "other", "username", "bob", "auth_time", 1L), null,
-                null, null, null, null, null);
+                null, null, null);
 
         for (CognitoService.ClaimsOverride override : List.of(suppress, replace)) {
             Map<String, Object> access = service.verifyApiGatewayToken(
@@ -6937,8 +6937,7 @@ class CognitoServiceTest {
             // substituting something else, the way a Pre-Token-Generation V2 Lambda trigger would.
             String accessToken = svc.generateSignedJwt(user, pool, "access", client,
                     new CognitoService.ClaimsOverride(null, null, null, null,
-                            List.of("openid"), List.of("aws.cognito.signin.user.admin"),
-                            null, null, null));
+                            List.of("openid"), List.of("aws.cognito.signin.user.admin"), null));
 
             AwsException ex = assertThrows(AwsException.class,
                     () -> svc.verifyUserAttribute(accessToken, "email", "123456"));
@@ -7452,8 +7451,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, null,
-                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"),
-                        null, null, null));
+                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"), null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.getUserAuthFactors(accessToken));
 
@@ -7469,7 +7467,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, List.of("scope"),
-                        null, null, null, null, null));
+                        null, null, null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.getUserAuthFactors(accessToken));
 
@@ -7485,8 +7483,7 @@ class CognitoServiceTest {
         CognitoUser user = service.adminGetUser(pool.getId(), "alice");
         String accessToken = service.generateSignedJwt(user, pool, "access", client,
                 new CognitoService.ClaimsOverride(null, null, null, null,
-                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"),
-                        null, null, null));
+                        List.of("openid", "email"), List.of("aws.cognito.signin.user.admin"), null));
 
         AwsException ex = assertThrows(AwsException.class, () -> service.deleteUser(accessToken));
 
