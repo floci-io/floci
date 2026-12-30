@@ -1239,6 +1239,32 @@ class AutoScalingServiceTest {
     }
 
     @Test
+    void forceDeleteAutoScalingGroupCanRetryAfterPartialTermination() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-first", "InService", "lt-original", "1");
+        AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-second", "InService", "lt-original", "1");
+        service.putLifecycleHook(REGION, "test-asg", "hook", "autoscaling:EC2_INSTANCE_LAUNCHING",
+                null, null, null, null, null);
+        AwsException failure = new AwsException("InternalError", "Termination failed", 500);
+        when(ec2.terminateInstances(REGION, List.of("i-first"))).thenReturn(List.of())
+                .thenThrow(new AwsException("InvalidInstanceID.NotFound", "Already removed", 400));
+        when(ec2.terminateInstances(REGION, List.of("i-second"))).thenThrow(failure).thenReturn(List.of());
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
+        verify(ec2).terminateInstances(REGION, List.of("i-first"));
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        assertTrue(group.getInstances().stream().anyMatch(instance -> "i-second".equals(instance.getInstanceId())));
+        assertEquals(1, service.describeLifecycleHooks(REGION, "test-asg", List.of("hook")).size());
+
+        service.deleteAutoScalingGroup(REGION, "test-asg", true);
+
+        verify(ec2, times(2)).terminateInstances(REGION, List.of("i-second"));
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
+    }
+
+    @Test
     void createAutoScalingGroupRejectsMixedInstancesPolicyWithoutLaunchTemplate() {
         MixedInstancesPolicy policy = new MixedInstancesPolicy();
         MixedInstancesPolicy.InstancesDistribution distribution =

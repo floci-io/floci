@@ -768,17 +768,15 @@ public class AutoScalingService implements PassedRoleLookup {
                 if (elbClassicService != null) {
                     deregisterFromClassicLoadBalancers(elbClassicService, asg, leaving);
                 }
-                active.stream()
-                        .map(AsgInstance::getInstanceId)
-                        .filter(Objects::nonNull)
-                        .forEach(instanceId -> {
-                            try {
-                                ec2Service.terminateInstances(region, List.of(instanceId));
-                            }
-                            catch (AwsException ignored) {
-                                // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance.
-                            }
-                        });
+                for (String instanceId : leaving) {
+                    try {
+                        ec2Service.terminateInstances(region, List.of(instanceId));
+                    } catch (AwsException failure) {
+                        if (!"InvalidInstanceID.NotFound".equals(failure.getErrorCode())) {
+                            throw failure;
+                        }
+                    }
+                }
             }
             cancelStandbyMoves(asg.getInstances());
             groups.remove(key);

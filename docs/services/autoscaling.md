@@ -41,6 +41,9 @@ format was used keeps its earlier ARN.
 | `EnableMetricsCollection` | Records the named group metrics, or all 20 when none are named, as `EnabledMetrics` on `DescribeAutoScalingGroups`. `Granularity` is required and must be `1Minute`; an unknown metric name raises `ValidationError`. No metrics are published to CloudWatch |
 | `DisableMetricsCollection` | Removes the named metrics from `EnabledMetrics`, or all of them when none are named |
 
+When force-deleting a group, Floci skips EC2 instances that are already gone.
+If EC2 returns another termination error, the request fails and the group remains available for a retry.
+
 `CreateAutoScalingGroup` accepts both `subnet-a,subnet-b` and
 `subnet-a, subnet-b` in `VPCZoneIdentifier`. `DescribeAutoScalingGroups` returns the
 comma-only form. This matches a live AWS comparison in `us-east-1` on October 12,
