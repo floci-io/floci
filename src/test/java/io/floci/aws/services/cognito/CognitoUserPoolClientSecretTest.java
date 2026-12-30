@@ -83,9 +83,10 @@ class CognitoUserPoolClientSecretTest {
         restart(file);
 
         assertEquals("NEW_PASSWORD_REQUIRED", signIn(Map.of("SECRET_HASH", secretHash(client, SECRET, "alice"))));
-        assertRefused("InvalidParameterException", "Client " + client + " has a secret; SECRET_HASH is required",
+        assertRefused("NotAuthorizedException",
+                "Client " + client + " is configured with secret but SECRET_HASH was not received",
                 () -> signIn(Map.of()));
-        assertRefused("NotAuthorizedException", "SECRET_HASH does not match",
+        assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + client,
                 () -> signIn(Map.of("SECRET_HASH", secretHash(client, first.getClientSecretValue(), "alice"))));
     }
 

@@ -935,11 +935,12 @@ final class CognitoAuthFlowHandler {
         }
         String provided = params.get("SECRET_HASH");
         if (provided == null || provided.isBlank()) {
-            throw new AwsException("InvalidParameterException",
-                    "Client " + client.getClientId() + " has a secret; SECRET_HASH is required", 400);
+            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
+                    + " is configured with secret but SECRET_HASH was not received", 400);
         }
         if (!ClientSecrets.matchesHash(client, provided, username)) {
-            throw new AwsException("NotAuthorizedException", "SECRET_HASH does not match", 400);
+            throw new AwsException("NotAuthorizedException",
+                    "Unable to verify secret hash for client " + client.getClientId(), 400);
         }
     }
 

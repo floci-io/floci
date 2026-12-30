@@ -69,9 +69,10 @@ class CognitoClientSecretsIntegrationTest {
         deleteTheFirstSecret();
 
         signIn(hash(second)).statusCode(200).body("AuthenticationResult.AccessToken", notNullValue());
-        refused(signIn(hash(first)), "NotAuthorizedException", "SECRET_HASH does not match");
-        refused(signIn(null), "InvalidParameterException",
-                "Client " + client + " has a secret; SECRET_HASH is required");
+        refused(signIn(hash(first)), "NotAuthorizedException",
+                "Unable to verify secret hash for client " + client);
+        refused(signIn(null), "NotAuthorizedException",
+                "Client " + client + " is configured with secret but SECRET_HASH was not received");
     }
 
     @Test
@@ -127,8 +128,8 @@ class CognitoClientSecretsIntegrationTest {
         String given = addSecret();
 
         signIn(hash(given)).statusCode(200);
-        refused(signIn(null), "InvalidParameterException",
-                "Client " + client + " has a secret; SECRET_HASH is required");
+        refused(signIn(null), "NotAuthorizedException",
+                "Client " + client + " is configured with secret but SECRET_HASH was not received");
     }
 
     private String addSecret() {
