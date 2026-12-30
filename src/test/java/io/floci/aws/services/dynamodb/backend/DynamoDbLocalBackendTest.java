@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -48,7 +47,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -616,28 +614,14 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void directDeleteLiftsDeletionProtectionFirst() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":true}}");
-        answer("UpdateTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
+    void typedDeleteOfAProtectedTableIsRefusedByLocal() throws Exception {
+        answer("DeleteTable", 400, "{\"__type\":\"com.amazon.coral.validate#ValidationException\","
+                + "\"message\":\"Resource cannot be deleted as it is currently protected against deletion.\"}");
 
-        backend.deleteTable(SCOPE, "orders");
+        AwsException refused = assertThrows(AwsException.class, () -> backend.deleteTable(SCOPE, "orders"));
 
-        InOrder order = inOrder(client);
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("UpdateTable"),
-                eq(json("{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}")));
-        order.verify(client).send(any(), eq(Api.DYNAMODB), eq("DeleteTable"), eq(json("{\"TableName\":\"orders\"}")));
-    }
-
-    @Test
-    void directDeleteOfAnUnprotectedTableSendsOnlyDeleteTable() throws Exception {
-        answer("DescribeTable", 200, "{\"Table\":{\"TableName\":\"orders\",\"DeletionProtectionEnabled\":false}}");
-        answer("DeleteTable", 200, "{\"TableDescription\":{\"TableName\":\"orders\"}}");
-
-        backend.deleteTable(SCOPE, "orders");
-
+        assertEquals("ValidationException", refused.getErrorCode());
         neverSent("UpdateTable");
-        assertEquals(json("{\"TableName\":\"orders\"}"), sent("DeleteTable"));
     }
 
     @Test

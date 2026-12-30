@@ -26,7 +26,7 @@ import static org.mockito.Mockito.when;
 class AmplifySiteFilesTest {
 
     private final S3Service s3 = mock(S3Service.class);
-    private final AmplifySiteFiles files = new AmplifySiteFiles(s3, new ZipExtractor());
+    private final AmplifySiteFiles files = new AmplifySiteFiles(s3, AmplifyTestServices.allowing(), new ZipExtractor());
 
     @BeforeEach
     void storeTheZip() throws IOException {

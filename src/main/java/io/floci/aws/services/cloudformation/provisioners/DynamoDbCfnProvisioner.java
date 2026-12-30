@@ -377,10 +377,6 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             reconcileTags(scope, table.getTableArn(), currentTags,
                     parseCfnTags(props != null ? props.get("Tags") : null, engine));
 
-            if (protectionManaged && table.isDeletionProtectionEnabled() != desiredProtection) {
-                table = dynamoDb.tables().setDeletionProtection(scope, tableName, desiredProtection);
-            }
-
             // A stack that never declared a policy leaves the table's alone; removing a block the previous
             // template declared detaches the policy it attached.
             if (policyApplies) {
@@ -428,6 +424,10 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             if (kinesisManaged) {
                 table = reconcileKinesisDestinations(scope, r.getResourceType(), tableName, table, desiredKinesis,
                         true);
+            }
+
+            if (protectionManaged && table.isDeletionProtectionEnabled() != desiredProtection) {
+                table = dynamoDb.tables().setDeletionProtection(scope, tableName, desiredProtection);
             }
 
             r.setPhysicalId(tableName);
@@ -607,7 +607,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Deletes the table a failed provision created. A delete that fails on create leaves the table
+     * Deletes the table a failed provision created. Provisioning turns deletion protection on last,
+     * so that table never has it. A delete that fails on create leaves the table
      * owned by the resource, so the stack's create rollback retries it. On a replacing update the
      * engine puts the previous resource back and never learns this table, so the failure is
      * reported as a rollback failure that names it, and the table stays listed for a later commit or

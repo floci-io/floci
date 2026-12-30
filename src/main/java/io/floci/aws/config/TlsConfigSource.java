@@ -54,6 +54,9 @@ import java.util.Set;
  *
  * <p>
  * Both HTTP and HTTPS are served simultaneously (LocalStack parity).
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 public class TlsConfigSource implements ConfigSource {
 

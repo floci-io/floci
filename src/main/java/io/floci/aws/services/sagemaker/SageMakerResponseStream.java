@@ -62,7 +62,7 @@ final class SageMakerResponseStream implements StreamingOutput {
         try {
             read = answer.read(buffer);
         } catch (IOException e) {
-            LOG.debugv("The container's answer broke off: {0}", e.getMessage());
+            LOG.debugv("The container''s answer broke off: {0}", e.getMessage());
             failure = "The connection to the model was closed before its response ended.";
             read = -1;
         }
@@ -96,7 +96,7 @@ final class SageMakerResponseStream implements StreamingOutput {
         try {
             stream.close();
         } catch (IOException e) {
-            LOG.debugv("Could not close the container's answer: {0}", e.getMessage());
+            LOG.debugv("Could not close the container''s answer: {0}", e.getMessage());
         }
     }
 }

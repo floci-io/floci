@@ -28,6 +28,9 @@ import java.util.Map;
  *
  * <p>All methods silently return empty collections on malformed input so that
  * callers receive the same result they would have from a non-matching regex.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 public final class XmlParser {
 

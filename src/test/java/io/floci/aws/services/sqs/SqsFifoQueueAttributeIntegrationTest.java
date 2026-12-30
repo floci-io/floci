@@ -78,6 +78,26 @@ class SqsFifoQueueAttributeIntegrationTest {
     }
 
     @Test
+    void createQueueRefusesADifferentDeduplicationScopeOnADefaultFifoQueue() {
+        String url = createFifoQueue();
+        assertAwsError("QueueAlreadyExists", 400, "A queue already exists with the same name but different attributes.",
+                () -> sqs.createQueue(r -> r.queueName(unique + ".fifo").attributes(Map.of(
+                        QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.DEDUPLICATION_SCOPE, "messageGroup"))));
+        assertEquals(url, sqs.createQueue(r -> r.queueName(unique + ".fifo")
+                .attributes(Map.of(QueueAttributeName.FIFO_QUEUE, "true"))).queueUrl());
+    }
+
+    @Test
+    void createQueueRefusesPerGroupThroughputWithQueueScope() {
+        String name = unique + ".fifo";
+        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> createQueue(name, Map.of(
+                QueueAttributeName.FIFO_QUEUE, "true",
+                QueueAttributeName.DEDUPLICATION_SCOPE, "queue",
+                QueueAttributeName.FIFO_THROUGHPUT_LIMIT, "perMessageGroupId")));
+        assertQueueAbsent(name);
+    }
+
+    @Test
     void setQueueAttributesChecksTheResultingFifoThroughputSettings() {
         String url = createFifoQueue();
         QueueAttributeName scope = QueueAttributeName.DEDUPLICATION_SCOPE;

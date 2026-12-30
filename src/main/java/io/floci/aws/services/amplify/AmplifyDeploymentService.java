@@ -70,7 +70,7 @@ public class AmplifyDeploymentService implements Resettable {
     private static final int DEFAULT_BUILD_TIMEOUT = 30;
     private static final int MIN_BUILD_TIMEOUT = 5;
     private static final int MAX_BUILD_TIMEOUT = 120;
-    private static final String INDEX = "index.html";
+    static final String INDEX = "index.html";
     private static final int MAX_JOBS_PER_PAGE = 50;
     private static final int MAX_ARTIFACTS_PER_PAGE = 50;
 
@@ -149,7 +149,7 @@ public class AmplifyDeploymentService implements Resettable {
     public Job startDeployment(String appId, String branchName, JsonNode body, String region) {
         AmplifyRequestShapes.check("StartDeployment", AmplifyService.identified(body).put("appId", appId)
                 .put("branchName", branchName));
-        amplify.requireBranch(appId, branchName, region);
+        String branchArn = amplify.requireBranch(appId, branchName, region).getBranchArn();
         String jobId = body.path("jobId").stringValue("");
         String sourceUrl = body.path("sourceUrl").stringValue("");
         if (jobId.isEmpty() && sourceUrl.isEmpty()) {
@@ -160,7 +160,7 @@ public class AmplifyDeploymentService implements Resettable {
             return start(region, () -> startable(requireJob(appId, branchName, jobId, region)));
         }
         String type = body.path("sourceUrlType").stringValue(ZIP);
-        requireSource(sourceUrl, type);
+        requireSource(sourceUrl, type, branchArn);
         return start(region, () -> reserve(appId, branchName, region, null, sourceUrl, type));
     }
 
@@ -417,7 +417,7 @@ public class AmplifyDeploymentService implements Resettable {
         }
     }
 
-    private void requireSource(String sourceUrl, String type) {
+    private void requireSource(String sourceUrl, String type, String branchArn) {
         if (!AmplifySiteFiles.isS3(sourceUrl)) {
             if (BUCKET_PREFIX.equals(type)) {
                 throw invalidS3Source();
@@ -425,6 +425,10 @@ public class AmplifyDeploymentService implements Resettable {
             return;
         }
         S3Location source = S3Location.of(sourceUrl);
+        if (!siteFiles.mayRead(source, branchArn, regionResolver.getAccountId())) {
+            throw new AwsException("UnauthorizedException",
+                    "The bucket policy is either missing or has insufficient permissions for this operation", 401);
+        }
         if (ZIP.equals(type)) {
             if (!siteFiles.sourceExists(source.bucket(), source.key())) {
                 throw invalidS3Source();
@@ -661,7 +665,7 @@ public class AmplifyDeploymentService implements Resettable {
         Optional<String> buildSpec = Optional.ofNullable(branch.getBuildSpec()).filter(spec -> !spec.isBlank())
                 .or(() -> Optional.ofNullable(app.getBuildSpec()).filter(spec -> !spec.isBlank()));
         return new AmplifyBuilder.Request(job, app.getRepository(), job.build().commitId(), buildSpec, variables,
-                buildTimeout(variables));
+                AmplifyService.serviceRole(app, branch), buildTimeout(variables));
     }
 
     static Duration buildTimeout(Map<String, String> variables) {

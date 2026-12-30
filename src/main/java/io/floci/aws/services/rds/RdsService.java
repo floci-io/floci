@@ -10615,7 +10615,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             proxyManager.coverTlsHost(host);
         } catch (RuntimeException e) {
             // The name still resolves; only a client that checks the certificate's names refuses it.
-            LOG.warnv(e, "The RDS proxies' certificate does not cover {0}", host);
+            LOG.warnv(e, "The RDS proxies'' certificate does not cover {0}", host);
         }
     }
 

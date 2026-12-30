@@ -394,7 +394,7 @@ class Gen3AccessTest {
     private static Gen3Deployment deployment(String id) {
         return new Gen3Deployment(ACCOUNT, REGION, "shop", "production", id, "arn", "up", Gen3Deployment.SOURCE_CODE,
                 null, Map.of(), Map.of(), Gen3Deployment.SUCCEEDED, null, null, 0, null, null, null, null, null,
-                null);
+                null, null);
     }
 
     private static Request request(String session, String visitor) {

@@ -23,6 +23,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -74,6 +76,27 @@ class S3SigningConditionKeysIntegrationTest {
         assertEquals(403, owner.presignedRead(minutesAgo).statusCode());
         assertEquals(200, owner.presignedRead(owner.signer()).statusCode());
         assertEquals(200, owner.headerSignedRead(minutesAgo).statusCode());
+    }
+
+    /** The names a presigned URL is signed under count, and one in another case that is sent with them is ignored. */
+    @Test
+    void aPresignedReadIsCheckedByTheExactNamesOfItsSigningParameters() throws Exception {
+        Owner owner = owner("signing-names");
+        S3RequestSigner minutesAgo = owner.signer().signedAt(Instant.now().minus(Duration.ofMinutes(5)));
+        String otherDate = "x-amz-date=" + DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
+                .withZone(ZoneOffset.UTC).format(Instant.now());
+        String otherAlgorithm = "x-amz-algorithm=other";
+
+        owner.denyRead("NumericGreaterThan", "s3:signatureAge", "60000");
+        assertEquals(403, owner.presignedRead(minutesAgo, otherDate).statusCode());
+        assertEquals(403, owner.presignedRead(minutesAgo, otherAlgorithm).statusCode());
+        assertEquals(200, owner.presignedRead(owner.signer(), otherDate).statusCode());
+
+        owner.denyRead("StringEquals", "s3:authType", "REST-QUERY-STRING");
+        assertEquals(403, owner.presignedRead(owner.signer(), otherAlgorithm).statusCode());
+
+        owner.denyRead("StringEquals", "s3:signatureversion", "AWS4-HMAC-SHA256");
+        assertEquals(403, owner.presignedRead(owner.signer(), otherAlgorithm).statusCode());
     }
 
     /** Signed with Signature Version 4 or 4A: "When signing your requests, you can use either". */
@@ -194,6 +217,12 @@ class S3SigningConditionKeysIntegrationTest {
 
         Response presignedRead(S3RequestSigner signer) throws Exception {
             String query = signer.presignedQuery("GET", endpoint.resolve(bucket + "/" + KEY), 3600);
+            return given().urlEncodingEnabled(false).get("/" + bucket + "/" + KEY + "?" + query);
+        }
+
+        /** A presigned read that signs {@code parameter} too and sends it ahead of the signing parameters. */
+        Response presignedRead(S3RequestSigner signer, String parameter) throws Exception {
+            String query = signer.presignedQuery("GET", endpoint.resolve(bucket + "/" + KEY + "?" + parameter), 3600);
             return given().urlEncodingEnabled(false).get("/" + bucket + "/" + KEY + "?" + query);
         }
 

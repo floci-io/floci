@@ -68,7 +68,7 @@ public class CortexAdminClient {
         try {
             return Optional.of(manager.ready());
         } catch (RuntimeException e) {
-            LOG.warnv("Cortex could not be started, so AMP's rule groups and alert manager definitions are kept"
+            LOG.warnv("Cortex could not be started, so AMP''s rule groups and alert manager definitions are kept"
                     + " without being run: {0}", e.getMessage());
             return Optional.empty();
         }
@@ -93,7 +93,7 @@ public class CortexAdminClient {
         try {
             return Optional.of(send(url, null, "GET", "/metrics", null, false).body());
         } catch (AwsException e) {
-            LOG.debugv("Cortex's metrics could not be read: {0}", e.getMessage());
+            LOG.debugv("Cortex''s metrics could not be read: {0}", e.getMessage());
             return Optional.empty();
         }
     }

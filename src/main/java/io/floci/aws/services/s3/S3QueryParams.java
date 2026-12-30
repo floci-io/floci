@@ -10,11 +10,9 @@ import java.util.Locale;
 final class S3QueryParams {
 
     private final MultivaluedMap<String, String> decoded;
-    private final String rawQuery;
 
     S3QueryParams(UriInfo uriInfo) {
         this.decoded = ResteasyRequests.queryParameters(uriInfo);
-        this.rawQuery = ResteasyRequests.rawQuery(uriInfo);
     }
 
     MultivaluedMap<String, String> decoded() {
@@ -22,7 +20,7 @@ final class S3QueryParams {
     }
 
     boolean has(String name) {
-        return decoded.containsKey(name) || S3RequestParser.hasQueryParamInString(rawQuery, name);
+        return decoded.containsKey(name);
     }
 
     String first(String name) {

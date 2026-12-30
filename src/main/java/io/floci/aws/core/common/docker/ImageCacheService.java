@@ -30,6 +30,9 @@ import java.util.stream.Stream;
  * Ensures each Docker image is pulled only once per platform, except for launches that ask
  * for a pull policy through {@link #resolveForLaunch}.
  * Thread-safe using ConcurrentHashMap for double-checked locking per image.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 public class ImageCacheService implements ImageProvider {

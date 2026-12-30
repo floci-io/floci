@@ -7,8 +7,8 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.QueryRequests.unknownNames;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -249,15 +249,11 @@ class S3PresignedPutTaggingIntegrationTest {
     @Test
     void taggingAfter1024OtherParametersReadsBucketTagging() {
         String bucket = newBucket("many-params-");
-        // Two-character names keep the request line under the 4096 bytes other hosts are allowed.
-        String others = IntStream.range(0, 1025)
-                .mapToObj(i -> Integer.toString(i + 36, 36))
-                .collect(Collectors.joining("&"));
 
         given()
             .urlEncodingEnabled(false)
         .when()
-            .get("/" + bucket + "?" + others + "&tagging")
+            .get("/" + bucket + "?" + unknownNames(1025) + "&tagging")
         .then()
             .statusCode(404)
             .body(containsString("<Code>NoSuchTagSet</Code>"));

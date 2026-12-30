@@ -68,8 +68,22 @@ def test_each_schema_type_becomes_a_shape(monkeypatch):
         assert shapes[name] == {"type": kind}
 
 
-def test_the_vendored_file_is_well_formed():
-    assert r.validate(json.loads(r.OUTPUT.read_text(encoding="utf-8"))) == []
+def test_the_rendered_document_reads_back_with_a_line_per_shape(monkeypatch):
+    monkeypatch.setattr(r, "RESOURCE_TYPES", ["AWS::Test::Thing"])
+    document = r.build({"AWS::Test::Thing": SCHEMA}, "schemas test")
+
+    text = r.render(document)
+
+    assert json.loads(text) == document
+    assert '\n    "AWS::Test::Thing.Targets": {"type": "list", "member": "AWS::Test::Thing/Target"},\n' in text
+
+
+def test_the_vendored_file_is_well_formed_and_as_rendered():
+    text = r.OUTPUT.read_text(encoding="utf-8")
+    document = json.loads(text)
+
+    assert r.validate(document) == []
+    assert r.render(document) == text
 
 
 def test_ses_event_destination_shape_preserves_nested_schema_constraints():

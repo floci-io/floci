@@ -33,6 +33,7 @@ import json
 import sys
 from pathlib import Path
 
+import vendored_sources
 from regen_eventbridgev2_universal_targets import action_name, load_models, member_name, service_name
 from regen_partitions import resolve_botocore_data
 from request_shapes import reached, referred
@@ -176,7 +177,7 @@ def render(document: dict) -> str:
     lines = ["{", ' "metadata": ' + json.dumps(document["metadata"]) + ","]
     for key, last in (("operations", False), ("shapes", True)):
         lines.append(f" {json.dumps(key)}: {{")
-        lines.append(",\n".join(f"  {json.dumps(name)}: {json.dumps(value)}" for name, value in document[key].items()))
+        lines += vendored_sources.member_lines(document[key], "  ")
         lines.append(" }" + ("" if last else ","))
     lines.append("}")
     return "\n".join(lines) + "\n"
