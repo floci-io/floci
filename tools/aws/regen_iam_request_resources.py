@@ -546,6 +546,7 @@ from regen_rest_routes import scopes as rest_scopes
 from served_namespaces import reference_namespaces
 from request_shapes import load_model as load_service_model
 from request_shapes import reached, referred
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # The botocore models whose routes tell a request's operation apart.
@@ -11918,17 +11919,11 @@ def render(document: dict) -> str:
                 "statementActions", "statements", "responseActions", "conditionValueGroups", "conditionValues"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     lines.append('  "operations": {')
-    operations = list(document["operations"].items())
-    for index, (operation, entry) in enumerate(operations):
-        tail = "," if index < len(operations) - 1 else ""
-        lines.append(f"    {json.dumps(operation)}: {json.dumps(entry)}{tail}")
+    lines += member_lines(document["operations"], "    ")
     lines.append("  }," if "unreadActions" in document else "  }")
     if "unreadActions" in document:
         lines.append('  "unreadActions": {')
-        unread = list(document["unreadActions"].items())
-        for index, (operation, actions) in enumerate(unread):
-            tail = "," if index < len(unread) - 1 else ""
-            lines.append(f"    {json.dumps(operation)}: {json.dumps(actions)}{tail}")
+        lines += member_lines(document["unreadActions"], "    ")
         lines.append("  }")
     lines.append("}")
     return "\n".join(lines) + "\n"

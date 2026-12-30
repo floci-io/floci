@@ -8,6 +8,8 @@ A fetcher whose sources lead to others (a list of operations to each operation's
 all in place of the tuple of its sources.
 
 A source that cannot be read fails with status 2, so a caller tells an unreachable source from a stale file (1).
+
+It also has how a generator writes the members of a table, one to a line (member_lines).
 """
 
 from __future__ import annotations
@@ -122,6 +124,13 @@ def _wait_for(error: OSError, attempt: int, now: Callable[[], float]) -> float:
             except (TypeError, ValueError):
                 pass
     return float(2 ** attempt)
+
+
+def member_lines(members: dict, indent: str) -> list[str]:
+    """The members of a JSON object with a line to each, the last without a comma, so a changed member is a changed
+    line of the vendored file."""
+    lines = [f"{indent}{json.dumps(name)}: {json.dumps(value)}" for name, value in members.items()]
+    return [line + "," for line in lines[:-1]] + lines[-1:]
 
 
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
