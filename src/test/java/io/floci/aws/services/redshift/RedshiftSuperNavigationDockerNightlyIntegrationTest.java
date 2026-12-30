@@ -187,4 +187,18 @@ class RedshiftSuperNavigationDockerNightlyIntegrationTest {
             assertEquals("0", string(statement, "SELECT COUNT(*) FROM tmp_events"));
         }
     }
+
+    @Test
+    void supportsSimpleQueryModeAndMultiStatementBatches() throws Exception {
+        cluster = RedshiftTestCluster.create(service, "supernav");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER, "simple");
+             Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE events (id INT, doc SUPER); "
+                    + "INSERT INTO events VALUES (1, JSON_PARSE('{\"a\":\"hi\",\"n\":123,\"flag\":5}')); "
+                    + "SELECT doc.a::varchar FROM events");
+            assertEquals("hi", string(statement, "SELECT (doc.a)::varchar FROM events"));
+            assertNull(string(statement, "SELECT doc.n::numeric(2,0) FROM events"));
+            assertEquals("t", string(statement, "SELECT doc.flag::boolean FROM events"));
+        }
+    }
 }

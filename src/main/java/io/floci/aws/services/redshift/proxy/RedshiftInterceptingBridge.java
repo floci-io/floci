@@ -425,7 +425,7 @@ public class RedshiftInterceptingBridge {
         try {
             rewritten = rewriteSuperNavigation(baseRewritten, false, backendOut);
         } catch (RuntimeException e) {
-            LOG.warnv("RedshiftSuperSqlRewriter failed, forwarding base SQL: {0}", e.getMessage());
+            LOG.warnv(e, "RedshiftSuperSqlRewriter failed, forwarding base SQL");
         }
         if (!rewritten.equals(sql)) {
             packet = PostgresWireDecoder.encodeQuery(rewritten);
@@ -533,7 +533,12 @@ public class RedshiftInterceptingBridge {
             try {
                 superRewritten = rewriteSuperNavigation(baseRewritten, true, backendOut);
             } catch (RuntimeException e) {
-                LOG.warnv("RedshiftSuperSqlRewriter failed, forwarding base SQL: {0}", e.getMessage());
+                if (relationalBackend.isFailedUntilSync() || e instanceof SpectrumReadException) {
+                    LOG.warnv(e, "SUPER catalog lookup failed during Parse");
+                    writeParseSpectrumError(e);
+                    return;
+                }
+                LOG.warnv(e, "RedshiftSuperSqlRewriter failed, forwarding base SQL");
             }
         }
         ExtendedQuerySession.Mutation mutation = session.stageParse(parse.statementName(), statement, parse.sql());
@@ -888,7 +893,8 @@ public class RedshiftInterceptingBridge {
         if (refs.isEmpty()) {
             return RedshiftSuperSqlRewriter.rewrite(sql, RedshiftSuperSqlRewriter.SuperColumnResolver.EMPTY);
         }
-        if (coordinator.lastReadyStatus() == 'E' || (extendedQuery && coordinator.isDiscardingUntilSync())) {
+        if (coordinator.lastReadyStatus() == 'E'
+                || (extendedQuery && (coordinator.isDiscardingUntilSync() || relationalBackend.isFailedUntilSync()))) {
             return sql;
         }
         if (extendedQuery) {

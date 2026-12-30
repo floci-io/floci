@@ -25,48 +25,48 @@ class RedshiftSuperSqlRewriterTest {
     @Test
     void rewritesUnqualifiedAndQualifiedNavigation() {
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'a') FROM events",
+                "SELECT floci_internal.super_field(doc, 'a') AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.a FROM events", EVENTS));
 
         assertEquals(
                 "SELECT floci_internal.super_field("
                         + "floci_internal.super_subscript("
-                        + "floci_internal.super_field(doc, 'a'), 0), 'b') FROM events",
+                        + "floci_internal.super_field(doc, 'a'), 0), 'b') AS \"b\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.a[0].b FROM events", EVENTS));
 
         assertEquals(
                 "SELECT floci_internal.super_field("
                         + "floci_internal.super_subscript("
-                        + "floci_internal.super_field(t.doc, 'a'), 0), 'b') FROM events t",
+                        + "floci_internal.super_field(t.doc, 'a'), 0), 'b') AS \"b\" FROM events t",
                 RedshiftSuperSqlRewriter.rewrite("SELECT t.doc.a[0].b FROM events t", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(myschema.events.doc, 'a') FROM myschema.events",
+                "SELECT floci_internal.super_field(myschema.events.doc, 'a') AS \"a\" FROM myschema.events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT myschema.events.doc.a FROM myschema.events", EVENTS));
     }
 
     @Test
     void rewritesBracketStringMixedCaseAndDynamicSubscript() {
         assertEquals(
-                "SELECT floci_internal.super_subscript(doc, 'k') FROM events",
+                "SELECT floci_internal.super_subscript(doc, 'k') AS \"doc\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc['k'] FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'MixedCase') FROM events",
+                "SELECT floci_internal.super_field(doc, 'MixedCase') AS \"MixedCase\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.\"MixedCase\" FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'mixedcase') FROM events",
+                "SELECT floci_internal.super_field(doc, 'mixedcase') AS \"mixedcase\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.MixedCase FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_subscript(doc, i + 1) FROM events",
+                "SELECT floci_internal.super_subscript(doc, i + 1) AS \"doc\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc[i + 1] FROM events", EVENTS));
 
         assertEquals(
                 "SELECT floci_internal.super_subscript("
                         + "floci_internal.super_field(doc, 'arr'), "
-                        + "floci_internal.super_to_int4(floci_internal.super_field(doc, 'idx'))) FROM events",
+                        + "floci_internal.super_to_int4(floci_internal.super_field(doc, 'idx'))) AS \"arr\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.arr[doc.idx::int] FROM events", EVENTS));
     }
 
@@ -81,13 +81,13 @@ class RedshiftSuperSqlRewriterTest {
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.id FROM events doc", EVENTS));
 
         assertEquals(
-                "SELECT doc.id, floci_internal.super_to_int4(floci_internal.super_field(doc.doc, 'a')) FROM doc",
+                "SELECT doc.id, floci_internal.super_to_int4(floci_internal.super_field(doc.doc, 'a')) AS \"a\" FROM doc",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.id, doc.doc.a::int FROM doc", EVENTS));
     }
 
     @Test
     void rewritesAcrossClausesAndDml() {
-        String sql = "SELECT floci_internal.super_field(e.doc, 'k') "
+        String sql = "SELECT floci_internal.super_field(e.doc, 'k') AS \"k\" "
                 + "FROM events e JOIN orders o ON o.id = floci_internal.super_to_int4(floci_internal.super_field(e.doc, 'oid')) "
                 + "WHERE floci_internal.super_to_text(floci_internal.super_field(e.doc, 'status')) = 'ok' "
                 + "GROUP BY floci_internal.super_to_text(floci_internal.super_field(e.doc, 'k')) "
@@ -112,18 +112,18 @@ class RedshiftSuperSqlRewriterTest {
     void propagatesSuperThroughCteDerivedTableStarCorrelatedAndUnion() {
         assertEquals(
                 "WITH c AS (SELECT doc AS d FROM events) "
-                        + "SELECT floci_internal.super_field(d, 'a') FROM c",
+                        + "SELECT floci_internal.super_field(d, 'a') AS \"a\" FROM c",
                 RedshiftSuperSqlRewriter.rewrite(
                         "WITH c AS (SELECT doc AS d FROM events) SELECT d.a FROM c", EVENTS));
 
         assertEquals(
                 "WITH c AS (SELECT * FROM events) "
-                        + "SELECT floci_internal.super_field(doc, 'a') FROM c",
+                        + "SELECT floci_internal.super_field(doc, 'a') AS \"a\" FROM c",
                 RedshiftSuperSqlRewriter.rewrite(
                         "WITH c AS (SELECT * FROM events) SELECT doc.a FROM c", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(sub.doc, 'a') FROM (SELECT doc FROM events) sub",
+                "SELECT floci_internal.super_field(sub.doc, 'a') AS \"a\" FROM (SELECT doc FROM events) sub",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT sub.doc.a FROM (SELECT doc FROM events) sub", EVENTS));
 
@@ -135,8 +135,8 @@ class RedshiftSuperSqlRewriterTest {
                                 + "(SELECT 1 FROM orders b WHERE b.id = a.doc.id::int)", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'a') FROM events "
-                        + "UNION ALL SELECT floci_internal.super_field(meta, 'b') FROM events",
+                "SELECT floci_internal.super_field(doc, 'a') AS \"a\" FROM events "
+                        + "UNION ALL SELECT floci_internal.super_field(meta, 'b') AS \"b\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT doc.a FROM events UNION ALL SELECT meta.b FROM events", EVENTS));
     }
@@ -145,12 +145,12 @@ class RedshiftSuperSqlRewriterTest {
     void rewritesInlineJsonParseAndParenthesizedSuperCast() {
         assertEquals(
                 "SELECT floci_internal.super_subscript("
-                        + "floci_internal.super_field(JSON_PARSE('{\"a\":[1,2]}'), 'a'), 1)",
+                        + "floci_internal.super_field(JSON_PARSE('{\"a\":[1,2]}'), 'a'), 1) AS \"a\"",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT JSON_PARSE('{\"a\":[1,2]}').a[1]", SuperColumnResolver.EMPTY));
 
         assertEquals(
-                "SELECT floci_internal.super_field(('{\"a\":1}'::super), 'a')",
+                "SELECT floci_internal.super_field(('{\"a\":1}'::super), 'a') AS \"a\"",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT ('{\"a\":1}'::super).a", SuperColumnResolver.EMPTY));
     }
@@ -158,35 +158,35 @@ class RedshiftSuperSqlRewriterTest {
     @Test
     void rewritesLaxCastsAndLeavesSuperCastUntouched() {
         assertEquals(
-                "SELECT floci_internal.super_to_text(floci_internal.super_field(doc, 'name')) FROM events",
+                "SELECT floci_internal.super_to_text(floci_internal.super_field(doc, 'name')) AS \"name\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.name::varchar FROM events", EVENTS));
 
         assertEquals(
-                "SELECT (floci_internal.super_to_text(floci_internal.super_field(doc, 'name')))::varchar(20) FROM events",
+                "SELECT (floci_internal.super_to_text(floci_internal.super_field(doc, 'name')))::varchar(20) AS \"name\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.name::varchar(20) FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_to_int4(floci_internal.super_field(doc, 'n')) FROM events",
+                "SELECT floci_internal.super_to_int4(floci_internal.super_field(doc, 'n')) AS \"n\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.n::int FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_to_int8(floci_internal.super_field(doc, 'n')) FROM events",
+                "SELECT floci_internal.super_to_int8(floci_internal.super_field(doc, 'n')) AS \"n\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.n::bigint FROM events", EVENTS));
 
         assertEquals(
-                "SELECT (floci_internal.super_to_numeric(floci_internal.super_field(doc, 'p')))::numeric(10,2) FROM events",
+                "SELECT (floci_internal.super_to_numeric(floci_internal.super_field(doc, 'p'), 10, 2))::numeric(10,2) AS \"p\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.p::numeric(10,2) FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_to_bool(floci_internal.super_field(doc, 'b')) FROM events",
+                "SELECT floci_internal.super_to_bool(floci_internal.super_field(doc, 'b')) AS \"b\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.b::boolean FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_to_int4(floci_internal.super_field(doc, 'n')) FROM events",
+                "SELECT floci_internal.super_to_int4(floci_internal.super_field(doc, 'n')) AS \"n\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT CAST(doc.n AS integer) FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_to_text(doc) FROM events",
+                "SELECT floci_internal.super_to_text(doc) AS \"doc\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc::varchar FROM events", EVENTS));
 
         assertEquals(
@@ -224,9 +224,9 @@ class RedshiftSuperSqlRewriterTest {
     @Test
     void handlesKeywordNamedJsonFields() {
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'order'), "
-                        + "floci_internal.super_field(doc, 'from'), "
-                        + "floci_internal.super_field(doc, 'where') FROM events",
+                "SELECT floci_internal.super_field(doc, 'order') AS \"order\", "
+                        + "floci_internal.super_field(doc, 'from') AS \"from\", "
+                        + "floci_internal.super_field(doc, 'where') AS \"where\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.order, doc.from, doc.where FROM events", EVENTS));
 
         Set<TableRef> refs = RedshiftSuperSqlRewriter.extractTableReferences(
@@ -239,11 +239,11 @@ class RedshiftSuperSqlRewriterTest {
         assertEquals(
                 "SELECT floci_internal.super_field("
                         + "JSON_PARSE(floci_internal.super_to_text(floci_internal.super_field(doc, 'raw'))), 'a') "
-                        + "FROM events",
+                        + "AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT JSON_PARSE(doc.raw::varchar).a FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field((floci_internal.super_field(doc, 'a')), 'b') FROM events",
+                "SELECT floci_internal.super_field((floci_internal.super_field(doc, 'a')), 'b') AS \"b\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT (doc.a).b FROM events", EVENTS));
     }
 
@@ -283,7 +283,7 @@ class RedshiftSuperSqlRewriterTest {
 
         assertEquals(
                 "WITH c AS (SELECT DISTINCT ON (id) doc FROM events) "
-                        + "SELECT floci_internal.super_field(doc, 'a') FROM c",
+                        + "SELECT floci_internal.super_field(doc, 'a') AS \"a\" FROM c",
                 RedshiftSuperSqlRewriter.rewrite(
                         "WITH c AS (SELECT DISTINCT ON (id) doc FROM events) SELECT doc.a FROM c", EVENTS));
     }
@@ -298,5 +298,71 @@ class RedshiftSuperSqlRewriterTest {
         assertTrue(sql.contains("('MySchema', 'MyEvents')"));
         assertTrue(sql.contains("SELECT 'pg_temp', c.relname, a.attname"));
         assertTrue(sql.contains("n.nspname LIKE 'pg_temp_%'"));
+        assertTrue(sql.contains("ORDER BY s.nspname, s.relname, s.attnum"));
+    }
+
+    @Test
+    void coversReviewFindingsForNumericParenthesesCteAliasesAndQualifiers() {
+        // #5: numeric(p,s) passes precision and scale to super_to_numeric
+        assertEquals(
+                "SELECT (floci_internal.super_to_numeric(floci_internal.super_field(doc, 'n'), 2, 0))"
+                        + "::numeric(2,0) AS \"n\" FROM events",
+                RedshiftSuperSqlRewriter.rewrite("SELECT doc.n::numeric(2,0) FROM events", EVENTS));
+
+        // #7: parenthesized expression followed directly by postfix lax cast
+        assertEquals(
+                "SELECT floci_internal.super_to_text((floci_internal.super_field(doc, 'a'))) FROM events",
+                RedshiftSuperSqlRewriter.rewrite("SELECT (doc.a)::varchar FROM events", EVENTS));
+
+        // #8: case-sensitive quoted aliases
+        RedshiftSuperSqlRewriter.SuperColumnResolver quotedResolver = (schema, table) ->
+                "events".equals(table) ? Set.of("doc") : Set.of();
+        assertEquals(
+                "SELECT floci_internal.super_to_text(floci_internal.super_field(\"e\".doc, 'a')) AS \"a\", "
+                        + "\"E\".doc::varchar FROM events \"e\" JOIN other \"E\" ON \"e\".id = \"E\".id",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT \"e\".doc.a::varchar, \"E\".doc::varchar "
+                                + "FROM events \"e\" JOIN other \"E\" ON \"e\".id = \"E\".id",
+                        quotedResolver));
+
+        // #10: non-recursive CTE does not shadow base table of the same name
+        assertEquals(
+                Set.of(new TableRef(null, "events")),
+                RedshiftSuperSqlRewriter.extractTableReferences(
+                        "WITH events AS (SELECT doc.a AS a FROM events) SELECT a FROM events"));
+        assertEquals(
+                "WITH events AS (SELECT floci_internal.super_field(doc, 'a') AS a FROM events) SELECT a FROM events",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "WITH events AS (SELECT doc.a AS a FROM events) SELECT a FROM events", EVENTS));
+
+        // #11: alias column list renames derived SUPER column
+        assertEquals(
+                "SELECT floci_internal.super_field(sub.payload, 'a') AS \"a\" "
+                        + "FROM (SELECT doc FROM events) AS sub(payload)",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT sub.payload.a FROM (SELECT doc FROM events) AS sub(payload)", EVENTS));
+
+        // #12: multi-statement batch creating temp table before querying it
+        assertTrue(RedshiftSuperSqlRewriter.mightContainSuperNavigation(
+                "CREATE TEMP TABLE tmp_batch (id INT, doc SUPER); SELECT doc.k::varchar FROM tmp_batch"));
+        assertEquals(
+                "CREATE TEMP TABLE tmp_batch (id INT, doc SUPER); "
+                        + "SELECT floci_internal.super_to_text(floci_internal.super_field(doc, 'k')) "
+                        + "AS \"k\" FROM tmp_batch",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "CREATE TEMP TABLE tmp_batch (id INT, doc SUPER); SELECT doc.k::varchar FROM tmp_batch",
+                        RedshiftSuperSqlRewriter.SuperColumnResolver.EMPTY));
+
+        // #15: schema.table without navigation skips catalog probe
+        assertEquals(false, RedshiftSuperSqlRewriter.mightContainSuperNavigation("SELECT * FROM public.events"));
+
+        // #16: backslash escaping in generated SQL string literals
+        assertEquals("E'a\\\\b''c'", SuperCatalogLookup.sqlLiteral("a\\b'c"));
+
+        // #18: pg_catalog.json_parse replaces qualifier too
+        assertEquals(
+                "SELECT floci_internal.super_field(pg_catalog.json_parse('{\"a\":1}'), 'a') AS \"a\" FROM events",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "SELECT pg_catalog.json_parse('{\"a\":1}').a FROM events", EVENTS));
     }
 }
