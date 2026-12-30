@@ -3869,6 +3869,76 @@ class LambdaServiceTest {
                 .getFunctionVersion());
     }
 
+    @Test
+    void weightedAliasResolvesLegacyVersionsInTheCallersAccount() {
+        String account = "222222222222";
+        String name = "legacy-weighted";
+        LambdaFunctionStore store = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(account));
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(account));
+        LambdaService scoped = new LambdaService(store, new WarmPool(),
+                new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+                new RegionResolver(REGION, account), storageFactory);
+        for (String version : List.of("$LATEST", "1", "2")) {
+            LambdaFunction record = new LambdaFunction();
+            record.setFunctionName(name);
+            record.setFunctionArn("arn:aws:lambda:" + REGION + ":" + account + ":function:" + name);
+            record.setVersion(version);
+            record.setRole("arn:aws:iam::" + account + ":role/test-role");
+            store.save(REGION, record);
+        }
+        assertTrue(store.getForAccount("000000000000", REGION, name, "1").isEmpty());
+        assertEquals(Map.of("2", 0.1), scoped.createAlias(REGION, name, "live", "1", null,
+                Map.of("2", 0.1)).getRoutingConfig());
+    }
+
+    @Test
+    void deleteVersionRechecksAliasReferencesAfterWaitingForLock() throws Exception {
+        String name = "weighted-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        String first = service.publishVersion(REGION, name, "first").getVersion();
+        String second = service.publishVersion(REGION, name, "second").getVersion();
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> deletion;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                deletion = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.deleteFunction(REGION, name, second));
+                });
+                awaitBlockedOrDone(requester, deletion);
+                assertFalse(deletion.isDone());
+                service.createAlias(REGION, name, "live", first, null, Map.of(second, 0.1));
+            }
+            assertEquals("ResourceConflictException", deletion.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertEquals(second, service.getFunction(REGION, name, second).getVersion());
+    }
+
+    @Test
+    void createAliasRechecksFunctionAfterWaitingForConcurrentDeletion() throws Exception {
+        String name = "alias-function-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> creation;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                creation = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.createAlias(REGION, name, "live", "$LATEST", null, null));
+                });
+                awaitBlockedOrDone(requester, creation);
+                assertFalse(creation.isDone());
+                service.deleteFunction(REGION, name);
+            }
+            assertEquals("ResourceNotFoundException", creation.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertThrows(AwsException.class, () -> service.getAlias(REGION, name, "live"));
+    }
+
     private LambdaAlias aliasWithDescription(String functionName, String description) {
         service.createFunction(REGION, baseRequest(functionName));
         service.publishVersion(REGION, functionName, "first");

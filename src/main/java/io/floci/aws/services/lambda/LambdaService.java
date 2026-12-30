@@ -1549,21 +1549,21 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Deletion of aliases is not currently supported.", 400);
         }
         String name = fn.getFunctionName();
-        List<String> referencing = aliasStore == null ? List.of()
-                : aliasStore.list(region, name).stream()
-                        .filter(alias -> referencesVersion(alias, qualifier))
-                        .map(LambdaAlias::getName)
-                        .toList();
-        if (!referencing.isEmpty()) {
-            throw new AwsException("ResourceConflictException",
-                    "Unable to delete version because the following aliases reference it: "
-                            + referencing, 409);
-        }
-        Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
-        if (version.isEmpty()) {
-            return false;
-        }
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            List<String> referencing = aliasStore == null ? List.of()
+                    : aliasStore.list(region, name).stream()
+                            .filter(alias -> referencesVersion(alias, qualifier))
+                            .map(LambdaAlias::getName)
+                            .toList();
+            if (!referencing.isEmpty()) {
+                throw new AwsException("ResourceConflictException",
+                        "Unable to delete version because the following aliases reference it: "
+                                + referencing, 409);
+            }
+            Optional<LambdaFunction> version = functionStore.get(region, name, qualifier);
+            if (version.isEmpty()) {
+                return false;
+            }
             warmPool.deleteProvisionedQualifier(fn, qualifier);
             warmPool.drainEnvironment(version.get());
             synchronized (lockForPolicyMutation(fn.getFunctionArn())) {
@@ -3776,6 +3776,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaFunction fn = getFunction(region, functionName);
         functionName = fn.getFunctionName();
         synchronized (lockForConcurrencyOp(fn.getFunctionArn())) {
+            fn = getFunction(region, functionName);
             if (aliasStore != null && aliasStore.get(region, functionName, aliasName).isPresent()) {
                 throw new AwsException("ResourceConflictException", "Alias already exists: " + aliasName, 409);
             }
@@ -3829,9 +3830,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             throw new AwsException("InvalidParameterValueException",
                     "Weighted aliases require published function versions.", 400);
         }
-        return functionStore.getForAccount(ownerAccount(fn), region, fn.getFunctionName(), version)
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "Function version not found: " + fn.getFunctionName() + ":" + version, 404));
+        return targetResolver.resolveReadTarget(region, fn.getFunctionName(), version);
     }
 
     private static String normalizedDeadLetterTarget(LambdaFunction version) {
