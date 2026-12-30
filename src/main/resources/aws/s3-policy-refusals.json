@@ -75,6 +75,11 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/customer-profiles/delete-integration-removes-an-s3-flow-integration.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/customer-profiles/put-integration-with-a-flow-definition-is-read-listed-and-deleted.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/elasticache/serverless-snapshot-describe-export-delete.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/create-web-function-tag-count-stops-at-50-below-the-model-maximum.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/create-web-function-tag-key-length-1-to-128.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/create-web-function-tag-value-character-set.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/create-web-function-tag-value-length-0-to-256.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/create-web-function-timeout-seconds-range-3-to-900.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/resource-policy-and-tag-lifecycle.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/resource-policy-and-tags-isolated-across-functions.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/lambda-web/web-function-timestamps-are-rfc3339-strings.json",
@@ -107,7 +112,13 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes-3.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes-4.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/configuration-deletes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/copy-source-read-deny-across-own-buckets.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/csvcols-reference-hardened-download.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/deny-with-condition-bucket-policies.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/deny-with-condition-remaining-branches.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/explicit-deny-on-abort-of-an-absent-upload.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/explicit-deny-on-copy-destinations-and-well-formed-writes.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/explicit-deny-on-object-and-multipart-operations.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/inventory-destination-format-outside-its-enum-rejected.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/logging-and-location-2.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/logging-and-location.json",
@@ -119,6 +130,7 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3-bucket-logging-partition-date-source-vocabulary.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3w-bucket-metadata-agent-shapes.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/s3w-bucket-policy-deny-and-owner-guard.json",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3/unparsable-bodies-and-torrent-under-an-explicit-deny.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-grants-instance-resource-policy-lifecycle.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-lifecycle-and-policy.json",
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3control/access-point-policy-rejection-collapses-eight-causes-into-one-code.json",
@@ -130,8 +142,8 @@
       "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/wire/s3tables/table-bucket-access-logging-configuration.json"
     ],
     "fetcher": "tools/aws/fetch_s3_policy_refusals.py",
-    "botocore": "botocore 1.45.5 (installed package)",
-    "retrieved": "2026-12-26",
+    "botocore": "botocore 1.45.9 (installed package)",
+    "retrieved": "2026-12-29",
     "note": "Each kind of policy a page the S3 user guide's table of contents lists says is limited to a size (`limits`): the kind as the sentence names it, its first letter lower-cased, the size in KB, the sentences and the pages. Each refusal AWS's evaluation suite asserts of a bucket policy past a size the check defines, verified against real AWS (`refusals`): the operation as botocore's S3 model names it, the code, the message with that size written {limit}, the size and the checks. Each detail AWS's emulator records S3 sending beside a refusal of a statement, from the wire traffic of real AWS, and each detail S3 and S3 Control sent beside a refusal of a policy AWS's evaluation suite recorded (`details`): the service and the operation, the status, the code, the message and the detail, each value it names from the submitted document written {name}, or {NAME} where the detail holds it in capitals, and the values whose case no answer tells (`uncased`, a value capitals would not change in each). Each policy put the suite's recordings hold (`answers`): the recording's test, phase and step, the service and the operation, the bucket or access point, the policy, the values the recording leaves unbound written {{name}}, the status and, for a refusal, the code, the message and the detail."
   },
   "limits": [
@@ -808,6 +820,46 @@
       "status": 204
     },
     {
+      "id": "lambda-web-create-web-function-tag-count-stops-at-50-below-the-model-maximum#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LambdaReadsCode\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/server.zip\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-create-web-function-tag-key-length-1-to-128#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LambdaReadsCode\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/server.zip\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-create-web-function-tag-value-character-set#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LambdaReadsCode\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/server.zip\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-create-web-function-tag-value-length-0-to-256#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LambdaReadsCode\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/server.zip\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "lambda-web-create-web-function-timeout-seconds-range-3-to-900#setup#4",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket_name}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"LambdaReadsCode\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"lambda.amazonaws.com\"}, \"Action\": [\"s3:GetObject\", \"s3:GetObjectVersion\"], \"Resource\": \"arn:aws:s3:::{{bucket_name}}/server.zip\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"{{account}}\"}}}]}",
+      "status": 204
+    },
+    {
       "id": "lambda-web-resource-policy-and-tag-lifecycle#setup#4",
       "service": "s3",
       "operation": "PutBucketPolicy",
@@ -1310,11 +1362,99 @@
       "status": 204
     },
     {
+      "id": "s3-copy-source-read-deny-across-own-buckets#setup#10",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{src}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObject\", \"Resource\": [\"arn:aws:s3:::{{src}}\", \"arn:aws:s3:::{{src}}/*\"]}]}",
+      "status": 204
+    },
+    {
       "id": "s3-csvcols-reference-hardened-download#setup#5",
       "service": "s3",
       "operation": "PutBucketPolicy",
       "name": "sim2real-probe-csvcols-reference-hardened-{{name_token}}",
       "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"EnforceSSL\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": \"s3:*\", \"Resource\": [\"arn:aws:s3:::sim2real-probe-csvcols-reference-hardened-{{name_token}}\", \"arn:aws:s3:::sim2real-probe-csvcols-reference-hardened-{{name_token}}/*\"], \"Condition\": {\"Bool\": {\"aws:SecureTransport\": \"false\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-bucket-policies#task#20",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{p1}}\", \"arn:aws:s3:::{{p1}}/*\"], \"Condition\": {\"Null\": {\"s3:if-none-match\": \"true\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-bucket-policies#task#21",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p2}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{p2}}\", \"arn:aws:s3:::{{p2}}/*\"], \"Condition\": {\"Null\": {\"s3:if-match\": \"true\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-bucket-policies#task#22",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p3}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{p3}}\", \"arn:aws:s3:::{{p3}}/*\"], \"Condition\": {\"StringNotEquals\": {\"s3:x-amz-server-side-encryption\": \"AES256\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-bucket-policies#task#23",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p4}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:ListBucket\", \"Resource\": [\"arn:aws:s3:::{{p4}}\", \"arn:aws:s3:::{{p4}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:prefix\": \"private/\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-remaining-branches#task#16",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p1}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{p1}}\", \"arn:aws:s3:::{{p1}}/*\"], \"Condition\": {\"Null\": {\"s3:if-none-match\": \"true\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-remaining-branches#task#17",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p3}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{p3}}\", \"arn:aws:s3:::{{p3}}/*\"], \"Condition\": {\"StringNotEquals\": {\"s3:x-amz-server-side-encryption\": \"AES256\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-deny-with-condition-remaining-branches#task#18",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{p4}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:ListBucket\", \"Resource\": [\"arn:aws:s3:::{{p4}}\", \"arn:aws:s3:::{{p4}}/*\"], \"Condition\": {\"StringEquals\": {\"s3:prefix\": \"private/\"}}}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-explicit-deny-on-abort-of-an-absent-upload#setup#5",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:AbortMultipartUpload\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-explicit-deny-on-copy-destinations-and-well-formed-writes#setup#11",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{dst}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetBucketLocation\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d1\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:ListBucket\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d2\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutBucketLogging\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d3\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutBucketWebsite\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d4\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutInventoryConfiguration\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d5\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d6\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectAcl\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d7\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectLegalHold\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d8\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectRetention\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}, {\"Sid\": \"d9\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectTagging\", \"Resource\": [\"arn:aws:s3:::{{dst}}\", \"arn:aws:s3:::{{dst}}/*\"]}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-explicit-deny-on-object-and-multipart-operations#setup#7",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObject\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d1\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectAcl\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d2\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectAttributes\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d3\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectLegalHold\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d4\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectRetention\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d5\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectTagging\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d6\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectTorrent\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d7\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:ListMultipartUploadParts\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d8\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObject\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d9\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectLegalHold\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d10\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectRetention\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d11\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectTagging\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d12\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:RestoreObject\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
       "status": 204
     },
     {
@@ -1592,6 +1732,14 @@
       "operation": "PutBucketPolicy",
       "name": "{{bucket}}",
       "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"DenyListBucketToEveryone\", \"Effect\": \"Deny\", \"Principal\": \"*\", \"Action\": \"s3:ListBucket\", \"Resource\": \"arn:aws:s3:::{{bucket}}\"}]}",
+      "status": 204
+    },
+    {
+      "id": "s3-unparsable-bodies-and-torrent-under-an-explicit-deny#setup#6",
+      "service": "s3",
+      "operation": "PutBucketPolicy",
+      "name": "{{bucket}}",
+      "policy": "{\"Version\": \"2012-10-17\", \"Statement\": [{\"Sid\": \"d0\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:GetObjectTorrent\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d1\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutBucketLogging\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d2\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutBucketWebsite\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d3\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectLegalHold\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d4\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectRetention\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}, {\"Sid\": \"d5\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"{{caller_arn}}\"}, \"Action\": \"s3:PutObjectTagging\", \"Resource\": [\"arn:aws:s3:::{{bucket}}\", \"arn:aws:s3:::{{bucket}}/*\"]}]}",
       "status": 204
     },
     {

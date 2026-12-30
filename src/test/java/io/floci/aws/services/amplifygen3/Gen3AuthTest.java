@@ -49,7 +49,7 @@ class Gen3AuthTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final Gen3Branch branch = new Gen3Branch("000000000000", "us-east-1", "shop", "preview", "dev", "arn", "b1",
-            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null);
+            "dev", 0, Gen3Branch.READY, null, List.of(), null, null, null, null);
     private final Gen3AuthSidecar sidecar = mock(Gen3AuthSidecar.class);
     private final Gen3Databases databases = mock(Gen3Databases.class);
     private final Gen3BackendHost host = mock(Gen3BackendHost.class);
@@ -237,10 +237,23 @@ class Gen3AuthTest {
         assertTrue(unavailable.getEntity().toString().contains("DATABASE_UNAVAILABLE"));
     }
 
+    @Test
+    void onlyFlociSaysThatARequestWasSigned() {
+        ask(branch, Map.of("X-Signed", "true"));
+        assertNull(header("X-signed"));
+
+        ask(branch, Map.of(), true);
+        assertEquals(List.of("true"), header("X-signed"));
+    }
+
     private Response ask(Gen3Branch asked, Map<String, String> headers) {
+        return ask(asked, headers, false);
+    }
+
+    private Response ask(Gen3Branch asked, Map<String, String> headers, boolean signed) {
         return auth.answer(asked, new Call("GET", "b1.amplify-backend.floci.test", "/auth/get-session?a=b",
                 List.copyOf(headers.entrySet()), null, -1, Duration.ofSeconds(10)), null,
-                List.of("https://shop.amplify.app")).build();
+                List.of("https://shop.amplify.app"), signed).build();
     }
 
     private List<String> header(String name) {

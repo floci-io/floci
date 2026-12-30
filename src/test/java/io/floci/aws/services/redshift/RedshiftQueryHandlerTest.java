@@ -138,6 +138,7 @@ class RedshiftQueryHandlerTest {
     private EmulatorConfig config;
     private RedshiftIamDbUserResolver iamDbUserResolver;
     private RegionResolver regionResolver;
+    private RedshiftDynamoDbZeroEtlConsumer zeroEtlConsumer;
 
     @Test
     void resetClusterParameterGroupReturnsAwsQueryResponse() {
@@ -366,7 +367,38 @@ class RedshiftQueryHandlerTest {
         when(regionResolver.getAccountId()).thenReturn("acc");
         when(regionResolver.resolveRegionFromAuth(anyString())).thenReturn("us-east-1");
         when(regionResolver.partitionForRegion(anyString())).thenReturn("aws");
-        handler = new RedshiftQueryHandler(service, credentialBroker, config, iamDbUserResolver, regionResolver);
+        zeroEtlConsumer = mock(RedshiftDynamoDbZeroEtlConsumer.class);
+        handler = new RedshiftQueryHandlerBuilder().service(service).credentialBroker(credentialBroker)
+                .config(config).iamDbUserResolver(iamDbUserResolver).regionResolver(regionResolver)
+                .zeroEtlConsumer(zeroEtlConsumer).build();
+    }
+
+    @Test
+    void createIntegrationStartsPollingOnlyForAnIntegrationThatPolls() {
+        Integration polling = new Integration();
+        polling.setPollingEnabled(true);
+        Integration idle = new Integration();
+        when(service.createIntegration(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(polling).thenReturn(idle);
+
+        handler.handle("CreateIntegration", new MultivaluedHashMap<>());
+        handler.handle("CreateIntegration", new MultivaluedHashMap<>());
+
+        verify(zeroEtlConsumer).startPolling(polling);
+        verify(zeroEtlConsumer, never()).startPolling(idle);
+    }
+
+    @Test
+    void deleteIntegrationStopsPollingItsSource() {
+        Integration integration = new Integration();
+        integration.setIntegrationArn("integration-arn");
+        when(service.deleteIntegration(integration.getIntegrationArn())).thenReturn(integration);
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("IntegrationArn", integration.getIntegrationArn());
+
+        handler.handle("DeleteIntegration", params);
+
+        verify(zeroEtlConsumer).stopPolling(integration.getIntegrationArn());
     }
 
     private Cluster availableCluster(String id) {

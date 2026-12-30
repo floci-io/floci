@@ -398,6 +398,7 @@ public class GlueService {
             throw GlueErrors.databaseAlreadyExists();
         }
         database.setName(databaseName);
+        database.setCreateTime(Instant.now());
         database.setCatalogId(regionResolver.getAccountId());
         databaseStore.put(databaseName, database);
         if (tags != null && !tags.isEmpty()) {

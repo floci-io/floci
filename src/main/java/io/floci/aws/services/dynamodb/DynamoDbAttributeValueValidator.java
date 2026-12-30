@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Checks a wire-format AttributeValue the way AWS does before a request runs.
@@ -25,6 +26,8 @@ final class DynamoDbAttributeValueValidator {
     private static final String INVALID = "One or more parameter values were invalid: ";
 
     static final String FALSE_NULL = INVALID + "Null attribute value types must have the value of true";
+
+    static final String NULL_VALUE = "The supplied Item contains a null AttributeValue";
 
     // Rust's Debug format also escapes these Other_Grapheme_Extend characters.
     private static final Set<Integer> SPACING_GRAPHEME_EXTENDERS = Set.of(
@@ -98,9 +101,22 @@ final class DynamoDbAttributeValueValidator {
     // DynamoDB checks each attribute in full before the next one.
     private static void requireAttributesInReadOrder(JsonNode attributes, int levels) {
         NativeDynamoDbJsonHandler.inReadOrder(attributes).forEach((name, value) -> {
+            requireNamedValue(name, value);
             requireName(name);
             requireStorableInReadOrder(value, levels);
         });
+    }
+
+    static void requireNamedValue(String name, JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE + ": " + name + " is null");
+        }
+    }
+
+    static void requireValue(JsonNode value) {
+        if (value.isNull()) {
+            throw validationEx(NULL_VALUE);
+        }
     }
 
     static void requireName(String name) {
@@ -120,6 +136,7 @@ final class DynamoDbAttributeValueValidator {
 
     // DynamoDB reads a value from start to end and refuses the first fault it meets.
     private static void requireStorableInReadOrder(JsonNode value, int levels) {
+        requireValue(value);
         if (levels < 1) {
             throw validationEx(NESTED_BEYOND_LIMIT);
         }
@@ -134,18 +151,23 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // A number set is read in full before its members are compared by value.
+    // A number set without a null is read in full before its members are compared by value.
     private static String setProblem(String setType, JsonNode members) {
         if (members.isEmpty()) {
             return emptySetProblem(setType);
         }
         if ("NS".equals(setType)) {
+            if (holdsNull(members)) {
+                DynamoDbNumberUtils.requireNumberSetInReadOrder(members);
+            }
             for (JsonNode member : members) {
                 String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
                 }
             }
+        } else if (holdsNull(members)) {
+            return nullMemberProblem(setType);
         }
         List<JsonNode> held = DynamoDbSetOrder.orderAtFirstRepeat(setType, members);
         if (held == null) {
@@ -165,6 +187,28 @@ final class DynamoDbAttributeValueValidator {
             case "NS" -> "An number set  may not be empty";
             case "BS" -> "Binary sets should not be empty";
             default -> "An string set  may not be empty";
+        };
+    }
+
+    static void requireNoNullMember(String setType, JsonNode members) {
+        members.forEach(member -> requireNotNullMember(setType, member));
+    }
+
+    static void requireNotNullMember(String setType, JsonNode member) {
+        if (member.isNull()) {
+            throw validationEx(nullMemberProblem(setType));
+        }
+    }
+
+    private static boolean holdsNull(JsonNode members) {
+        return members.valueStream().anyMatch(JsonNode::isNull);
+    }
+
+    private static String nullMemberProblem(String setType) {
+        return INVALID + switch (setType) {
+            case "NS" -> "Numeric sets may not contain null";
+            case "BS" -> "Binary sets may not contain null or empty values";
+            default -> "An string set may not have a null string as a member";
         };
     }
 
@@ -273,17 +317,17 @@ final class DynamoDbAttributeValueValidator {
 
     static final String EMPTY_ATTRIBUTE_NAME = "Empty attribute name";
 
-    // A number fault, an empty number set and a repeated set member come without the start key.
+    // A number fault, a fault of a number set and a repeated set member come without the start key.
     static boolean olderValidatorNamesStartKey(String problem) {
-        return problem.startsWith("Supplied AttributeValue ")
+        return problem.startsWith("Supplied AttributeValue ") || problem.startsWith(NULL_VALUE)
                 || List.of(FALSE_NULL, EMPTY_ATTRIBUTE_NAME, NESTED_BEYOND_LIMIT, emptySetProblem("SS"),
-                        emptySetProblem("BS")).contains(problem);
+                        emptySetProblem("BS"), nullMemberProblem("SS"), nullMemberProblem("BS")).contains(problem);
     }
 
     // DynamoDB's newer validator gives up on a value that is anything but one type it knows.
     static boolean needsOlderValidator(JsonNode value) {
         if (!value.isObject()) {
-            return false;
+            return value.isNull();
         }
         if (value.size() != 1 || isUnknown(value.properties().iterator().next())) {
             return true;
@@ -298,7 +342,7 @@ final class DynamoDbAttributeValueValidator {
                 return true;
             }
         }
-        return false;
+        return Stream.of("SS", "NS", "BS").anyMatch(setType -> holdsNull(value.path(setType)));
     }
 
     // DynamoDB reads a null member as one it does not know.
@@ -346,7 +390,8 @@ final class DynamoDbAttributeValueValidator {
             requireBase64Text(value.get("B"));
         }
         if (value.has("BS")) {
-            value.get("BS").forEach(DynamoDbAttributeValueValidator::requireBase64Text);
+            value.get("BS").valueStream().filter(member -> !member.isNull())
+                    .forEach(DynamoDbAttributeValueValidator::requireBase64Text);
         }
         if (value.has("L")) {
             value.get("L").forEach(DynamoDbAttributeValueValidator::requireBase64);

@@ -1669,6 +1669,9 @@ public class Ec2ContainerManager {
         InstanceState pending = InstanceState.pending();
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
+            if (isLaunchCancelled(instance)) {
+                return;
+            }
             boolean setUpMetadataEndpoint = false;
             // A firewall helper's namespace outlives the workload, routes and all.
             boolean helperNamespace = false;
@@ -2531,6 +2534,9 @@ public class Ec2ContainerManager {
         // Queued behind the container's other lifecycle operations, so one reboot's re-armed watch
         // never sees the next reboot's restart.
         submitLifecycleOperation(containerId, () -> {
+            if (isLaunchCancelled(instance)) {
+                return;
+            }
             GuestExitWatch watch = replaceGuestExitWatch(instance, containerId);
             networkRestarting(instance);
             restartAndWatchForGuestShutdown(containerId, watch);

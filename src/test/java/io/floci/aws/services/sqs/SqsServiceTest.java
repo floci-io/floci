@@ -1528,6 +1528,35 @@ class SqsServiceTest {
                 "InvalidAttributeName", SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE);
     }
 
+    @ParameterizedTest
+    @CsvSource({"DeduplicationScope,group", "FifoThroughputLimit,perGroup"})
+    void setQueueAttributesRejectsUnsupportedFifoSettings(String attribute, String value) {
+        assertSetRefusedAndNothingStored("orders.fifo", Map.of(attribute, value, "VisibilityTimeout", "7"),
+                "InvalidAttributeValue", "Invalid value for the parameter " + attribute + ". Reason: not a supported value.");
+    }
+
+    @Test
+    void setQueueAttributesRejectsPerGroupThroughputWithDefaultOrExplicitQueueScope() {
+        for (Map<String, String> update : List.of(
+                Map.of("FifoThroughputLimit", "perMessageGroupId"),
+                Map.of("FifoThroughputLimit", "perMessageGroupId", "DeduplicationScope", "queue"))) {
+            assertSetRefusedAndNothingStored("orders.fifo", update,
+                    "InvalidAttributeValue", SqsFifoQueueRefusals.THROUGHPUT_PAIR);
+        }
+    }
+
+    @Test
+    void setQueueAttributesCanRestoreAbsentFifoSettingsOnStackRollback() {
+        String url = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1").getQueueUrl();
+        List<String> settings = List.of("DeduplicationScope", "FifoThroughputLimit");
+        Map<String, String> high = Map.of("DeduplicationScope", "messageGroup", "FifoThroughputLimit", "perMessageGroupId");
+        sqsService.setQueueAttributes(url, high, "us-east-1");
+        assertEquals(high, sqsService.getQueueAttributes(url, settings, "us-east-1"));
+
+        sqsService.setQueueAttributes(url, Map.of("DeduplicationScope", "", "FifoThroughputLimit", ""), "us-east-1");
+        assertEquals(Map.of(), sqsService.getQueueAttributes(url, settings, "us-east-1"));
+    }
+
     @Test
     void setQueueAttributesChecksDelaySecondsBeforeTheQueueType() {
         assertSetRefusedAndNothingStored("orders.fifo", Map.of("FifoQueue", "false", "DelaySeconds", "901"),

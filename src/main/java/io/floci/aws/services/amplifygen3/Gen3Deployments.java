@@ -580,6 +580,7 @@ public class Gen3Deployments implements Resettable {
     @Override
     public void afterReset() {
         resetFence.afterReset();
+        deployments.afterReset();
     }
 
     @Override

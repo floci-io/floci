@@ -445,6 +445,15 @@ class AmplifyGen3IntegrationTest {
                     404, "ResourceNotFoundException", missing);
             gen3().when().get("/branches/api-keys").then().statusCode(400);
 
+            // Nor is there anything to restore.
+            refused(gen3().queryParam("branchArn", arn).when().get("/branches/restore-window").then(), 404,
+                    "ResourceNotFoundException", missing);
+            refused(gen3().body("{\"BranchArn\":\"" + arn + "\",\"RestoreToTime\":1}").when()
+                    .post("/branches/restore").then(), 404, "ResourceNotFoundException", missing);
+            refused(gen3().when().get("/branches/restore-window").then(), 400, "ValidationException",
+                    "1 validation error detected: Value null at 'branchArn' failed to satisfy constraint: "
+                            + "Member must not be null");
+
             gen3().when().delete(app + "/backend").then().statusCode(200);
             gen3().when().delete(app + "/backend").then().statusCode(200);
             gen3().when().get(app).then().statusCode(200).body("Backend", nullValue());

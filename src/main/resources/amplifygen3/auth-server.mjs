@@ -47,6 +47,11 @@ const STEP_LIFETIME_MILLIS = 600_000;
 /** The wrong codes that lock a user whose only second step is the emailed code, and the time they are counted in. */
 const MAX_WRONG_CODES = 10;
 const WRONG_CODES_MILLIS = 900_000;
+const ADMIN = `${BASE_PATH}/admin/`;
+/** Set by Floci on a request that was signed with AWS credentials, which acts for no user. */
+const SIGNED = 'x-signed';
+const MAX_PAGE = 1000;
+const MAX_OFFSET = 1_000_000;
 /** The routes that create or use a passkey. */
 const PASSKEY_USE = /^\/auth\/passkey\/(generate|verify)-/;
 const ROUTE = /^\/instances\/([A-Za-z0-9-]+)(\/[^?]*)?(\?.*)?$/;
@@ -71,13 +76,14 @@ async function install() {
       ['install', `--before=${PACKAGES_AS_OF}`, '--ignore-scripts', '--no-audit', '--no-fund',
         '--omit=peer', '--save-exact', ...PACKAGES]);
   }
-  const [auth, migration, plugins, node, api, passkeys, pg] = await Promise.all([import('better-auth'),
+  const [auth, migration, plugins, node, api, passkeys, core, pg] = await Promise.all([import('better-auth'),
     import('better-auth/db/migration'), import('better-auth/plugins'), import('better-auth/node'),
-    import('better-auth/api'), import('@better-auth/passkey'), import('pg')]);
+    import('better-auth/api'), import('@better-auth/passkey'),
+    import('@better-auth/core/context'), import('pg')]);
   return { ...auth, ...migration, jwt: plugins.jwt, emailOTP: plugins.emailOTP,
-    magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth,
+    magicLink: plugins.magicLink, genericOAuth: plugins.genericOAuth, admin: plugins.admin,
     twoFactor: plugins.twoFactor, passkey: passkeys.passkey, APIError: api.APIError,
-    toNodeHandler: node.toNodeHandler, Pool: pg.default.Pool };
+    toNodeHandler: node.toNodeHandler, runWithTransaction: core.runWithTransaction, Pool: pg.default.Pool };
 }
 
 function trustedOrigins(own, request) {
@@ -190,7 +196,7 @@ function passkeys({ passkey, APIError }, { rpId, origins, appName }) {
 
 async function setUp({ baseURL, secret, database, options, plugins = {} }) {
   const loaded = await load();
-  const { betterAuth, getMigrations, jwt, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = loaded;
+  const { betterAuth, getMigrations, jwt, admin, emailOTP, magicLink, genericOAuth, toNodeHandler, Pool } = loaded;
   const send = emails(options);
   const pool = new Pool({ ...database, connectionTimeoutMillis: 10_000 });
   // One that waits in the pool when its database stops. The next query meets the error itself.
@@ -223,6 +229,7 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
         }),
       },
     }),
+    admin(),
     ...(plugins.magicLink ? [magicLink({ ...plugins.magicLink,
       sendMagicLink: (sent, context) => send.magicLink(sent, plugins.magicLink.disableSignUp, context) })] : []),
     ...(plugins.emailOtp ? [emailOTP({ ...plugins.emailOtp, sendVerificationOTP: send.emailOtp })] : []),
@@ -233,7 +240,8 @@ async function setUp({ baseURL, secret, database, options, plugins = {} }) {
   try {
     await (await getMigrations(all)).runMigrations();
     const auth = betterAuth(all);
-    const own = { base: new URL(baseURL).origin, origins: options.trustedOrigins ?? [],
+    const own = { pool, runWithTransaction: loaded.runWithTransaction, passwords: options.emailAndPassword ?? {},
+      base: new URL(baseURL).origin, origins: options.trustedOrigins ?? [],
       passkeyHost: plugins.passkey && !plugins.passkey.origins ? plugins.passkey.rpId : null };
     return { auth, pool, handle: toNodeHandler((request) => handle(auth, own, request)) };
   } catch (error) {
@@ -263,6 +271,12 @@ async function route(auth, settings, request, url) {
   if (request.method === 'GET' && url.pathname === OPENED) {
     return new Response('<!DOCTYPE html><html lang="en"><title>Link opened</title>'
       + '<p>The link worked. You can close this page.</p></html>', { headers: { 'content-type': 'text/html' } });
+  }
+  if (url.pathname.startsWith(ADMIN)) {
+    return (request.headers.has(SIGNED) ? administer : asAdmin)(auth, settings, request, url);
+  }
+  if (request.method === 'POST' && url.pathname === `${BASE_PATH}/revoke-session`) {
+    return revokeOwn(auth, request);
   }
   if (request.method === 'GET' && url.pathname === `${BASE_PATH}/ui/return`) {
     return leavePage(auth, settings, request, url);
@@ -437,6 +451,331 @@ async function take(auth, kind, secret) {
 }
 
 const identifier = (kind, secret) => `token-mode-${kind}:${createHash('sha256').update(secret).digest('hex')}`;
+
+/** A request that is refused, as the library answers one. */
+class Refusal extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const badRequest = (message) => new Refusal(400, 'VALIDATION_ERROR', message);
+const noUser = () => new Refusal(404, 'USER_NOT_FOUND', 'User not found');
+const taken = () => new Refusal(400, 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL',
+  'User already exists. Use another email.');
+const noSession = () => new Refusal(404, 'SESSION_NOT_FOUND', 'Session not found');
+
+function whole(params, name, max, usual) {
+  const sent = params.get(name);
+  if (sent !== null && (!/^\d{1,9}$/.test(sent) || Number(sent) > max)) {
+    throw badRequest(`${name} has to be a whole number from 0 to ${max}`);
+  }
+  return sent === null ? usual : Number(sent);
+}
+
+function oneOf(params, name, values, usual) {
+  const value = params.get(name) ?? usual;
+  if (value !== undefined && !values.includes(value)) {
+    throw badRequest(`${name} has to be one of ${values.join(', ')}`);
+  }
+  return value;
+}
+
+function words(body, name, max = Infinity) {
+  const value = body[name];
+  if (typeof value !== 'string' || !value || value.length > max) {
+    throw badRequest(`${name} has to be a string${max === Infinity ? '' : ` of up to ${max} characters`}`);
+  }
+  return value;
+}
+
+/** What an admin sets of a user, with an email in the form it is stored in. */
+function userData(data, names) {
+  if (typeof data !== 'object' || data === null || Array.isArray(data) || !Object.keys(data).length) {
+    throw badRequest('data has to be an object with what to set');
+  }
+  const unknown = Object.keys(data).find((name) => !names.includes(name));
+  if (unknown) {
+    throw badRequest(['banned', 'banReason', 'banExpires'].includes(unknown)
+      ? `${unknown} cannot be set here. Use ban-user and unban-user` : `${unknown} cannot be set`);
+  }
+  for (const [name, value] of Object.entries(data)) {
+    if (name === 'emailVerified' ? typeof value !== 'boolean'
+      : typeof value !== 'string' && !(name === 'image' && value === null)) {
+      throw badRequest(`${name} is of the wrong type`);
+    }
+  }
+  return data.email === undefined ? data : { ...data, email: address(data.email) };
+}
+
+function address(email) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Refusal(400, 'INVALID_EMAIL', 'Invalid email');
+  }
+  return email.toLowerCase();
+}
+
+function password(value, { minPasswordLength = 8, maxPasswordLength = 128 }) {
+  if (typeof value !== 'string' || value.length < minPasswordLength) {
+    throw new Refusal(400, 'PASSWORD_TOO_SHORT', 'Password too short');
+  }
+  if (value.length > maxPasswordLength) {
+    throw new Refusal(400, 'PASSWORD_TOO_LONG', 'Password too long');
+  }
+  return value;
+}
+
+async function unused(internalAdapter, email, id) {
+  const known = await internalAdapter.findUserByEmail(email);
+  if (known && known.user.id !== id) {
+    throw taken();
+  }
+  return known;
+}
+
+/** Ends the sessions of a user, and those the user started as another one. */
+async function signOut({ internalAdapter, adapter }, userId) {
+  await internalAdapter.deleteUserSessions(userId);
+  await adapter.deleteMany({ model: 'session', where: [{ field: 'impersonatedBy', value: userId }] });
+}
+
+async function inTransaction(pool, end, work) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query(end);
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** One statement, so that a user who cannot go keeps the sessions and accounts too. */
+async function removeUser(database, id) {
+  try {
+    const { rowCount } = await database.query('DELETE FROM "user" WHERE id = $1', [id]);
+    if (!rowCount) {
+      throw noUser();
+    }
+  } catch (error) {
+    if (error.code === '23503') {
+      throw new Refusal(409, 'USER_HAS_DEPENDENT_ROWS',
+        `The user still has rows in ${error.schema}.${error.table}. Delete or reassign them first.`);
+    }
+    throw error;
+  }
+}
+
+/** What an admin can do for a request that AWS credentials signed, by the paths of the client SDK. */
+const ADMIN_ROUTES = {
+  'POST create-user': async ({ body, internalAdapter, context, passwords, runWithTransaction }) => {
+    const { data = {}, role } = body;
+    const extra = Object.keys(data ?? {}).length ? userData(data, ['emailVerified', 'image', 'role']) : {};
+    const email = address(words(body, 'email'));
+    const name = words(body, 'name');
+    const secret = body.password === undefined ? null : password(body.password, passwords);
+    if (role !== undefined) {
+      words(body, 'role');
+    }
+    await unused(internalAdapter, email);
+    const hash = secret && await context.password.hash(secret);
+    return runWithTransaction(context.adapter, async () => {
+      const user = await internalAdapter.createUser({ emailVerified: false, ...extra, email, name,
+        role: role ?? extra.role ?? 'user' }, { method: 'admin' });
+      if (hash) {
+        await internalAdapter.linkAccount({ providerId: 'credential', accountId: user.id, userId: user.id,
+          password: hash });
+      }
+      return { user };
+    });
+  },
+  'GET list-users': async ({ params, pool }) => {
+    const limit = whole(params, 'limit', MAX_PAGE, 100);
+    const offset = whole(params, 'offset', MAX_OFFSET, 0);
+    const field = oneOf(params, 'searchField', ['email', 'name'], 'email');
+    const operator = oneOf(params, 'searchOperator', ['contains', 'starts_with'], 'contains');
+    const sortBy = oneOf(params, 'sortBy', ['createdAt', 'email', 'name']);
+    const direction = oneOf(params, 'sortDirection', ['asc', 'desc'], 'asc');
+    const value = params.get('searchValue') ?? '';
+    if (value.length > 256) {
+      throw badRequest('searchValue has to be a string of up to 256 characters');
+    }
+    const at = `strpos(lower("${field}"), lower($1))`;
+    const where = `WHERE $1 = '' OR ${at} ${operator === 'contains' ? '> 0' : '= 1'}`;
+    const { rows: [{ total }] } = await pool.query(`SELECT count(*)::int AS total FROM "user" ${where}`, [value]);
+    const { rows: users } = await pool.query(`SELECT id, name, email, "emailVerified", image, "createdAt", "updatedAt",
+      role, banned, "banReason", "banExpires" FROM "user" ${where}
+      ORDER BY ${sortBy ? `"${sortBy}" ${direction}, ` : ''}id LIMIT $2 OFFSET $3`, [value, limit, offset]);
+    return { users, total, limit, offset };
+  },
+  'GET get-user': async ({ params, internalAdapter }) => {
+    const user = await internalAdapter.findUserById(params.get('id') ?? '');
+    if (!user) {
+      throw noUser();
+    }
+    return { user };
+  },
+  'POST update-user': async ({ body, internalAdapter }) => {
+    const data = userData(body.data, ['name', 'image', 'email', 'emailVerified', 'role']);
+    const user = await internalAdapter.findUserById(words(body, 'userId'));
+    if (!user) {
+      throw noUser();
+    }
+    const moves = data.email !== undefined && data.email !== user.email;
+    if (moves) {
+      await unused(internalAdapter, data.email, user.id);
+    }
+    return { user: await internalAdapter.updateUser(user.id, { ...(moves ? { emailVerified: false } : {}), ...data }) };
+  },
+  'POST remove-user': async ({ body, pool, context }) => {
+    const id = words(body, 'userId');
+    await removeUser(pool, id);
+    await signOut(context, id);
+    return { success: true };
+  },
+  'POST set-user-password': async ({ body, pool, context, passwords }) => {
+    const userId = words(body, 'userId');
+    const hash = await context.password.hash(password(body.newPassword, passwords));
+    await inTransaction(pool, 'COMMIT', async (client) => {
+      // Holds the user, so that two of these at once do not both add a password.
+      const { rowCount: known } = await client.query('SELECT 1 FROM "user" WHERE id = $1 FOR UPDATE', [userId]);
+      if (!known) {
+        throw noUser();
+      }
+      const { rowCount: changed } = await client.query(`UPDATE account SET password = $2, "updatedAt" = now()
+        WHERE "userId" = $1 AND "providerId" = 'credential'`, [userId, hash]);
+      if (!changed) {
+        await client.query(`INSERT INTO account (id, "accountId", "providerId", "userId", password, "createdAt",
+          "updatedAt") VALUES ($3, $1, 'credential', $1, $2, now(), now())`,
+          [userId, hash, context.generateId({ model: 'account' })]);
+      }
+    });
+    return { status: true };
+  },
+  'GET list-sessions': ({ params, pool }) => sessions(pool, params),
+  'GET list-user-sessions': ({ params, pool }) => {
+    if (!params.get('userId')) {
+      throw badRequest('userId is missing');
+    }
+    return sessions(pool, params, params.get('userId'));
+  },
+  'POST revoke-user-sessions': async ({ body, context }) => {
+    await signOut(context, words(body, 'userId'));
+    return { success: true };
+  },
+  'POST revoke-session': async ({ body, context }) => {
+    const session = await sessionOf(context.adapter, words(body, 'token'));
+    if (!session) {
+      throw noSession();
+    }
+    await context.internalAdapter.deleteSession(session.token);
+    return { success: true };
+  },
+  'POST ban-user': async ({ body, context, internalAdapter }) => {
+    const userId = words(body, 'userId');
+    const banReason = body.banReason === undefined ? null : words(body, 'banReason', 1024);
+    if (!await internalAdapter.findUserById(userId)) {
+      throw noUser();
+    }
+    const user = await internalAdapter.updateUser(userId, { banned: true, banReason, banExpires: null });
+    await signOut(context, userId);
+    return { user };
+  },
+  'POST unban-user': async ({ body, internalAdapter }) => {
+    const userId = words(body, 'userId');
+    if (!await internalAdapter.findUserById(userId)) {
+      throw noUser();
+    }
+    return { user: await internalAdapter.updateUser(userId, { banned: false, banReason: null, banExpires: null }) };
+  },
+};
+
+async function sessions(pool, params, userId = null) {
+  const limit = whole(params, 'limit', MAX_PAGE, 100);
+  const offset = whole(params, 'offset', MAX_OFFSET, 0);
+  const where = 'WHERE $1::text IS NULL OR "userId" = $1';
+  const { rows: [{ total }] } = await pool.query(`SELECT count(*)::int AS total FROM session ${where}`, [userId]);
+  const { rows } = await pool.query(`SELECT id, token, "userId", "expiresAt", "createdAt", "updatedAt", "ipAddress",
+    "userAgent", "impersonatedBy" FROM session ${where} ORDER BY id LIMIT $2 OFFSET $3`, [userId, limit, offset]);
+  return { sessions: rows, total };
+}
+
+/** The session with a token or an ID. */
+async function sessionOf(adapter, value) {
+  return await adapter.findOne({ model: 'session', where: [{ field: 'token', value }] })
+    ?? adapter.findOne({ model: 'session', where: [{ field: 'id', value }] });
+}
+
+function refused(error) {
+  if (error.code === '23505' && error.table === 'user') {
+    return refused(taken());
+  }
+  if (error instanceof Refusal) {
+    return Response.json({ code: error.code, message: error.message }, { status: error.status });
+  }
+  throw error;
+}
+
+async function administer(auth, { pool, passwords, runWithTransaction }, request, url) {
+  const route = ADMIN_ROUTES[`${request.method} ${url.pathname.slice(ADMIN.length)}`];
+  if (!route) {
+    return Response.json({ code: 'NOT_FOUND', message: 'Not found' }, { status: 404 });
+  }
+  const context = await auth.$context;
+  try {
+    const body = request.method === 'POST' ? await request.json().catch(() => null) ?? {} : {};
+    return Response.json(await route({ params: url.searchParams, body, pool, passwords, context,
+      runWithTransaction, internalAdapter: context.internalAdapter }));
+  } catch (error) {
+    return refused(error);
+  }
+}
+
+async function mayRemove(auth, { headers }) {
+  const { success } = await auth.api.userHasPermission({ headers, body: { permissions: { user: ['delete'] } } })
+    .catch(() => ({}));
+  return success === true;
+}
+
+/** A signed-in user with the role of an admin asks the library itself. */
+async function asAdmin(auth, { pool }, request, url) {
+  const { userId } = await request.clone().json().catch(() => ({})) ?? {};
+  if (url.pathname === `${ADMIN}remove-user` && typeof userId === 'string' && await mayRemove(auth, request)) {
+    try {
+      // The library removes the sessions and accounts first, and would leave a user who has to stay without them.
+      await inTransaction(pool, 'ROLLBACK', (client) => removeUser(client, userId));
+    } catch (error) {
+      return refused(error);
+    }
+  }
+  const response = await auth.handler(request);
+  if (response.ok && userId && ['ban-user', 'remove-user', 'revoke-user-sessions']
+    .includes(url.pathname.slice(ADMIN.length))) {
+    await signOut(await auth.$context, userId);
+  }
+  return response;
+}
+
+/** The library takes the token of a session only, and says that it ended one when there was none. */
+async function revokeOwn(auth, request) {
+  const body = await request.clone().json().catch(() => null) ?? {};
+  const current = await auth.api.getSession({ headers: request.headers });
+  if (!current || typeof body.token !== 'string') {
+    return auth.handler(request);
+  }
+  const session = await sessionOf((await auth.$context).adapter, body.token);
+  if (session?.userId !== current.user.id) {
+    const { status, code, message } = noSession();
+    return Response.json({ code, message }, { status });
+  }
+  return auth.handler(new Request(request, { body: JSON.stringify({ token: session.token }) }));
+}
 
 /** Sends the browser from the managed page back to the app, whose address Floci has checked. */
 async function leavePage(auth, { origins: own, base }, request, url) {

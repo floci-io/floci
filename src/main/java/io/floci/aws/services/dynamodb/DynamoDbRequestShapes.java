@@ -43,6 +43,7 @@ public final class DynamoDbRequestShapes {
     private static final String UNKNOWN_ERROR = "UnknownError";
     private static final String SEARCH_VECTORS = "SearchVectors";
     private static final String ATTRIBUTE_VALUE = "AttributeValue";
+    private static final String TABLE_CREATION_PARAMETERS = "TableCreationParameters";
     // How the SearchVectors frontend names the type a null required member should have had.
     private static final Map<String, String> SEARCH_VECTORS_TYPE_NAMES = Map.of(
             "string", "a string", "list", "a sequence", "integer", "i32");
@@ -189,6 +190,20 @@ public final class DynamoDbRequestShapes {
     private static boolean dropNullMembers(ObjectNode structure) {
         structure.properties().removeIf(member -> member.getValue().isNull());
         return false;
+    }
+
+    /**
+     * An ImportTable request without the table parameters an import does not have, such as LocalSecondaryIndexes.
+     * DynamoDB ignores them.
+     */
+    static JsonNode withKnownTableParameters(JsonNode request) {
+        if (!request.path(TABLE_CREATION_PARAMETERS).isObject()) {
+            return request;
+        }
+        JsonNode copy = request.deepCopy();
+        ((ObjectNode) copy.get(TABLE_CREATION_PARAMETERS))
+                .retain(Holder.MODEL.shapes().get(TABLE_CREATION_PARAMETERS).members().keySet());
+        return copy;
     }
 
     /**
