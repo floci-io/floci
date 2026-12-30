@@ -63,7 +63,8 @@ public class AwsException extends RuntimeException {
         return httpStatus == 429
                 || code.contains("Throttl")
                 || code.contains("TooManyRequests")
-                || "ActiveStatementsExceededException".equals(code);
+                || "ActiveStatementsExceededException".equals(code)
+                || "ProvisionedThroughputExceededException".equals(code);
     }
 
     /**
