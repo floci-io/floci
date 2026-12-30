@@ -233,14 +233,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             + "|eipalloc|rtbassoc|subnet|fleet|cagw|dopt|eice|eigw|snap|vpce|acl|ami|cgw|eni|igw|key|nat|pcx|rtb|scr"
             + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final Pattern ZEROED_IGW_ID = Pattern.compile("igw-0+");
+    /** An id of the VPC family as AWS forms it. */
+    private static final Pattern WELL_FORMED_VPC_FAMILY_ID = wellFormedId("(vpc|subnet|igw|sg|rtb)");
     /** A volume id as AWS forms one; another is malformed rather than missing (measured). */
-    /** An id of the VPC family as AWS forms it: its prefix and 8 or 17 hex digits. */
-    private static final Pattern WELL_FORMED_VPC_FAMILY_ID =
-            Pattern.compile("^(vpc|subnet|igw|sg|rtb)-[0-9a-f]{8}([0-9a-f]{9})?$");
-    private static final Pattern WELL_FORMED_VOLUME_ID = Pattern.compile("^vol-[0-9a-f]{8}([0-9a-f]{9})?$");
+    private static final Pattern WELL_FORMED_VOLUME_ID = wellFormedId("vol");
     private static final Pattern TAGGABLE_RESOURCE_ID = Pattern.compile(TAGGABLE_RESOURCE_TYPES
             + "(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
     private static final Pattern TAGGABLE_RESOURCE_PREFIX = Pattern.compile(TAGGABLE_RESOURCE_TYPES);
+
+    /** An EC2 id as AWS forms it: {@code prefix} (a literal or an alternation), a hyphen and 8 or 17 hex digits. */
+    private static Pattern wellFormedId(String prefix) {
+        return Pattern.compile("^" + prefix + "-[0-9a-f]{8}([0-9a-f]{9})?$");
+    }
+
     private static final int MAX_USER_TAGS_PER_RESOURCE = 50;
     private static final int MAX_TAG_KEY_LENGTH = 128;
     private static final int MAX_TAG_VALUE_LENGTH = 256;
@@ -295,11 +300,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // The ASN AWS assigns when CreateTransitGateway omits Options.AmazonSideAsn.
     private static final long DEFAULT_AMAZON_SIDE_ASN = 64512L;
     private static final Pattern DEVICE_NAME_PATTERN = Pattern.compile("^(/dev/)?[a-zA-Z0-9/_-]+$");
-    private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = Pattern.compile("^tgw-[0-9a-f]{8}([0-9a-f]{9})?$");
-    private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN =
-            Pattern.compile("^tgw-rtb-[0-9a-f]{8}([0-9a-f]{9})?$");
-    private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN =
-            Pattern.compile("^tgw-attach-[0-9a-f]{8}([0-9a-f]{9})?$");
+    private static final Pattern TRANSIT_GATEWAY_ID_PATTERN = wellFormedId("tgw");
+    private static final Pattern TRANSIT_GATEWAY_ROUTE_TABLE_ID_PATTERN = wellFormedId("tgw-rtb");
+    private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN = wellFormedId("tgw-attach");
     private static final Set<String> ROUTE_TABLE_MEMBERSHIP_FILTER_NAMES =
             Set.of("resource-id", "resource-type", "transit-gateway-attachment-id");
     /**
@@ -8065,7 +8068,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /** An instance id as AWS forms one; another is malformed rather than missing (measured). */
-    private static final Pattern WELL_FORMED_INSTANCE_ID = Pattern.compile("^i-[0-9a-f]{8}([0-9a-f]{9})?$");
+    private static final Pattern WELL_FORMED_INSTANCE_ID = wellFormedId("i");
 
     /**
      * Refuses an instance id AWS wouldn't form with InvalidInstanceID.Malformed, as AWS refuses StopInstances'
