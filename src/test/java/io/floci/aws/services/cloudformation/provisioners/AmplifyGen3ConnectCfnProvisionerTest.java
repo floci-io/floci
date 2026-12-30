@@ -15,6 +15,7 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
@@ -50,8 +51,8 @@ class AmplifyGen3ConnectCfnProvisionerTest {
     private final RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
     private final Gen3Integrations integrations = services.integrations(s3, mock(DsqlService.class),
             mock(BedrockService.class), regions, new MutableClock());
-    private final Gen3NetworkConnectors connectors = services.connectors(mock(Ec2Service.class), regions,
-            new MutableClock());
+    private final Gen3NetworkConnectors connectors = services.connectors(mock(Ec2Service.class),
+            mock(ServiceRoleAuthorizer.class), regions, new MutableClock());
     private final AmplifyGen3ConnectCfnProvisioner provisioner = new AmplifyGen3ConnectCfnProvisioner(
             services.gen3(), connectors, integrations, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
     private final CloudFormationTemplateEngine engine =

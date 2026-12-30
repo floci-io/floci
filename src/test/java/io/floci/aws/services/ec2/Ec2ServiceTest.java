@@ -1517,7 +1517,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsListsOnlyTheRequestRegionsTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String east = service.createVpc("us-east-1", "10.80.0.0/16", false).getVpcId();
         String west = service.createVpc("eu-west-1", "10.81.0.0/16", false).getVpcId();
         service.createTags("us-east-1", List.of(east), List.of(new Tag("Team", "east")));
@@ -1532,7 +1532,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsWildcardsMatchLineTerminatorsAndStayLinear() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.82.0.0/16", false).getVpcId();
         service.createTags("us-east-1", List.of(vpcId),
                 List.of(new Tag("Note", "first\nsecond"), new Tag("Long", "a".repeat(256))));
@@ -1548,7 +1548,7 @@ class Ec2ServiceTest {
 
     @Test
     void describeTagsRefusesEverySentMaxResultsOutsideTheRangeAndEndsOnAPastTheEndToken() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         for (int maxResults : new int[] {0, -1, 4, 1001}) {
             AwsException error = assertThrows(AwsException.class,
                     () -> service.describeTags("us-east-1", List.of(), maxResults, null));
@@ -1563,7 +1563,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagsCarryTheResourceTypeOfImagesVolumesSnapshotsAclsPeeringsAndSpotRequests() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Map<String, String> expected = Map.of(
                 "ami-0abc12345678", "image", "vol-0abc12345678", "volume", "snap-0abc12345678", "snapshot",
                 "acl-0abc12345678", "network-acl", "pcx-0abc12345678", "vpc-peering-connection",
@@ -1584,7 +1584,7 @@ class Ec2ServiceTest {
      */
     @Test
     void aGp2VolumeHoldsItsBaselineIopsAtItsSize() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         Volume untyped = service.createVolume("us-east-1", "us-east-1a", null, 1, false, 0, null, null, List.of());
         Volume large = service.createVolume("us-east-1", "us-east-1a", null, 40, false, 0, null, null, List.of());
@@ -1611,7 +1611,7 @@ class Ec2ServiceTest {
     /** A gp3 volume created without IOPS reports AWS's baseline, 3000 IOPS and 125 MiB/s (measured); given ones stay. */
     @Test
     void aGp3VolumeCreatedWithoutIopsReportsTheBaseline() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         Volume baseline = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 0, null, null, List.of());
         Volume provisioned = service.createVolume("us-east-1", "us-east-1a", "gp3", 8, false, 4000, 250, null,
@@ -1627,7 +1627,7 @@ class Ec2ServiceTest {
 
     @Test
     void volumeTagsGivenAtCreationAreListedByDescribeTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Volume volume = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage")));
 
@@ -1641,7 +1641,7 @@ class Ec2ServiceTest {
     @Test
     void tagsStoredByBareIdMoveUnderTheirResourcesRegionAndOrphansAreDropped() {
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
         String vpcId = service.createVpc("eu-west-1", "10.82.0.0/16", false).getVpcId();
         tagStore.put(vpcId, new ArrayList<>(List.of(new Tag("Team", "legacy"))));
         tagStore.put("vpc-0000dead0000", new ArrayList<>(List.of(new Tag("Team", "orphan"))));
@@ -1656,7 +1656,7 @@ class Ec2ServiceTest {
 
     @Test
     void volumeTagChangesShowInDescribeVolumes() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String volumeId = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage"))).getVolumeId();
 
@@ -1669,7 +1669,7 @@ class Ec2ServiceTest {
 
     @Test
     void eachSideOfACrossRegionPeeringConnectionSeesItsOwnTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.83.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.84.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -1684,7 +1684,7 @@ class Ec2ServiceTest {
 
     @Test
     void aPeeringConnectionGivesTheVpcOfTheSideItsDescribedMemberNames() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -1713,7 +1713,7 @@ class Ec2ServiceTest {
 
     @Test
     void aDeletedVolumesTagsAreNoLongerListed() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String volumeId = service.createVolume("us-east-1", "us-east-1a", "gp3", 8,
                 false, 0, null, null, List.of(new Tag("Team", "storage"))).getVolumeId();
         service.createTags("us-east-1", List.of(volumeId), List.of(new Tag("Env", "dev")));
@@ -1725,7 +1725,7 @@ class Ec2ServiceTest {
 
     @Test
     void aRootVolumeDeletedOnTerminationTakesItsTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Instance inst = service.runInstances("us-east-1", "ami-1234567890abcdef0", "t3.micro",
                 1, 1, null, List.of(), null, null, List.of(), null, null).getInstances().getFirst();
         String rootVolumeId = inst.getRootVolumeId();
@@ -1740,7 +1740,7 @@ class Ec2ServiceTest {
 
     @Test
     void deletingAPeeringConnectionRemovesBothSidesTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String eastVpc = service.createVpc("us-east-1", "10.89.0.0/16", false).getVpcId();
         String westVpc = service.createVpc("eu-west-1", "10.90.0.0/16", false).getVpcId();
         String pcxId = service.createVpcPeeringConnection("us-east-1", eastVpc, westVpc, null, "eu-west-1",
@@ -1802,7 +1802,7 @@ class Ec2ServiceTest {
     @Test
     void regionlessLookupFilesClusterNodeTagsUnderTheNodesRegion() {
         AccountAwareStorageBackend<List<Tag>> tagStore = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-tags.json", tagStore)));
         String nodeId = "i-0de0000000000002b";
         tagStore.put(nodeId, new ArrayList<>(List.of(new Tag("Team", "node"))));
         service.migrateTagsToRegionKeys();
@@ -1833,7 +1833,7 @@ class Ec2ServiceTest {
 
     @Test
     void createTagsOnAnotherRegionsVpcIsNotFoundAndWritesNothing() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String east = service.createVpc("us-east-1", "10.85.0.0/16", false).getVpcId();
         String west = service.createVpc("eu-west-1", "10.86.0.0/16", false).getVpcId();
 
@@ -1847,7 +1847,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagWritesRejectMissingAndMalformedIds() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         List<Tag> tag = List.of(new Tag("Team", "x"));
 
         assertEquals("MissingParameter", assertThrows(AwsException.class,
@@ -1865,7 +1865,7 @@ class Ec2ServiceTest {
 
     @Test
     void aWellFormedIdOfAnUnmodelledTypeIsTagged() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
 
         List<String> ids = List.of("vgw-0123456789abcdef0", "vgw-01234567", "vpce-svc-0123456789abcdef0",
                 "eni-attach-0123456789abcdef0", "vpc-cidr-assoc-01234567", "subnet-cidr-assoc-0123456789abcdef0",
@@ -1882,7 +1882,7 @@ class Ec2ServiceTest {
 
     @Test
     void theDefaultVpcsSeededResourcesTakeTags() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         Map<String, List<String>> isDefault = Map.of("is-default", List.of("true"));
         String vpcId = service.describeVpcs("us-east-1", List.of(), isDefault).getFirst().getVpcId();
         Map<String, List<String>> inVpc = Map.of("vpc-id", List.of(vpcId));
@@ -1921,7 +1921,7 @@ class Ec2ServiceTest {
 
     @Test
     void aResourceTakesFiftyUserTagsAndAwsTagsDoNotCount() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.87.0.0/16", false).getVpcId();
         service.createSystemTags("us-east-1", List.of(vpcId), List.of(new Tag("aws:cloudformation:stack-name", "s")));
         List<Tag> fifty = new ArrayList<>();
@@ -1940,7 +1940,7 @@ class Ec2ServiceTest {
 
     @Test
     void tagKeysAndValuesAreLimitedTo128And256Characters() {
-        Ec2Service service = tagTestService(new InMemoryStorageFactory());
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory());
         String vpcId = service.createVpc("us-east-1", "10.88.0.0/16", false).getVpcId();
 
         service.createTags("us-east-1", List.of(vpcId), List.of(new Tag("k".repeat(128), "v".repeat(256))));
@@ -1983,7 +1983,7 @@ class Ec2ServiceTest {
         assertEquals("The maximum number of Tags for a resource has been reached.", overLimit.getMessage());
     }
 
-    private static Ec2Service tagTestService(StorageFactory storageFactory) {
+    private static Ec2Service serviceWithStorage(StorageFactory storageFactory) {
         return new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storageFactory);
     }
@@ -2208,6 +2208,34 @@ class Ec2ServiceTest {
         String state = service.describeInstances("us-east-1", List.of(instanceId), Map.of())
                 .getFirst().getInstances().getFirst().getState().getName();
         assertTrue(Set.of("pending", "running").contains(state), "instance was touched: " + state);
+    }
+
+    @Test
+    void networkInterfaceFiltersReadTheStoredAttachmentAttributes() {
+        String interfaceOwner = "000000000000";
+        String instanceOwner = "111111111111";
+        String region = "us-east-1";
+        AccountAwareStorageBackend<NetworkInterface> interfaces = AccountAwareStorageBackend.inMemory(interfaceOwner);
+        Ec2Service service = serviceWithStorage(
+                new InMemoryStorageFactory(Map.of("ec2-network-interfaces.json", interfaces)));
+        NetworkInterface eni = new NetworkInterface();
+        eni.setNetworkInterfaceId("eni-11111111");
+        eni.setOwnerId(interfaceOwner);
+        NetworkInterfaceAttachment attachment = new NetworkInterfaceAttachment();
+        attachment.setInstanceOwnerId(instanceOwner);
+        attachment.setDeviceIndex(2);
+        attachment.setDeleteOnTermination(false);
+        eni.setAttachment(attachment);
+        interfaces.putForAccount(interfaceOwner, region + "::" + eni.getNetworkInterfaceId(), eni);
+
+        Map<String, List<String>> filters = Map.of("attachment.instance-owner-id", List.of(instanceOwner),
+                "attachment.device-index", List.of("2"), "attachment.delete-on-termination", List.of("false"));
+        assertEquals(List.of(eni.getNetworkInterfaceId()), service.describeNetworkInterfaces(region, List.of(), filters)
+                .networkInterfaces().stream().map(NetworkInterface::getNetworkInterfaceId).toList());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.instance-owner-id", List.of(interfaceOwner))).networkInterfaces().isEmpty());
+        assertTrue(service.describeNetworkInterfaces(region, List.of(),
+                Map.of("attachment.attach-time", List.of("*"))).networkInterfaces().isEmpty());
     }
 
     @Test
@@ -3549,7 +3577,7 @@ class Ec2ServiceTest {
         ParkingStore<Instance> instancesStore = new ParkingStore<>();
         AccountAwareStorageBackend<Instance> instancesBackend =
                 new AccountAwareStorageBackend<>(instancesStore, null, "000000000000");
-        Ec2Service service = tagTestService(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-instances.json", instancesBackend)));
         String subnetId = service.describeSubnets("us-east-1", List.of(), Map.of()).getFirst().getSubnetId();
         String eniId = service.createNetworkInterface("us-east-1", subnetId, null,
                 null, List.of(), List.of(), List.of()).getNetworkInterfaceId();
@@ -4690,7 +4718,7 @@ class Ec2ServiceTest {
         ParkingStore<LaunchTemplate> parking = new ParkingStore<>();
         AccountAwareStorageBackend<LaunchTemplate> store =
                 new AccountAwareStorageBackend<>(parking, null, "000000000000");
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", store)));
         LaunchTemplate template = service.createLaunchTemplate(
                 "us-east-1", "deleted-while-resolving", new LaunchTemplateData(), List.of());
@@ -11646,7 +11674,7 @@ class Ec2ServiceTest {
     @Test
     void templateResolutionCopiesVersionBeforeConcurrentDeletion() throws Exception {
         AccountAwareStorageBackend<LaunchTemplate> templates = AccountAwareStorageBackend.inMemory("000000000000");
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", templates)));
         LaunchTemplateData first = new LaunchTemplateData();
         first.setImageId("ami-first");
@@ -11743,7 +11771,7 @@ class Ec2ServiceTest {
     void versionDeletionRetainsSelectorErrorAfterTemplateDisappears(boolean byId) {
         AccountAwareStorageBackend<LaunchTemplate> templates = spy(
                 AccountAwareStorageBackend.<LaunchTemplate>inMemory("000000000000"));
-        Ec2Service service = tagTestService(
+        Ec2Service service = serviceWithStorage(
                 new InMemoryStorageFactory(Map.of("ec2-launch-templates.json", templates)));
         LaunchTemplate template = service.createLaunchTemplate("us-east-1", "stale-selector",
                 new LaunchTemplateData(), List.of());

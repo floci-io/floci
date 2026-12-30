@@ -453,6 +453,9 @@ public class AmplifyGen3Controller {
         ArrayNode variables = node.putArray("EnvironmentVariables");
         deployment.variables().entrySet().forEach(variable -> variables.add(variableNode(variable)));
         addSteps(node.putObject("Steps"), deployment);
+        if (deployment.role() != null && deployment.role().sessionPolicy() != null) {
+            node.put("SessionPolicy", deployment.role().sessionPolicy());
+        }
         if (deployment.backend() != null) {
             addBackend(node, deployment);
         }
@@ -1121,8 +1124,9 @@ public class AmplifyGen3Controller {
     }
 
     private ObjectNode connectorSummaryNode(Gen3NetworkConnector connector) {
-        return object().put("NetworkConnectorName", connector.name()).put("NetworkConnectorArn", connector.arn())
-                .put("Status", Gen3NetworkConnector.ACTIVE);
+        ObjectNode node = object().put("NetworkConnectorName", connector.name())
+                .put("NetworkConnectorArn", connector.arn()).put("Status", connector.status());
+        return connector.failure() == null ? node : node.put("StatusReason", connector.failure());
     }
 
     private ObjectNode connectorNode(Gen3NetworkConnector connector) {

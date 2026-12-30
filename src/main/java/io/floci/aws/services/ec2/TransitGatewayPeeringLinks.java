@@ -171,7 +171,7 @@ final class TransitGatewayPeeringLinks {
             Network existing = dockerClient.inspectNetworkCmd().withNetworkId(name).exec();
             Optional<Cidr4> block = subnets(existing).stream().findFirst();
             if (block.isEmpty() || !ours(existing)) {
-                LOG.warnv("Transit gateway peering attachment {0} carries no traffic: a network that isn't its link is "
+                LOG.warnv("Transit gateway peering attachment {0} carries no traffic: a network that isn''t its link is "
                         + "named {1}; remove that network for the attachment to carry traffic", attachmentId, name);
                 return Optional.empty();
             }

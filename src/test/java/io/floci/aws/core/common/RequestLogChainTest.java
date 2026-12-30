@@ -65,6 +65,7 @@ class RequestLogChainTest {
         assertThat(RequestLogFilter.class.getAnnotation(Priority.class).value(), equalTo(1000));
         assertFalse(RequestLogBodyFilter.class.isAnnotationPresent(PreMatching.class));
         assertThat(RequestLogBodyFilter.class.getAnnotation(Priority.class).value(), equalTo(1));
+        assertThat(QueryNameFilter.class.getAnnotation(Priority.class).value(), equalTo(2));
     }
 
     @Test

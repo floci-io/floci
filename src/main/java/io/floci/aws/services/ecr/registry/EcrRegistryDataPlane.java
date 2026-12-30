@@ -421,7 +421,7 @@ public class EcrRegistryDataPlane {
             // and nothing of its challenge reaches the client. Each Floci gives the registry it starts or adopts its
             // own credential, so another Floci on this Docker daemon with the same resource namespace, which shares
             // the registry's name, takes it over; a restart of this one takes it back.
-            LOG.warnv("The ECR backing registry refused this Floci's credential for {0}. Another Floci on this Docker"
+            LOG.warnv("The ECR backing registry refused this Floci''s credential for {0}. Another Floci on this Docker"
                     + " daemon with the same floci.docker.resource-namespace may have taken the registry over; give each"
                     + " Floci its own namespace, and restart this one to take it back", request.storageRepositoryName());
             registryUnavailable(context);

@@ -157,6 +157,25 @@ that allows your Amazon Redshift cluster or Amazon Redshift Serverless workgroup
    "Resource": "arn:aws:s3:::amzn-s3-demo-bucket"}]}</code></pre>"""
 
 
+CONNECTOR = f.ROLE_GUIDES["amplifygen3"][0] + "customize-your-app-vpc.html"
+CONNECTOR_SAYS = "An IAM role, called the operator role, that Amplify assumes to create network interfaces."
+CONNECTOR_ROLE = f"""<p>{CONNECTOR_SAYS}</p>
+<pre class="programlisting"><code class="json">{{"Version": "2012-10-17", "Statement": [{{"Effect": "Allow",
+   "Principal": {{"Service": "network-connectors.amplifygen3.amazonaws.com"}}, "Action": "sts:AssumeRole"}}]}}</code></pre>
+<pre class="programlisting"><code class="json">{{"Version": "2012-10-17", "Statement": [{{"Effect": "Allow",
+   "Action": "ec2:CreateNetworkInterface", "Resource": ["arn:aws:ec2:<region>:<account>:subnet/*"]}}]}}</code></pre>"""
+CONNECTOR_POLICY = {"page": CONNECTOR, "actions": ["ec2:CreateNetworkInterface"],
+                    "resources": ["arn:aws:ec2:<region>:<account>:subnet/*"]}
+HOSTING_GUIDE = f.GUIDES[4]
+DEPLOYING = HOSTING_GUIDE + "deploy-with-sdks.html"
+DEPLOY_POLICY = """<pre class="programlisting"><code class="json">{"Version":"2012-10-17", "Statement": [
+  {"Effect": "Allow", "Principal": {"Service": "amplify.amazonaws.com"}, "Action": "s3:GetObject",
+   "Resource": "arn:aws:s3:::amzn-s3-demo-website-bucket/prefix/*"}]}</code></pre>"""
+
+LOGS_GUIDE = f.GUIDES[5]
+DELIVERING = LOGS_GUIDE + "AWS-logs-infrastructure-V2-S3.html"
+
+
 def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
     site = {url: IAM if "IAM" in url else SES.replace("ses.amazonaws.com", "s3.amazonaws.com") for url in f.PAGES}
     site.update({GUIDE + "toc-contents.json": TOC, RECEIVING: ses, FIREHOSE: ROLE, f.TOPIC_KEYS_PAGE: topic_keys,
@@ -168,6 +187,12 @@ def pages(ses: str = SES, topic_keys: str = TOPIC_KEYS) -> dict[str, str]:
                  SPECTRUM: "<title>Chaining</title><p>You can chain a maximum of 10 roles.</p>", ATTACHING: ATTACHED,
                  f.DELEGATION_PAGE: f"<p>{f.DELEGATION} For example, you can't add cross-account access.</p>",
                  STREAMING: STREAMING_ROLE,
+                 f.GUIDES[3] + "toc-contents.json": json.dumps({"contents": [{"href": CONNECTOR.split("/")[-1]}]}),
+                 CONNECTOR: CONNECTOR_ROLE.replace("<region>", "&lt;region&gt;").replace("<account>", "&lt;account&gt;"),
+                 HOSTING_GUIDE + "toc-contents.json": json.dumps({"contents": [{"href": DEPLOYING.split("/")[-1]}]}),
+                 DEPLOYING: DEPLOY_POLICY,
+                 LOGS_GUIDE + "toc-contents.json": json.dumps({"contents": [{"href": DELIVERING.split("/")[-1]}]}),
+                 DELIVERING: DEPLOY_POLICY.replace("amplify.", "delivery.logs.").replace("GetObject", "PutObject"),
                  SCRIPT: '<pre>export PRINCIPAL=ses.amazonaws.com\necho {"broken"</pre>',
                  "https://docs.aws.amazon.com/ses/latest/dg/configure-sns-notifications.html#encrypted":
                      '<link rel="canonical" href="https://docs.aws.amazon.com/ses/latest/dg/'
@@ -192,7 +217,7 @@ def test_copies_every_statement_allowing_a_service_principal_as_the_page_gives_i
 def test_reads_the_pages_a_guide_lists_skipping_a_script_that_names_a_service_principal():
     document = f.build(pages().__getitem__)
     assert {grant["page"] for grant in document["grants"]} - set(f.PAGES) == {
-        RECEIVING, FIREHOSE, COLLECTOR, AUDIT}
+        RECEIVING, FIREHOSE, COLLECTOR, AUDIT, CONNECTOR, DEPLOYING, DELIVERING}
     assert [grant for grant in document["grants"] if grant["page"] == SCRIPT] == []
 
 
@@ -284,7 +309,8 @@ def test_copies_the_role_policy_a_page_gives_beside_its_trust_with_the_source_th
     assert f.build(pages().__getitem__)["rolePolicies"] == [
         {"page": FIREHOSE, "service": "ses", "actions": ["firehose:PutRecordBatch"],
          "resources": ["arn:aws:firehose:us-east-1:111122223333:deliverystream/delivery-stream-name"],
-         "sources": ["arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"]}]
+         "sources": ["arn:aws:ses:delivery-region:111122223333:configuration-set/set-name"]},
+        dict(CONNECTOR_POLICY, service="network-connectors.amplifygen3", sources=[])]
     assert f.read_role_policies(RECEIVING, SES) == []
 
 
@@ -562,8 +588,8 @@ def test_the_vendored_file_gives_the_roles_a_scraper_assumes():
     assert {grant["page"] for grant in vendored["grants"] if grant["service"] == "scraper.aps"} == {
         AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
         AMP_GUIDE + "prom-opensearch-integration.html"}
-    assert {grant["page"] for grant in vendored["awsPrincipalGrants"]
-            if any("sts:ExternalId" in conditioned for conditioned in grant["conditions"].values())} == {
+    assert {grant["page"] for grant in vendored["awsPrincipalGrants"] if grant["page"].startswith(AMP_GUIDE)
+            and any("sts:ExternalId" in conditioned for conditioned in grant["conditions"].values())} == {
         AMP_GUIDE + "AMP-collector-how-to.html", AMP_GUIDE + "prom-msk-integration.html",
         AMP_GUIDE + "prom-opensearch-integration.html"}
 
@@ -581,7 +607,8 @@ def test_copies_the_statements_of_the_role_a_guides_page_says_its_service_uses_w
         {"page": STREAMING, "service": "redshift", "actions": ["kinesis:GetRecords", "kinesis:ListShards"],
          "resources": ["arn:aws:kinesis:*:111122223333:stream/*"], "sentence": STREAMING_SAYS},
         {"page": STREAMING, "service": "redshift", "actions": ["kinesis:ListStreams"], "resources": ["*"],
-         "sentence": STREAMING_SAYS}]
+         "sentence": STREAMING_SAYS},
+        dict(CONNECTOR_POLICY, service="amplifygen3", sentence=CONNECTOR_SAYS)]
     # What such a page lets the service do on a resource is of another subject than the pages `grants` is read from.
     assert not any(grant["page"] == STREAMING for grant in built["grants"])
 

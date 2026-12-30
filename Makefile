@@ -1504,6 +1504,11 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_rds_data_secret_permissions.py \
 	tools/aws/sources/vended-log-delivery-permissions.json tools/aws/fetch_vended_log_delivery_permissions.py \
 	tools/aws/test_fetch_vended_log_delivery_permissions.py \
+	tools/aws/sources/wafv2-association-permissions.json tools/aws/fetch_wafv2_association_permissions.py \
+	tools/aws/test_fetch_wafv2_association_permissions.py \
+	tools/aws/sources/amplifygen3-integration-permissions.json \
+	tools/aws/fetch_amplifygen3_integration_permissions.py \
+	tools/aws/test_fetch_amplifygen3_integration_permissions.py \
 	tools/aws/sources/secretsmanager-kms-permissions.json tools/aws/fetch_secretsmanager_kms_permissions.py \
 	tools/aws/test_fetch_secretsmanager_kms_permissions.py \
 	tools/aws/sources/ssm-kms-permissions.json tools/aws/fetch_ssm_kms_permissions.py \

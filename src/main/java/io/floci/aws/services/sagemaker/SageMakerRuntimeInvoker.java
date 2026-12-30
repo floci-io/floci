@@ -173,7 +173,7 @@ public class SageMakerRuntimeInvoker {
         try (body) {
             return new String(body.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            LOG.debugv("The container's error broke off: {0}", e.getMessage());
+            LOG.debugv("The container''s error broke off: {0}", e.getMessage());
             return "";
         } finally {
             deadline.cancel(false);

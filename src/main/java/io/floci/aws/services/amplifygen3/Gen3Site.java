@@ -1,5 +1,6 @@
 package io.floci.aws.services.amplifygen3;
 
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplifygen3.Gen3SiteRules.Route;
@@ -113,13 +114,20 @@ public class Gen3Site {
 
     /** Looked up in every account, since a visitor signs nothing. */
     Optional<Hosted> hosted(String host) {
-        Matcher site = HOST.matcher(host.toLowerCase(Locale.ROOT));
-        if (!site.matches()) {
-            return domains.serving(host.replaceFirst(":\\d+$", "")).map(this::hosted);
+        String name = host.toLowerCase(Locale.ROOT);
+        if (name.contains(".amplify.")) {
+            Matcher site = HOST.matcher(name);
+            if (site.matches()) {
+                return hostedUnderAmplify(site.group(1));
+            }
         }
-        Optional<Hosted> alias = deployments.aliasOfHost(site.group(1) + Gen3Aliases.DOMAIN)
+        return domains.serving(RequestHost.withoutPort(host)).map(this::hosted);
+    }
+
+    private Optional<Hosted> hostedUnderAmplify(String label) {
+        Optional<Hosted> alias = deployments.aliasOfHost(label + Gen3Aliases.DOMAIN)
                 .map(found -> new Hosted(found, null, null));
-        Matcher own = DEPLOYMENT.matcher(site.group(1));
+        Matcher own = DEPLOYMENT.matcher(label);
         return alias.isPresent() || !own.matches() ? alias
                 : deployments.inAnyAccount(own.group(2), own.group(1)).map(found -> new Hosted(null, found, null));
     }

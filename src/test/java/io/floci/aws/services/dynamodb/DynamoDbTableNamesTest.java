@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -36,6 +37,20 @@ class DynamoDbTableNamesTest {
             "short", "Table name of ARN must have length greater than or equal to 3",
             "pattern", "Table name of ARN must satisfy regular expression pattern: [a-zA-Z0-9_.-]+",
             "subscriber", "Invalid subscriber ID");
+
+    // "Table names and index names [...] can contain only the following characters: a-z, A-Z, 0-9, _, -, ."
+    // https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html
+    @Test
+    void aNameHoldsOnlyTheCharactersOfTheNamingRules() {
+        StringBuilder accepted = new StringBuilder();
+        for (int c = Character.MIN_VALUE; c <= Character.MAX_VALUE; c++) {
+            if (DynamoDbTableNames.hasOnlyNameChars((char) c + "a" + (char) c)) {
+                accepted.append((char) c);
+            }
+        }
+        assertEquals("-.0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz", accepted.toString());
+        assertFalse(DynamoDbTableNames.hasOnlyNameChars(""));
+    }
 
     @ParameterizedTest
     @CsvSource({

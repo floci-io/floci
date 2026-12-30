@@ -77,7 +77,6 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.epochSeconds;
 public class NativeDynamoDbJsonHandler {
 
     private static final String SSE_TYPE_KMS = "KMS";
-    private static final Pattern INDEX_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     // The order AWS prints the enum constraint in.
     private static final List<String> BACKUP_TYPE_FILTERS = List.of("ALL", "AWS_BACKUP", "USER", "SYSTEM");
     private static final int MAX_LIST_BACKUPS_LIMIT = 100;
@@ -704,8 +703,9 @@ public class NativeDynamoDbJsonHandler {
         }
         if (exclusiveStart != null) {
             addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart, 3, 255));
-            if (!INDEX_NAME_CHARS.matcher(exclusiveStart).matches()) {
+                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart,
+                            DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
+            if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
                 violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
                         "[a-zA-Z0-9_.-]+"));
             }
@@ -2863,9 +2863,10 @@ public class NativeDynamoDbJsonHandler {
         if (sourceTableArn != null) {
             source = dynamoDbService.pointInTimeSourceArn(sourceTableArn, region,
                     request.path("SSESpecificationOverride").isObject());
-        } else if (sourceTableName.length() < 3 || 255 < sourceTableName.length()) {
+        } else if (sourceTableName.length() < DynamoDbTableNames.MIN_NAME_LENGTH
+                || DynamoDbTableNames.MAX_NAME_LENGTH < sourceTableName.length()) {
             throw new AwsException("ValidationException",
-                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         } else {
             source = new DynamoDbTableNames.ResolvedTableRef(sourceTableName, region);
         }
@@ -3367,7 +3368,7 @@ public class NativeDynamoDbJsonHandler {
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
-        if (!INDEX_NAME_CHARS.matcher(JsonNodes.asText(indexName)).matches()) {
+        if (!DynamoDbTableNames.hasOnlyNameChars(JsonNodes.asText(indexName))) {
             violations.add(value + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
         }
         return violations;
