@@ -179,8 +179,11 @@ the record's value as it stands, each of a list, with the `partitions` its sourc
 (`ssm:DocumentType`, a document's `DocumentType`); one `ASSOCIATION_KEY_SOURCES` grants gives the keys holding what is
 associated with the resource at the member of the list its service answers for it (a KMS or Payment Cryptography
 key's `ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
-policies alone read it. `madeResourceKeys` gives a create
-the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
+policies alone read it. `recordShapes` gives the botocore shape of a type's record and the member holding its id
+(`record_shapes`), by which what a handler reports it makes or uses is typed and named; `dryRuns` the operations
+making or using a type whose request botocore gives a `DryRun`, the only ones a handler is asked so (`dry_runs`).
+`madeResourceKeys` gives a create the keys the reference lists on the resource it makes, read from its request: the
+request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
 Beyond the members' names, botocore's shapes and documentation say what a member names, and the rule reads them:
@@ -1702,6 +1705,92 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def record_shapes(formats: dict[str, dict[str, str]], data: Path, namespaces: dict[str, list[str]],
+                  keys: dict[str, dict[str, dict]]) -> dict[str, dict[str, dict]]:
+    """For each resource type whose record the table reads keys from (`keys`, `resource_keys`), what a service's record
+    of it is: `{"shape", "id"}`, the botocore shape the type names (`_shape_name`: `network-interface` is
+    `NetworkInterface`), a structure of its client's latest API version, and its scalar member holding the resource's
+    id, which its key named as the one variable of its ARN format past the partition, Region and account reads
+    (`ec2:SecurityGroupID`, a security group's `GroupId`, for the format's `${SecurityGroupId}`). What a handler makes
+    or uses is of the type whose shape its record is, and named by that member. A type of no such shape, or whose
+    format has no single own variable, or no key named as it reading a member of the shape, has none."""
+    result: dict[str, dict[str, dict]] = {}
+    for namespace in sorted(keys):
+        if namespace not in namespaces:
+            continue
+        shapes: dict = {}
+        for key, model in load_models(data, set(namespaces[namespace])).items():
+            if key == client_of(key):
+                shapes.update(model["shapes"])
+        found = {}
+        for kind, kind_keys in keys[namespace].items():
+            shape = shapes.get(_shape_name(kind), {})
+            own = [variable for variable in VARIABLE_RE.findall(formats.get(namespace, {}).get(kind, ""))
+                   if variable not in ("Partition", "Region", "Account")]
+            if shape.get("type") != "structure" or len(own) != 1:
+                continue
+            named = [spec["member"] for key, spec in kind_keys.items()
+                     if key.split(":", 1)[1].lower() == own[0].lower() and set(spec) == {"member"}]
+            member = shape.get("members", {}).get(named[0]) if len(named) == 1 else None
+            if member is None or shapes.get(member["shape"], {}).get("type") not in SCALAR_SHAPES:
+                continue
+            found[kind] = {"shape": _shape_name(kind), "id": named[0]}
+        if found:
+            result[namespace] = dict(sorted(found.items()))
+    return dict(sorted(result.items()))
+
+
+def dry_runs(operations: dict[str, dict], namespaces: dict[str, list[str]], data: Path) -> list[str]:
+    """The operations that make or use a type (`made`, `used`) whose request botocore gives a top-level `DryRun`
+    boolean: those a handler can serve as a dry run, which checks everything the request is refused for and stores
+    nothing, so it can tell what the request would make and use. A request of any other operation is never served so
+    for its authorization: it would make what it makes (EC2's `AllocateHosts`)."""
+    found = []
+    by_namespace: dict[str, list[str]] = {}
+    for operation, entry in operations.items():
+        if any(resource.get("made") or resource.get("used") for resource in entry.get("resources", [])):
+            by_namespace.setdefault(operation.split(":", 1)[0], []).append(operation)
+    for namespace, candidates in sorted(by_namespace.items()):
+        if namespace not in namespaces:
+            continue
+        models = load_models(data, set(namespaces[namespace]))
+        for operation in candidates:
+            name = operation.split(":", 1)[1]
+            for model in models.values():
+                spec = model["operations"].get(name)
+                if spec is None or "input" not in spec:
+                    continue
+                member = model["shapes"][spec["input"]["shape"]].get("members", {}).get("DryRun")
+                if member is not None and model["shapes"].get(member["shape"], {}).get("type") == "boolean":
+                    found.append(operation)
+                    break
+    return sorted(found)
+
+
+def _valid_dry_runs(listed: object, operations: dict) -> bool:
+    """Whether `dryRuns` is a sorted list of operations that make or use a type."""
+    return isinstance(listed, list) and listed == sorted(set(listed)) and all(
+        isinstance(operation, str) and any(resource.get("made") or resource.get("used")
+                                           for resource in operations.get(operation, {}).get("resources", []))
+        for operation in listed)
+
+
+def _valid_record_shapes(shapes: object, resource_keys_document: dict) -> bool:
+    """Whether `recordShapes` gives, for types the table reads keys of, sorted, the shape each type names and the member
+    one of its keys reads as its id."""
+    if not isinstance(shapes, dict) or list(shapes) != sorted(shapes):
+        return False
+    for namespace, kinds in shapes.items():
+        if not isinstance(kinds, dict) or not kinds or list(kinds) != sorted(kinds):
+            return False
+        for kind, spec in kinds.items():
+            held = resource_keys_document.get(namespace, {}).get(kind, {})
+            if not isinstance(spec, dict) or set(spec) != {"shape", "id"} or spec["shape"] != _shape_name(kind) \
+                    or not any(key_spec == {"member": spec["id"]} for key_spec in held.values()):
+                return False
+    return True
 
 
 def inferred_keys(namespace: str, resource: dict, shapes: dict, key_types: dict[str, list[str]],
@@ -11271,6 +11360,8 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "containerTagKeys": container_tag_keys(documents, formats),
         "containerKeys": container_keys(documents, formats),
         "resourceKeys": keys,
+        "recordShapes": record_shapes(formats, data, namespaces, keys),
+        "dryRuns": dry_runs(operations, namespaces, data),
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
         "inheritedKeys": inherited_keys(documents, operations),
         "inheritedAs": inherited_as(documents, operations),
@@ -12024,7 +12115,9 @@ def render(document: dict) -> str:
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "policyActions", "policyConditionKeys",
                 "resourceTagKeys", "identityPolicyTagKeys", "tagKeyFormats", "containerTagKeys", "containerKeys",
-                "resourceKeys", "madeResourceKeys", "inheritedKeys", "inheritedAs", "routes", "accessPoints",
+                "resourceKeys", "recordShapes", "dryRuns", "madeResourceKeys", "inheritedKeys", "inheritedAs",
+                "routes",
+                "accessPoints",
                 "multiRegionAccessPoints", "recordForwarded",
                 "unqualified",
                 "mintedIds", "mintedSuffixes",
@@ -12308,6 +12401,10 @@ def validate(document: dict) -> list[str]:
                 for kind, keys in kinds.items())
             for namespace, kinds in resource_keys_document.items()):
         problems.append("resourceKeys is not member-named condition keys of supported resource types")
+    if not _valid_dry_runs(document.get("dryRuns", []), document.get("operations", {})):
+        problems.append("dryRuns is not the operations making or using a type whose request has a DryRun")
+    if not _valid_record_shapes(document.get("recordShapes", {}), resource_keys_document):
+        problems.append("recordShapes is not the botocore shape and id member of types the table reads keys of")
     if not _valid_made_keys(document.get("madeResourceKeys", {}), document.get("operations", {}),
                             resource_keys_document):
         problems.append("madeResourceKeys is not structure keys of the resources creates make")
@@ -12817,6 +12914,12 @@ def derive(document: dict, data: Path) -> list[str]:
         return problems + [str(e)]
     if document.get("suffixedFormats", {}) != suffixed:
         problems.append(f"suffixedFormats differ from botocore: expected {json.dumps(suffixed)}")
+    dry = dry_runs(document["operations"], document["namespaces"], data)
+    if document.get("dryRuns", []) != dry:
+        problems.append(f"dryRuns differ from botocore: expected {json.dumps(dry)}")
+    shaped = record_shapes(document["arnFormats"], data, document["namespaces"], document.get("resourceKeys", {}))
+    if document.get("recordShapes", {}) != shaped:
+        problems.append(f"recordShapes differ from botocore: expected {json.dumps(shaped)}")
     alternates = alternate_formats(document["arnFormats"])
     if document.get("alternateFormats", {}) != alternates:
         problems.append(f"alternateFormats differ from the ARN format sources: expected {json.dumps(alternates)}")
@@ -13158,6 +13261,9 @@ def main(argv: list[str] | None = None) -> int:
         upstream_keys = resource_keys(documents, botocore_data, document["namespaces"])
         if document.get("resourceKeys", {}) != upstream_keys:
             untrue.append("resourceKeys differ from AWS Service Reference and botocore")
+        if document.get("recordShapes", {}) != record_shapes(formats, botocore_data, document["namespaces"],
+                                                             upstream_keys):
+            untrue.append("recordShapes differ from AWS Service Reference and botocore")
         if document.get("madeResourceKeys", {}) != made_resource_keys(documents, botocore_data, document["namespaces"],
                                                                       upstream_keys, document["operations"]):
             untrue.append("madeResourceKeys differ from AWS Service Reference, botocore and AWS's samples")

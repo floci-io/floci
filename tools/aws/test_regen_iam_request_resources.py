@@ -10267,3 +10267,51 @@ def test_an_operation_acts_on_the_type_whose_path_its_route_follows_furthest(rou
     models = {"ab": {"operations": {"Get": {"http": {"requestUri": route}, "input": {"shape": "In"}}},
                      "shapes": {"In": {"type": "structure", "members": members}, "S": {"type": "string"}}}}
     assert r.routed_resource(models, "Get", types, formats) == expected
+
+
+def test_a_types_record_shape_is_its_botocore_structure_with_the_member_its_id_key_reads(tmp_path):
+    service = model({"DescribeThings": {}})
+    service["shapes"].update(
+        Thing={"type": "structure", "members": {"ThingId": {"shape": "String"}, "Tags": {"shape": "Strings"}}},
+        OtherThing={"type": "structure", "members": {"Id": {"shape": "Strings"}}},
+        Pair={"type": "structure", "members": {"A": {"shape": "String"}}})
+    write_models(tmp_path, {"svc": service})
+    formats = {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingId}",
+                       "other-thing": "arn:${Partition}:svc:${Region}:${Account}:other/${OtherThingId}",
+                       "pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${A}/${B}",
+                       "unshaped": "arn:${Partition}:svc:${Region}:${Account}:unshaped/${UnshapedId}"}}
+    keys = {"svc": {"thing": {"svc:ThingId": {"member": "ThingId"}, "svc:Tag": {"member": "Tags"}},
+                    # Its id key reads a list, which holds no one id.
+                    "other-thing": {"svc:OtherThingId": {"member": "Id"}},
+                    # Its format names two ids.
+                    "pair": {"svc:A": {"member": "A"}},
+                    # botocore has no structure of its name.
+                    "unshaped": {"svc:UnshapedId": {"member": "UnshapedId"}}},
+            "absent": {"thing": {"absent:ThingId": {"member": "ThingId"}}}}
+    shapes = r.record_shapes(formats, tmp_path, {"svc": ["svc"]}, keys)
+    assert shapes == {"svc": {"thing": {"shape": "Thing", "id": "ThingId"}}}
+    assert r._valid_record_shapes(shapes, keys)
+    for broken in ({"svc": {"thing": {"shape": "Other", "id": "ThingId"}}},
+                   {"svc": {"thing": {"shape": "Thing", "id": "Tags2"}}},
+                   {"svc": {"thing": {"shape": "Thing"}}}, {"svc": {}}):
+        assert not r._valid_record_shapes(broken, keys)
+
+
+def test_an_operation_making_or_using_a_type_is_a_dry_run_where_its_request_has_a_dry_run_flag(tmp_path):
+    service = model({"MakeThing": {"DryRun": "Boolean"}, "UseThing": {"DryRun": "String"}, "AllocateThing": {},
+                     "ReadThing": {"DryRun": "Boolean"}})
+    service["shapes"]["Boolean"] = {"type": "boolean"}
+    write_models(tmp_path, {"svc": service})
+    operations = {"svc:MakeThing": {"resources": [{"type": "thing", "made": True}]},
+                  # Its DryRun is no flag.
+                  "svc:UseThing": {"resources": [{"type": "thing", "used": True}]},
+                  # Its request has no DryRun: served for its authorization, it would make what it makes.
+                  "svc:AllocateThing": {"resources": [{"type": "thing", "made": True}]},
+                  # It makes and uses nothing.
+                  "svc:ReadThing": {"resources": [{"type": "thing"}]},
+                  "unread:MakeThing": {"resources": [{"type": "thing", "made": True}]}}
+    assert r.dry_runs(operations, {"svc": ["svc"]}, tmp_path) == ["svc:MakeThing"]
+    assert r._valid_dry_runs(["svc:MakeThing"], operations)
+    for broken in (["svc:ReadThing"], ["svc:UseThing", "svc:MakeThing"], ["svc:MakeThing", "svc:MakeThing"],
+                   {"svc:MakeThing": True}):
+        assert not r._valid_dry_runs(broken, operations)

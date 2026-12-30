@@ -79,8 +79,6 @@ class RoleResourceAccessAuthorizerTest {
         conditionContext = mock(IamConditionContextResolver.class);
         when(conditionContext.withResourceContext(any(), anyString(), anyString()))
                 .thenAnswer(call -> call.getArgument(0));
-        when(conditionContext.withEc2EntryContext(anyString(), anyString(), anyString(), anyString(), any()))
-                .thenAnswer(call -> call.getArgument(4));
         when(conditionContext.withTaggingApiResourceContext(any(), anyString(), anyString(), anyString(),
                 anyString())).thenAnswer(call -> List.of(call.<Map<String, List<String>>>getArgument(0)));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
@@ -800,13 +798,14 @@ class RoleResourceAccessAuthorizerTest {
         when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(TAGGING_ONLY, """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*",
                   "Condition":{"StringEquals":{"ec2:Vpc":"%s"}}}]}""".formatted(VPC))));
-        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
-                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC));
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:CreateTags"), eq(INTERFACE),
+                eq("us-east-1"), eq(ACCOUNT))).thenAnswer(call -> List.of(withVpc(call.getArgument(0), VPC)));
         assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}"),
                 equalTo(Optional.empty()));
 
-        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
-                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC + "-other"));
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:CreateTags"), eq(INTERFACE),
+                eq("us-east-1"), eq(ACCOUNT))).thenAnswer(call -> List.of(withVpc(call.getArgument(0),
+                VPC + "-other")));
         assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
                 containsString("ec2:CreateTags"));
     }
@@ -818,8 +817,8 @@ class RoleResourceAccessAuthorizerTest {
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:CreateTags","Resource":"*"},
                   {"Effect":"Deny","Action":"ec2:CreateTags","Resource":"*",
                    "Condition":{"StringEquals":{"ec2:Vpc":"%s"}}}]}""".formatted(VPC))));
-        when(conditionContext.withEc2EntryContext(eq("ec2:CreateTags"), eq(INTERFACE), eq("us-east-1"), eq(ACCOUNT),
-                any())).thenAnswer(call -> withVpc(call.getArgument(4), VPC));
+        when(conditionContext.withTaggingApiResourceContext(any(), eq("ec2:CreateTags"), eq(INTERFACE),
+                eq("us-east-1"), eq(ACCOUNT))).thenAnswer(call -> List.of(withVpc(call.getArgument(0), VPC)));
 
         assertThat(taggingRefusal("tag:TagResources", INTERFACE, "\"Tags\":{\"team\":\"a\"}").orElseThrow(),
                 containsString("ec2:CreateTags"));

@@ -153,10 +153,12 @@ class IamEnforcementFilterTest {
         // A resource's keys come from the stubbed resourceTags and resourceKeys, joined as the real resolver does.
         when(conditionContextResolver.withResourceContext(any(), anyString(), anyString())).thenCallRealMethod();
         // No service says what these requests make, so each resource keeps its contexts, as the real resolver does.
-        when(conditionContextResolver.withMadeResources(any(), any(), any(), any(), any(), any(), any()))
-                .thenAnswer(call -> call.getArgument(6));
-        lenient().when(conditionContextResolver.withMade(any(), any(), any(), any(), any(), any(), any()))
-                .thenAnswer(call -> call.getArgument(6));
+        when(conditionContextResolver.withMadeResources(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(5));
+        lenient().when(conditionContextResolver.withMade(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(5));
+        lenient().when(conditionContextResolver.withMadeResourceKeys(any(), any(), any(), any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(5));
         catalog = mock(ResolvedServiceCatalog.class);
         sessionAccountLookup = mock(SessionAccountLookup.class);
 
