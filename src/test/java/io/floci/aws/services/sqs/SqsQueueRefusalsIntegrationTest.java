@@ -5,6 +5,7 @@ import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -32,15 +33,20 @@ class SqsQueueRefusalsIntegrationTest {
     private static final String EXISTS = "A queue already exists with the same name and a different value for ";
     private static final String KEY_LENGTH = "Tag keys must be between 1 and 128 characters in length.";
 
-    private final SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
     private final String name = "refusals-" + UUID.randomUUID();
+    private SqsClient sqs;
     private String url;
+
+    @BeforeEach
+    void connect() {
+        sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1);
+    }
 
     @AfterEach
     void removeQueue() {
-        try (sqs) {
+        try (SqsClient client = sqs) {
             if (url != null) {
-                sqs.deleteQueue(r -> r.queueUrl(url));
+                client.deleteQueue(r -> r.queueUrl(url));
             }
         }
     }
