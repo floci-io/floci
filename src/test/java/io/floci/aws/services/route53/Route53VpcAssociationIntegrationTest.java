@@ -341,10 +341,8 @@ class Route53VpcAssociationIntegrationTest {
 
     @Test
     void listHostedZonesByVpcWithANonPositiveMaxItemsIsInvalidInput() {
-        given().get("/2013-04-01/hostedzonesbyvpc?vpcid=vpc-anything&vpcregion=us-east-1&maxitems=0")
-                .then().statusCode(400)
-                .body(containsString("<Code>InvalidInput</Code>"))
-                .body(containsString("MaxItems"));
+        Route53PaginationTestSupport.assertNonPositiveMaxItemsIsInvalidInput(
+                "/2013-04-01/hostedzonesbyvpc?vpcid=vpc-anything&vpcregion=us-east-1");
     }
 
     @Test
