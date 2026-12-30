@@ -113,6 +113,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core RDS business logic — DB instances, clusters, and parameter groups.
  * Starts DB containers and auth proxies on creation.
@@ -14355,10 +14357,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         + " is named more than once for DB cluster " + clusterId + ".", 400);
             }
         }
-    }
-
-    private static String blankToNull(String value) {
-        return isBlank(value) ? null : value;
     }
 
     /**

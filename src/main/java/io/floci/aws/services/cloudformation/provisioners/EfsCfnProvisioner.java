@@ -43,6 +43,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for EFS: {@code AWS::EFS::FileSystem}, {@code AWS::EFS::MountTarget}
  * and {@code AWS::EFS::AccessPoint}.
@@ -746,9 +748,5 @@ public class EfsCfnProvisioner implements CfnResourceProvisioner {
         }
         throw new AwsException("ValidationError", "Value '" + value + "' is not valid for property "
                 + property + ".", 400);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }
