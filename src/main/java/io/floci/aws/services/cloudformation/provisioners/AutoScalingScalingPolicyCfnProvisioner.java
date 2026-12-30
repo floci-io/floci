@@ -21,8 +21,7 @@ import java.util.Set;
  * <p>PutScalingPolicy is an upsert keyed by group and name, so an update reuses the name recorded
  * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: moving the
  * policy to another group is refused as a replacement rather than left behind on the old group.
- * PredictiveScalingConfiguration and the customized-metric and DisableScaleIn parts of
- * TargetTrackingConfiguration are accepted without effect.
+ * The customized-metric and DisableScaleIn parts of TargetTrackingConfiguration are accepted without effect.
  * A failed stack update rolls the policy back by rewriting the previous template's properties.
  */
 @ApplicationScoped
@@ -72,7 +71,9 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
                 targetTracking(props, ctx),
                 new ScalingPolicy.Steps(stepAdjustments(props, ctx),
                         nullableInt(ctx.resolveOptional(props, "MinAdjustmentMagnitude")),
-                        ctx.resolveOptional(props, "MetricAggregationType"), null));
+                        ctx.resolveOptional(props, "MetricAggregationType"), null),
+                AutoScalingService.predictiveScalingConfiguration(
+                        ctx.engine().resolveNode(props.path("PredictiveScalingConfiguration"))));
 
         r.setPhysicalId(policy.getPolicyArn());
         r.getAttributes().put("Arn", policy.getPolicyArn());

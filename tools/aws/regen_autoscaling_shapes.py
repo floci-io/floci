@@ -26,8 +26,10 @@ OPERATIONS = (
     "DescribeAccountSettings",
     "DescribeNotificationConfigurations",
     "ExecutePolicy",
+    "GetPredictiveScalingForecast",
     "LaunchInstances",
     "PutNotificationConfiguration",
+    "PutScalingPolicy",
     "RollbackInstanceRefresh",
 )
 
