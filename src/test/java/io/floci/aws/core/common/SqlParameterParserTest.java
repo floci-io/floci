@@ -413,4 +413,22 @@ class SqlParameterParserTest {
         assertEquals("SELECT foo$bar$ WHERE id = ?", parsed.sql());
         assertEquals(List.of("id"), parsed.parameterOrder());
     }
+
+    @Test
+    void refactoredScannersPreserveDollarIdentifiersAndSliceBounds() {
+        String sliceSql = "select foo$[1:2], foo$bar$[1:2], arr[foo$:2], ARRAY$[1:2] from t where id = :1";
+        ParsedSql parsed = SqlParameterParser.parse(sliceSql, Options.RDS_POSTGRESQL);
+        assertEquals("select foo$[1:2], foo$bar$[1:2], arr[foo$:2], ARRAY$[1:2] from t where id = ?", parsed.sql());
+        assertEquals(List.of("1"), parsed.parameterOrder());
+
+        String spanSql = "SELECT foo$bar$, 'a', $$lit$$ /* 'c' */ -- 'd'\n, \"col\"";
+        List<String> spans = SqlParameterParser.literalSpans(spanSql, Options.REDSHIFT).stream()
+                .map(span -> spanSql.substring(span[0], span[1])).toList();
+        assertEquals(List.of("'a'", "$$lit$$"), spans);
+
+        assertEquals("SELECT foo$bar$, '', ''  ",
+                SqlParameterParser.blankQuoted("SELECT foo$bar$, 'a', $$lit$$ /* c */", Options.REDSHIFT));
+        assertEquals("SELECT foo$bar$    \nFROM t",
+                SqlParameterParser.stripComments("SELECT foo$bar$ /* c */ -- line\nFROM t", Options.REDSHIFT));
+    }
 }
