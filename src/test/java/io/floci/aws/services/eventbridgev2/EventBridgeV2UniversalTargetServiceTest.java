@@ -96,6 +96,10 @@ class EventBridgeV2UniversalTargetServiceTest {
         return universal("aws-sdk:dynamodb:putItem", "{\"TableName\":\"t\",\"Item\":{}}");
     }
 
+    private ObjectNode startFlow() {
+        return universal("aws-sdk:appflow:startFlow", "{\"FlowName\":\"f\"}");
+    }
+
     private static ObjectNode invoke(ObjectNode request) {
         return (ObjectNode) request.get("InvokeConfiguration");
     }
@@ -413,11 +417,11 @@ class EventBridgeV2UniversalTargetServiceTest {
     }
 
     @Test
-    void createSubscriber_aValidActionOtherThanSendMessage_isRefusedByFlociLast() {
-        assertRefused("Floci delivers EventBridge V2 events to a universal target only through "
-                + "aws-sdk:sqs:sendMessage; arn:aws:events:::aws-sdk:dynamodb:putItem is not one.", putItem());
+    void createSubscriber_anActionOfAServiceFlociDoesNotServe_isRefusedByFlociLast() {
+        assertRefused("Floci delivers EventBridge V2 events to a universal target only when it serves the target's "
+                + "service. It does not serve that of arn:aws:events:::aws-sdk:appflow:startFlow.", startFlow());
 
-        ObjectNode pointInTime = putItem();
+        ObjectNode pointInTime = startFlow();
         pointInTime.put("StartingPosition", "POINT_IN_TIME");
         assertRefused("PointInTimeConfiguration is required when StartingPosition is POINT_IN_TIME", pointInTime);
     }

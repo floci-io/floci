@@ -32,6 +32,35 @@ public class SdkActionCaller {
     public record Caller(String roleArn, String sessionName) {
     }
 
+    /** The error a service answered. */
+    public static final class ServiceException extends AwsException {
+
+        private final String service;
+        private final String requestId;
+        private final String extendedRequestId;
+
+        public ServiceException(String service, String errorCode, String message, int httpStatus, String requestId,
+                                String extendedRequestId) {
+            super(errorCode, message, httpStatus);
+            this.service = service;
+            this.requestId = requestId;
+            this.extendedRequestId = extendedRequestId;
+        }
+
+        public String requestId() {
+            return requestId;
+        }
+
+        /** The message of the exception the AWS SDK for Java throws for the error. */
+        public String sdkMessage() {
+            String message = getMessage().isEmpty() ? "Service returned error code " + getErrorCode() : getMessage();
+            String extended = AwsSdkActions.hasExtendedRequestId(service)
+                    ? ", Extended Request ID: " + extendedRequestId : "";
+            return message + " (Service: " + AwsSdkActions.sdkName(service) + ", Status Code: " + getHttpStatus()
+                    + ", Request ID: " + requestId + extended + ") (SDK Attempt Count: 1)";
+        }
+    }
+
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     private final IamService iam;
@@ -53,7 +82,7 @@ public class SdkActionCaller {
     }
 
     /** Whether {@link #call} can write a request to {@code action} of {@code service}. */
-    public boolean supports(String service, String action) {
+    public static boolean supports(String service, String action) {
         return written(service, action).isPresent();
     }
 
@@ -68,7 +97,7 @@ public class SdkActionCaller {
      * names them.
      *
      * @return the response body, or an empty object for a body in XML
-     * @throws AwsException the error the service answered
+     * @throws ServiceException the error the service answered
      */
     public JsonNode call(String service, String action, JsonNode request, String region, Caller caller) {
         JsonNode model = written(service, action)
@@ -97,7 +126,7 @@ public class SdkActionCaller {
         }
         JsonNode answer = read(response);
         if (response.statusCode() >= 300) {
-            throw error(response, answer);
+            throw error(service, response, answer);
         }
         return answer;
     }
@@ -144,12 +173,17 @@ public class SdkActionCaller {
                 .put("message", XmlParser.extractFirst(xml, "Message", ""));
     }
 
-    private static AwsException error(HttpResponse<byte[]> response, JsonNode answer) {
+    private static ServiceException error(String service, HttpResponse<byte[]> response, JsonNode answer) {
         String header = response.headers().firstValue("x-amzn-errortype").map(type -> type.split(":", 2)[0])
                 .orElse("UnknownError");
         String type = answer.path("__type").stringValue(answer.path("code").stringValue(header));
         String code = type.substring(type.indexOf('#') + 1);
         String message = answer.path("message").stringValue(answer.path("Message").stringValue(""));
-        return new AwsException(code, message, response.statusCode());
+        return new ServiceException(service, code, message, response.statusCode(),
+                header(response, "x-amzn-requestid"), header(response, "x-amz-id-2"));
+    }
+
+    private static String header(HttpResponse<byte[]> response, String name) {
+        return response.headers().firstValue(name).orElse(null);
     }
 }

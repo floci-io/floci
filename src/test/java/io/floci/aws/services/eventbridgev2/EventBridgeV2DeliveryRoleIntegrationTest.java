@@ -124,7 +124,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " because no "
-                + "identity-based policy allows the sqs:sendmessage action\\. \\(Service: Sqs, Status Code: 403, "
+                + "identity-based policy allows the sqs:sendmessage action \\(Service: Sqs, Status Code: 403, "
                 + "Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)"), record.toString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
@@ -141,7 +141,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
                 + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
                 + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
-                + "explicit deny in a resource-based policy\\. \\(Service: Sqs, Status Code: 403, Request ID: "
+                + "explicit deny in a resource-based policy \\(Service: Sqs, Status Code: 403, Request ID: "
                 + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }

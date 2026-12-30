@@ -25,9 +25,9 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
 
 
 def build(models: dict, source: dict, scope=None, codes=None, statuses=None, spellings=None, templated=None,
-          prefixes=None, unsupported=None, parameters=None, dead_letter="") -> dict:
+          prefixes=None, unsupported=None, parameters=None, dead_letter="", extended=None) -> dict:
     return r.build(models, source, "botocore test", scope or {}, codes or {}, statuses or {}, spellings or {},
-                   templated or {}, prefixes or [], unsupported or {}, parameters or {}, dead_letter)
+                   templated or {}, prefixes or [], unsupported or {}, parameters or {}, dead_letter, extended or {})
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -192,6 +192,33 @@ def test_a_spelling_the_plain_form_gives_or_for_a_service_with_no_code_is_refuse
         one({"lambda": lam}, codes=codes, spellings={"lambda": ("lambda:InvokeFunction", "https://example.test")})
     with pytest.raises(SystemExit, match="no access denied code"):
         one({"lambda": lam}, spellings={"lambda": ("LAMBDA:Invoke", "https://example.test")})
+
+
+@pytest.mark.parametrize("written, name", [
+    ("ModifyDBInstance", "ModifyDbInstance"),
+    ("CreateOpenIDConnectProvider", "CreateOpenIdConnectProvider"),
+    ("PutItem", "PutItem"),
+    ("DynamoDB", "DynamoDb"),
+    ("CloudWatch Logs", "CloudWatchLogs"),
+    ("Elastic Load Balancing v2", "ElasticLoadBalancingV2"),
+    ("EC2", "Ec2"),
+])
+def test_a_class_of_the_java_sdk_is_named_word_by_word(written, name):
+    assert r.sdk_name(written) == name
+
+
+def test_the_sdk_name_of_a_service_leaves_out_the_vendor_and_service():
+    doc = one({"config": model("Config Service", {}), "s3control": model("S3 Control", {})})
+    assert doc["sdkNames"] == {"config": "Config", "s3control": "S3Control"}
+
+
+def test_the_services_that_give_an_extended_request_id_are_measured():
+    s3 = {"s3": model("S3", {})}
+    assert one(s3, extended={"s3": "https://example.test"})["extendedRequestIds"] == ["s3"]
+    with pytest.raises(SystemExit, match="is not generated"):
+        one(s3, extended={"kinesis": "https://example.test"})
+    with pytest.raises(SystemExit, match="cites no https"):
+        one(s3, extended={"s3": "by hand"})
 
 
 def test_the_new_members_are_rendered_one_service_per_line_with_sorted_keys():

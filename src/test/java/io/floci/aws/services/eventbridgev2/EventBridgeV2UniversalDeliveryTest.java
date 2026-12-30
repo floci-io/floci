@@ -1,12 +1,11 @@
 package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.SdkActionCaller;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.sns.SnsService;
-import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import io.floci.aws.testing.ManualClock;
@@ -17,16 +16,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.Base64;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -37,7 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -58,6 +54,11 @@ class EventBridgeV2UniversalDeliveryTest {
     private static final String ATTRIBUTE_CLASS = "software.amazon.awssdk.services.sqs.model.MessageAttributeValue$BuilderImpl";
     private static final String SYSTEM_CLASS =
             "software.amazon.awssdk.services.sqs.model.MessageSystemAttributeValue$BuilderImpl";
+    private static final String REQUEST_PROPERTIES = "7 known properties: \"QueueUrl\", \"MessageBody\", "
+            + "\"DelaySeconds\", \"MessageAttributes\", \"MessageSystemAttributes\", \"MessageDeduplicationId\", "
+            + "\"MessageGroupId\"";
+    private static final String ATTRIBUTE_PROPERTIES = "5 known properties: \"StringValue\", \"BinaryValue\", "
+            + "\"StringListValues\", \"BinaryListValues\", \"DataType\"";
     private static final String MAP = "->java.util.LinkedHashMap[\"a\"]";
     private static final String MISSING_BOTH = P
             + "Request is missing required field(s) for aws-sdk:sqs:sendMessage: QueueUrl, MessageBody";
@@ -65,31 +66,31 @@ class EventBridgeV2UniversalDeliveryTest {
     private final List<ObjectNode> sent = new CopyOnWriteArrayList<>();
     private final List<String> deadLetters = new CopyOnWriteArrayList<>();
     private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
-    private SqsJsonHandler sqsJson;
+    private SdkActionCaller sdkActions;
     private EventBridgeV2Service service;
     private ManualClock clock;
     private String bus;
     private int subscribers;
-    private volatile AwsException sqsRefusal;
+    private volatile SdkActionCaller.ServiceException serviceError;
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp() {
         SqsService sqsService = mock(SqsService.class);
-        sqsJson = mock(SqsJsonHandler.class);
+        sdkActions = mock(SdkActionCaller.class);
         clock = new ManualClock(Instant.parse("2026-12-01T22:52:52.762Z"));
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, sqsJson, mock(SnsService.class),
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, sdkActions, mock(SnsService.class),
                 mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role,
                 (duration, scope) -> false, () -> service, () -> null);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
-        doAnswer(call -> {
-            if (sqsRefusal != null) {
-                throw sqsRefusal;
+        when(sdkActions.call(any(), any(), any(), eq(REGION), any())).thenAnswer(call -> {
+            if (serviceError != null) {
+                throw serviceError;
             }
-            sent.add(call.<ObjectNode>getArgument(1).deepCopy());
+            sent.add(call.<ObjectNode>getArgument(2).deepCopy());
             return null;
-        }).when(sqsJson).handle(eq("SendMessage"), any(), eq(REGION));
+        });
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             deadLetters.add(call.getArgument(1));
             return null;
@@ -222,7 +223,7 @@ class EventBridgeV2UniversalDeliveryTest {
     }
 
     @Test
-    void theRequest_keepsTheMembersAndTurnsABinaryValueIntoTheBase64OfItsText() {
+    void theRequest_keepsTheMembersAndLeavesOutANullOne() {
         subscribe(send(",\"DelaySeconds\":3,\"MessageDeduplicationId\":null,\"MessageAttributes\":{\"a\":{"
                 + "\"DataType\":\"Binary\",\"BinaryValue\":\"aGVsbG8=\"},\"n\":{\"DataType\":\"String\","
                 + "\"StringValue\":\"x\"}}"));
@@ -233,8 +234,7 @@ class EventBridgeV2UniversalDeliveryTest {
         ObjectNode request = sent.get(0);
         assertEquals(3, request.path("DelaySeconds").asInt());
         assertFalse(request.has("MessageDeduplicationId"));
-        assertEquals(Base64.getEncoder().encodeToString("aGVsbG8=".getBytes(StandardCharsets.UTF_8)),
-                request.at("/MessageAttributes/a/BinaryValue").asString());
+        assertEquals("aGVsbG8=", request.at("/MessageAttributes/a/BinaryValue").asString());
         assertEquals("x", request.at("/MessageAttributes/n/StringValue").asString());
     }
 
@@ -270,14 +270,10 @@ class EventBridgeV2UniversalDeliveryTest {
         String attributes = REQUEST_CLASS + "[\"MessageAttributes\"]";
         String system = REQUEST_CLASS + "[\"MessageSystemAttributes\"]";
         return Stream.of(
-                Arguments.of(send(",\"Bogus\":1"), "Unrecognized field \"Bogus\" (class " + REQUEST_CLASS + "), not "
-                        + "marked as ignorable (7 known properties: \"MessageDeduplicationId\", \"MessageGroupId\", "
-                        + "\"MessageBody\", \"DelaySeconds\", \"MessageSystemAttributes\", \"MessageAttributes\", "
-                        + "\"QueueUrl\")" + chain(REQUEST_CLASS + "[\"Bogus\"]")),
-                Arguments.of(send(",\"messageGroupId\":\"g\""), "Unrecognized field \"messageGroupId\" (class "
-                        + REQUEST_CLASS + "), not marked as ignorable (7 known properties: \"MessageDeduplicationId\", "
-                        + "\"MessageGroupId\", \"MessageBody\", \"DelaySeconds\", \"MessageSystemAttributes\", "
-                        + "\"MessageAttributes\", \"QueueUrl\")" + chain(REQUEST_CLASS + "[\"messageGroupId\"]")),
+                Arguments.of(send(",\"Bogus\":1"), unrecognized("Bogus", REQUEST_CLASS, REQUEST_PROPERTIES)
+                        + chain(REQUEST_CLASS + "[\"Bogus\"]")),
+                Arguments.of(send(",\"messageGroupId\":\"g\""), unrecognized("messageGroupId", REQUEST_CLASS,
+                        REQUEST_PROPERTIES) + chain(REQUEST_CLASS + "[\"messageGroupId\"]")),
                 Arguments.of("{\"QueueUrl\":\"u\",\"MessageBody\":5}",
                         "The value for the field 'MessageBody' must be a STRING"
                                 + chain(REQUEST_CLASS + "[\"MessageBody\"]")),
@@ -319,20 +315,18 @@ class EventBridgeV2UniversalDeliveryTest {
                         + ATTRIBUTE_CLASS + "` (although at least one Creator exists): no String-argument "
                         + "constructor/factory method to deserialize from String value ('x')"
                         + chain(attributes + MAP)),
-                Arguments.of(send(",\"MessageAttributes\":{\"a\":{\"Bogus\":1}}"), "Unrecognized field \"Bogus\" "
-                        + "(class " + ATTRIBUTE_CLASS + "), not marked as ignorable (5 known properties: "
-                        + "\"BinaryValue\", \"BinaryListValues\", \"DataType\", \"StringListValues\", "
-                        + "\"StringValue\")" + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"Bogus\"]")),
+                Arguments.of(send(",\"MessageAttributes\":{\"a\":{\"Bogus\":1}}"), unrecognized("Bogus",
+                        ATTRIBUTE_CLASS, ATTRIBUTE_PROPERTIES)
+                        + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"Bogus\"]")),
                 Arguments.of(send(",\"MessageAttributes\":{\"a\":{\"StringValue\":1}}"), "The value for the field "
                         + "'StringValue' must be a STRING"
                         + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"StringValue\"]")),
                 Arguments.of(send(",\"MessageAttributes\":{\"a\":{\"DataType\":[]}}"), "The value for the field "
                         + "'DataType' must be a STRING"
                         + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"DataType\"]")),
-                Arguments.of(send(",\"MessageSystemAttributes\":{\"a\":{\"Bogus\":1}}"), "Unrecognized field "
-                        + "\"Bogus\" (class " + SYSTEM_CLASS + "), not marked as ignorable (5 known properties: "
-                        + "\"BinaryValue\", \"BinaryListValues\", \"DataType\", \"StringListValues\", "
-                        + "\"StringValue\")" + chain(system + MAP + "->" + SYSTEM_CLASS + "[\"Bogus\"]")),
+                Arguments.of(send(",\"MessageSystemAttributes\":{\"a\":{\"Bogus\":1}}"), unrecognized("Bogus",
+                        SYSTEM_CLASS, ATTRIBUTE_PROPERTIES)
+                        + chain(system + MAP + "->" + SYSTEM_CLASS + "[\"Bogus\"]")),
                 Arguments.of(send(",\"MessageSystemAttributes\":{\"a\":\"x\"}"), "Cannot construct instance of `"
                         + SYSTEM_CLASS + "` (although at least one Creator exists): no String-argument "
                         + "constructor/factory method to deserialize from String value ('x')"
@@ -371,6 +365,11 @@ class EventBridgeV2UniversalDeliveryTest {
                         + listChain("BinaryListValues")));
     }
 
+    private static String unrecognized(String member, String className, String properties) {
+        return "Unrecognized field \"" + member + "\" (class " + className + "), not marked as ignorable ("
+                + properties + ")";
+    }
+
     private static String list(String member, String value) {
         return send(",\"MessageAttributes\":{\"a\":{\"DataType\":\"String\",\"StringValue\":\"v\",\"" + member
                 + "\":" + value + "}}");
@@ -400,96 +399,61 @@ class EventBridgeV2UniversalDeliveryTest {
                 + chain(REQUEST_CLASS + "[\"DelaySeconds\"]"));
     }
 
+    private static SdkActionCaller.ServiceException noSuchQueue() {
+        return new SdkActionCaller.ServiceException("sqs", "AWS.SimpleQueueService.NonExistentQueue",
+                "The specified queue does not exist.", 400, "request-1", "extended-1");
+    }
+
     @Test
-    void anErrorOfSqs_isRecordedAsCustomerValidationWithItsRequestId() {
-        sqsRefusal = new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                "The specified queue does not exist.", 400);
+    void anErrorOfTheService_isRecordedAsCustomerValidationWithItsRequestId() {
+        serviceError = noSuchQueue();
         subscribe(send(""));
 
         put("one");
 
         JsonNode record = record();
-        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
-        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertEquals("request-1", record.at("/failedMessages/0/targetRequestId").asString());
         assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
-        assertEquals("The specified queue does not exist. (Service: Sqs, Status Code: 400, Request ID: " + requestId
-                + ") (SDK Attempt Count: 1)", record.path("errorMessage").asString());
+        assertEquals("The specified queue does not exist. (Service: Sqs, Status Code: 400, Request ID: request-1) "
+                + "(SDK Attempt Count: 1)", record.path("errorMessage").asString());
         assertEquals(TARGET, record.path("targetArn").asString());
     }
 
     @Test
     void aFailedBatch_isRetriedAndEvaluatedAgain() {
-        sqsRefusal = new AwsException("InvalidParameterValue", "bad", 400);
+        serviceError = noSuchQueue();
         subscribe(null, send(""), 1, 2);
 
         put("one");
 
         await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertFalse(deadLetters.isEmpty()));
         assertEquals(2, json(deadLetters.get(0)).path("retryAttempts").asInt());
-        verifySends(3);
-    }
-
-    private void verifySends(int count) {
-        try {
-            verify(sqsJson, times(count)).handle(eq("SendMessage"), any(), eq(REGION));
-        } catch (Exception e) {
-            throw new AssertionError(e);
-        }
+        verify(sdkActions, times(3)).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), any());
     }
 
     @Test
-    void theRoleIsAskedForSendMessageOnTheQueue_andARefusalOfTheRequestIsCustomerValidation() throws Exception {
-        when(role.access(any(), eq("sqs:SendMessage"), any())).thenReturn(refused(
-                "because no identity-based policy allows the sqs:SendMessage action"));
-        SubscriberV2 subscriber = subscribe(send(""));
-
-        put("one");
-
-        JsonNode record = record();
-        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
-        assertEquals(requestId, UUID.fromString(requestId).toString());
-        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
-        String pattern = "User: arn:aws:sts::000000000000:assumed-role/EventBusDelivery/AssumedByEventBridge\\."
-                + "[A-Za-z0-9_-]{43} is not authorized to perform: sqs:sendmessage on resource: "
-                + QUEUE_ARN + " because no identity-based policy allows the sqs:sendmessage action\\. "
-                + "\\(Service: Sqs, Status Code: 403, Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)";
-        assertTrue(record.path("errorMessage").asString().matches(pattern), record.path("errorMessage").asString());
-        ObjectNode request = MAPPER.createObjectNode().put("QueueUrl", QUEUE_URL);
-        verify(role).access(subscriber, "sqs:SendMessage", request);
-        verify(sqsJson, never()).handle(any(), any(), any());
-    }
-
-    @Test
-    void aRefusalRecordNamesThePolicyThatRefusedTheRequest() {
-        when(role.access(any(), any(), any())).thenReturn(refused(
-                "with an explicit deny in a resource-based policy"));
+    void theCall_isMadeAsTheDeliveryRoleInASessionOfEventBridge() {
         subscribe(send(""));
 
         put("one");
 
-        String message = record().path("errorMessage").asString();
-        assertTrue(message.matches("User: arn:aws:sts::000000000000:assumed-role/EventBusDelivery/"
-                + "AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not authorized to perform: sqs:sendmessage on "
-                + "resource: " + QUEUE_ARN + " with an explicit deny in a resource-based policy\\. \\(Service: Sqs, "
-                + "Status Code: 403, Request ID: [0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), message);
-    }
-
-    private static EventBridgeV2DeliveryRole.Access refused(String reason) {
-        return new EventBridgeV2DeliveryRole.Access(EventBridgeV2DeliveryRole.Access.Outcome.REQUEST_REFUSED,
-                "User: arn:aws:sts::000000000000:assumed-role/EventBusDelivery is not authorized to perform: "
-                        + "sqs:SendMessage on resource: " + QUEUE_ARN + " " + reason);
+        awaitSent(1);
+        ArgumentCaptor<SdkActionCaller.Caller> caller = ArgumentCaptor.forClass(SdkActionCaller.Caller.class);
+        verify(sdkActions).call(eq("sqs"), eq("sendMessage"), any(), eq(REGION), caller.capture());
+        assertEquals(ROLE, caller.getValue().roleArn());
+        assertTrue(caller.getValue().sessionName().matches("AssumedByEventBridge\\.[A-Za-z0-9_-]{43}"),
+                caller.getValue().sessionName());
     }
 
     @Test
-    void aRoleEventBridgeCannotAssume_leavesTheAccessDeniedRecord() throws Exception {
-        when(role.access(any(), any(), any())).thenReturn(new EventBridgeV2DeliveryRole.Access(
-                EventBridgeV2DeliveryRole.Access.Outcome.ROLE_NOT_TRUSTED, "The role may not be assumed"));
+    void aRoleEventBridgeCannotAssume_leavesTheAccessDeniedRecord() {
+        when(role.mayAssume(any(), any())).thenReturn(false);
         SubscriberV2 subscriber = subscribe(send(""));
 
         put("one");
 
         EventBridgeV2DeliveryFixture.assertAccessDenied(record(), subscriber, TARGET);
-        verify(sqsJson, never()).handle(any(), any(), any());
+        verify(sdkActions, never()).call(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -499,7 +463,7 @@ class EventBridgeV2UniversalDeliveryTest {
         put("one");
 
         record();
-        verify(role, never()).access(any(), any(), any());
+        verify(role, never()).mayAssume(any(), any());
     }
 
     @Test
