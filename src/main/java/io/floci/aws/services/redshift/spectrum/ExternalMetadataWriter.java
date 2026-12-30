@@ -1,7 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.PostgresWire;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
@@ -37,10 +36,6 @@ public class ExternalMetadataWriter {
     public ExternalMetadataWriter(ExternalGlueCatalog catalog, ObjectMapper objectMapper) {
         this.catalog = catalog;
         this.objectMapper = objectMapper;
-    }
-
-    ExternalMetadataWriter(GlueService glueService, ObjectMapper objectMapper) {
-        this(ExternalGlueCatalog.unchecked(glueService), objectMapper);
     }
 
     /** Lists what the schema's role may list, so the views show no table or partition it may not. */

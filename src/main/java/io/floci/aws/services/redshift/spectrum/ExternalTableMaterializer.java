@@ -8,7 +8,6 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
-import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.GlueTableResolver;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
@@ -195,10 +194,10 @@ public class ExternalTableMaterializer {
         }
     }
 
-    ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
+    ExternalTableMaterializer(FlociDuckClient duckClient, ExternalGlueCatalog glueCatalog, S3Service s3Service,
                               IamService iamService, EmulatorConfig config,
                               LakeFormationAuthorizer lakeFormation) {
-        this(duckClient, ExternalGlueCatalog.unchecked(glueService), s3Service, iamService, config, lakeFormation,
+        this(duckClient, glueCatalog, s3Service, iamService, config, lakeFormation,
                 new ExternalCatalogLocks());
     }
 

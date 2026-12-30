@@ -50,7 +50,7 @@ class RedshiftMlDdlPreparationTest {
         executeHook = sql -> { };
         defaultRole = DEFAULT_ROLE;
         ExternalStatementParser parser = new ExternalStatementParser();
-        metadata = new ExternalMetadataWriter(mock(GlueService.class), new ObjectMapper());
+        metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), new ObjectMapper());
         LambdaUdfEvaluator evaluator = LambdaUdfEvaluatorFixtures.evaluator(functions, models);
         preparation = new SpectrumQueryPreparation(
                 new ExternalCatalogRegistry(AccountAwareStorageBackend.inMemory("000000000000")),

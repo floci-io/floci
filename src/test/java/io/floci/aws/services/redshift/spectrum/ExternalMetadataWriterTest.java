@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {

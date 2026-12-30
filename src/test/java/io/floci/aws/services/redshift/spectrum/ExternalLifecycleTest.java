@@ -37,10 +37,10 @@ class ExternalLifecycleTest {
     private final ExternalTableMaterializer materializer = mock(ExternalTableMaterializer.class);
     private final GlueService glue = mock(GlueService.class);
     private final BackendSql backend = mock(BackendSql.class);
-    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()));
+    private final ExternalMetadataWriter metadata = spy(new ExternalMetadataWriter(UncheckedGlueCatalog.of(glue), JacksonConfig.jsonMapper()));
     private final ExternalCatalogLocks catalogLocks = new ExternalCatalogLocks();
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-            new ExternalStatementParser(), glue, metadata, catalogLocks);
+            new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, catalogLocks);
     private Table table;
 
     @BeforeEach
@@ -301,7 +301,7 @@ class ExternalLifecycleTest {
         when(backend.permitsCachePublication()).thenReturn(false);
         ExternalCatalogLocks shortLocks = new ExternalCatalogLocks(Duration.ofMillis(20));
         SpectrumQueryPreparation timedPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, shortLocks);
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, shortLocks);
         try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
             ExternalCatalogLocks.Guard mutation = shortLocks.write(BINDING);
             try {
@@ -358,7 +358,7 @@ class ExternalLifecycleTest {
                 "dev", "alias", "ANALYTICS", BINDING.iamRoleArn());
         when(registry.list(SESSION.accountId(), otherSession.clusterKey(), "dev")).thenReturn(List.of(alias));
         SpectrumQueryPreparation otherPreparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, metadata, catalogLocks);
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), metadata, catalogLocks);
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<Boolean> first = executor.submit(() -> preparation.prepare(sql, SESSION, backend));
             try {

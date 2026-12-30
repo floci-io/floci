@@ -34,7 +34,7 @@ class SpectrumCatalogRolePreparationTest {
     private final GlueService glue = mock(GlueService.class);
     private final BackendSql backend = mock(BackendSql.class);
     private final SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry,
-            mock(ExternalTableMaterializer.class), new ExternalStatementParser(), glue,
+            mock(ExternalTableMaterializer.class), new ExternalStatementParser(), UncheckedGlueCatalog.of(glue),
             mock(ExternalMetadataWriter.class), new ExternalCatalogLocks());
 
     @BeforeEach

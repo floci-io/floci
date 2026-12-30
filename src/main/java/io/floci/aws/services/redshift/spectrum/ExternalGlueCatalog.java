@@ -46,7 +46,7 @@ public class ExternalGlueCatalog {
     }
 
     /** Why a schema's catalog role may not be used, or nothing when it may. */
-    private interface Access {
+    interface Access {
 
         /** Why Redshift cannot assume the role. */
         Optional<String> chainRefusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller);
@@ -64,25 +64,9 @@ public class ExternalGlueCatalog {
         this(glue, new IamAccess(iamService, roleAccess, regionResolver, config));
     }
 
-    private ExternalGlueCatalog(GlueService glue, Access access) {
+    ExternalGlueCatalog(GlueService glue, Access access) {
         this.glue = glue;
         this.access = access;
-    }
-
-    /** A catalog whose roles are not checked, for tests: the beans are all given the checked one. */
-    static ExternalGlueCatalog unchecked(GlueService glue) {
-        return new ExternalGlueCatalog(glue, new Access() {
-            @Override
-            public Optional<String> chainRefusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
-                return Optional.empty();
-            }
-
-            @Override
-            public Optional<String> requestRefusal(ExternalSchemaBinding binding, String operation,
-                                                   Map<String, ?> request) {
-                return Optional.empty();
-            }
-        });
     }
 
     public Database getDatabase(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
