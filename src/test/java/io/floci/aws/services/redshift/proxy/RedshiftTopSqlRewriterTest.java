@@ -93,6 +93,57 @@ class RedshiftTopSqlRewriterTest {
                 RedshiftTopSqlRewriter.rewrite("SELECT TOP 2 a FROM t LIMIT 3"));
     }
 
+    @Test
+    void allowsColumnNamedLoopInRoutineBodies() {
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                BEGIN
+                  INSERT INTO dst SELECT loop FROM t LIMIT 1;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                BEGIN
+                  INSERT INTO dst SELECT TOP 1 loop FROM t;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT loop FROM t ORDER BY loop LIMIT 1 LOOP
+                    INSERT INTO dst VALUES (r.loop);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 1 loop FROM t ORDER BY loop LOOP
+                    INSERT INTO dst VALUES (r.loop);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a, loop FROM t LIMIT 2 LOOP
+                    INSERT INTO dst VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT TOP 2 a, loop FROM t LOOP
+                    INSERT INTO dst VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "SELECT top FROM t",

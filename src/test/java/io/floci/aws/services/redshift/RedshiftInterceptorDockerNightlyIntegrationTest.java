@@ -747,9 +747,12 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                           END LOOP;
                         END;
                         $$ LANGUAGE plpgsql""");
-                s.execute("CALL top_proc()");
-                assertEquals("101,102", topRows(s, "SELECT n FROM top_ctas WHERE n > 100 ORDER BY n"));
-                s.execute("DROP PROCEDURE top_proc()");
+                try {
+                    s.execute("CALL top_proc()");
+                    assertEquals("101,102", topRows(s, "SELECT n FROM top_ctas WHERE n > 100 ORDER BY n"));
+                } finally {
+                    s.execute("DROP PROCEDURE IF EXISTS top_proc()");
+                }
 
                 try (PreparedStatement p = c.prepareStatement(
                         "SELECT TOP 1 n FROM top_src WHERE n > ? ORDER BY n")) {

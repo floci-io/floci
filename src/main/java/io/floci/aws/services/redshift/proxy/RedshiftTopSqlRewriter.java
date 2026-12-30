@@ -29,8 +29,20 @@ final class RedshiftTopSqlRewriter {
     /** Clauses that belong to a whole set operation when they follow its last branch. */
     private static final Set<String> SET_OPERATION_TAIL = Set.of("order", "limit", "offset", "fetch", "for");
 
+    /** Keywords after which {@code loop} names an expression rather than ending a {@code FOR ... IN} query. */
+    private static final Set<String> LOOP_EXPR_PREV_KEYWORDS = Set.of(
+            "select", "where", "and", "or", "by", "from", "on", "as");
+
+    /** Keywords after {@code loop} that continue a query rather than starting a loop body. */
+    private static final Set<String> LOOP_EXPR_NEXT_KEYWORDS = Set.of(
+            "from", "where", "group", "having", "order", "limit", "offset", "fetch",
+            "union", "intersect", "except");
+
+    /** Symbols that precede or follow {@code loop} as a column or expression name. */
+    private static final Set<String> LOOP_EXPR_SYMBOLS = Set.of("=", "<", ">", "+", "-", "*", "/");
+
     /** An open query block with a {@code TOP}: its tokens and the depth of the parentheses around it. */
-    private record TopBlock(int selectIndex, int depth, boolean followsSetOperator) {
+    private record TopBlock(int selectIndex, int depth, boolean followsSetOperator, boolean inForLoop) {
     }
 
     private RedshiftTopSqlRewriter() {
@@ -76,9 +88,10 @@ final class RedshiftTopSqlRewriter {
                     open.pop();
                 }
                 if (hasTopCount(tokens, i + 1)) {
-                    open.push(new TopBlock(i, depth, followsSetOperator(tokens, i)));
+                    boolean inForLoop = bodyDepth > 0 && i > 0 && RedshiftDateSqlRewriter.isWord(tokens.get(i - 1), "in");
+                    open.push(new TopBlock(i, depth, followsSetOperator(tokens, i), inForLoop));
                 }
-            } else if (isOpenAt(open, depth) && endsBlock(tokens, i, open.peek(), bodyDepth > 0)) {
+            } else if (isOpenAt(open, depth) && endsBlock(tokens, i, open.peek())) {
                 closeBlock(sql, tokens, open, depth, i, isKeyword(tok, SET_OPERATORS), replacements);
             }
         }
@@ -124,7 +137,10 @@ final class RedshiftTopSqlRewriter {
         return cursor >= 0 && isKeyword(tokens.get(cursor), SET_OPERATORS);
     }
 
-    private static boolean endsBlock(List<Token> tokens, int i, TopBlock block, boolean inRoutineBody) {
+    private static boolean endsBlock(List<Token> tokens, int i, TopBlock block) {
+        if (i <= block.selectIndex() + 3) {
+            return false;
+        }
         Token tok = tokens.get(i);
         Token prev = tokens.get(i - 1);
         if (RedshiftDateSqlRewriter.isSymbol(prev, ".") || RedshiftDateSqlRewriter.isWord(prev, "as")) {
@@ -132,12 +148,33 @@ final class RedshiftTopSqlRewriter {
         }
         if (isKeyword(tok, SET_OPERATORS)
                 || block.followsSetOperator() && isKeyword(tok, SET_OPERATION_TAIL)
-                || inRoutineBody && RedshiftDateSqlRewriter.isWord(tok, "loop")) {
+                || block.inForLoop() && isForLoopEnd(tokens, i)) {
             return true;
         }
         // CREATE TABLE AS ... WITH [NO] DATA and CREATE VIEW ... WITH NO SCHEMA BINDING, but not WITH TIME ZONE.
         return RedshiftDateSqlRewriter.isWord(tok, "with") && i + 1 < tokens.size()
                 && isKeyword(tokens.get(i + 1), Set.of("no", "data"));
+    }
+
+    private static boolean isForLoopEnd(List<Token> tokens, int i) {
+        if (!RedshiftDateSqlRewriter.isWord(tokens.get(i), "loop")) {
+            return false;
+        }
+        Token prev = tokens.get(i - 1);
+        if (isKeyword(prev, LOOP_EXPR_PREV_KEYWORDS)
+                || prev.kind() == Kind.SYMBOL && (",".equals(prev.text()) || "(".equals(prev.text())
+                        || LOOP_EXPR_SYMBOLS.contains(prev.text()))) {
+            return false;
+        }
+        if (i + 1 < tokens.size()) {
+            Token next = tokens.get(i + 1);
+            if (isKeyword(next, LOOP_EXPR_NEXT_KEYWORDS)
+                    || next.kind() == Kind.SYMBOL && (",".equals(next.text()) || ")".equals(next.text())
+                            || ".".equals(next.text()) || LOOP_EXPR_SYMBOLS.contains(next.text()))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isKeyword(Token tok, Set<String> keywords) {
