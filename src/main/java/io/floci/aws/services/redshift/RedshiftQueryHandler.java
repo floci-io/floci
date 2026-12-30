@@ -120,21 +120,35 @@ public class RedshiftQueryHandler {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
             }
+            Map<String, String> tags = parseTags(params);
             Cluster cluster;
             if (manageMasterPassword) {
-                cluster = automatedRetention == null
-                        ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
-                        : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn, automatedRetention);
+                if (!tags.isEmpty()) {
+                    cluster = service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                            params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                            automatedRetention, tags);
+                } else {
+                    cluster = automatedRetention == null
+                            ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                                    params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
+                            : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                                    params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                                    automatedRetention);
+                }
+            } else if (!tags.isEmpty()) {
+                cluster = service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
+                        clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                        automatedRetention, tags);
             } else {
                 cluster = automatedRetention == null
                         ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
                                 clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn)
                         : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
+                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                                automatedRetention);
             }
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null) {

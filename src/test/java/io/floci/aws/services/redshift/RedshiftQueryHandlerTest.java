@@ -132,6 +132,65 @@ class RedshiftQueryHandlerTest {
         verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(role), role);
     }
 
+    @Test
+    void createClusterParsesTagsAndReturnsThemInResponse() {
+        Map<String, String> expectedTags = new LinkedHashMap<>();
+        expectedTags.put("env", "dev");
+        expectedTags.put("team", "platform");
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("MasterUserPassword", "pw");
+        params.putSingle("Tags.member.1.Key", "env");
+        params.putSingle("Tags.member.1.Value", "dev");
+        params.putSingle("Tags.Tag.1.Key", "team");
+        params.putSingle("Tags.Tag.1.Value", "platform");
+
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("c1");
+        cluster.setTags(expectedTags);
+        when(service.createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
+                null, expectedTags)).thenReturn(cluster);
+
+        Response response = handler.handle("CreateCluster", params);
+
+        String xml = response.getEntity().toString();
+        assertTrue(xml.contains("<Tags>"), xml);
+        assertTrue(xml.contains("<Key>env</Key><Value>dev</Value>"), xml);
+        assertTrue(xml.contains("<Key>team</Key><Value>platform</Value>"), xml);
+        verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
+                null, expectedTags);
+    }
+
+    @Test
+    void createClusterWithManagedMasterPasswordPassesTagsToService() {
+        Map<String, String> expectedTags = Map.of("env", "prod");
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("ClusterIdentifier", "c1");
+        params.putSingle("NodeType", "dc2.large");
+        params.putSingle("MasterUsername", "admin");
+        params.putSingle("ManageMasterPassword", "true");
+        params.putSingle("Tags.member.1.Key", "env");
+        params.putSingle("Tags.member.1.Value", "prod");
+
+        Cluster cluster = new Cluster();
+        cluster.setClusterIdentifier("c1");
+        cluster.setTags(new LinkedHashMap<>(expectedTags));
+        when(service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin", null,
+                List.of(), List.of(), null, "us-east-1", null, null, expectedTags)).thenReturn(cluster);
+
+        Response response = handler.handle("CreateCluster", params,
+                "AWS4-HMAC-SHA256 Credential=test/20260101/us-east-1/redshift/aws4_request");
+
+        String xml = response.getEntity().toString();
+        assertTrue(xml.contains("<Key>env</Key><Value>prod</Value>"), xml);
+        verify(service).createClusterWithManagedMasterPassword("c1", "dc2.large", "admin", null,
+                List.of(), List.of(), null, "us-east-1", null, null, expectedTags);
+    }
+
     private RedshiftQueryHandler handler;
     private RedshiftService service;
     private RedshiftCredentialBroker credentialBroker;

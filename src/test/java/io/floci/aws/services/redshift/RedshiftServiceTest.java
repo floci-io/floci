@@ -1087,6 +1087,38 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void createClusterPersistsTags() {
+        Map<String, String> tags = new LinkedHashMap<>();
+        tags.put("env", "dev");
+        tags.put("team", "platform");
+        when(cm.start("111111111111", "c1", "admin", "pw"))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+
+        Cluster cluster = service.createCluster("c1", "dc2.large", "admin", "pw",
+                null, List.of(), List.of(), null, null, tags);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
+    void createClusterWithManagedMasterPasswordPersistsTags() {
+        Map<String, String> tags = Map.of("env", "prod");
+        Secret secret = new Secret();
+        secret.setArn("arn:aws:secretsmanager:us-east-1:111111111111:secret:redshift/c1-abc");
+        when(cm.start(eq("111111111111"), eq("c1"), eq("admin"), anyString()))
+                .thenReturn(new RedshiftContainerHandle("container", "c1", "localhost", 5432));
+        when(secretsManagerService.createSecret(anyString(), anyString(), isNull(), anyString(), isNull(),
+                anyList(), eq("redshift"), eq("us-east-1"))).thenReturn(secret);
+
+        Cluster cluster = service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                null, List.of(), List.of(), null, "us-east-1", null, null, tags);
+
+        assertEquals(tags, cluster.getTags());
+        verify(clusterBackend, atLeastOnce()).flush();
+    }
+
+    @Test
     void createClusterPassesNodeTypeToContainerManager() {
         when(cm.start("111111111111", "c-ra3", "admin", "pw"))
                 .thenReturn(new RedshiftContainerHandle("c-ra3", "c-ra3", "localhost", 5432));
