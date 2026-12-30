@@ -13718,11 +13718,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
     // ── Event notification subscriptions ────────────────────────────────────
 
-    /** The model's SourceType valid values. */
-    private static final Set<String> EVENT_SOURCE_TYPES = Set.of(
-            "db-instance", "db-cluster", "db-parameter-group", "db-security-group", "db-snapshot",
-            "db-cluster-snapshot", "db-proxy", "zero-etl", "custom-engine-version",
-            "blue-green-deployment");
     private static final int MAX_SUBSCRIPTION_NAME = 255;
     /** The model documents MaxRecords as minimum 20, maximum 100, default 100. */
     private static final int MIN_MAX_RECORDS = 20;
@@ -13761,6 +13756,36 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return new OffsetPage<>(matching.subList(start, to), to < matching.size() ? Integer.toString(to) : null);
     }
 
+    private static void requireEventSourceType(String sourceType) {
+        if (!RdsEventCategories.sourceTypes().contains(sourceType)) {
+            throw new AwsException("InvalidParameterValue",
+                    "SourceType must be one of " + RdsEventCategories.sourceTypes() + ".", 400);
+        }
+    }
+
+    private static void requireEventCategories(String sourceType, List<String> eventCategories) {
+        if (eventCategories == null) {
+            return;
+        }
+        for (String category : eventCategories) {
+            if (!RdsEventCategories.accepts(sourceType, category)) {
+                throw new AwsException("SubscriptionCategoryNotFound",
+                        "The supplied category " + category + " does not exist"
+                                + (isBlank(sourceType) ? "." : " for source type " + sourceType + "."), 404);
+            }
+        }
+    }
+
+    /** The event categories of every source type, or of the one the request names. */
+    public Map<String, List<String>> describeEventCategories(String sourceType) {
+        if (isBlank(sourceType)) {
+            return RdsEventCategories.all();
+        }
+        requireEventSourceType(sourceType);
+        List<String> categories = RdsEventCategories.all().get(sourceType);
+        return categories == null ? Map.of() : Map.of(sourceType, categories);
+    }
+
     /**
      * Nothing is published to the topic. The subscription is stored and reported back so a client
      * can manage it, and no RDS event reaches SNS through it.
@@ -13781,9 +13806,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("SNSTopicArnNotFound",
                     "SnsTopicArn is required and must name an existing topic.", 404);
         }
-        if (sourceType != null && !EVENT_SOURCE_TYPES.contains(sourceType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "SourceType must be one of " + EVENT_SOURCE_TYPES + ".", 400);
+        if (sourceType != null) {
+            requireEventSourceType(sourceType);
         }
         // CreateEventSubscriptionMessage.SourceIds carries the coupling in its own member
         // documentation, not in the operation's: "Constraints: If SourceIds are supplied,
@@ -13794,6 +13818,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination",
                     "SourceType must be provided when SourceIds are supplied.", 400);
         }
+        requireEventCategories(sourceType, eventCategories);
         String key = eventSubscriptionKey(region, subscriptionName);
         if (eventSubscriptions.get(key).isPresent()) {
             throw new AwsException("SubscriptionAlreadyExist",
@@ -13828,14 +13853,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Validated before anything is applied. The store hands back the live instance, so setting
         // the topic first would leave it written when a later member is rejected, and a describe
         // would report a change the request was answered 400 for.
-        if (sourceType != null && !sourceType.isBlank() && !EVENT_SOURCE_TYPES.contains(sourceType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "SourceType must be one of " + EVENT_SOURCE_TYPES + ".", 400);
+        boolean namesSourceType = sourceType != null && !sourceType.isBlank();
+        if (namesSourceType) {
+            requireEventSourceType(sourceType);
         }
+        requireEventCategories(namesSourceType ? sourceType : subscription.getSourceType(), eventCategories);
         if (snsTopicArn != null && !snsTopicArn.isBlank()) {
             subscription.setSnsTopicArn(snsTopicArn);
         }
-        if (sourceType != null && !sourceType.isBlank()) {
+        if (namesSourceType) {
             subscription.setSourceType(sourceType);
         }
         if (eventCategories != null && !eventCategories.isEmpty()) {

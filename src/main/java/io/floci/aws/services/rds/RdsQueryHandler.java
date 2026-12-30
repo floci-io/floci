@@ -140,6 +140,7 @@ public class RdsQueryHandler {
                 case "ModifyCertificates" -> handleModifyCertificates(params, region);
                 case "CreateEventSubscription" -> handleCreateEventSubscription(params, region);
                 case "DescribeEventSubscriptions" -> handleDescribeEventSubscriptions(params, region);
+                case "DescribeEventCategories" -> handleDescribeEventCategories(params);
                 case "ModifyEventSubscription" -> handleModifyEventSubscription(params, region);
                 case "DeleteEventSubscription" -> handleDeleteEventSubscription(params, region);
                 case "CreateDBClusterEndpoint" -> handleCreateDbClusterEndpoint(params, region);
@@ -749,6 +750,21 @@ public class RdsQueryHandler {
             xml.elem("Marker", page.marker());
         }
         return Response.ok(AwsQueryResponse.envelope("DescribeEventSubscriptions", AwsNamespaces.RDS,
+                xml.build())).build();
+    }
+
+    private Response handleDescribeEventCategories(MultivaluedMap<String, String> params) {
+        XmlBuilder xml = new XmlBuilder().start("EventCategoriesMapList");
+        service.describeEventCategories(params.getFirst("SourceType")).forEach((sourceType, categories) -> {
+            xml.start("EventCategoriesMap")
+                    .elem("SourceType", sourceType)
+                    .start("EventCategories");
+            categories.forEach(category -> xml.elem("EventCategory", category));
+            xml.end("EventCategories")
+                    .end("EventCategoriesMap");
+        });
+        xml.end("EventCategoriesMapList");
+        return Response.ok(AwsQueryResponse.envelope("DescribeEventCategories", AwsNamespaces.RDS,
                 xml.build())).build();
     }
 
@@ -4343,6 +4359,8 @@ public class RdsQueryHandler {
         return switch (baseName) {
             case "SubnetIds" -> "SubnetIdentifier";
             case "VpcSecurityGroupIds" -> "VpcSecurityGroupId";
+            case "SourceIds" -> "SourceId";
+            case "EventCategories" -> "EventCategory";
             case "OptionsToRemove" -> "OptionName";
             case "ValuesToAdd", "ValuesToRemove" -> "AttributeValue";
             default -> {
