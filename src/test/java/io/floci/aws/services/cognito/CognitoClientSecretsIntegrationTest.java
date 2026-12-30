@@ -47,15 +47,15 @@ class CognitoClientSecretsIntegrationTest {
 
     @BeforeEach
     void createTheClient() {
-        pool = createPool("AutoVerifiedAttributes");
+        pool = createPool("\"AutoVerifiedAttributes\":[\"email\"]");
         createTheClientOfThePool();
         createConfirmedUser(USER);
     }
 
-    /** A pool that lists {@code email} in {@code attribute}, deleted after the test. */
-    private String createPool(String attribute) {
+    /** A pool with the members {@code settings} of its request, deleted after the test. */
+    private String createPool(String settings) {
         String created = send("CreateUserPool", """
-                {"PoolName":"client-secrets","%s":["email"]}""".formatted(attribute)).statusCode(200)
+                {"PoolName":"client-secrets",%s}""".formatted(settings)).statusCode(200)
                 .extract().path("UserPool.Id");
         cleanup.register(() -> send("DeleteUserPool", "{\"UserPoolId\":\"" + created + "\"}").statusCode(200));
         return created;
@@ -63,8 +63,8 @@ class CognitoClientSecretsIntegrationTest {
 
     private void createTheClientOfThePool() {
         ValidatableResponse created = send("CreateUserPoolClient", """
-                {"UserPoolId":"%s","ClientName":"server","GenerateSecret":true,
-                "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
+                {"UserPoolId":"%s","ClientName":"server","GenerateSecret":true,"ExplicitAuthFlows":
+                ["ALLOW_USER_PASSWORD_AUTH","ALLOW_USER_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}""".formatted(pool))
                 .statusCode(200);
         client = created.extract().path("UserPoolClient.ClientId");
         first = created.extract().path("UserPoolClient.ClientSecret");
@@ -179,7 +179,7 @@ class CognitoClientSecretsIntegrationTest {
 
     @Test
     void aTokenRefreshTakesTheHashOfTheSubWhereUsersSignInWithAnEmailAddress() {
-        pool = createPool("UsernameAttributes");
+        pool = createPool("\"UsernameAttributes\":[\"email\"]");
         String email = "carol@" + client + ".example";
         createTheClientOfThePool();
         String sub = createConfirmedUser(email);
@@ -280,6 +280,28 @@ class CognitoClientSecretsIntegrationTest {
     }
 
     @Test
+    void anEmailedCodeAnsweredWithoutTheHashStillSignsInWithIt() {
+        pool = createPool("""
+                "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","EMAIL_OTP"]}}""");
+        createTheClientOfThePool();
+        String email = "dora@" + client + ".example";
+        send("AdminCreateUser", """
+                {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS","UserAttributes":[
+                {"Name":"email","Value":"%s"},{"Name":"email_verified","Value":"true"}]}"""
+                .formatted(pool, USER, email)).statusCode(200);
+        String session = send("InitiateAuth", """
+                {"AuthFlow":"USER_AUTH","ClientId":"%s","AuthParameters":{"USERNAME":"%s",
+                "PREFERRED_CHALLENGE":"EMAIL_OTP","SECRET_HASH":"%s"}}""".formatted(client, USER, hash(first)))
+                .statusCode(200).body("ChallengeName", equalTo("EMAIL_OTP")).extract().path("Session");
+        String code = CognitoCodes.latestMailedSignInCode(email);
+
+        hashMissing(answerWithTheCode(session, code, null));
+        hashRefused(answerWithTheCode(session, code, hash("wrong" + first)));
+        answerWithTheCode(session, code, hash(first)).statusCode(200)
+                .body("AuthenticationResult.AccessToken", notNullValue());
+    }
+
+    @Test
     void aUserSignsUpAndResetsThePasswordThroughAClientThatProvesItsSecret() {
         String user = "bob@" + client + ".example";
         String hash = secretHash(client, first, user);
@@ -341,6 +363,13 @@ class CognitoClientSecretsIntegrationTest {
                 {"ClientId":"%s","ChallengeName":"NEW_PASSWORD_REQUIRED","Session":"%s",
                 "ChallengeResponses":{"USERNAME":"%s","NEW_PASSWORD":"Changed1234!"%s}}"""
                 .formatted(client, session, USER, member("SECRET_HASH", hash)));
+    }
+
+    private ValidatableResponse answerWithTheCode(String session, String code, String hash) {
+        return send("RespondToAuthChallenge", """
+                {"ClientId":"%s","ChallengeName":"EMAIL_OTP","Session":"%s",
+                "ChallengeResponses":{"USERNAME":"%s","EMAIL_OTP_CODE":"%s"%s}}"""
+                .formatted(client, session, USER, code, member("SECRET_HASH", hash)));
     }
 
     private ValidatableResponse describe() {

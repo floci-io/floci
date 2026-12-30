@@ -535,11 +535,11 @@ final class CognitoAuthFlowHandler {
             return handleSelectChallenge(pool, client, session, responses, clientMetadata);
         }
         if ("PASSWORD".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD"));
+            answerUserAuthSession(pool, client, session, "PASSWORD", responses);
             return authenticateWithPassword(pool, client, responses, clientMetadata, false);
         }
         if ("PASSWORD_SRP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "PASSWORD_SRP"));
+            answerUserAuthSession(pool, client, session, "PASSWORD_SRP", responses);
             return handleUserSrpAuth(pool, client, responses, clientMetadata, false);
         }
         if ("SMS_MFA".equals(challengeName)) {
@@ -554,7 +554,7 @@ final class CognitoAuthFlowHandler {
             return handleSelectMfaType(pool, client, session, responses, clientMetadata, false);
         }
         if ("EMAIL_OTP".equals(challengeName) || "SMS_OTP".equals(challengeName)) {
-            rejectSimulatedUser(consumeUserAuthSession(pool, client, session, challengeName));
+            answerUserAuthSession(pool, client, session, challengeName, responses);
             return handleOtpChallengeResponse(pool, client, challengeName, responses, clientMetadata);
         }
         if ("WEB_AUTHN".equals(challengeName)) {
@@ -1302,13 +1302,12 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleSelectChallenge(UserPool pool, UserPoolClient client, String session,
                                                         Map<String, String> responses,
                                                         Map<String, String> clientMetadata) {
-        rejectSimulatedUser(consumeUserAuthSession(pool, client, session, "SELECT_CHALLENGE"));
+        answerUserAuthSession(pool, client, session, "SELECT_CHALLENGE", responses);
         String username = responses.get("USERNAME");
         String answer = responses.get("ANSWER");
         if (username == null || answer == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and ANSWER are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         List<String> available = signInChallenges(pool, user);
         return startUserAuthChallenge(pool, client, user, answer, available, false, responses, clientMetadata);
@@ -1398,14 +1397,12 @@ final class CognitoAuthFlowHandler {
     private Map<String, Object> handleWebAuthnChallengeResponse(UserPool pool, UserPoolClient client, String session,
                                                                 Map<String, String> responses,
                                                                 Map<String, String> clientMetadata) {
-        UserAuthSession state = consumeUserAuthSession(pool, client, session, "WEB_AUTHN");
-        rejectSimulatedUser(state);
+        UserAuthSession state = answerUserAuthSession(pool, client, session, "WEB_AUTHN", responses);
         String username = responses.get("USERNAME");
         String credential = responses.get("CREDENTIAL");
         if (username == null || credential == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and CREDENTIAL are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         if (!user.getUsername().equals(state.username())) {
             throw new AwsException("NotAuthorizedException", "Session does not match user", 400);
@@ -1446,7 +1443,6 @@ final class CognitoAuthFlowHandler {
         if (username == null || code == null) {
             throw new AwsException("InvalidParameterException", "USERNAME and " + codeParam + " are required", 400);
         }
-        validateSecretHash(client, responses, username);
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         requirePasswordlessEligible(user);
         String destination = service.consumeSignInOtp(pool.getId(), user.getUsername(),
@@ -1567,10 +1563,22 @@ final class CognitoAuthFlowHandler {
         return state;
     }
 
-    private void rejectSimulatedUser(UserAuthSession session) {
-        if (!session.userExists()) {
+    /**
+     * Takes the session {@code responses} answer, once they prove the client's secret: an answer refused for its
+     * {@code SECRET_HASH} leaves the session for another one, whether its user exists or not.
+     */
+    private UserAuthSession answerUserAuthSession(UserPool pool, UserPoolClient client, String session,
+                                                  String challengeName, Map<String, String> responses) {
+        findUserAuthSession(pool, client, session, challengeName);
+        String username = responses.get("USERNAME");
+        if (username != null) {
+            validateSecretHash(client, responses, username);
+        }
+        UserAuthSession state = consumeUserAuthSession(pool, client, session, challengeName);
+        if (!state.userExists()) {
             throw CognitoErrors.incorrectCredentials();
         }
+        return state;
     }
 
     /**

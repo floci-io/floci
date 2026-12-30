@@ -654,9 +654,11 @@ check is `NotAuthorizedException`.
 `ADMIN_NO_SRP_AUTH`, `USER_SRP_AUTH`, `USER_PASSWORD_AUTH`, `CUSTOM_AUTH`, `USER_AUTH`,
 `REFRESH_TOKEN_AUTH` and `REFRESH_TOKEN`.
 
-For an app client with a secret, `AuthParameters` needs a `SECRET_HASH` over the `USERNAME` it
-names. A token refresh names no user, so its hash is over the username in the user's tokens. Where
-users sign in with an email address or phone number instead of a username, that is their `sub`, as
+For an app client with a secret, `AuthParameters` and `ChallengeResponses` need a `SECRET_HASH` over
+the `USERNAME` they name. A challenge answer refused for its hash leaves the session for another
+answer. A token refresh names no user, so its hash is over the username in the user's tokens. In a
+pool whose users sign in with an email address or phone number instead of a username, it is over the
+user's `sub`, also for a user of an identity provider, whose username differs from it, as
 [AWS documents](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash).
 For a client without a secret, a sign-in, a token refresh or a challenge answer with a `SECRET_HASH`
 fails with `InvalidParameterException`.

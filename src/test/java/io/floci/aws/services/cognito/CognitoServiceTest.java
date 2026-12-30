@@ -4188,6 +4188,55 @@ class CognitoServiceTest {
                 "selecting PASSWORD with the password already attached should complete sign-in immediately");
     }
 
+    @ParameterizedTest
+    @CsvSource({"SELECT_CHALLENGE,ANSWER,PASSWORD", "PASSWORD,PASSWORD,Perm1234!",
+            "PASSWORD_SRP,SRP_A,ABCDEF1234567890"})
+    void aChallengeAnswerRefusedForItsHashLeavesTheSessionForTheRightOne(String challenge, String name, String answer) {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "alice");
+        Map<String, String> start = new HashMap<>(Map.of("USERNAME", "alice", "SECRET_HASH", hash));
+        if (!"SELECT_CHALLENGE".equals(challenge)) {
+            start.put("PREFERRED_CHALLENGE", challenge);
+        }
+        Map<String, Object> started = service.initiateAuth(clientId, "USER_AUTH", start);
+        assertEquals(challenge, started.get("ChallengeName"));
+        String session = (String) started.get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Client " + clientId + " is configured with secret but SECRET_HASH was not received",
+                () -> service.respondToAuthChallenge(clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer)));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.adminRespondToAuthChallenge(pool.getId(), clientId, challenge, session,
+                        Map.of("USERNAME", "alice", name, answer,
+                                "SECRET_HASH", secretHash(clientId, "wrong", "alice"))));
+
+        Map<String, String> right = Map.of("USERNAME", "alice", name, answer, "SECRET_HASH", hash);
+        assertNotNull(service.respondToAuthChallenge(clientId, challenge, session, right));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Session not found",
+                () -> service.respondToAuthChallenge(clientId, challenge, session, right));
+    }
+
+    @Test
+    void aChallengeAnswerForAnUnknownUserIsRefusedForItsHashFirst() {
+        UserPool pool = createPoolAndUser();
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        client.setPreventUserExistenceErrors("ENABLED");
+        String clientId = client.getClientId();
+        String hash = secretHash(clientId, client.getClientSecret(), "missing");
+        String session = (String) service.initiateAuth(clientId, "USER_AUTH", Map.of("USERNAME", "missing",
+                "PREFERRED_CHALLENGE", "PASSWORD", "SECRET_HASH", hash)).get("Session");
+
+        AwsRefusals.assertRefused("NotAuthorizedException", "Unable to verify secret hash for client " + clientId,
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", secretHash(clientId, "wrong", "missing"))));
+        AwsRefusals.assertRefused("NotAuthorizedException", "Incorrect username or password.",
+                () -> service.respondToAuthChallenge(clientId, "PASSWORD", session, Map.of("USERNAME", "missing",
+                        "PASSWORD", "Perm1234!", "SECRET_HASH", hash)));
+    }
+
     @Test
     void selectChallengeResponseDoesNotCarryAvailableChallenges() {
         // Only InitiateAuthResponse and AdminInitiateAuthResponse declare AvailableChallenges;
