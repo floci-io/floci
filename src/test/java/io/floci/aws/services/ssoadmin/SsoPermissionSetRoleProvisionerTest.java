@@ -19,9 +19,11 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -114,6 +116,34 @@ class SsoPermissionSetRoleProvisionerTest {
 
         AwsException missing = assertThrows(AwsException.class, () -> provisioner.forPortal(original, "us-east-1"));
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
+    }
+
+    /** The role of the very ARN a provisioning holds is the one it made, so startup marks that one as IAM's says. */
+    @Test
+    void aLegacyRoleOfTheProvisioningsArnIsMarked() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, PATH, ARN, "{}")));
+        when(iam.markIdentityCenterRole(NAME)).thenReturn(true);
+
+        assertTrue(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
+        verify(iam).markIdentityCenterRole(NAME);
+    }
+
+    /** A role of that name on another path, or no role or ARN at all, is not the one the provisioning made. */
+    @Test
+    void noRoleButTheOneOfTheProvisioningsArnIsMarked() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, "/",
+                "arn:aws:iam::" + ACCOUNT + ":role/" + NAME, "{}")));
+        assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.empty());
+        assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
+        assertFalse(provisioner.markLegacyRole(new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS),
+                "us-east-1"));
+        verify(iam, never()).markIdentityCenterRole(anyString());
     }
 
     @Test

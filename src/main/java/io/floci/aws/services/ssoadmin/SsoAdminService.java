@@ -40,8 +40,11 @@ import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 
@@ -72,6 +75,8 @@ import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class SsoAdminService implements Resettable, StoredResourceArns {
+
+    private static final Logger LOG = Logger.getLogger(SsoAdminService.class);
     private static final String BOOTSTRAP_INSTANCE = "instance/ssoins-7223b02a5d9f7c8e";
     private static final String IDENTITY_STORE_ID = "d-9067f2a3c1";
     /** The service principal an organization registers a delegated administrator for IAM Identity Center under. */
@@ -1654,6 +1659,33 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             throw accessDenied("Permission sets are only available from an organization instance.");
         }
         removePermissionSet(instance, permissionSetArn);
+    }
+
+    /**
+     * Marks the roles stored provisionings made before IAM marked Identity Center's roles: the portal and a later
+     * provisioning look a provisioning's role up only among marked roles, so without this every assignment provisioned
+     * before then would answer GetRoleCredentials with "The provisioned IAM role no longer exists".
+     */
+    void onStart(@Observes StartupEvent ignored) {
+        markLegacyProvisionedRoles();
+    }
+
+    void markLegacyProvisionedRoles() {
+        int marked = 0;
+        for (PermissionSetProvisioning provisioning : permissionSetProvisionings.scan(key -> true)) {
+            try {
+                SsoInstance instance = requireInstance(instanceArnForPermissionSet(provisioning.permissionSetArn()));
+                if (roleProvisioner.markLegacyRole(provisioning, instance.primaryRegion())) {
+                    marked++;
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not mark the role of permission set {0} in account {1} as Identity Center''s: {2}",
+                        provisioning.permissionSetArn(), provisioning.accountId(), e.getMessage());
+            }
+        }
+        if (marked > 0) {
+            LOG.infov("Marked {0} role(s) stored provisionings made as Identity Center''s", marked);
+        }
     }
 
     private void removePermissionSet(SsoInstance instance, String permissionSetArn) {

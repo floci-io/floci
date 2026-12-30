@@ -102,9 +102,13 @@ public class SsoPermissionSetRoleProvisioner {
      * Center made, so the role of that name marked as Identity Center's is the one it made, or none.
      */
     private IamRole findRole(PermissionSetProvisioning provisioning) {
+        return iam.findRole(provisioning.accountId(), roleName(provisioning)).filter(IamRole::isIdentityCenterRole)
+                .orElse(null);
+    }
+
+    private static String roleName(PermissionSetProvisioning provisioning) {
         String resource = AwsArnUtils.parse(provisioning.roleArn()).resource();
-        String roleName = resource.substring(resource.lastIndexOf('/') + 1);
-        return iam.findRole(provisioning.accountId(), roleName).filter(IamRole::isIdentityCenterRole).orElse(null);
+        return resource.substring(resource.lastIndexOf('/') + 1);
     }
 
     public IamRole forPortal(PermissionSetProvisioning provisioning, String region) {
@@ -116,6 +120,25 @@ public class SsoPermissionSetRoleProvisioner {
             throw new AwsException("ResourceNotFoundException", "The provisioned IAM role no longer exists.", 404);
         }
         return role;
+    }
+
+    /**
+     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark:
+     * the record holds the ARN of the role this provisioning made, so a role of that ARN is the one. Without the mark
+     * the portal finds no role for the assignment and a later provisioning makes another.
+     *
+     * @return whether the role was marked
+     */
+    public boolean markLegacyRole(PermissionSetProvisioning provisioning, String region) {
+        if (provisioning.roleArn() == null) {
+            return false;
+        }
+        String roleName = roleName(provisioning);
+        return RequestScopes.callAs(provisioning.accountId(), region, () -> iam.findRole(provisioning.accountId(),
+                        roleName)
+                .filter(role -> provisioning.roleArn().equals(role.getArn()))
+                .map(role -> iam.markIdentityCenterRole(roleName))
+                .orElse(false));
     }
 
     public void remove(PermissionSetProvisioning provisioning, String region) {

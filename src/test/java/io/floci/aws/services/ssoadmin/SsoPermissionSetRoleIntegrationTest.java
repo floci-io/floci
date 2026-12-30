@@ -2,6 +2,7 @@ package io.floci.aws.services.ssoadmin;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
@@ -359,6 +360,48 @@ class SsoPermissionSetRoleIntegrationTest {
             assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
         }
         assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+    }
+
+    /**
+     * A role an assignment provisioned before IAM marked Identity Center's roles is stored without the mark: the portal
+     * answers "The provisioned IAM role no longer exists" for it until startup marks the role the provisioning names.
+     */
+    @Test
+    void aRoleProvisionedBeforeRolesCarriedTheMarkServesThePortalOnceStartupMarksIt() {
+        String name = "LegacyPortal" + suffix();
+        String permissionSet = permissionSet(name);
+        IamClient target = iam(TARGET);
+        trackRoles(target, name);
+        inlinePolicy(permissionSet, ALLOW_GET);
+        String userId = portalUser();
+        ObjectNode assignment = assignment(permissionSet, userId);
+        sso("CreateAccountAssignment", assignment).then().statusCode(200)
+                .body("AccountAssignmentCreationStatus.Status", equalTo("SUCCEEDED"));
+        cleanup.register(() -> successful("DeleteAccountAssignment", assignment));
+        Role role = provisionedRole(target, name);
+        IamRole stored = iamService.findRole(TARGET, role.roleName()).orElseThrow();
+        stored.setIdentityCenterRole(false);
+
+        portalCredentials(userId, name).then().statusCode(404)
+                .body("message", equalTo("The provisioned IAM role no longer exists."));
+
+        admin.markLegacyProvisionedRoles();
+
+        assertTrue(iamService.findRole(TARGET, role.roleName()).orElseThrow().isIdentityCenterRole());
+        Response portal = portalCredentials(userId, name);
+        portal.then().statusCode(200);
+        AwsSessionCredentials credentials = AwsSessionCredentials.create(
+                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
+                portal.path("roleCredentials.sessionToken"));
+        try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
+            assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
+        }
+        assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+    }
+
+    private Response portalCredentials(String userId, String roleName) {
+        return given().header("x-amz-sso_bearer_token", accessToken(userId))
+                .queryParam("account_id", TARGET).queryParam("role_name", roleName).get("/federation/credentials");
     }
 
     @Test
