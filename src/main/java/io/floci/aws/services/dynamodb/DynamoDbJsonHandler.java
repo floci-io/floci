@@ -34,6 +34,8 @@ public class DynamoDbJsonHandler {
             "ListContributorInsights", "CreateBackup", "ListBackups", "DescribeKinesisStreamingDestination",
             "EnableKinesisStreamingDestination", "DisableKinesisStreamingDestination",
             "UpdateKinesisStreamingDestination");
+    private static final Set<String> REPLICA_AUTO_SCALING_CALLS =
+            Set.of("DescribeTableReplicaAutoScaling", "UpdateTableReplicaAutoScaling");
 
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
@@ -86,9 +88,15 @@ public class DynamoDbJsonHandler {
         JsonNode request = DynamoDbLoneSurrogates.replace(input);
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
-        if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
-            DynamoDbTableNames.requireTableCallArn(JsonNodes.asText(request.path("TableName"), null),
-                    scope.region(), regionResolver.partitionForRegion(scope.region()), scope.accountId());
+        boolean refusesAnotherAccount = CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action);
+        if (request != null && (refusesAnotherAccount || REPLICA_AUTO_SCALING_CALLS.contains(action))) {
+            String table = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+            if (refusesAnotherAccount) {
+                DynamoDbTableNames.requireTableCallAccount(table, scope.accountId());
+            }
+            DynamoDbTableNames.requireTableCallArn(table, scope.region(),
+                    regionResolver.partitionForRegion(scope.region()));
+            DynamoDbTableNames.requireTableCallName(table);
         }
         // Null writes make DynamoDB check the account ahead of the request's other faults.
         if ("BatchWriteItem".equals(action) && request != null

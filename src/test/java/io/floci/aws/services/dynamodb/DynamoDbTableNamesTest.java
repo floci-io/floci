@@ -350,9 +350,9 @@ class DynamoDbTableNamesTest {
     void requireTableCallArnLetsNamesAndTheCallersOwnArnPass() {
         for (String input : List.of("Orders", "ab", "", "ARN:aws:dynamodb:us-west-2:111111111111:table",
                 "arn", OWN_TABLE)) {
-            DynamoDbTableNames.requireTableCallArn(input, REGION, "aws", CALLER);
+            requireTableCallArn(input);
         }
-        DynamoDbTableNames.requireTableCallArn(null, REGION, "aws", CALLER);
+        requireTableCallArn(null);
     }
 
     @ParameterizedTest
@@ -495,9 +495,14 @@ class DynamoDbTableNamesTest {
         return violation == null ? null : "1 validation error detected: " + violation;
     }
 
+    private static void requireTableCallArn(String input) {
+        DynamoDbTableNames.requireTableCallAccount(input, CALLER);
+        DynamoDbTableNames.requireTableCallArn(input, REGION, "aws");
+    }
+
     private static void assertRefused(String input, String code, String message) {
         AwsException ex = assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireTableCallArn(input, REGION, "aws", CALLER));
+                () -> requireTableCallArn(input));
         assertEquals(code, ex.getErrorCode());
         assertEquals(message, ex.getMessage());
     }
