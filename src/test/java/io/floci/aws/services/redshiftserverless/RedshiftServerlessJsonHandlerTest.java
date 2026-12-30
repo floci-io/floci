@@ -13,6 +13,7 @@ import io.floci.aws.services.redshiftserverless.model.Namespace;
 import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -99,10 +99,7 @@ class RedshiftServerlessJsonHandlerTest {
         RedshiftServerlessEndpoints endpoints = mock(RedshiftServerlessEndpoints.class);
         when(endpoints.allocate()).thenReturn(new Endpoint("localhost", 7100));
         RedshiftServerlessRuntime runtime = mock(RedshiftServerlessRuntime.class);
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt())).thenAnswer(invocation ->
                 new TempCredential(invocation.getArgument(3), "tempPassword1",
                         Instant.ofEpochSecond(1_800_000_000L), List.of()));
