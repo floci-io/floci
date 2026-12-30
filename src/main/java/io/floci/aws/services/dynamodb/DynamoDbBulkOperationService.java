@@ -566,8 +566,8 @@ public class DynamoDbBulkOperationService implements Resettable {
         }
     }
 
-    /** What reading one object did: its manifest status, the records it read, and the bytes it consumed. */
-    private record ObjectResult(String status, long processed, long bytes, String etag) {}
+    /** What reading one object did: its manifest status, the records it read, and the bytes it consumed of its size. */
+    private record ObjectResult(String status, long processed, long bytes, long size, String etag) {}
 
     /**
      * One operation's run: the worker's copy of it, what its records are checked and written against, and the caller
@@ -686,7 +686,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             String sourceArn = AwsArnUtils.Arn.global(partition, "s3", "", bucket + "/" + object.getKey()).toString();
             ObjectNode manifestLine = objectMapper.createObjectNode().put("inputSourceArn", sourceArn);
             ObjectResult result = cancelled
-                    ? new ObjectResult("NOT_PROCESSED", 0, 0, object.getETag())
+                    ? new ObjectResult("NOT_PROCESSED", 0, 0, object.getSize(), object.getETag())
                     : readObject(job, bucket, object, sourceArn, outputTypes, report);
             manifestLine.put("fileProcessingStatus", result.status());
             ArrayNode ranges = manifestLine.putArray("processedRanges");
@@ -697,7 +697,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             report.manifest.add(manifestLine.toString());
             desc.setProcessedInputBytes(desc.getProcessedInputBytes() + result.bytes());
             persist(job);
-            unreadBytes |= !"FULLY_PROCESSED".equals(result.status()) && result.bytes() < object.getSize();
+            unreadBytes |= result.bytes() < result.size();
         }
         synchronized (lock) {
             if (unreadBytes && !cancelRequested.contains(desc.getBulkOperationArn())) {
@@ -732,8 +732,10 @@ public class DynamoDbBulkOperationService implements Resettable {
         boolean gzip = "GZIP".equals(JsonNodes.asText(desc.getInputS3Configuration().path("InputCompressionType"), "NONE"));
         long index = 0;
         long consumed = 0;
+        long size = listed.getSize();
         String etag = listed.getETag();
         try (DynamoDbS3InputReader.ObjectLines lines = open(job, bucket, listed.getKey(), gzip)) {
+            size = lines.object().getSize();
             etag = lines.object().getETag();
             while (true) {
                 String text;
@@ -750,7 +752,7 @@ public class DynamoDbBulkOperationService implements Resettable {
                     break;
                 }
                 if (stale(job) || cancelRequested.contains(desc.getBulkOperationArn())) {
-                    return new ObjectResult("PARTIALLY_PROCESSED", index, consumed, etag);
+                    return new ObjectResult("PARTIALLY_PROCESSED", index, consumed, size, etag);
                 }
                 if (text.isBlank()) {
                     continue;
@@ -770,7 +772,7 @@ public class DynamoDbBulkOperationService implements Resettable {
                     persist(job);
                 }
             }
-            return new ObjectResult("FULLY_PROCESSED", index, lines.object().getSize(), etag);
+            return new ObjectResult("FULLY_PROCESSED", index, size, size, etag);
         } catch (AwsException e) {
             if (e instanceof DynamoDbCallerAccess.OperationFailure
                     || DynamoDbS3InputReader.bucketFailure(e, bucket).isPresent()) {
@@ -779,13 +781,13 @@ public class DynamoDbBulkOperationService implements Resettable {
             // The object went away after it was listed, or S3 would not serve it: it is reported and left unread.
             desc.setFailedItemCount(desc.getFailedItemCount() + 1);
             report(report.errors, outputTypes, "ERROR", sourceArn, null, e.getMessage(), null, null);
-            return new ObjectResult(index == 0 ? "NOT_PROCESSED" : "PARTIALLY_PROCESSED", index, consumed, etag);
+            return new ObjectResult(index == 0 ? "NOT_PROCESSED" : "PARTIALLY_PROCESSED", index, consumed, size, etag);
         } catch (IOException e) {
             // A decompression error, or a line past the record bound, stops the object; the records before it stay
             // written.
             desc.setFailedItemCount(desc.getFailedItemCount() + 1);
             report(report.errors, outputTypes, "ERROR", sourceArn, null, String.valueOf(e.getMessage()), null, null);
-            return new ObjectResult("PARTIALLY_PROCESSED", index, consumed, etag);
+            return new ObjectResult("PARTIALLY_PROCESSED", index, consumed, size, etag);
         }
     }
 
@@ -808,7 +810,8 @@ public class DynamoDbBulkOperationService implements Resettable {
                                      DynamoDbS3InputReader.ObjectLines lines) {
         desc.setFailedItemCount(desc.getFailedItemCount() + 1);
         report(report.errors, outputTypes, "ERROR", sourceArn, null, message, null, null);
-        return new ObjectResult("PARTIALLY_PROCESSED", processed, lines.consumed(), lines.object().getETag());
+        return new ObjectResult("PARTIALLY_PROCESSED", processed, lines.consumed(), lines.object().getSize(),
+                lines.object().getETag());
     }
 
     private JsonNode parseRecord(String line) {
