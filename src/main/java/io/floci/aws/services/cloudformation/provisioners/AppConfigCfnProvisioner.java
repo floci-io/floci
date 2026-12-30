@@ -43,7 +43,7 @@ import java.util.Set;
  * accepted and not stored. So is the {@code DeletionProtectionCheck} of an environment or profile.
  */
 @ApplicationScoped
-public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
+public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String APPLICATION = "AWS::AppConfig::Application";
     private static final String ENVIRONMENT = "AWS::AppConfig::Environment";
@@ -423,71 +423,17 @@ public class AppConfigCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    public String snapshotAttribute() {
+        return CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR;
     }
 
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-    }
-
-    /**
-     * Keeps the snapshot of an in-place update whose own undo did not complete. The engine restores
-     * the previous resource and reports the rollback failure once; with the snapshot of the state
-     * the update started from, a ContinueUpdateRollback restores that state, instead of finding
-     * nothing to undo or an older snapshot a committed update left on the previous resource.
-     */
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    /**
-     * A replacement is undone through the cleanup record and an in-place update from the snapshot
-     * taken before it, which every mutable property is written back from. With neither on the
-     * resource the provision failed before it changed anything, so there is nothing to undo.
-     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        restoreSnapshot(resource);
-        return true;
+        return undoUpdate(resource);
     }
 
-    /**
-     * Writes back what the snapshot holds, if the resource carries one. It is spent only once the
-     * restore succeeded: a restore that throws leaves it in place for the next attempt instead of
-     * reporting a rollback that never happened.
-     */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return;
-        }
-        try {
-            restore(resource, snapshot);
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the AppConfig update snapshot for "
-                    + resource.getLogicalId(), e);
-        }
-        resource.getAttributes().remove(CfnRollback.APPCONFIG_UPDATE_SNAPSHOT_ATTR);
-    }
-
-    private void restore(StackResource resource, JsonNode snapshot) {
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         switch (resource.getResourceType()) {
             case APPLICATION -> {
                 Application prior = MAPPER.treeToValue(snapshot, Application.class);

@@ -40,7 +40,7 @@ import java.util.Set;
  * resource's failure.
  */
 @ApplicationScoped
-public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner {
+public class VerifiedPermissionsCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String POLICY_STORE = "AWS::VerifiedPermissions::PolicyStore";
     private static final String POLICY_TEMPLATE = "AWS::VerifiedPermissions::PolicyTemplate";
@@ -313,56 +313,17 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     }
 
     @Override
-    public boolean hasReplacementUpdate(StackResource resource) {
-        return ReplacementCleanup.hasReplacement(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT_ATTR;
     }
 
-    @Override
-    public String updateCleanupPhysicalId(StackResource resource) {
-        return ReplacementCleanup.cleanupPhysicalId(resource);
-    }
-
-    @Override
-    public UpdateCleanupResult completeUpdate(StackResource resource) {
-        // The update committed, so what an in-place change snapshotted for a rollback is spent.
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return ReplacementCleanup.complete(resource, this::delete);
-    }
-
-    @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
-        ReplacementCleanup.clear(resource);
-    }
-
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
-    }
-
-    /**
-     * Undoes this update when a later resource failed it: a replacement is deleted and the prior
-     * entity named again, an in-place change is written back from its snapshot. An update that changed
-     * nothing in place, a template-linked policy left as it was, has nothing to undo.
-     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (ReplacementCleanup.rollback(resource, this::delete)) {
-            return true;
-        }
-        restoreSnapshot(resource);
-        return true;
+        return undoUpdate(resource);
     }
 
-    /**
-     * Writes back what the snapshot holds, if the resource carries one. It is spent only once the
-     * restore succeeded: a restore that throws leaves it in place for the next attempt.
-     */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
-        if (snapshot == null) {
-            return;
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         String region = JsonNodes.asText(snapshot.path("region"));
         String policyStoreId = JsonNodes.asText(snapshot.path("policyStoreId"));
         switch (resource.getResourceType()) {
@@ -402,7 +363,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
             default -> throw new IllegalStateException(
                     "VerifiedPermissionsCfnProvisioner cannot restore " + resource.getResourceType());
         }
-        resource.getAttributes().remove(SNAPSHOT_ATTR);
     }
 
     private static ObjectNode entitySnapshot(String region, String policyStoreId, String statement, String description,

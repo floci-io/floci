@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -36,7 +37,8 @@ interface CfnSnapshotUndo extends CfnResourceProvisioner {
 
     /**
      * What {@link #rollbackUpdate} does. With neither a replacement nor a snapshot the update changed nothing; with
-     * both it took over, in the place of a stub, what was there already.
+     * both, an update of a stub took over what was there already, or an earlier rollback still owed the delete of its
+     * replacement.
      */
     default boolean undoUpdate(StackResource resource) {
         ReplacementCleanup.rollback(resource, this::delete);
@@ -47,9 +49,15 @@ interface CfnSnapshotUndo extends CfnResourceProvisioner {
     /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
     default void restoreSnapshot(StackResource resource) {
         JsonNode snapshot = CfnRollback.updateSnapshot(resource, snapshotAttribute());
-        if (snapshot != null) {
-            restore(resource, snapshot);
-            resource.getAttributes().remove(snapshotAttribute());
+        if (snapshot == null) {
+            return;
         }
+        try {
+            restore(resource, snapshot);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the update snapshot " + snapshotAttribute() + " for "
+                    + resource.getLogicalId(), e);
+        }
+        resource.getAttributes().remove(snapshotAttribute());
     }
 }
