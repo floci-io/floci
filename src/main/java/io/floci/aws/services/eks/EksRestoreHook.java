@@ -2,8 +2,8 @@ package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.HttpStartedHook;
 import io.floci.aws.services.ec2.Ec2MetadataServerLifecycleHook;
+import io.floci.core.lifecycle.HttpStartedHook;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

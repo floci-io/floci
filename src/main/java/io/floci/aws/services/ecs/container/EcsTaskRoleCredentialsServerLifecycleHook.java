@@ -2,10 +2,10 @@ package io.floci.aws.services.ecs.container;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.ShutdownHook;
-import io.floci.aws.lifecycle.ShutdownOrder;
-import io.floci.aws.lifecycle.StartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.ShutdownHook;
+import io.floci.core.lifecycle.ShutdownOrder;
+import io.floci.core.lifecycle.StartupHook;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

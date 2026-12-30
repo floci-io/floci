@@ -2,8 +2,8 @@ package io.floci.aws.services.sagemaker;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.lifecycle.EmulatorLifecycle;
-import io.floci.aws.lifecycle.StartupHook;
-import io.floci.aws.lifecycle.StartupOrder;
+import io.floci.core.lifecycle.StartupHook;
+import io.floci.core.lifecycle.StartupOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

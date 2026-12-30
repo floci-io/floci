@@ -68,6 +68,7 @@ Floci follows a layered design:
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
 - `EmulatorLifecycle`
+- `StartupHook`, `ShutdownHook`, `HttpStartedHook`, `BannerContributor`: from floci-core (`io.floci.core.lifecycle`)
 
 ---
 
