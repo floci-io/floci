@@ -610,7 +610,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 checkDeviceHostPaths(def);
                 EcsLinuxParameters.apply(specBuilder, def,
                         def.getMemory() != null ? def.getMemory() : parseTaskMemoryMb(task.getMemory()));
-                EcsUlimits.apply(specBuilder, def);
+                EcsUlimits.apply(specBuilder, def, task.getLaunchType());
 
                 // Stable publishing serves existing host clients; dynamic publishing lets
                 // tasks sharing an awsvpc container port coexist on the Docker host.
