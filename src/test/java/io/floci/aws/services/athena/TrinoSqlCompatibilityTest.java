@@ -26,6 +26,15 @@ class TrinoSqlCompatibilityTest {
     private static final String ZONED_CREATED = "CAST(floci_at_timezone(created, 'Asia/Tokyo') AS tstz_Asia_sTokyo)";
 
     @Test
+    void regexpLikeIsAMacroOverRegexpMatchesAndItsPatternIsLeftAsWritten() {
+        assertTrue(TrinoSqlCompatibility.FUNCTION_MACROS.contains(
+                "CREATE OR REPLACE MACRO regexp_like(s, p) AS regexp_matches(s, p);"));
+
+        String sql = "SELECT id FROM t WHERE regexp_like(name, '(?i)^[a-z]+\\d{2}$')";
+        assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+    }
+
+    @Test
     void dateParseBecomesStrptimeWithTheFormatInDuckDbSpecifiers() {
         assertEquals("SELECT date_trunc('millisecond', strptime(d, '%Y-%m-%d %H:%M:%S'))",
                 TrinoSqlCompatibility.translate("SELECT date_parse(d, '%Y-%m-%d %H:%i:%s')"));
