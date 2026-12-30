@@ -4,6 +4,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftSuperSqlRewriter.SuperColumn
 import io.floci.aws.services.redshift.proxy.RedshiftSuperSqlRewriter.TableRef;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -190,7 +191,7 @@ class RedshiftSuperSqlRewriterTest {
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc::varchar FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'a')::super FROM events",
+                "SELECT floci_internal.super_field(doc, 'a')::super AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.a::super FROM events", EVENTS));
     }
 
@@ -251,12 +252,12 @@ class RedshiftSuperSqlRewriterTest {
     void handlesTimestampWithPrecisionAndSkipsArrayCasts() {
         assertEquals(
                 "SELECT (floci_internal.super_to_timestamptz("
-                        + "floci_internal.super_field(doc, 'ts')))::timestamp(3) with time zone FROM events",
+                        + "floci_internal.super_field(doc, 'ts')))::timestamp(3) with time zone AS \"ts\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT doc.ts::timestamp(3) with time zone FROM events", EVENTS));
 
         assertEquals(
-                "SELECT floci_internal.super_field(doc, 'a')::text[] FROM events",
+                "SELECT floci_internal.super_field(doc, 'a')::text[] AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT doc.a::text[] FROM events", EVENTS));
     }
 
@@ -311,7 +312,7 @@ class RedshiftSuperSqlRewriterTest {
 
         // #7: parenthesized expression followed directly by postfix lax cast
         assertEquals(
-                "SELECT floci_internal.super_to_text((floci_internal.super_field(doc, 'a'))) FROM events",
+                "SELECT floci_internal.super_to_text((floci_internal.super_field(doc, 'a'))) AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite("SELECT (doc.a)::varchar FROM events", EVENTS));
 
         // #8: case-sensitive quoted aliases
@@ -364,5 +365,31 @@ class RedshiftSuperSqlRewriterTest {
                 "SELECT floci_internal.super_field(pg_catalog.json_parse('{\"a\":1}'), 'a') AS \"a\" FROM events",
                 RedshiftSuperSqlRewriter.rewrite(
                         "SELECT pg_catalog.json_parse('{\"a\":1}').a FROM events", EVENTS));
+
+        // Live Docker bug 1: WITH TIME ZONE does not swallow FROM clause in extractTableReferences
+        assertEquals(
+                Set.of(new TableRef(null, "events")),
+                RedshiftSuperSqlRewriter.extractTableReferences(
+                        "SELECT doc.ts::timestamp(3) with time zone FROM events"));
+
+        // Live Docker bug 2: WITH c(id, payload) AS (SELECT * FROM events) remaps SUPER column by position
+        SuperColumnResolver orderedEvents = new SuperColumnResolver() {
+            @Override
+            public Set<String> superColumns(String schema, String table) {
+                return "events".equals(table) ? Set.of("doc") : Set.of();
+            }
+
+            @Override
+            public List<String> allColumns(String schema, String table) {
+                return "events".equals(table) ? List.of("id", "doc") : List.of();
+            }
+        };
+        assertEquals(
+                "WITH c(id, payload) AS (SELECT * FROM events) "
+                        + "SELECT floci_internal.super_to_text(floci_internal.super_field(payload, 'k')) "
+                        + "AS \"k\" FROM c",
+                RedshiftSuperSqlRewriter.rewrite(
+                        "WITH c(id, payload) AS (SELECT * FROM events) SELECT payload.k::varchar FROM c",
+                        orderedEvents));
     }
 }
