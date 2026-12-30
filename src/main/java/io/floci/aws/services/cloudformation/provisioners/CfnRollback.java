@@ -305,6 +305,12 @@ public final class CfnRollback {
     public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
 
     /**
+     * The scanning or replication configuration an ECR registry had before an in-place update, so a
+     * failed stack update can put it back. Written and spent by {@code EcrRegistryCfnProvisioner}.
+     */
+    public static final String ECR_REGISTRY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRegistryUpdateSnapshot";
+
+    /**
      * An ECR repository's {@code EmptyOnDelete}, kept for the stack delete, which no longer has the
      * template's properties. It describes the live repository, so a revert puts the prior value back.
      */

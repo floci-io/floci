@@ -19,10 +19,10 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.resource;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -71,15 +71,6 @@ class VerifiedPermissionsCfnProvisionerTest {
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, REGION, ACCOUNT, "authz-stack", priorPhysicalId, event -> { },
                 priorProperties);
-    }
-
-    private static StackResource resource(String type, String priorPhysicalId, Map<String, String> attributes) {
-        StackResource r = new StackResource();
-        r.setLogicalId("Thing");
-        r.setResourceType(type);
-        r.setPhysicalId(priorPhysicalId);
-        r.setAttributes(new HashMap<>(attributes));
-        return r;
     }
 
     private static PolicyStore store(String mode, String schema, String keyArn) {
