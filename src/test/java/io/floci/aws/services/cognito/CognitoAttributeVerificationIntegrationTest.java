@@ -2,7 +2,6 @@ package io.floci.aws.services.cognito;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -115,7 +114,7 @@ class CognitoAttributeVerificationIntegrationTest {
                 .body("CodeDeliveryDetails.DeliveryMedium", equalTo("EMAIL"))
                 .body("CodeDeliveryDetails.Destination", equalTo("v***@e***"));
 
-        emailVerificationCode = fetchLatestSesVerificationCode(USERNAME);
+        emailVerificationCode = CognitoCodes.latestMailedCode(USERNAME);
     }
 
     @Test
@@ -267,7 +266,7 @@ class CognitoAttributeVerificationIntegrationTest {
                 .then()
                 .statusCode(200)
                 .body("CodeDeliveryDetails.DeliveryMedium", equalTo("EMAIL"));
-        String emailCode = fetchLatestSesVerificationCode(username);
+        String emailCode = CognitoCodes.latestMailedCode(username);
 
         cognitoAction("GetUserAttributeVerificationCode", """
                 {
@@ -425,12 +424,6 @@ class CognitoAttributeVerificationIntegrationTest {
                 .delete(path)
                 .then()
                 .statusCode(200);
-    }
-
-    private static String fetchLatestSesVerificationCode(String recipient) throws Exception {
-        JsonNode messages = SesMailbox.messagesTo(recipient);
-        assertTrue(messages.isArray() && !messages.isEmpty());
-        return CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asString());
     }
 
     private static String fetchLatestSnsVerificationCode(String phoneNumber) throws Exception {

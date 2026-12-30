@@ -1760,8 +1760,7 @@ class CognitoManagedLoginIntegrationTest {
         Response challenge = post(null, choice, Map.of("code", "EMAIL_OTP"));
         assertEquals("EMAIL_OTP", hiddenFields(challenge.asString()).get("mfa"));
         assertNull(challenge.getCookie("cognito"));
-        JsonNode messages = emailsTo(pool.username() + "@example.com");
-        String pin = CognitoCodes.sixDigitCode(messages.get(messages.size() - 1).path("Body").path("text_part").asString());
+        String pin = CognitoCodes.latestMailedCode(pool.username() + "@example.com");
         assertNotNull(code(post(null, challenge, Map.of("code", pin))));
     }
 

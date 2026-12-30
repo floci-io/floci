@@ -711,7 +711,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String confirmationCode = fetchLatestSesVerificationCode(signUpUsername);
+        String confirmationCode = CognitoCodes.latestMailedCode(signUpUsername);
 
         cognitoAction("ConfirmSignUp", """
                 {
@@ -1007,7 +1007,7 @@ class CognitoIntegrationTest {
                 .then()
                 .statusCode(200);
 
-        String originalCode = fetchLatestSesVerificationCode(resendUsername);
+        String originalCode = CognitoCodes.latestMailedCode(resendUsername);
         given().delete("/_aws/ses").then().statusCode(200);
 
         Response resendResponse = cognitoAction("ResendConfirmationCode", """
@@ -1024,7 +1024,7 @@ class CognitoIntegrationTest {
         assertThat(resendResponse.jsonPath().getString("CodeDeliveryDetails.Destination"),
                 containsString("@"));
 
-        String replacementCode = fetchLatestSesVerificationCode(resendUsername);
+        String replacementCode = CognitoCodes.latestMailedCode(resendUsername);
         assertNotEquals(originalCode, replacementCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1217,7 +1217,7 @@ class CognitoIntegrationTest {
         assertThat(text, containsString("CODE "));
         assertFalse(text.contains("confirmUser"));
         assertTrue(email.path("Body").path("html_part").isNull());
-        String signupCode = fetchLatestSesVerificationCode(username);
+        String signupCode = CognitoCodes.latestMailedCode(username);
 
         given().delete("/_aws/ses").then().statusCode(200);
         cognitoAction("ResendConfirmationCode", """
@@ -1235,7 +1235,7 @@ class CognitoIntegrationTest {
         assertThat(resendText, containsString("CODE "));
         assertFalse(resendText.contains("confirmUser"));
         assertTrue(resend.path("Body").path("html_part").isNull());
-        String resendCode = fetchLatestSesVerificationCode(username);
+        String resendCode = CognitoCodes.latestMailedCode(username);
         assertNotEquals(signupCode, resendCode);
 
         cognitoAction("ConfirmSignUp", """
@@ -1615,7 +1615,7 @@ class CognitoIntegrationTest {
                 {"UserPoolId": "%s", "Username": "%s"}
                 """.formatted(pool, email)).then().statusCode(200);
 
-        String code = fetchLatestSesVerificationCode(email);
+        String code = CognitoCodes.latestMailedCode(email);
         cognitoAction("ConfirmForgotPassword", """
                 {"ClientId": "%s", "Username": "%s", "ConfirmationCode": "%s", "Password": "Replaced-Passw0rd-456!"}
                 """.formatted(client, email, code)).then().statusCode(200);
@@ -4613,11 +4613,6 @@ class CognitoIntegrationTest {
             }
         }
         return null;
-    }
-
-    private static String fetchLatestSesVerificationCode(String recipient) throws Exception {
-        return CognitoCodes.sixDigitCode(
-                SesMailbox.messagesTo(recipient).get(0).path("Body").path("text_part").asString());
     }
 
     private static String padBase64(String value) {

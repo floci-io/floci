@@ -3,7 +3,6 @@ package io.floci.aws.services.cognito;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RestAssuredJsonUtils;
-import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -192,9 +191,8 @@ class CognitoConfirmSignUpSessionIntegrationTest {
                 {"ClientId":"%s","Username":"%s","Password":"Perm1234!",
                  "UserAttributes":[{"Name":"%s","Value":"%s"}]%s}
                 """.formatted(client, username, attribute, destination, hash));
-        String text = sms ? latestSms(destination)
-                : SesMailbox.messagesTo(destination).get(0).path("Body").path("text_part").asString();
-        return new Signup(pool, client, username, user.path("UserSub").asString(), CognitoCodes.sixDigitCode(text),
-                hash);
+        String code = sms ? CognitoCodes.sixDigitCode(latestSms(destination))
+                : CognitoCodes.latestMailedCode(destination);
+        return new Signup(pool, client, username, user.path("UserSub").asString(), code, hash);
     }
 }
