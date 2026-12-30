@@ -862,6 +862,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             queue.getAttributes().putAll(attributes);
         }
         if (tags != null) {
+            if (tags.keySet().stream().anyMatch(key -> key.startsWith("aws:"))) {
+                throw new InvalidParameterValueException("Caller is an end user and not allowed to mutate system tags");
+            }
+            if (tags.size() > 50) {
+                throw new InvalidParameterValueException("Too many tags added for queue " + queueName + ".");
+            }
             queue.getTags().putAll(tags);
         }
         // Set default attributes
@@ -1706,7 +1712,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (ids.deduplicationId() != null) {
             checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
         } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-            throw new InvalidSendParameterException("The queue should either have ContentBasedDeduplication enabled or "
+            throw new InvalidParameterValueException("The queue should either have ContentBasedDeduplication enabled or "
                     + "MessageDeduplicationId provided explicitly");
         }
     }
@@ -1756,8 +1762,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static class InvalidSendParameterException extends AwsException {
-        private InvalidSendParameterException(String message) {
+    private static class InvalidParameterValueException extends AwsException {
+        private InvalidParameterValueException(String message) {
             super("InvalidParameterValue", message, 400);
         }
 
@@ -1767,7 +1773,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static final class StandardQueueDeduplicationIdException extends InvalidSendParameterException {
+    private static final class StandardQueueDeduplicationIdException extends InvalidParameterValueException {
         private StandardQueueDeduplicationIdException(String id) {
             super(invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE));
         }
@@ -1775,7 +1781,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static AwsException invalidFifoSendParameter(String message, boolean inBatch) {
         return inBatch ? new AwsException("InvalidParameterValue", message, 400)
-                : new InvalidSendParameterException(message);
+                : new InvalidParameterValueException(message);
     }
 
     static String batchFailureMessage(AwsException failure) {
