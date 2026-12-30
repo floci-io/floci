@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static io.floci.aws.testing.ApiGatewayRequests.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 class ApiGatewayUpdateStageIntegrationTest {
     @Test
     void testUpdateStageDescription() {
-        String apiId = createApi("stage-update");
+        String apiId = createRestApi("stage-update");
         try {
             String stagePath = createDevStage(apiId);
             given().contentType("application/json").body("""
@@ -32,7 +33,7 @@ class ApiGatewayUpdateStageIntegrationTest {
     @ValueSource(strings = {"/nope", "/*/*/caching/unknown", "/GET/metrics/enabled", "/metrics/enabled",
             "/canarySettings/stageVariableOverrides/name/extra"})
     void unknownSettingPathRejectsTheEntirePatch(String path) {
-        String apiId = createApi("stage-invalid-path");
+        String apiId = createRestApi("stage-invalid-path");
         try {
             String stagePath = createDevStage(apiId);
             Response response = given().contentType("application/json")
@@ -57,7 +58,7 @@ class ApiGatewayUpdateStageIntegrationTest {
 
     @Test
     void documentedCanaryPathsDoNotBlockOtherwiseSupportedUpdates() {
-        String apiId = createApi("stage-canary-paths");
+        String apiId = createRestApi("stage-canary-paths");
         try {
             String stagePath = createDevStage(apiId);
             // Canary settings are not implemented here. Keep their prior treatment so the
@@ -75,12 +76,6 @@ class ApiGatewayUpdateStageIntegrationTest {
         } finally {
             given().delete("/restapis/" + apiId).then().statusCode(202);
         }
-    }
-
-    private static String createApi(String name) {
-        return given().contentType("application/json")
-                .body("{\"name\":\"" + name + "\"}")
-                .post("/restapis").then().statusCode(201).extract().path("id");
     }
 
     private static String createDevStage(String apiId) {
