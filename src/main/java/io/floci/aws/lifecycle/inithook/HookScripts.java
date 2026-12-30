@@ -13,6 +13,9 @@ import java.util.Locale;
  * {@code /bin/sh} is configured (Git Bash, for example). Windows file names are case-insensitive, so
  * there {@code SETUP.BAT} is a {@code .bat} hook; elsewhere the extension must be lower case, as
  * before.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 final class HookScripts {
 

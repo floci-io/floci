@@ -40,6 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.same;
@@ -56,7 +57,7 @@ class Gen3BackendControllerTest {
 
     private final Gen3Branch branch = new Gen3Branch(ACCOUNT, "us-east-1", "shop", "preview", "dev", "arn", "b1", "dev",
             0, Gen3Branch.READY, null, List.of(new Key("1", "old", Key.INACTIVE, 0, 0),
-                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null, null);
+                    new Key("2", "current", Key.ACTIVE, 0, 0)), null, null, null, null);
     private final Gen3Site site = mock(Gen3Site.class);
     private final RequestContext requestContext = mock(RequestContext.class);
     private final RoutingContext routing = mock(RoutingContext.class);
@@ -126,12 +127,20 @@ class Gen3BackendControllerTest {
     void theSignInServerSendsTheUserBackFromTheManagedPage() {
         settings("{\"platform\":{\"hostedUi\":{\"enabled\":true}}}");
         hosts("shop.amplify.app", "preview");
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
 
         // https://shop.amplify.app/a
         ask("GET", "/auth/ui/return?key=current&to=aHR0cHM6Ly9zaG9wLmFtcGxpZnkuYXBwL2E", Map.of());
 
-        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")));
+        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
+    }
+
+    @Test
+    void aSignatureActsForAnAdmin() {
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
+
+        ask("GET", "/auth/admin/list-users", Map.of("Authorization", SIGNED));
+        verify(auth).answer(any(), any(), any(), any(), eq(true));
     }
 
     private void settings(String document) {
@@ -170,14 +179,14 @@ class Gen3BackendControllerTest {
     void theSignInLearnsWhichOriginsAreSitesOfTheEnvironment() {
         hosts("shop.amplify.app", "preview");
         hosts("prod.amplify.app", "production");
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
 
         ask("POST", "/auth/sign-in/email", Map.of("apikey", "current", "Origin", "https://prod.amplify.app"),
                 "{\"callbackURL\":\"https://shop.amplify.app/in?a=b\",\"redirectTo\":\"/here\"}");
-        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")));
+        verify(auth).answer(any(), any(), any(), eq(List.of("https://shop.amplify.app")), eq(false));
 
         ask("POST", "/auth/sign-out", Map.of("apikey", "current", "Origin", "https://example.com"), "no JSON");
-        verify(auth).answer(any(), any(), any(), eq(List.of()));
+        verify(auth).answer(any(), any(), any(), eq(List.of()), eq(false));
     }
 
     @ParameterizedTest
@@ -186,7 +195,7 @@ class Gen3BackendControllerTest {
         "GET, /auth/callback/google?code=c, 200", "POST, /auth/callback/apple, 200", "POST, /auth/opened, 401",
         "POST, /auth/reset-password/t, 401", "GET, /auth/get-session, 401"})
     void whatABrowserIsSentToNeedsNoKey(String method, String uri, int status) {
-        when(auth.answer(any(), any(), any(), any())).thenAnswer(call -> Response.ok());
+        when(auth.answer(any(), any(), any(), any(), anyBoolean())).thenAnswer(call -> Response.ok());
 
         assertEquals(status, ask(method, uri, Map.of()).getStatus());
     }

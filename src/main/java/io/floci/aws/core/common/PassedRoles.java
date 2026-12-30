@@ -154,7 +154,7 @@ import java.util.regex.Pattern;
 final class PassedRoles {
 
     private static final Logger LOG = Logger.getLogger(PassedRoles.class);
-    /** Reads within the limits the handlers' mapper has. */
+    /** Reads every body the handlers' mapper reads. */
     private static final ObjectMapper MAPPER = JacksonConfig.largePayloadMapperBuilder().build();
     /**
      * Reads a whole text as one JSON value, refusing what follows it, so YAML opening with a quoted key ({@code

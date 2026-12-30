@@ -345,27 +345,26 @@ class StsRequestConstraintsIntegrationTest {
     }
 
     /**
-     * {@code arnType}'s pattern ends in a five-digit escape, the U+10000 to U+10FFFF range, which
-     * Java reads as four digits and a literal zero: compiled as written it refuses every
-     * supplementary character the model admits and admits the C1 controls it excludes. Read as the
-     * code points it spells, a {@code RoleArn} carrying an emoji is past the constraints and
-     * answered by the role lookup, and one carrying U+0081 is refused for the pattern.
+     * {@code arnType}'s pattern ends in a five-digit escape, which STS reads as four digits and a
+     * literal zero, so the class runs from {@code 0} to U+10FF: AWS's evaluation suite records an ARN
+     * ending in U+0084 passing the character check, and one ending in U+0001 refused by it. A
+     * {@code RoleArn} ending in U+0084 is past the constraints and answered by the role lookup. The
+     * refusal quotes the value, a character XML does not allow among it, so its body is read as text.
      */
     @Test
-    void theArnPatternAdmitsTheCodePointsTheModelAdmits() {
+    void theArnPatternAnswersTheCharactersAsTheSuiteRecordsStsAnsweringThem() {
         sts("AssumeRole")
-            .formParam("RoleArn", "arn:aws:iam::000000000000:role/r" + Character.toString(0x1F600))
+            .formParam("RoleArn", "arn:aws:iam::000000000000:role/r" + Character.toString(0x84))
             .formParam("RoleSessionName", "session")
         .when().post("/").then().statusCode(403)
             .body(CODE, equalTo("AccessDenied"))
             .body(MESSAGE, not(containsString("regular expression pattern")));
 
         sts("AssumeRole")
-            .formParam("RoleArn", "arn:aws:iam::000000000000:role/r" + Character.toString(0x81))
+            .formParam("RoleArn", "arn:aws:iam::000000000000:role/r" + Character.toString(0x01))
             .formParam("RoleSessionName", "session")
         .when().post("/").then().statusCode(400)
-            .body(CODE, equalTo("ValidationError"))
-            .body(MESSAGE, containsString("failed to satisfy constraint: Member must satisfy"
-                    + " regular expression pattern:"));
+            .body(containsString("<Code>ValidationError</Code>"))
+            .body(containsString("failed to satisfy constraint: Member must satisfy regular expression pattern:"));
     }
 }

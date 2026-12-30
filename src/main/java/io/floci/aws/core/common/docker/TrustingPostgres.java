@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.core.docker.ContainerDetector;
+import io.floci.core.docker.ContainerExec;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -28,6 +29,13 @@ public class TrustingPostgres {
 
     private static final int PORT = 5432;
     private static final Duration READY_TIMEOUT = Duration.ofSeconds(90);
+    private static final int COPY_TIMEOUT_SECONDS = 600;
+    /** Copies the database $3 of the host $1 as the superuser $2. The dump is a file, so that its failure is seen. */
+    private static final String COPY = """
+            trap 'rm -f /tmp/floci-copy.sql' EXIT
+            pg_dump -h "$1" -U "$2" --create --clean --if-exists -f /tmp/floci-copy.sql "$3" &&
+            psql -X -q -v ON_ERROR_STOP=1 -U "$2" -d postgres -f /tmp/floci-copy.sql
+            """;
     private static final String DATA_PATH = "/var/lib/postgresql/data";
 
     private final ContainerBuilder containerBuilder;
@@ -115,6 +123,23 @@ public class TrustingPostgres {
                 .orElseThrow(() -> new SQLException("The container " + name + " does not run."));
         return lifecycleManager.resolveContainerNetworkIp(container.getId(),
                 containerBuilder.resolveDockerNetwork(database.dockerNetwork()).orElse(null));
+    }
+
+    /**
+     * Replaces the database {@code to} with a copy of {@code from}. Both must run on the same Docker network, with the
+     * roles that own what is copied, and nothing may be connected to {@code to}.
+     */
+    public void copy(Database from, Database to) throws SQLException {
+        String[] command = {"sh", "-c", COPY, "sh", networkAddress(from), from.superuser(), from.name()};
+        String target = containerName(to.service(), to.id());
+        ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), target, command,
+                COPY_TIMEOUT_SECONDS);
+        if (result.timedOut()) {
+            throw new SQLException("The database was not copied within " + COPY_TIMEOUT_SECONDS + " seconds.");
+        }
+        if (result.exitCode() != 0) {
+            throw new SQLException("The database could not be copied: " + result.stderr().trim());
+        }
     }
 
     /**

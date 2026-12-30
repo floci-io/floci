@@ -73,6 +73,9 @@ import java.util.stream.Stream;
 /**
  * Manages Docker container lifecycle operations including create, start, stop, and remove.
  * Consolidates common container management patterns used across Floci services.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 public class ContainerLifecycleManager {

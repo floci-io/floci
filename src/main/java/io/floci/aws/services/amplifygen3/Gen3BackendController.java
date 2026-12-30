@@ -208,7 +208,7 @@ public class Gen3BackendController {
                 return Response.ok(Gen3AuthSettings.methods(Gen3AuthSettings.of(branch.auth()), host.url(branch))
                         .toString(), MediaType.APPLICATION_JSON_TYPE);
             }
-            return auth.answer(branch, call, sent, sitesNamed(branch, request, sent));
+            return auth.answer(branch, call, sent, sitesNamed(branch, request, sent), signed);
         } catch (IOException e) {
             throw new UncheckedIOException("The body of the request could not be read.", e);
         }
