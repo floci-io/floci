@@ -99,6 +99,19 @@ class S3ServiceTest {
         assertEquals(logging, s3Service.getBucketLogging("bucket"));
     }
 
+    @Test
+    void restoringABucketSnapshotFromBeforeWebsitesWereInItKeepsTheWebsite() {
+        s3Service.createBucket("bucket", "us-east-1");
+        ObjectNode snapshot = (ObjectNode) JacksonConfig.jsonMapper()
+                .readTree(s3Service.snapshotBucketConfiguration("bucket"));
+        snapshot.remove("websiteConfiguration");
+        s3Service.putBucketWebsite("bucket", new WebsiteConfiguration("index.html", null));
+
+        s3Service.restoreBucketConfiguration("bucket", snapshot.toString());
+
+        assertEquals("index.html", s3Service.getBucketWebsite("bucket").getIndexDocument());
+    }
+
     @ParameterizedTest
     @CsvSource(delimiter = '|', textBlock = """
             <LoggingEnabled/> | MalformedXML | The XML you provided was not well-formed or did not validate against our published schema
