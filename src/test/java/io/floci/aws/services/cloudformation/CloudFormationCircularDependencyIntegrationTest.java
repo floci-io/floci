@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -209,12 +210,51 @@ class CloudFormationCircularDependencyIntegrationTest {
                 """);
 
         CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
-        List<String> completions = cfn.describeStackEvents(request -> request.stackName(stack.name())).stackEvents()
-                .stream().filter(event -> event.resourceStatus() == ResourceStatus.CREATE_COMPLETE)
+        assertEquals(List.of("Provider", "Reader"), queueEvents(cfn, stack.name(), ResourceStatus.CREATE_COMPLETE));
+    }
+
+    @Test
+    void deleteStackDeletesTheReaderFirstWhenAnUpdateAddsAMetadataDependency() {
+        String stackId = stackWithMetadataDependencyAddedByUpdate();
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        CfnStackWaits.deleteStack(cfn, stackId);
+
+        assertEquals(List.of("Reader", "Provider"), queueEvents(cfn, stackId, ResourceStatus.DELETE_COMPLETE));
+    }
+
+    @Test
+    void updateStackDeletesTheReaderFirstWhenItRemovesBothDefinitions() {
+        String stackId = stackWithMetadataDependencyAddedByUpdate();
+        stack.update("""
+                {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}}}
+                """, "UPDATE_COMPLETE");
+
+        CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
+        assertEquals(List.of("Reader", "Provider"), queueEvents(cfn, stackId, ResourceStatus.DELETE_COMPLETE));
+    }
+
+    private String stackWithMetadataDependencyAddedByUpdate() {
+        String template = """
+                {"Resources": {
+                  "Reader": {
+                    "Type": "AWS::SQS::Queue",
+                    "Metadata": {"queue": %s},
+                    "Properties": {"VisibilityTimeout": %d}
+                  },
+                  "Provider": {"Type": "AWS::SQS::Queue"}
+                }}
+                """;
+        String stackId = stack.create(template.formatted("\"unassigned\"", 30)).stackId();
+        stack.update(template.formatted("{\"Ref\": \"Provider\"}", 60), "UPDATE_COMPLETE");
+        return stackId;
+    }
+
+    /** Queue events in execution order. DescribeStackEvents returns the latest event first. */
+    private static List<String> queueEvents(CloudFormationClient cfn, String stackName, ResourceStatus status) {
+        return cfn.describeStackEvents(request -> request.stackName(stackName)).stackEvents().reversed()
+                .stream().filter(event -> event.resourceStatus() == status)
                 .filter(event -> "AWS::SQS::Queue".equals(event.resourceType()))
                 .map(StackEvent::logicalResourceId).toList();
-        // DescribeStackEvents returns the most recent event first.
-        assertEquals(List.of("Reader", "Provider"), completions);
     }
 
     /**

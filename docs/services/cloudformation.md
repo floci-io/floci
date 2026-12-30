@@ -1224,8 +1224,10 @@ L, column C)` otherwise, at the position where the parser stopped. A body that r
 a list is `Template format error: unsupported structure.`
 
 When a resource's `Metadata` reads another resource through `Ref`, `Fn::GetAtt` or `Fn::Sub`,
-Floci schedules the referenced resource first. These reads count when checking for a circular
-dependency. A read inside `Fn::If` counts only when its branch is selected.
+Floci creates the referenced resource first and deletes the reader first. These reads count
+when checking for a circular dependency. During creation or update, a read inside `Fn::If`
+counts only when its branch is selected. During cleanup, Floci also considers the other
+branch because a failed update can leave resources from an earlier deployment.
 
 ## Attribute types
 
