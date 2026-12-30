@@ -39,12 +39,16 @@ import java.util.regex.Pattern;
  *       encoding (or {@code AUTO}), so a column literally named {@code encode} of
  *       an ordinary type survives.</li>
  * </ul>
- * String-literal masking recognizes both single-quoted literals and
- * dollar-quoted literals ({@code $$ ... $$}, {@code $tag$ ... $tag$}). It is
- * <em>not</em> comment-aware and does not recognise escape strings ({@code E'...'}); an
- * apostrophe inside a {@code --} or block comment can therefore make the rewrite
- * skip a real clause. Every such case fails safe: the unrewritten statement
- * reaches PostgreSQL, which returns its own syntax error. The residual ambiguity
+ * Statement splitting, comment stripping for statement probes, and string-literal
+ * masking delegate to {@link SqlParameterParser} with {@link SqlParameterParser.Options#REDSHIFT},
+ * so comments (including nested block comments), double-quoted identifiers,
+ * escape strings ({@code E'...'}), and dollar-quoted literals
+ * ({@code $$ ... $$}, {@code $tag$ ... $tag$}) are handled consistently.
+ * Comments and double-quoted identifiers are kept in place so table DDL and
+ * {@code pg_attrdef} rewrites continue to see them, while semicolons inside
+ * comments, literals, or quoted identifiers never split a statement.
+ * Any unrecognized clause fails safe: the unrewritten statement reaches
+ * PostgreSQL, which returns its own syntax error. The residual ambiguity
  * (a column named {@code distkey}/{@code sortkey}/{@code encode} whose declared
  * type is itself the bare keyword that would follow such a constraint)
  * describes no valid PostgreSQL type, so in practice nothing legitimate is
@@ -141,17 +145,19 @@ public final class RedshiftSqlInterceptor {
         List<String> literals = new ArrayList<>();
         String masked = maskStringLiterals(sql, literals);
 
-        String[] statements = masked.split(";", -1);
+        List<String> statements = SqlParameterParser.splitStatements(masked, SqlParameterParser.Options.REDSHIFT);
         boolean anyRewritten = false;
-        for (int i = 0; i < statements.length; i++) {
-            String rewritten = statements[i];
-            if (TABLE_DDL_PROBE.matcher(rewritten).find()) {
-                rewritten = rewriteTableDdl(rewritten);
-            } else if (PG_ATTRDEF_PROBE.matcher(rewritten).find()) {
-                rewritten = rewriteDefaultSource(rewritten);
+        for (int i = 0; i < statements.size(); i++) {
+            String statement = statements.get(i);
+            String probe = SqlParameterParser.stripComments(statement, SqlParameterParser.Options.REDSHIFT);
+            String rewritten = statement;
+            if (TABLE_DDL_PROBE.matcher(probe).find()) {
+                rewritten = rewriteTableDdl(statement);
+            } else if (PG_ATTRDEF_PROBE.matcher(probe).find()) {
+                rewritten = rewriteDefaultSource(statement);
             }
-            if (!rewritten.equals(statements[i])) {
-                statements[i] = rewritten;
+            if (!rewritten.equals(statement)) {
+                statements.set(i, rewritten);
                 anyRewritten = true;
             }
         }
