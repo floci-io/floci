@@ -3039,17 +3039,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return user.getAttributes().getOrDefault("sub", user.getUsername());
     }
 
-    /** A user's sub is fixed: a write or a delete of it is refused. */
+    /** A user's sub and identities do not change directly: a write or a delete of either is refused. */
     static void requireMutableAttributes(Iterable<String> attributeNames) {
         for (String name : attributeNames) {
-            if ("sub".equals(name)) {
-                throw subRefused();
+            if (isNonMutable(name)) {
+                throw nonMutableAttribute(name);
             }
         }
     }
 
-    private static AwsException subRefused() {
-        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute sub", 400);
+    private static boolean isNonMutable(String name) {
+        return "sub".equals(name) || IDENTITIES_ATTRIBUTE.equals(name);
+    }
+
+    private static AwsException nonMutableAttribute(String name) {
+        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute " + name, 400);
     }
 
     private record SubClaim(String accountId, String userPoolId, String sub) {
@@ -3066,14 +3070,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         SubClaim claim = new SubClaim(regionResolver.getAccountId(), pool.getId(), sub);
         if (!subClaims.add(claim)) {
-            throw subRefused();
+            throw nonMutableAttribute("sub");
         }
         try {
             String prefix = pool.getId() + "::";
             // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
             if (userStore.scan(key -> key.startsWith(prefix)).stream()
                     .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
-                throw subRefused();
+                throw nonMutableAttribute("sub");
             }
             return creation.get();
         } finally {
@@ -3081,10 +3085,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    /** A federated user's sub is Cognito's: a provider's attribute mapping that names it is not written. */
+    /** A federated user's sub and identities are Cognito's: a mapping that names one of them is not written. */
     static void putFederatedAttributes(CognitoUser user, Map<String, String> mappedAttributes) {
         mappedAttributes.forEach((name, value) -> {
-            if (!"sub".equals(name)) {
+            if (!isNonMutable(name)) {
                 user.getAttributes().put(name, value);
             }
         });
