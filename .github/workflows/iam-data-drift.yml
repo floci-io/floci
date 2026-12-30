@@ -811,11 +811,14 @@ jobs:
 
       # A pull request checks the files it changes; the weekly and manual runs check every file. A
       # diff that cannot be read leaves CHANGED empty, which checks every file too.
-      # Most checks read some of the same pages, so they share those they have read.
+      # Most checks read some of the same pages, so they share those they have read. The job's own
+      # token goes with each request to GitHub's API, files and archives, which refuses a runner
+      # asking without one past 60 an hour from its address.
       - name: Check the vendored IAM files still match upstream
         env:
           EVENT_NAME: ${{ github.event_name }}
           FLOCI_AWS_PAGES: ${{ runner.temp }}/aws-pages
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "$EVENT_NAME" = pull_request ]; then
             changed_file="$RUNNER_TEMP/iam-changed-paths.txt"

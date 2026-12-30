@@ -2968,6 +2968,46 @@ def doc_names(lead: str, kind: str, formats: dict[str, str]) -> bool:
     return False
 
 
+def _specified(regex: re.Pattern, texts: list[str], kinds: list[str], formats: dict[str, str]) -> list[str]:
+    """The types of `kinds` a sentence `regex` finds in any of a member's documentation `texts` says it specifies."""
+    return [kind for kind in kinds if any(doc_names("the name of the " + said.group("thing"), kind, formats)
+                                          for text in texts for said in regex.finditer(text))]
+
+
+def with_specified(resources: list[dict], operation: str, types: list[str], formats: dict[str, str],
+                   models: dict[str, dict]) -> list[dict]:
+    """The resources, each top-level member whose documentation says which of the types it names it takes by a name or
+    an ARN and which by an ARN alone (`SPECIFIED_BY_NAME_RE`, `SPECIFIED_BY_ARN_RE`) read as it says, in place of what
+    it is read as naming of those types otherwise: one taken by a name fills its type's one variable, a name or that
+    type's own ARN, or else its service finds it by the member; those taken by an ARN alone are read from it as one.
+    DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier` names a `cluster-snapshot` either way and a
+    `snapshot` by its ARN alone. Each model's documentation of the member is read, those of RDS, DocumentDB and Neptune
+    alike."""
+    name = operation.split(":", 1)[1]
+    kinds = [kind for kind in types if kind in formats]
+    for path, fact in sorted(documented_members(models, name).items()):
+        if fact["nested"]:
+            continue
+        texts = [_lead_text(member.get("documentation")) for model in models.values()
+                 if _reading(model) == "all" and "input" in model["operations"].get(name, {})
+                 for member in [model["shapes"][model["operations"][name]["input"]["shape"]]
+                                .get("members", {}).get(path)] if member]
+        by_name = _specified(SPECIFIED_BY_NAME_RE, texts, kinds, formats)
+        by_arn = [kind for kind in _specified(SPECIFIED_BY_ARN_RE, texts, kinds, formats) if kind not in by_name]
+        if not by_name and not by_arn:
+            continue
+        member = fact["path"]
+        resources = [resource for resource in resources if resource.get("type") not in by_name + by_arn
+                     or member not in set(resource.get("fill", {}).values()) | set(resource.get("find", []))]
+        for kind in by_name:
+            variables = [v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]
+            resources.append({"type": kind, "fill": {variables[0]: member}} if len(variables) == 1
+                             else {"type": kind, "fill": {}, "find": [member]})
+        if by_arn:
+            resources.append({"types": by_arn, "arn": member})
+    return resources
+
+
 def names_another_type(lead: str, kind: str, kinds: list[str], formats: dict[str, str]) -> bool:
     """Whether a member's documentation names a type of `kinds` other than `kind`, and not `kind` (`doc_names`): "The ID
     of the placement group that the instance is in" names a `placement-group`, so not a `security-group`."""
@@ -3009,6 +3049,15 @@ def holds_arns(element: dict, lead: str) -> bool:
 # configured".
 ARN_VALUE_RE = re.compile(r"(?:^|\. )this value is an? (?:amazon resource name \(arn\)\."
                           r"|(?P<thing>[a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*){0,3}) arn(?: that\b| which\b|\.|$))")
+
+
+# A member's documentation saying the things it names it takes by their name or their ARN, and those it takes only by
+# their ARN: DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier`, "You can use either the name or the Amazon
+# Resource Name (ARN) to specify a cluster snapshot. However, you can use only the ARN to specify a snapshot."
+SPECIFIED_BY_NAME_RE = re.compile(r"\byou can use either the name or the (?:amazon resource name \(arn\)|arn) to "
+                                  r"specify (?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
+SPECIFIED_BY_ARN_RE = re.compile(r"\byou can use only the (?:amazon resource name \(arn\)|arn) to specify "
+                                 r"(?:a |an )?(?P<thing>[a-z][a-z0-9 -]*?)\.")
 
 
 def arn_value_sentence(text: str) -> tuple[bool, str | None]:
@@ -9671,6 +9720,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                             requested_members(models)),
                                  types, members, through_members(models, formats))
         resources = with_documented(operation, types, formats, models, resources)
+        resources = with_specified(resources, operation, types, formats, models)
     resources = with_nested_record_find(resources, types, formats, members, models)
     resources = with_find_scope(resources, models, name, formats)
     resources = with_typed_targets(resources, formats, typed_target_fields(models, name))
