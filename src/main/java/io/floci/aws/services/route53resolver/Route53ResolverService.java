@@ -50,10 +50,12 @@ import java.util.regex.Pattern;
  * without needing storage — this predates the rest of this class and is left
  * untouched; only custom (created) resources use the stores below.</p>
  *
- * <p>All create/update operations complete synchronously: real AWS transitions
+ * <p>Create/update operations complete synchronously: real AWS transitions
  * resources through CREATING/UPDATING before a terminal state; this emulator
  * returns the terminal state immediately (same convention as
- * {@code ServiceCatalogService.copyProduct} and others — see CS-021).</p>
+ * {@code ServiceCatalogService.copyProduct} and others, see CS-021). The
+ * exception is {@code UpdateFirewallDomains}, which answers {@code UPDATING}
+ * though the change has already landed and a read sees {@code COMPLETE}.</p>
  */
 @ApplicationScoped
 public class Route53ResolverService {
@@ -82,11 +84,11 @@ public class Route53ResolverService {
 
     /**
      * A domain specification: an optional leading asterisk (which may be followed by a dot), then dot-separated labels
-     * of letters, digits, hyphens and underscores, optionally rooted with a trailing dot; or a bare asterisk, which
+     * of letters, digits and hyphens, optionally rooted with a trailing dot; or a bare asterisk, which
      * matches every domain.
      */
     private static final Pattern FIREWALL_DOMAIN = Pattern.compile(
-            "\\*|(\\*\\.?)?[A-Za-z0-9_-]{1,63}(\\.[A-Za-z0-9_-]{1,63})*\\.?");
+            "\\*|(\\*\\.?)?[A-Za-z0-9-]{1,63}(\\.[A-Za-z0-9-]{1,63})*\\.?");
 
     /** The ListResolverRules filter names, lower-cased without underscores, and the rule field each one reads. */
     private static final Map<String, String> RULE_FILTER_FIELDS = Map.of(
@@ -358,34 +360,32 @@ public class Route53ResolverService {
      */
     public synchronized ObjectNode listFirewallDomains(JsonNode request, String region) {
         String id = requireText(request, "FirewallDomainListId", VALIDATION);
-        JsonNode max = request.get("MaxResults");
-        if (max != null && !max.isNull() && (!max.isIntegralNumber() || !JsonNodes.canConvertToInt(max) || JsonNodes.intValue(max) < 1
-                || JsonNodes.intValue(max) > 5000)) {
-            throw new AwsException(VALIDATION, "MaxResults must be an integer between 1 and 5000", 400);
-        }
+        int pageSize = Pagination.checkPageSize(Pagination.parseMaxResults(request, "MaxResults", VALIDATION),
+                100, 5000, VALIDATION);
         if (listFirewallDomainLists(region).stream().anyMatch(managed -> managed.id().equals(id))) {
             throw new AwsException("AccessDeniedException", "You don't have a permission to list the domains inside a "
                     + "Route 53 Resolver DNS Firewall managed list.", 400);
         }
         String nextToken = text(request, "NextToken");
         if (nextToken != null && nextToken.isEmpty()) {
-            throw new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
-                    + "for this firewall domain list", 400);
+            throw foreignDomainToken();
         }
         ObjectNode list = customDomainList(id, region);
         List<String> domains = new ArrayList<>();
         list.path("Domains").forEach(domain -> domains.add(JsonNodes.asText(domain)));
-        return page(domains, domain -> domain, max == null || max.isNull() ? 100 : JsonNodes.intValue(max),
-                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add,
-                token -> new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
-                        + "for this firewall domain list", 400));
+        return page(domains, domain -> domain, pageSize,
+                nextToken, "firewall-domains/" + id, "Domains", ArrayNode::add, token -> foreignDomainToken());
     }
 
-    /** The stored custom list; AWS words its absence with the RSLVR-02025 text the shared {@code require} lacks. */
+    private static AwsException foreignDomainToken() {
+        return new AwsException(VALIDATION, "The NextToken you provided was not issued by this service "
+                + "for this firewall domain list", 400);
+    }
+
+    /** The stored custom list; AWS words its absence with the RSLVR-02025 text the default {@code require} lacks. */
     private ObjectNode customDomainList(String id, String region) {
-        return domainListStore.get(id).filter(list -> inRegion(list, region))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
-                        "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
+        return require(domainListStore, id, region, () -> new AwsException("ResourceNotFoundException",
+                "[RSLVR-02025] Can\u2019t find the resource with ID \"" + id + "\".", 400, DOMAIN_LIST_TYPE));
     }
 
     // ---------- DNS Firewall configuration ----------
@@ -1331,8 +1331,13 @@ public class Route53ResolverService {
 
     /** The record {@code id} names in {@code region}; one of another Region is not found, as Resolver is Regional. */
     private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type, String region) {
-        return store.get(id).filter(record -> inRegion(record, region))
-                .orElseThrow(() -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+        return require(store, id, region,
+                () -> new AwsException("ResourceNotFoundException", "Unknown " + type + ": " + id, 400));
+    }
+
+    private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String region,
+                               Supplier<AwsException> notFound) {
+        return store.get(id).filter(record -> inRegion(record, region)).orElseThrow(notFound);
     }
 
     /** {@code store}'s records of {@code region}, copied. */

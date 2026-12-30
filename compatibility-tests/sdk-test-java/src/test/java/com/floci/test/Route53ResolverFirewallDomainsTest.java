@@ -32,10 +32,13 @@ class Route53ResolverFirewallDomainsTest {
         if (resolver == null) {
             return;
         }
-        if (listId != null) {
-            resolver.deleteFirewallDomainList(r -> r.firewallDomainListId(listId));
+        try {
+            if (listId != null) {
+                resolver.deleteFirewallDomainList(r -> r.firewallDomainListId(listId));
+            }
+        } finally {
+            resolver.close();
         }
-        resolver.close();
     }
 
     @Test

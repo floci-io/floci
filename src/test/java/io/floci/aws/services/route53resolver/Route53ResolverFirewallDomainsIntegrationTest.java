@@ -18,6 +18,8 @@ class Route53ResolverFirewallDomainsIntegrationTest {
 
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/route53resolver/aws4_request";
+    private static final String OTHER_ACCOUNT_AUTH =
+            "AWS4-HMAC-SHA256 Credential=000000000077/20260101/us-east-1/route53resolver/aws4_request";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -98,10 +100,25 @@ class Route53ResolverFirewallDomainsIntegrationTest {
     }
 
     @Test
+    void anotherAccountsListIsNotFound() {
+        String id = newList("fdl-other-account");
+        update(id, "ADD", "[\"a.com\"]");
+        for (String action : new String[] {"UpdateFirewallDomains", "ListFirewallDomains"}) {
+            Route53ResolverRequests.call(action, "{\"FirewallDomainListId\":\"" + id
+                    + "\",\"Operation\":\"ADD\",\"Domains\":[\"b.com\"]}", OTHER_ACCOUNT_AUTH)
+                    .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        }
+        listsExactly(id, "a.com.");
+    }
+
+    @Test
     void invalidInputIsRefused() {
         String id = newList("fdl-invalid");
         Route53ResolverRequests.call("UpdateFirewallDomains", "{\"FirewallDomainListId\":\"" + id
                 + "\",\"Operation\":\"ADD\",\"Domains\":[\"bad domain!\"]}", AUTH)
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+        Route53ResolverRequests.call("UpdateFirewallDomains", "{\"FirewallDomainListId\":\"" + id
+                + "\",\"Operation\":\"ADD\",\"Domains\":[\"foo_bar.com\"]}", AUTH)
                 .statusCode(400).body("__type", equalTo("ValidationException"));
         Route53ResolverRequests.call("UpdateFirewallDomains", "{\"FirewallDomainListId\":\"" + id
                 + "\",\"Operation\":\"MERGE\",\"Domains\":[\"a.com\"]}", AUTH)
