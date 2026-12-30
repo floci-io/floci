@@ -1091,7 +1091,7 @@ public final class CopyStatementParser {
                 || auth.seenRegion || transforms.any() || transforms.toleratesErrors())) {
             return null;
         }
-        if (jsonAuto && (blanksAsNull || emptyAsNull || removeQuotes || truncateColumns || invalidChar != null
+        if (jsonAuto && (seenNull || blanksAsNull || emptyAsNull || removeQuotes || truncateColumns || invalidChar != null
                 || transforms.temporal() || fillRecord || trimBlanks)) {
             return null;
         }
