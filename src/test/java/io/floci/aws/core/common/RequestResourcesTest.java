@@ -1824,7 +1824,7 @@ class RequestResourcesTest {
      * A point-in-time restore naming its source DB instance by its resource ID alone, its identifier left out, is
      * checked on the instance RDS finds of that resource ID ("The resource ID of the source DB instance from which to
      * restore"), or on any DB instance when it finds none; an identifier given names it, the resource ID beside it read
-     * no more.
+     * no more, and a blank one is read as left out.
      */
     @Test
     void aPointInTimeRestoreNamingItsSourceByItsResourceIdIsCheckedOnTheInstanceOfThatId() {
@@ -1840,6 +1840,8 @@ class RequestResourcesTest {
         assertEquals(List.of(prefix + "*"), of(operation, form(restore + "&SourceDbiResourceId=db-GONE"), stored));
         assertEquals(List.of(prefix + "named"), of(operation,
                 form(restore + "&SourceDBInstanceIdentifier=named&SourceDbiResourceId=db-SOURCE"), stored));
+        assertEquals(List.of(prefix + "source"), of(operation,
+                form(restore + "&SourceDBInstanceIdentifier=%20&SourceDbiResourceId=db-SOURCE"), stored));
     }
 
     /**

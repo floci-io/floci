@@ -201,6 +201,19 @@ public interface StoredResourceArns {
     }
 
     /**
+     * As {@link #recordedValues}, for the resource at {@code arn} this service found of {@code type} by the values
+     * {@code names} a request gives in {@code members} ({@link #findByMembers}): what the one it found records, where
+     * the ARN it answered with may name another as well (a DB instance found by its resource ID and kept only by the
+     * automated backup retained after its deletion, whose ARN a live instance of the same name may hold now). By
+     * default the record of {@code arn}.
+     */
+    default Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                          List<String> names, String region,
+                                                          Collection<String> recorded) {
+        return recordedValues(arn, recorded);
+    }
+
+    /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
      * member, a member it records nothing in left out, and one it records without knowing its value (a record kept

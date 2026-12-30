@@ -1932,7 +1932,8 @@ class IamConditionContextResolverTest {
      * what its snapshot's record holds, {@code 0} for a snapshot holding no Provisioned IOPS and none for one whose
      * IOPS its record does not know, and a
      * RestoreDBInstanceToPointInTime's {@code rds:DatabaseClass} what the record of the automated backup it names
-     * holds, or of the instance RDS finds of the resource ID it names. A member the request gives is read as it is, one
+     * holds, or what the instance RDS finds of the resource ID it names recorded, the one its retained backup holds
+     * where a live instance of its name holds its ARN now. A member the request gives is read as it is, one
      * holding a blank value gives none, a source the request names by its whole ARN in another Region is the one at
      * that ARN, and a source no record is held of gives nothing.
      */
@@ -1957,8 +1958,19 @@ class IamConditionContextResolverTest {
             @Override
             public Optional<String> findByMembers(String type, List<String> members, List<String> names,
                                                   String region) {
-                return "db".equals(type) && List.of("db-SOURCE").equals(names) ? Optional.of(instance)
-                        : Optional.empty();
+                return "db".equals(type) && (List.of("db-SOURCE").equals(names)
+                        || List.of("db-RETAINED").equals(names)) ? Optional.of(instance) : Optional.empty();
+            }
+
+            @Override
+            public Map<String, List<String>> foundRecordedValues(String arn, String type, List<String> members,
+                                                                 List<String> names, String region,
+                                                                 Collection<String> recorded) {
+                // A deleted instance's ARN, held now by a live instance of its name, records what its backup holds.
+                return List.of("db-RETAINED").equals(names) && instance.equals(arn) && "us-east-1".equals(region)
+                        && List.of("SourceDbiResourceId").equals(members)
+                        ? Map.of("DBInstanceClass", List.of("db.t3.large"))
+                        : StoredResourceArns.super.foundRecordedValues(arn, type, members, names, region, recorded);
             }
 
             @Override
@@ -2008,6 +2020,8 @@ class IamConditionContextResolverTest {
                 + "&TargetDBInstanceIdentifier=then&UseLatestRestorableTime=true&SourceDbiResourceId=";
         assertEquals(List.of("db.t3.micro"), reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
                 formRequest(byResourceId + "db-SOURCE")).get("rds:DatabaseClass"));
+        assertEquals(List.of("db.t3.large"), reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-RETAINED")).get("rds:DatabaseClass"));
         Map<String, List<String>> unheld = reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
                 formRequest(byResourceId + "db-GONE"));
         assertTrue(unheld == null || !unheld.containsKey("rds:DatabaseClass"), String.valueOf(unheld));
