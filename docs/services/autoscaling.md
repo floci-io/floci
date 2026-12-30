@@ -112,7 +112,7 @@ EC2 instance can use a default subnet in a different zone.
 | `DescribeAutoScalingInstances` | Returns all ASG-tracked instances with their group name, lifecycle state and health status. Health is in capitals here: `HEALTHY`, as the AWS samples show, and `UNHEALTHY` by the same rule. `DescribeAutoScalingGroups` reports `Healthy` or `Unhealthy` |
 | `SetInstanceHealth` | Marks an instance `Healthy` or `Unhealthy`; the reconciler terminates and replaces an unhealthy `InService` instance within 10 s. During the group's `HealthCheckGracePeriod` marking an instance `Unhealthy` has no effect unless `ShouldRespectGracePeriod` is `false`. See [Replacing Unhealthy Instances](#replacing-unhealthy-instances) |
 | `SetInstanceProtection` | Enables or disables scale-in protection for named instances in a group |
-| `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s |
+| `SetDesiredCapacity` | Updates desired count; reconciler handles scale-out / scale-in within 10 s. With `HonorCooldown`, a group within its default cooldown answers `ScalingActivityInProgress` and keeps its size |
 | `LaunchInstances` | Launches `RequestedCapacity` instances at once in the zone or subnet the request names, returns their IDs and raises desired capacity by what was launched. A launch EC2 refuses is returned in `Errors` |
 | `AttachInstances` | Attaches existing EC2 instances to a group; sets lifecycle state to `InService`. Refuses the whole batch with `ValidationError` when an instance already belongs to a group |
 | `DetachInstances` | Detaches instances from a group and deregisters them from its target groups; optionally decrements desired capacity |
@@ -201,6 +201,23 @@ runs no termination lifecycle hook before it terminates the instance.
 | `CancelInstanceRefresh` | Ends the active refresh or rollback. Instances not replaced yet stay `InService`, the new ones stay too, and the group goes back to the launch template it had before the refresh. The refresh is `Cancelling` while a replacement is in flight, unless `WaitForTransitioningInstances` is `false` |
 | `RollbackInstanceRefresh` | Replaces the instances the active refresh launched with ones from the group's previous launch template, then reports `RollbackSuccessful`. As in AWS, the refresh needs a `DesiredConfiguration` and the group a fixed launch template version and an AMI ID |
 
+### Launch Before Terminate
+
+A group replaces an instance by launching first and terminating after when its `InstanceMaintenancePolicy` has a
+`MinHealthyPercentage` of 100 and a `MaxHealthyPercentage` above it. A group with no policy does so when the
+account setting `launchBeforeTerminate` is `enabled`, as if it had 100 and 110. The replaced instance stays until
+its replacement is `InService`, and the group goes above its desired capacity by the maximum percentage, at least
+one instance, even past `MaxSize`. This applies to a member marked with `SetInstanceHealth` and to a `Rolling`
+instance refresh, whose own `Preferences` come first; there, a minimum and maximum both set to 100 launch first
+too, and a minimum alone takes the policy's maximum. While `Launch` is suspended nothing is replaced this way.
+A refresh leaves out an instance moved to standby before its replacement was launched. When it is cancelled, an
+instance whose replacement is already launched is still replaced, in the background with
+`WaitForTransitioningInstances` set to `false`; a rollback keeps the instance and terminates the replacement.
+
+Any other group terminates first and all at once: the percentages of its policy are not followed. An instance that
+no longer runs is always removed before its replacement is launched. Floci does not replace instances for
+`MaxInstanceLifetime` or to rebalance zones, so the setting has no effect there.
+
 ### Instance Refresh Recovery
 
 New instance refreshes retain the selected instances and their replacement progress
@@ -217,7 +234,7 @@ identity recorded for that attempt even if the group configuration has changed.
 Older attempts without a recorded source use the available EC2 instance metadata
 without assigning the current launch template to the recovered instance.
 
-This does not implement rolling health-percentage limits, checkpoints, bake time or
+Beyond launching first, this does not implement rolling health-percentage limits, checkpoints, bake time or
 `AutoRollback`: a refresh rolls back only through `RollbackInstanceRefresh`. Refreshes saved by older versions without replacement ownership
 retain the previous reconciliation behavior. Storage reload coverage does not
 imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
@@ -336,7 +353,8 @@ and unknown IDs are ignored. Omitting the filter returns the full matching activ
 | `DescribeMetricCollectionTypes` | Returns standard metric and granularity names |
 | `DescribeAutoScalingNotificationTypes` | Returns all notification type names |
 | `DescribeScalingProcessTypes` | Returns the nine scaling process names |
-| `DescribeAccountSettings` | Returns `launchBeforeTerminate`, the only setting AWS documents, as `disabled`: Floci has no `PutAccountSetting` |
+| `DescribeAccountSettings` | Returns `launchBeforeTerminate`, the only setting AWS documents, `disabled` until it is set |
+| `PutAccountSetting` | Sets `launchBeforeTerminate` to `enabled` or `disabled` for the account's groups in the Region. AWS does not document the refusal of another name or value, so those are in Floci's own words |
 
 ## Suspended Process Reasons
 
@@ -441,7 +459,8 @@ never set a field omits it from the response rather than reporting a default.
 | `AvailabilityZoneDistribution` | `CapacityDistributionStrategy` is one of `balanced-only`, `balanced-best-effort`, `reservations-then-balanced` |
 | `CapacityReservationSpecification` | `CapacityReservationPreference` is one of `capacity-reservations-only`, `capacity-reservations-first`, `none`, `default`. `CapacityReservationTarget` (`CapacityReservationIds`, `CapacityReservationResourceGroupArns`) round-trips, accepts at most one ID or resource group ARN, and is rejected alongside `none`. Each ID is 1 to 255 characters of `[A-Za-z0-9-_/]` and each resource group ARN is 1 to 1600 characters |
 
-Except for `CapacityReservationSpecification`, these fields are stored and reported only.
+Except for `CapacityReservationSpecification` and an `InstanceMaintenancePolicy` that
+[launches before it terminates](#launch-before-terminate), these fields are stored and reported only.
 
 The group capacity reservation preference applies to scale-out and replacement launches.
 `default` or an omitted preference retains the launch template specification. `none` launches
