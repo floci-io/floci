@@ -3978,7 +3978,6 @@ public class DynamoDbService implements AccountPurgeable {
                 .filter(t -> regionFilter == null || regionFilter.isBlank()
                         || regionFilter.equals(t.getGlobalTableHomeRegion())
                         || t.getReplicaRegions().contains(regionFilter))
-                .sorted(Comparator.comparing(TableDefinition::getTableName))
                 .toList();
         return Pagination.paginateUnencoded(tables, TableDefinition::getTableName, limit, exclusiveStartName,
                 MAX_TABLE_NAMES_PER_PAGE, Integer.MAX_VALUE, DynamoDbTableNames.MAX_NAME_LENGTH, "ValidationException");
