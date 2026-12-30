@@ -83,8 +83,8 @@ public final class DynamoDbTableNames {
         return input;
     }
 
-    public static void requireTableCallArn(String input, String region, String partition, String callerAccount) {
-        requireTableCallAccount(input, callerAccount);
+    /** Checks the length and the ARN of a table call's table apart from its account. */
+    public static void requireTableCallArn(String input, String region, String partition) {
         requireInputLength(input);
         String violation = tableCallArnViolation(input, region, partition, "tableName");
         if (violation != null) {
