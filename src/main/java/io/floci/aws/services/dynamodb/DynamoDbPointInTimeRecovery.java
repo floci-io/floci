@@ -12,11 +12,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
@@ -81,8 +79,22 @@ final class DynamoDbPointInTimeRecovery {
         }
     }
 
+    /** Call it before a reset wipes the storage. See {@link PointInTimeStore#suspendPacking}. */
+    void suspendPacking() {
+        store.suspendPacking();
+    }
+
+    void resumePacking() {
+        store.resumePacking();
+    }
+
     void clear() {
-        historyByTable.clear();
+        historyByTable.values().removeIf(history -> {
+            synchronized (history) {
+                history.drop();
+                return true;
+            }
+        });
     }
 
     private PointInTimeHistory history(String accountId, String storageKey) {
@@ -90,7 +102,7 @@ final class DynamoDbPointInTimeRecovery {
                 ignored -> new PointInTimeHistory(accountId, storageKey));
     }
 
-    /** Gives each change stored with an older item key form the current key of its item. */
+    /** Gives each change stored with an older item key form the current key of its item. Packed changes have it. */
     void rekey(String scopedKey, Collection<JsonNode> liveItems, Function<JsonNode, String> currentKeyOf,
                Function<JsonNode, String> oldKeyOf) {
         PointInTimeHistory history = historyByTable.get(scopedKey);
@@ -98,23 +110,28 @@ final class DynamoDbPointInTimeRecovery {
             return;
         }
         synchronized (history) {
-            if (history.changesFrom(0).stream().allMatch(change -> change.getItemKeyVersion() != 0)) {
+            List<PointInTimeChange> outdated = new ArrayList<>();
+            history.openChanges().forEach(change -> {
+                if (change.getItemKeyVersion() == 0) {
+                    outdated.add(change);
+                }
+            });
+            if (outdated.isEmpty()) {
                 return;
             }
             Map<String, String> currentKeys = new HashMap<>();
             for (JsonNode item : liveItems) {
                 currentKeys.put(oldKeyOf.apply(item), currentKeyOf.apply(item));
             }
-            for (PointInTimeChange change : history.changes()) {
+            for (PointInTimeChange change : history.openChanges()) {
                 if (change.getOldItem() != null) {
                     currentKeys.put(oldKeyOf.apply(change.getOldItem()), currentKeyOf.apply(change.getOldItem()));
                 }
             }
-            for (PointInTimeChange change : history.changes()) {
-                String currentKey = change.getItemKeyVersion() == 0 ? currentKeys.get(change.getItemKey()) : null;
+            for (PointInTimeChange change : outdated) {
+                String currentKey = currentKeys.get(change.getItemKey());
                 if (currentKey != null) {
-                    change.setItemKey(currentKey);
-                    change.setItemKeyVersion(PointInTimeChange.CURRENT_ITEM_KEY_VERSION);
+                    history.rekey(change, currentKey);
                 }
             }
         }
@@ -128,12 +145,21 @@ final class DynamoDbPointInTimeRecovery {
         }
         synchronized (history) {
             history.drop();
-            store.delete(history, history.changesFrom(0));
+            store.delete(history, history.entriesFrom(0));
         }
     }
 
     /** Call before the item is written. */
     void recordItem(String accountId, String storageKey, TableDefinition table, String itemKey, JsonNode oldItem) {
+        record(accountId, storageKey, table, itemKey, oldItem);
+        pack(accountId, storageKey, table);
+    }
+
+    /**
+     * Records an item of a transaction. {@link #pack} follows once all its items are written: packing in between would
+     * give a restore more time to see only a part of them.
+     */
+    void record(String accountId, String storageKey, TableDefinition table, String itemKey, JsonNode oldItem) {
         if (!table.isPointInTimeRecoveryEnabled()) {
             return;
         }
@@ -147,6 +173,20 @@ final class DynamoDbPointInTimeRecovery {
             List<PointInTimeChange> removed = history.removeExpired(change.getTime().minus(recoveryPeriod(table)));
             removed.addAll(history.trimTo(maxHistoryBytes));
             store.saveNewest(history, removed);
+        }
+    }
+
+    void pack(String accountId, String storageKey, TableDefinition table) {
+        PointInTimeHistory history = table.isPointInTimeRecoveryEnabled()
+                ? historyByTable.get(key(accountId, storageKey)) : null;
+        if (history != null) {
+            store.packFullBlock(history);
+            synchronized (history) {
+                // Binary data can count more packed than it did before.
+                if (!history.isDropped()) {
+                    trim(history);
+                }
+            }
         }
     }
 
@@ -226,10 +266,9 @@ final class DynamoDbPointInTimeRecovery {
                                 BiFunction<String, Supplier<JsonNode>, JsonNode> underItemLock) {
         Map<String, JsonNode> items = new HashMap<>(liveItems);
         PointInTimeHistory history = history(accountId, storageKey);
-        Set<String> undone = new HashSet<>();
-        Set<String> written = new HashSet<>();
         Instant time;
         long seen;
+        List<PointInTimeChange> entries;
         boolean reading = false;
         try {
             synchronized (history) {
@@ -241,25 +280,18 @@ final class DynamoDbPointInTimeRecovery {
                 reading = true;
                 seen = history.nextSequence();
                 history.recordNotBefore(time.truncatedTo(ChronoUnit.MILLIS).plusMillis(1));
-                for (PointInTimeChange change : history.changes()) {
-                    String itemKey = change.getItemKey();
-                    if (!change.getTime().isAfter(time)) {
-                        written.add(itemKey);
-                        continue;
-                    }
-                    if (!undone.add(itemKey)) {
-                        continue;
-                    }
-                    if (change.getOldItem() == null) {
-                        items.remove(itemKey);
-                    } else {
-                        items.put(itemKey, change.getOldItem());
-                    }
-                }
+                entries = history.entriesFrom(0);
             }
-            written.removeAll(undone);
+            PointInTimeStore.FirstChanges changes = store.firstChangesAfter(time, entries);
+            changes.firstAfter().forEach((itemKey, change) -> {
+                if (change.getOldItem() == null) {
+                    items.remove(itemKey);
+                } else {
+                    items.put(itemKey, change.getOldItem());
+                }
+            });
             ValuesBefore valuesBefore = new ValuesBefore(history, seen, liveItems);
-            for (String itemKey : written) {
+            for (String itemKey : changes.unchangedSince()) {
                 JsonNode item = underItemLock.apply(itemKey, () -> valuesBefore.of(itemKey));
                 if (item == null) {
                     items.remove(itemKey);
@@ -291,6 +323,7 @@ final class DynamoDbPointInTimeRecovery {
         Map<String, Instant> lastWrites = new HashMap<>();
         Map<String, JsonNode> after = new HashMap<>();
         long seen;
+        List<PointInTimeChange> entries;
         boolean reading = false;
         try {
             synchronized (history) {
@@ -300,19 +333,17 @@ final class DynamoDbPointInTimeRecovery {
                 history.beginRead();
                 reading = true;
                 seen = history.nextSequence();
-                for (PointInTimeChange change : history.changes()) {
-                    String itemKey = change.getItemKey();
-                    if (change.getTime().isBefore(from)) {
-                        continue;
+                entries = history.entriesFrom(0);
+            }
+            for (PointInTimeChange change : store.changesFrom(from, entries)) {
+                String itemKey = change.getItemKey();
+                if (change.getTime().isBefore(to)) {
+                    if (!before.containsKey(itemKey)) {
+                        before.put(itemKey, change.getOldItem());
                     }
-                    if (change.getTime().isBefore(to)) {
-                        if (!before.containsKey(itemKey)) {
-                            before.put(itemKey, change.getOldItem());
-                        }
-                        lastWrites.put(itemKey, change.getTime());
-                    } else if (before.containsKey(itemKey) && !after.containsKey(itemKey)) {
-                        after.put(itemKey, change.getOldItem());
-                    }
+                    lastWrites.put(itemKey, change.getTime());
+                } else if (before.containsKey(itemKey) && !after.containsKey(itemKey)) {
+                    after.put(itemKey, change.getOldItem());
                 }
             }
             List<ItemChange> result = new ArrayList<>();
@@ -331,7 +362,7 @@ final class DynamoDbPointInTimeRecovery {
     }
 
     /** The value that the first change of each item from sequence {@code since} replaced, or the live item. */
-    private static final class ValuesBefore {
+    private final class ValuesBefore {
         private final PointInTimeHistory history;
         private final Map<String, JsonNode> liveItems;
         private final Map<String, JsonNode> replaced = new HashMap<>();
@@ -345,7 +376,7 @@ final class DynamoDbPointInTimeRecovery {
 
         JsonNode of(String itemKey) {
             synchronized (history) {
-                for (PointInTimeChange change : history.changesFrom(read)) {
+                for (PointInTimeChange change : store.changesFrom(read, history)) {
                     if (!replaced.containsKey(change.getItemKey())) {
                         replaced.put(change.getItemKey(), change.getOldItem());
                     }

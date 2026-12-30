@@ -534,6 +534,16 @@ public class DynamoDbService implements AccountPurgeable {
         return pendingWindows.size();
     }
 
+    /** Before a reset wipes the storage. */
+    public void suspendPointInTimePacking() {
+        pointInTimeRecovery.suspendPacking();
+    }
+
+    /** After a reset, failed or not. */
+    public void resumePointInTimePacking() {
+        pointInTimeRecovery.resumePacking();
+    }
+
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
     public void clearProcessState() {
         pendingWindows.clear();
@@ -2762,7 +2772,7 @@ public class DynamoDbService implements AccountPurgeable {
                 JsonNode value = stagedTable.get(participant.itemKey());
                 JsonNode before = live.get(participant.itemKey());
                 if (value != null || before != null) {
-                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.recordItem(
+                    tableStore.get(participant.storageKey()).ifPresent(participantTable -> pointInTimeRecovery.record(
                             regionResolver.getAccountId(), participant.storageKey(), participantTable,
                             participant.itemKey(), before));
                 }
@@ -2778,6 +2788,11 @@ public class DynamoDbService implements AccountPurgeable {
                         .add(participant.itemKey());
             }
             persistItems(affectedStorageKeys, participantKeys);
+            // Once per item, as each can fill a block.
+            for (TransactParticipant participant : written) {
+                tableStore.get(participant.storageKey()).ifPresent(table -> pointInTimeRecovery.pack(
+                        regionResolver.getAccountId(), participant.storageKey(), table));
+            }
             for (Runnable streamEvent : pendingStreamEvents) {
                 streamEvent.run();
             }

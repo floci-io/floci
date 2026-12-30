@@ -22,9 +22,11 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.MultipartUpload;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.RandomText;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -98,7 +100,8 @@ class DynamoDbServiceTest {
     private static final DynamoDbCallerAccess.Caller UNCHECKED_CALLER = DynamoDbCallerAccess.Caller.UNCHECKED;
 
     private static final String USERS_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/Users";
-    private static final String LARGE_VALUE = "x".repeat(399_000);
+    // Random, so that the point-in-time history cannot pack it to nothing. Packed it takes 300 KB.
+    private static final String LARGE_VALUE = RandomText.of(1, 399_000);
 
     private DynamoDbService service;
     private ObjectMapper mapper;
@@ -6339,7 +6342,7 @@ class DynamoDbServiceTest {
         }
         // More than 16 MiB lands between the export's reading of the time and its read of the history.
         afterNextReading.set(() -> {
-            for (int i = 0; i < 42; i++) {
+            for (int i = 0; i < 60; i++) {
                 svc.putItem("Users", largeUser("u" + i % 5, 100 + i), null, null, null, region, null);
             }
         });
@@ -6366,7 +6369,79 @@ class DynamoDbServiceTest {
                 e.getMessage());
     }
 
-    /** About 400 KB, so that 41 of its changes fill the 16 MiB a table's history keeps. */
+    @Test
+    void theChangesOfATransactionArePackedAfterItsItemsAreSaved() {
+        String region = "us-east-1";
+        List<String> saved = new ArrayList<>();
+        InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, Map<String, JsonNode> value) {
+                super.put(key, value);
+                saved.add("items");
+            }
+        };
+        InMemoryStorage<String, PointInTimeChange> changes = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, PointInTimeChange> batch) {
+                super.apply(batch);
+                saved.add("block");
+            }
+        };
+        DynamoDbService svc = pointInTimeService(new InMemoryStorage<>(), items, new InMemoryStorage<>(), changes, 0);
+        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, List.of(), List.of(), region);
+        svc.updateContinuousBackups("Users", true, null, region);
+        svc.putItem("Users", largeUser("u1", 1), region);
+        svc.putItem("Users", largeUser("u2", 1), region);
+        ObjectNode first = mapper.createObjectNode();
+        first.putObject("Put").put("TableName", "Users").set("Item", largeUser("u1", 2));
+        ObjectNode second = mapper.createObjectNode();
+        second.putObject("Put").put("TableName", "Users").set("Item", largeUser("u2", 2));
+        saved.clear();
+
+        svc.transactWriteItems(List.of(first, second), region);
+
+        assertEquals(List.of("items", "block", "block"), saved);
+        assertEquals(2, changes.scan(key -> true).stream().filter(change -> change.getBlock() != null).count());
+        assertEquals(2, svc.pointInTimeState("Users", region, region, false, clock.instant()).items().size());
+    }
+
+    @Test
+    void aTransactionAfterAnUpgradeThatShortensTheItemKeysSucceeds() {
+        String region = "us-east-1";
+        String storageKey = region + "::Users";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("userId", "S"), new AttributeDefinition("n", "N")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        ObjectNode old = numbered("u1", "before");
+        old.set("n", attributeValue("N", "0." + "0".repeat(119) + "1"));
+        String olderKey = DynamoDbItemKey.older(old, "userId", "n");
+        String currentKey = DynamoDbItemKey.of(tables.get(storageKey).orElseThrow(), old);
+        assertTrue(currentKey.length() < olderKey.length());
+        items.put(storageKey, Map.of(olderKey, old));
+        // With the older keys they fill a block, with the current ones they do not.
+        for (int i = 0; i < 300; i++) {
+            PointInTimeChange change = new PointInTimeChange(i, clock.instant(), olderKey, i == 0 ? null : old);
+            change.setItemKeyVersion(0);
+            changes.put(storageKey + "#" + i, change);
+        }
+        DynamoDbService upgraded = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        ObjectNode updated = numbered("u1", "after");
+        updated.set("n", old.get("n"));
+        ObjectNode put = mapper.createObjectNode();
+        put.putObject("Put").put("TableName", "Users").set("Item", updated);
+
+        upgraded.transactWriteItems(List.of(put), region);
+
+        assertEquals(updated, items.get(storageKey).orElseThrow().get(currentKey));
+        assertEquals(301, changes.keys().size());
+    }
+
+    /** About 400 KB, of which 300 KB stay when it is packed: about 55 of its changes fill the 16 MiB of history. */
     private ObjectNode largeUser(String userId, int version) {
         ObjectNode user = item("userId", userId);
         user.set("v", attributeValue("S", LARGE_VALUE));

@@ -87,7 +87,8 @@ class DynamoDbPointInTimeModelTest {
             put(service, "item" + step % 12, step);
         }
         note();
-        assertEquals(50, changes().keys().size());
+        int entries = changes().keys().size();
+        assertTrue(1 < entries && entries < 50, () -> "entries: " + entries);
 
         clock.advance(Duration.ofDays(PERIOD_IN_DAYS + 1));
         put(service, "item0", 50);
@@ -120,7 +121,7 @@ class DynamoDbPointInTimeModelTest {
     private void put(DynamoDbService service, String id, int step) {
         ObjectNode item = JsonNodeFactory.instance.objectNode();
         item.putObject("id").put("S", id);
-        item.putObject("text").put("S", "\u017elu\u0165 \ud83d\ude00".repeat(1 + random.nextInt(30)));
+        item.putObject("text").put("S", "\u017elu\u0165 \ud83d\ude00".repeat(1 + random.nextInt(400)));
         item.putObject("put").put("N", String.valueOf(step));
         service.putItem("Past", item, REGION);
         live.put(id, item);

@@ -101,7 +101,7 @@ class PackedStreamRecordsTest {
         DynamoDbStreamRecord[] records = new DynamoDbStreamRecord[10];
         for (int i = 0; i < records.length; i++) {
             ObjectNode item = mapper.createObjectNode();
-            item.putObject("pk").put("S", "x".repeat(PackedStreamRecords.BLOCK_BYTES / 2));
+            item.putObject("pk").put("S", "x".repeat(PackedJson.BLOCK_BYTES / 2));
             records[i] = record(i, item);
         }
         PackedStreamRecords packed = packed(records);
