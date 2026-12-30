@@ -42,8 +42,11 @@ class NativeImageResourceExcludesTest {
 
     private static final Pattern EXCLUDE_RESOURCES = Pattern.compile("- -H:ExcludeResources=(\\S+)");
 
-    /** One vendored table, the only pattern the excludes may use. */
+    /** One vendored table, the only pattern this test accepts among the excludes it owns. */
     private static final Pattern ONE_TABLE = Pattern.compile("aws/([\\w-]+)\\\\\\.json");
+
+    /** snappy-java's JNI libraries, whose excludes {@code NativeImageSnappyResourcesTest} checks. */
+    private static final String SNAPPY_NATIVE_PREFIX = "org/xerial/snappy/native/";
 
     private static final Pattern RUN_TIME_INIT = Pattern.compile("--initialize-at-run-time=([\\w.$\\\\]+)");
 
@@ -359,8 +362,8 @@ class NativeImageResourceExcludesTest {
 
     /**
      * The tables named by {@code -H:ExcludeResources} under {@code quarkus.native.additional-build-args}, each
-     * written as one escaped path ({@code aws/name\\.json}). Any other pattern is returned as is, so the test
-     * reports it.
+     * written as one escaped path ({@code aws/name\\.json}). The snappy-java patterns are left to
+     * {@code NativeImageSnappyResourcesTest}; any other pattern is returned as is, so the test reports it.
      */
     private static List<String> excludedTables() {
         List<String> lines;
@@ -372,7 +375,7 @@ class NativeImageResourceExcludesTest {
         List<String> tables = new ArrayList<>();
         for (String raw : lines) {
             Matcher option = EXCLUDE_RESOURCES.matcher(raw.strip());
-            if (option.matches()) {
+            if (option.matches() && !option.group(1).startsWith(SNAPPY_NATIVE_PREFIX)) {
                 Matcher table = ONE_TABLE.matcher(option.group(1));
                 tables.add(table.matches() ? TABLE_PREFIX + table.group(1) + ".json" : option.group(1));
             }
