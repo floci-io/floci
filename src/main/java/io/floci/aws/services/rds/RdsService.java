@@ -112,6 +112,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
@@ -2192,24 +2193,28 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String byId = request.sourceDbInstanceIdentifier();
         String byResourceId = request.sourceDbiResourceId();
         String byBackupsArn = request.sourceDbInstanceAutomatedBackupsArn();
-        int named = (isBlank(byId) ? 0 : 1) + (isBlank(byResourceId) ? 0 : 1) + (isBlank(byBackupsArn) ? 0 : 1);
+        // A member the request carries names a source even when blank: a blank identifier matches no existing instance
+        // ("Must match the identifier of an existing DB instance"), so beside a resource ID it is refused rather than
+        // left out. IAM reads it as left out, and checks the instance of that resource ID.
+        int named = (isEmpty(byId) ? 0 : 1) + (isEmpty(byResourceId) ? 0 : 1) + (isEmpty(byBackupsArn) ? 0 : 1);
         if (named != 1) {
             throw new AwsException("InvalidParameterCombination",
                     "Specify exactly one of SourceDBInstanceIdentifier, SourceDbiResourceId and "
                     + "SourceDBInstanceAutomatedBackupsArn.", 400);
         }
-        if (!isBlank(byId)) {
+        if (!isEmpty(byId)) {
             return livePointInTimeSource(getDbInstance(byId, region), now);
         }
         DbInstanceAutomatedBackup backup = instanceBackupsIn(region).stream()
-                .filter(b -> isBlank(byResourceId)
+                .filter(b -> isEmpty(byResourceId)
                         ? byBackupsArn.equals(b.getDbInstanceAutomatedBackupsArn())
-                        : byResourceId.equalsIgnoreCase(b.getInstance().getDbiResourceId()))
+                        : holdsResourceId(b.getInstance(), byResourceId))
                 .findFirst()
                 .orElse(null);
-        if (backup == null && !isBlank(byResourceId)) {
+        if (backup == null && !isEmpty(byResourceId)) {
             // An instance without backups has no automated backup, but is still named by its ID.
-            DbInstance live = listDbInstancesByDbiResourceIds(List.of(byResourceId), region).stream()
+            DbInstance live = listDbInstances(null, region).stream()
+                    .filter(instance -> holdsResourceId(instance, byResourceId))
                     .findFirst()
                     .orElseThrow(() -> new AwsException("DBInstanceNotFound",
                             "DB instance with resource ID " + byResourceId + " not found.", 404));
@@ -2260,6 +2265,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static boolean isEmpty(String value) {
+        return value == null || value.isEmpty();
     }
 
     // ── Automated backups ─────────────────────────────────────────────────────
@@ -3795,9 +3804,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The DB instance the automated backup {@code backupsArn} names was kept of, as the backup holds it, in the
-     * caller's account: a live instance's own backup, or one retained or replicated. Read as stored, without creating,
-     * migrating or changing a record. Empty for none.
+     * The DB instance the automated backup {@code backupsArn} names was kept of, in the caller's account, as a
+     * point-in-time restore from it reads it ({@link #resolvePointInTimeSource}): a live instance's own backup, or one
+     * retained, as the backup holds it, or one replicated from another Region, whose live source the restore reads.
+     * Read as stored, without creating, migrating or changing a record. Empty for none, and for a replicated backup
+     * whose source is not held.
      */
     public Optional<DbInstance> storedBackupInstance(String backupsArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(backupsArn);
@@ -3813,8 +3824,69 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return live;
         }
         return storedInRegion(instanceAutomatedBackups, arn.accountId(), arn.region()).stream()
-                .filter(backup -> backupsArn.equals(backup.getDbInstanceAutomatedBackupsArn()))
-                .map(DbInstanceAutomatedBackup::getInstance).filter(Objects::nonNull).findFirst();
+                .filter(backup -> backupsArn.equals(backup.getDbInstanceAutomatedBackupsArn())
+                        && backup.getInstance() != null)
+                .findFirst()
+                .flatMap(backup -> DbInstanceAutomatedBackup.REPLICATING.equals(backup.getStatus())
+                        ? storedInstance(backup.getInstance().getDbInstanceArn())
+                        : Optional.of(backup.getInstance()));
+    }
+
+    /**
+     * The ARN of the caller's DB instance whose DbiResourceId is {@code resourceId}, as a point-in-time restore reads
+     * the source it names so ({@link #resolvePointInTimeSource}): a live instance of the Region, or the instance an
+     * automated backup kept there holds, retained after its deletion or replicated from another Region. Read as
+     * stored, without creating, migrating or changing a record. Empty where nothing holds it, or where more than one
+     * does.
+     */
+    public Optional<String> storedInstanceArnByResourceId(String resourceId, String region) {
+        List<ResourceIdHolder> held = resourceIdHolders(resourceId, region);
+        return held.size() == 1 ? Optional.ofNullable(held.getFirst().instanceArn()) : Optional.empty();
+    }
+
+    /**
+     * The ARN of the record holding what the caller's DB instance of {@code resourceId} recorded, of the one
+     * {@link #storedInstanceArnByResourceId} finds: the live instance's own, or that of the automated backup kept of it
+     * in the Region ({@link #storedBackupInstance}), retained after its deletion, whose instance ARN a live instance of
+     * the same name may hold now, or replicated from its live source. Empty where that finds none.
+     */
+    public Optional<String> storedRecordArnByResourceId(String resourceId, String region) {
+        List<ResourceIdHolder> held = resourceIdHolders(resourceId, region);
+        return held.size() == 1 ? Optional.ofNullable(held.getFirst().recordArn()) : Optional.empty();
+    }
+
+    /**
+     * What holds the caller's DB instance of {@code resourceId} in the Region: the live instance, its record its own
+     * ARN, and each automated backup kept there of it, its record the backup's ARN.
+     */
+    private List<ResourceIdHolder> resourceIdHolders(String resourceId, String region) {
+        if (isBlank(resourceId)) {
+            return List.of();
+        }
+        String account = currentAccountId();
+        String effectiveRegion = effectiveRegion(region);
+        return Stream.concat(storedInRegion(instances, account, effectiveRegion).stream()
+                                .filter(instance -> holdsResourceId(instance, resourceId))
+                                .map(instance -> new ResourceIdHolder(instance.getDbInstanceArn(),
+                                        instance.getDbInstanceArn())),
+                        storedInRegion(instanceAutomatedBackups, account, effectiveRegion).stream()
+                                .filter(backup -> holdsResourceId(backup.getInstance(), resourceId))
+                                .map(backup -> new ResourceIdHolder(backup.getInstance().getDbInstanceArn(),
+                                        backup.getDbInstanceAutomatedBackupsArn())))
+                .toList();
+    }
+
+    /** A DB instance's ARN, and the ARN of the record holding what it recorded. */
+    private record ResourceIdHolder(String instanceArn, String recordArn) {
+    }
+
+    /**
+     * Whether {@code instance} holds {@code resourceId} as its DbiResourceId, compared as a point-in-time restore
+     * compares the resource ID naming its source, whatever its case, both where the restore reads its source
+     * ({@link #resolvePointInTimeSource}) and where IAM finds it ({@link #resourceIdHolders}).
+     */
+    private static boolean holdsResourceId(DbInstance instance, String resourceId) {
+        return instance != null && resourceId.equalsIgnoreCase(instance.getDbiResourceId());
     }
 
     /** Finds generated identities by the names supplied in the generated request-resource table. */
@@ -13646,11 +13718,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
     // ── Event notification subscriptions ────────────────────────────────────
 
-    /** The model's SourceType valid values. */
-    private static final Set<String> EVENT_SOURCE_TYPES = Set.of(
-            "db-instance", "db-cluster", "db-parameter-group", "db-security-group", "db-snapshot",
-            "db-cluster-snapshot", "db-proxy", "zero-etl", "custom-engine-version",
-            "blue-green-deployment");
     private static final int MAX_SUBSCRIPTION_NAME = 255;
     /** The model documents MaxRecords as minimum 20, maximum 100, default 100. */
     private static final int MIN_MAX_RECORDS = 20;
@@ -13689,6 +13756,36 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return new OffsetPage<>(matching.subList(start, to), to < matching.size() ? Integer.toString(to) : null);
     }
 
+    private static void requireEventSourceType(String sourceType) {
+        if (!RdsEventCategories.sourceTypes().contains(sourceType)) {
+            throw new AwsException("InvalidParameterValue",
+                    "SourceType must be one of " + RdsEventCategories.sourceTypes() + ".", 400);
+        }
+    }
+
+    private static void requireEventCategories(String sourceType, List<String> eventCategories) {
+        if (eventCategories == null) {
+            return;
+        }
+        for (String category : eventCategories) {
+            if (!RdsEventCategories.accepts(sourceType, category)) {
+                throw new AwsException("SubscriptionCategoryNotFound",
+                        "The supplied category " + category + " does not exist"
+                                + (isBlank(sourceType) ? "." : " for source type " + sourceType + "."), 404);
+            }
+        }
+    }
+
+    /** The event categories of every source type, or of the one the request names. */
+    public Map<String, List<String>> describeEventCategories(String sourceType) {
+        if (isBlank(sourceType)) {
+            return RdsEventCategories.all();
+        }
+        requireEventSourceType(sourceType);
+        List<String> categories = RdsEventCategories.all().get(sourceType);
+        return categories == null ? Map.of() : Map.of(sourceType, categories);
+    }
+
     /**
      * Nothing is published to the topic. The subscription is stored and reported back so a client
      * can manage it, and no RDS event reaches SNS through it.
@@ -13709,9 +13806,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("SNSTopicArnNotFound",
                     "SnsTopicArn is required and must name an existing topic.", 404);
         }
-        if (sourceType != null && !EVENT_SOURCE_TYPES.contains(sourceType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "SourceType must be one of " + EVENT_SOURCE_TYPES + ".", 400);
+        if (sourceType != null) {
+            requireEventSourceType(sourceType);
         }
         // CreateEventSubscriptionMessage.SourceIds carries the coupling in its own member
         // documentation, not in the operation's: "Constraints: If SourceIds are supplied,
@@ -13722,6 +13818,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw new AwsException("InvalidParameterCombination",
                     "SourceType must be provided when SourceIds are supplied.", 400);
         }
+        requireEventCategories(sourceType, eventCategories);
         String key = eventSubscriptionKey(region, subscriptionName);
         if (eventSubscriptions.get(key).isPresent()) {
             throw new AwsException("SubscriptionAlreadyExist",
@@ -13756,14 +13853,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // Validated before anything is applied. The store hands back the live instance, so setting
         // the topic first would leave it written when a later member is rejected, and a describe
         // would report a change the request was answered 400 for.
-        if (sourceType != null && !sourceType.isBlank() && !EVENT_SOURCE_TYPES.contains(sourceType)) {
-            throw new AwsException("InvalidParameterValue",
-                    "SourceType must be one of " + EVENT_SOURCE_TYPES + ".", 400);
+        boolean namesSourceType = sourceType != null && !sourceType.isBlank();
+        if (namesSourceType) {
+            requireEventSourceType(sourceType);
         }
+        requireEventCategories(namesSourceType ? sourceType : subscription.getSourceType(), eventCategories);
         if (snsTopicArn != null && !snsTopicArn.isBlank()) {
             subscription.setSnsTopicArn(snsTopicArn);
         }
-        if (sourceType != null && !sourceType.isBlank()) {
+        if (namesSourceType) {
             subscription.setSourceType(sourceType);
         }
         if (eventCategories != null && !eventCategories.isEmpty()) {

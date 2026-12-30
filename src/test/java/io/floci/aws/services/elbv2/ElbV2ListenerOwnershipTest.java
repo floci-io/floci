@@ -20,6 +20,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
+import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -707,6 +708,7 @@ class ElbV2ListenerOwnershipTest {
 
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
+            when(request.version()).thenReturn(HttpVersion.HTTP_1_1);
             HttpServerResponse response = mock(HttpServerResponse.class);
             when(request.getHeader("Host")).thenReturn(HOST);
             when(request.response()).thenReturn(response);

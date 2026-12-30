@@ -1355,6 +1355,21 @@
       "shape": "Envelope"
     },
     {
+      "signingName": "ec2",
+      "operation": "AssociateEnclaveCertificateIamRole",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "GetAssociatedEnclaveCertificateIamRoles",
+      "shape": "Attempts"
+    },
+    {
+      "signingName": "ec2",
+      "operation": "DisassociateEnclaveCertificateIamRole",
+      "shape": "Attempts"
+    },
+    {
       "signingName": "elasticfilesystem",
       "operation": "CreateMountTarget",
       "shape": "EnvelopeOnRefusedRequest"

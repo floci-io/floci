@@ -284,7 +284,7 @@ not find gives none.
 | `CreateGlobalTable` | Make an existing table a global table (2017.11.29) |
 | `DescribeGlobalTable` | Read a global table's replication group |
 | `UpdateGlobalTable` | Add or remove replica regions |
-| `ListGlobalTables` | List global tables, optionally filtered by region |
+| `ListGlobalTables` | List global tables in pages, optionally filtered by region |
 | `DescribeGlobalTableSettings` | Read each replica's capacity, billing mode, table class and auto scaling |
 | `UpdateGlobalTableSettings` | Change them: write capacity and billing mode for every replica, read capacity and table class per replica |
 | `DescribeTableReplicaAutoScaling` | Read the auto scaling settings of every replica and its global secondary indexes |

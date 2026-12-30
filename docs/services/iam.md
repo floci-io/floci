@@ -5395,7 +5395,14 @@ floci populates:
   ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
   that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
   environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
-  nothing.
+  nothing. So does a member whose documentation calls it an ID of what the name's own documentation says the name is
+  of, word for word, however the two are named: RDS's `RestoreDBInstanceToPointInTime` naming its source by
+  `SourceDbiResourceId` ("The resource ID of the source DB instance from which to restore") beside
+  `SourceDBInstanceIdentifier` ("The identifier of the source DB instance from which to restore") is checked on
+  `db:<identifier>` of the instance RDS holds of that resource ID, live or kept by its retained automated backup, and
+  on `db:*` where RDS holds none. A blank `SourceDBInstanceIdentifier` is read as left out, so such a restore is
+  checked on the instance of its resource ID; the restore itself refuses a blank identifier beside a
+  `SourceDbiResourceId`, as one matching no existing instance.
 - A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
   `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
   (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore
@@ -6369,16 +6376,18 @@ floci populates:
   the class, engine and provisioned IOPS its snapshot holds of the instance it was taken from ("Default: The same
   DBInstanceClass as the original DB instance.", "Default: The same as source", "the IOPS value is taken from the
   backup"), `rds:Piops` `0` for a snapshot without them, and a `RestoreDBInstanceToPointInTime` the class and engine
-  of its source instance, or of the instance its automated backup was kept of. A snapshot keeps its instance's class
+  of its source instance, or of the instance its automated backup was kept of, the live source for a backup replicated
+  from another Region, which the restore reads. A snapshot keeps its instance's class
   as AWS's emulator keeps it, "what a restore of this snapshot provisions when the request names no class of its
   own", and a retained automated backup as the RDS user guide says it does ("They also include your DB instance
   properties like allocated storage and DB instance class, which are required to restore it to an active
   instance."). A source the request names by its ARN in another Region is the one at that ARN, which the handler
   reads, and a snapshot kept before Floci kept a snapshot's IOPS, on a storage type carrying them, gives no
   `rds:Piops`, what it held not being known. A blank member is left out, as the handler reads it. A point-in-time
-  restore naming its source by `SourceDbiResourceId` carries none of them: no generated table yet ties a DB
-  instance's resource ID to the `db` it names. An instance restore from a Multi-AZ DB cluster snapshot carries none
-  either: Floci keeps no instance class, storage type or IOPS of a Multi-AZ DB cluster.
+  restore naming its source by `SourceDbiResourceId` takes them from what RDS holds of that resource ID: the live
+  instance, or, where it is deleted, its retained automated backup, even where a live instance of its name holds its
+  ARN now. An instance restore from a Multi-AZ DB cluster snapshot carries none: Floci keeps no instance class,
+  storage type or IOPS of a Multi-AZ DB cluster.
   `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
   botocore's `DBInstance` they name, and botocore's sentences on what a restore or a read replica takes with the

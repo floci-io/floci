@@ -1,6 +1,8 @@
 package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Service;
+import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -12,11 +14,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
@@ -46,6 +50,9 @@ class SchedulerUniversalSdkActionIntegrationTest {
     SnsService snsService;
 
     @Inject
+    EventBridgeV2Service eventBridgeV2Service;
+
+    @Inject
     EmulatorConfig config;
 
     private SchedulerTestHarness harness;
@@ -53,6 +60,7 @@ class SchedulerUniversalSdkActionIntegrationTest {
     private final List<String> apis = new ArrayList<>();
     private final List<String> topics = new ArrayList<>();
     private final List<String> keyPairs = new ArrayList<>();
+    private final List<String> buses = new ArrayList<>();
 
     @BeforeEach
     void createHarness() {
@@ -67,6 +75,12 @@ class SchedulerUniversalSdkActionIntegrationTest {
         apis.forEach(api -> given().when().delete("/restapis/" + api));
         topics.forEach(topic -> snsService.deleteTopic(topic, REGION));
         keyPairs.forEach(key -> ec2("DeleteKeyPair", ACCOUNT, REGION).formParam("KeyName", key).when().post("/"));
+        buses.forEach(name -> bus(name).ifPresent(bus -> eventBridgeV2Service.deleteEventBus(bus.getArn(), REGION)));
+    }
+
+    private Optional<EventBusV2> bus(String name) {
+        return eventBridgeV2Service.listEventBuses(JsonNodeFactory.instance.objectNode(), REGION).items().stream()
+                .filter(bus -> name.equals(bus.getName())).findFirst();
     }
 
     @Test
@@ -175,6 +189,53 @@ class SchedulerUniversalSdkActionIntegrationTest {
                 .body("Tagging.TagSet.Tag.collect { it.Key.text() }", equalTo(List.of("a", "b")))
                 .body("Tagging.TagSet.Tag[0].Value", equalTo("1 + 2"));
         given().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    @Test
+    void aCborActionIsCalledThroughItsPathAndBody() {
+        String name = uniqueName("usdk-bus");
+        buses.add(name);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:createEventBus",
+                "{\"Name\":\"" + name + "\",\"Description\":\"a \u00e9\",\"Tags\":{\"k\":\"v\"}}", null);
+
+        EventBusV2 bus = bus(name).orElseThrow();
+        Map<String, String> tags = eventBridgeV2Service.listTagsForResource(
+                JsonNodeFactory.instance.objectNode().put("ResourceArn", bus.getArn()), REGION);
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:deleteEventBus",
+                "{\"EventBusArn\":\"" + bus.getArn() + "\"}", null);
+
+        assertEquals("a \u00e9", bus.getDescription());
+        assertEquals(Map.of("k", "v"), tags);
+        assertEquals(Optional.empty(), bus(name));
+    }
+
+    @Test
+    void theErrorOfACborServiceGoesToTheDeadLetterQueue() {
+        String dlqName = uniqueName("usdk-cbor-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:putRawEvents", """
+                {"EventBusArn":"arn:aws:events:us-east-1:000000000000:event-busv2/none/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                 "Entries":[{"Data":"{}","SystemMetadata":{"ContentType":"application/json"}}]}""", dlqName);
+
+        Message message = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION).getFirst();
+        assertEquals("ResourceNotFoundException", message.getMessageAttributes().get("ERROR_CODE").getStringValue());
+    }
+
+    @Test
+    void anEntryPutEventsRefusesIsNoFailureOfTheCall() {
+        String name = uniqueName("usdk-bus");
+        buses.add(name);
+        eventBridgeV2Service.createEventBus(JsonNodeFactory.instance.objectNode().put("Name", name), REGION);
+        String dlqName = uniqueName("usdk-entry-dlq");
+        String dlqUrl = harness.createQueue(dlqName);
+
+        harness.fireOnce("arn:aws:scheduler:::aws-sdk:eventbridgev2:putEvents", "{\"EventBusArn\":\""
+                + bus(name).orElseThrow().getArn()
+                + "\",\"Entries\":[{\"Source\":\"s\",\"DetailType\":\"t\",\"Detail\":\"nope\"}]}", dlqName);
+
+        assertEquals(List.of(), sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION));
     }
 
     @ParameterizedTest

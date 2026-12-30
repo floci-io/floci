@@ -71,7 +71,7 @@ record SdkRestRequest(String method, String target, Map<String, List<String>> he
             } else if (location.isEmpty()) {
                 if (xml) {
                     body.set(given.getKey(), value);
-                } else {
+                } else if (!value.isNull()) {
                     body.set(wireName, SdkJsonRequest.wire(shapes, shape, value));
                 }
             } else if (!value.isNull()) {

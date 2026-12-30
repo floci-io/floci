@@ -183,7 +183,7 @@ class CloudWatchMetricStreamsIntegrationTest {
     }
 
     @Test
-    void putWithoutARoleIsMissingParameter() {
+    void putWithoutARoleIsValidationError() {
         query("PutMetricStream")
                 .formParam("Name", "incomplete")
                 .formParam("FirehoseArn", FIREHOSE_ARN)
@@ -192,7 +192,7 @@ class CloudWatchMetricStreamsIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("MissingParameter"));
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"));
     }
 
     @Test

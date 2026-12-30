@@ -77,6 +77,68 @@ class RdsStoredResourceArnsTest {
     }
 
     /**
+     * A DB instance the table finds is the one RDS holds of the resource ID the request names, the one member the
+     * table finds a DB instance by; another type is found by its names as before.
+     */
+    @Test
+    void aDbInstanceTheTableFindsIsTheOneOfTheResourceIdTheRequestNames() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:db:source";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        when(rds.storedInstanceArnByResourceId("db-SOURCE", "us-east-1")).thenReturn(Optional.of(arn));
+        List<String> member = List.of("SourceDbiResourceId");
+        assertEquals(Optional.of(arn), lookup.findByMembers("db", member, List.of("db-SOURCE"), "us-east-1"));
+        assertEquals(Optional.empty(), lookup.findByMembers("db", member, List.of("db-GONE"), "us-east-1"));
+        assertEquals(Optional.empty(), lookup.findByMembers("db", member, List.of(), "us-east-1"));
+        String proxy = "arn:aws:rds:us-east-1:000000000000:db-proxy:prx-1";
+        when(rds.findStoredArn("proxy", List.of("shop"), "us-east-1")).thenReturn(Optional.of(proxy));
+        assertEquals(Optional.of(proxy), lookup.findByMembers("proxy", List.of("DBProxyName"), List.of("shop"),
+                "us-east-1"));
+    }
+
+    /**
+     * A DB instance found by its resource ID records what RDS holds of that ID: what the automated backup retained
+     * after its deletion holds of it, though a live instance of its name holds the ARN the find answered with, and the
+     * live instance's description where it is live. Another type records what its ARN does.
+     */
+    @Test
+    void aDbInstanceFoundByItsResourceIdRecordsWhatTheOneHoldingThatIdHolds() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:db:source";
+        String backup = "arn:aws:rds:us-east-1:000000000000:auto-backup:ab-retained";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        DbInstance retained = new DbInstance();
+        retained.setDbInstanceClass("db.t3.large");
+        retained.setEngine(DatabaseEngine.POSTGRES);
+        DbInstance live = new DbInstance();
+        live.setDbInstanceClass("db.t3.micro");
+        live.setEngine(DatabaseEngine.MYSQL);
+        when(rds.storedRecordArnByResourceId("db-RETAINED", "us-east-1")).thenReturn(Optional.of(backup));
+        when(rds.storedBackupInstance(backup)).thenReturn(Optional.of(retained));
+        when(rds.storedRecordArnByResourceId("db-LIVE", "us-east-1")).thenReturn(Optional.of(arn));
+        when(rds.storedInstance(arn)).thenReturn(Optional.of(live));
+        List<String> member = List.of("SourceDbiResourceId");
+        List<String> recorded = List.of("DBInstanceClass", "Engine");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.large"), "Engine", List.of("postgres")),
+                lookup.foundRecordedValues(arn, "db", member, List.of("db-RETAINED"), "us-east-1", recorded));
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("mysql")),
+                lookup.foundRecordedValues(arn, "db", member, List.of("db-LIVE"), "us-east-1", recorded));
+        assertEquals(Map.of(), lookup.foundRecordedValues(arn, "db", member, List.of("db-GONE"), "us-east-1",
+                recorded));
+        assertEquals(Map.of(), lookup.foundRecordedValues(arn, "db", member, List.of(), "us-east-1", recorded));
+        String snapshot = "arn:aws:rds:us-east-1:000000000000:snapshot:nightly";
+        DbSnapshot nightly = new DbSnapshot();
+        nightly.setDbInstanceClass("db.t3.small");
+        nightly.setEngine(DatabaseEngine.MYSQL);
+        when(rds.storedSnapshot(snapshot)).thenReturn(Optional.of(nightly));
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.small"), "Engine", List.of("mysql")),
+                lookup.foundRecordedValues(snapshot, "snapshot", List.of("DBSnapshotIdentifier"),
+                        List.of("nightly"), "us-east-1", recorded));
+    }
+
+    /**
      * An automated backup is recorded as what it holds of the instance it was kept of: its class, which a retained
      * one includes "like allocated storage and DB instance class", and its engine.
      */
