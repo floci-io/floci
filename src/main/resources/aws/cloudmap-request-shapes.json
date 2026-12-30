@@ -5,6 +5,7 @@
   },
   "operations": {
     "DeleteServiceAttributes": "DeleteServiceAttributesRequest",
+    "DiscoverInstances": "DiscoverInstancesRequest",
     "GetServiceAttributes": "GetServiceAttributesRequest",
     "UpdateHttpNamespace": "UpdateHttpNamespaceRequest",
     "UpdateInstanceCustomHealthStatus": "UpdateInstanceCustomHealthStatusRequest",
@@ -14,9 +15,29 @@
     "UpdateServiceAttributes": "UpdateServiceAttributesRequest"
   },
   "shapes": {
+    "AWSAccountId": {
+      "type": "string",
+      "min": 12,
+      "max": 12
+    },
     "Arn": {
       "type": "string",
       "max": 255
+    },
+    "AttrKey": {
+      "type": "string",
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9!-~]+$"
+    },
+    "AttrValue": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "^([a-zA-Z0-9!-~][ \\ta-zA-Z0-9!-~]*){0,1}[a-zA-Z0-9!-~]{0,1}$"
+    },
+    "Attributes": {
+      "type": "map",
+      "key": "AttrKey",
+      "value": "AttrValue"
     },
     "CustomHealthStatus": {
       "type": "string",
@@ -35,6 +56,27 @@
         "ServiceId": "Arn",
         "Attributes": "ServiceAttributeKeyList"
       }
+    },
+    "DiscoverInstancesRequest": {
+      "type": "structure",
+      "required": [
+        "NamespaceName",
+        "ServiceName"
+      ],
+      "members": {
+        "NamespaceName": "NamespaceName",
+        "ServiceName": "ServiceName",
+        "MaxResults": "DiscoverMaxResults",
+        "QueryParameters": "Attributes",
+        "OptionalParameters": "Attributes",
+        "HealthStatus": "HealthStatusFilter",
+        "OwnerAccount": "AWSAccountId"
+      }
+    },
+    "DiscoverMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
     },
     "DnsConfigChange": {
       "type": "structure",
@@ -93,6 +135,15 @@
         "TCP"
       ]
     },
+    "HealthStatusFilter": {
+      "type": "string",
+      "enum": [
+        "HEALTHY",
+        "UNHEALTHY",
+        "ALL",
+        "HEALTHY_OR_ELSE_ALL"
+      ]
+    },
     "HttpNamespaceChange": {
       "type": "structure",
       "required": [
@@ -101,6 +152,11 @@
       "members": {
         "Description": "ResourceDescription"
       }
+    },
+    "NamespaceName": {
+      "type": "string",
+      "max": 1024,
+      "pattern": "^[!-~]{1,1024}$"
     },
     "PrivateDnsNamespaceChange": {
       "type": "structure",
@@ -215,6 +271,10 @@
         "DnsConfig": "DnsConfigChange",
         "HealthCheckConfig": "HealthCheckConfig"
       }
+    },
+    "ServiceName": {
+      "type": "string",
+      "pattern": "((?=^.{1,127}$)^([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9])(\\.([a-zA-Z0-9_][a-zA-Z0-9-_]{0,61}[a-zA-Z0-9_]|[a-zA-Z0-9]))*$)|(^\\.$)"
     },
     "UpdateHttpNamespaceRequest": {
       "type": "structure",
