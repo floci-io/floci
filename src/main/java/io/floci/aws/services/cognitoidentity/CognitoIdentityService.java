@@ -7,6 +7,9 @@ import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.CompactJws;
+import io.floci.aws.core.common.FederatedLogins;
+import io.floci.aws.core.common.FederatedLogins.Standing;
+import io.floci.aws.core.common.IdentityPoolTokenKeys;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
@@ -19,6 +22,7 @@ import io.floci.aws.services.cognitoidentity.model.CognitoIdentityProvider;
 import io.floci.aws.services.cognitoidentity.model.IdentityPool;
 import io.floci.aws.services.cognitoidentity.model.PooledIdentity;
 import io.floci.aws.services.cognitoidentity.model.PrincipalTagAttributeMap;
+import io.floci.aws.services.cognitoidentity.model.RetiredKey;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -69,7 +73,7 @@ import java.util.stream.Collectors;
  * that parses either gets the same structure it would from AWS.
  */
 @ApplicationScoped
-public class CognitoIdentityService implements StoredResourceArns {
+public class CognitoIdentityService implements StoredResourceArns, IdentityPoolTokenKeys {
 
     private static final Logger LOG = Logger.getLogger(CognitoIdentityService.class);
 
@@ -94,9 +98,13 @@ public class CognitoIdentityService implements StoredResourceArns {
             "ca-central-1", // partition-literal: AWS Cognito global-issuer legacy region
             "eu-central-1", "eu-north-1", "eu-west-1", "eu-west-2", "eu-west-3", // partition-literal: AWS Cognito global-issuer legacy region
             "sa-east-1"); // partition-literal: AWS Cognito global-issuer legacy region
+    /** A Region of the issuer the IAM User Guide lists identity pools under. */
+    private static final String LISTED_ISSUER_REGION =
+            "us-east-1"; // partition-literal: AWS Cognito global-issuer legacy region
     private static final String ARN_RESOURCE_PREFIX = "identitypool/";
     private static final String AWS_TAGS_CLAIM = "https://aws.amazon.com/tags";
     private static final int MAX_LIST_RESULTS = 60;
+    private static final String OIDC_PROVIDER_PREFIX = "oidc-provider/";
     private static final int MAX_LOGINS = 10;
     private static final int MAX_LINKED_LOGINS = 20;
     private static final String LOGINS_DONT_MATCH =
@@ -121,22 +129,28 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     private final StorageBackend<String, IdentityPool> pools;
     private final StorageBackend<String, PooledIdentity> identities;
+    private final StorageBackend<String, RetiredKey> retiredKeys;
     private final SignedMarkers identityMarkers = new SignedMarkers();
     private final Clock clock;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final CognitoService userPools;
+    private final FederatedLogins federatedLogins;
 
     @Inject
     public CognitoIdentityService(StorageFactory storageFactory, RegionResolver regionResolver,
-                                  ObjectMapper objectMapper, CognitoService userPools, Clock clock) {
+                                  ObjectMapper objectMapper, CognitoService userPools, FederatedLogins federatedLogins,
+                                  Clock clock) {
         this.pools = storageFactory.create("cognitoidentity", "cognitoidentity-pools.json",
                 new TypeReference<Map<String, IdentityPool>>() {});
         this.identities = storageFactory.create("cognitoidentity", "cognitoidentity-identities.json",
                 new TypeReference<Map<String, PooledIdentity>>() {});
+        this.retiredKeys = storageFactory.create("cognitoidentity", "cognitoidentity-retired-keys.json",
+                new TypeReference<Map<String, RetiredKey>>() {});
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.userPools = userPools;
+        this.federatedLogins = federatedLogins;
         this.clock = clock;
     }
 
@@ -193,7 +207,8 @@ public class CognitoIdentityService implements StoredResourceArns {
     }
 
     public synchronized void deleteIdentityPool(String identityPoolId, String region) {
-        describeIdentityPool(identityPoolId, region);
+        IdentityPool pool = describeIdentityPool(identityPoolId, region);
+        retireSigningKey(pool, region);
         pools.delete(storageKey(region, identityPoolId));
         storedIdentities(identityPoolId, region)
                 .forEach(identity -> identities.delete(storageKey(region, identity.identityId())));
@@ -311,8 +326,8 @@ public class CognitoIdentityService implements StoredResourceArns {
      * entry with {@code ServerSideTokenCheck} on asks the user pool whether the token's user still signs in. AWS
      * checks a token "is valid and from the configured provider", "is not expired" and "matches the application
      * identifier created with that provider" whatever that setting (Developer Guide, "Identity pools authentication
-     * flow"). An OpenID Connect provider's keys are on its own servers, which Floci does not ask, so its signature
-     * goes unchecked.
+     * flow"). A login of another provider is checked against the provider's keys and client ids only where IAM is
+     * enforced ({@link FederatedLogins}).
      *
      * <p>The checks and the links read one configuration: they run under the lock {@code UpdateIdentityPool} takes,
      * so a provider an update removes links nothing once the update is done.
@@ -351,14 +366,16 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
-        return resolveIdentity(identityPoolId, logins, region);
+        Map<String, CheckedLogin> standings = standings(describeIdentityPool(identityPoolId, region), logins);
+        return resolveIdentity(identityPoolId, logins, standings, region);
     }
 
     private static boolean lengthWithin(String value, int max) {
         return value != null && !value.isEmpty() && value.length() <= max;
     }
 
-    private synchronized String resolveIdentity(String identityPoolId, Map<String, String> logins, String region) {
+    private synchronized String resolveIdentity(String identityPoolId, Map<String, String> logins,
+                                                Map<String, CheckedLogin> standings, String region) {
         IdentityPool pool = describeIdentityPool(identityPoolId, region);
         Map<String, String> presented = new TreeMap<>(logins == null ? Map.of() : logins);
         if (presented.isEmpty()) {
@@ -371,7 +388,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (developerProviderName != null && presented.containsKey(developerProviderName)) {
             throw noPublicProvider();
         }
-        refuseLogins(pool, presented);
+        refuseLogins(pool, presented, standings);
 
         // The identity the logins resolve to, with the unlinked ones linked to it, or a new identity holding them all.
         Map<String, String> linked = pool.getDeveloperIdentities();
@@ -660,15 +677,21 @@ public class CognitoIdentityService implements StoredResourceArns {
      * Unlinks the logins of {@code providersToRemove} from an identity, for a caller who presents one of its logins
      * with a public provider. A provider the identity has no login of is passed over, as on AWS.
      */
-    public synchronized void unlinkIdentity(String identityId, Map<String, String> logins,
-                                            List<String> providersToRemove, String region) {
+    public void unlinkIdentity(String identityId, Map<String, String> logins, List<String> providersToRemove,
+                               String region) {
+        unlinkIdentity(identityId, logins, standingsWith(identityId, logins, region), providersToRemove, region);
+    }
+
+    private synchronized void unlinkIdentity(String identityId, Map<String, String> logins,
+                                             Map<String, CheckedLogin> standings, List<String> providersToRemove,
+                                             String region) {
         PooledIdentity identity = describeIdentity(identityId, region);
         IdentityPool pool = describeIdentityPool(identity.identityPoolId(), region);
         if (identity.logins().isEmpty()) {
             throw new AwsException("NotAuthorizedException", "Cannot unlink unauthenticated user.", 400);
         }
         Map<String, String> presented = new TreeMap<>(logins);
-        refuseLogins(pool, presented);
+        refuseLogins(pool, presented, standings);
         if (presented.isEmpty()) {
             throw forbiddenIdentity(identityId);
         }
@@ -794,8 +817,8 @@ public class CognitoIdentityService implements StoredResourceArns {
     }
 
     /** Refuses logins whose tokens their providers do not stand behind, or whose providers the pool does not take. */
-    private void refuseLogins(IdentityPool pool, Map<String, String> logins) {
-        logins.forEach((provider, token) -> refusePresentedToken(pool, provider, token));
+    private void refuseLogins(IdentityPool pool, Map<String, String> logins, Map<String, CheckedLogin> standings) {
+        logins.forEach((provider, token) -> refusePresentedToken(pool, provider, token, standings));
         logins.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
         logins.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
     }
@@ -866,9 +889,14 @@ public class CognitoIdentityService implements StoredResourceArns {
      * token must carry the signature of the user pool that issued it, and an {@code aud}, which an access token does
      * not carry.
      */
-    private void refusePresentedToken(IdentityPool pool, String provider, String token) {
+    private void refusePresentedToken(IdentityPool pool, String provider, String token,
+                                      Map<String, CheckedLogin> standings) {
         Optional<String> userPoolId = namedUserPoolId(provider);
         if (userPoolId.isEmpty() && !openIdConnectProviderUrls(pool).contains(provider)) {
+            // Without a user of its own in it, the token itself is the login, which no other token can claim to be.
+            if (isConfiguredLoginProvider(pool, provider) && extractJwtSubject(token) != null) {
+                refuseUnverified(pool, provider, standings.get(provider));
+            }
             return;
         }
         JsonNode claims = readableClaims(token);
@@ -903,6 +931,66 @@ public class CognitoIdentityService implements StoredResourceArns {
             throw new AwsException("NotAuthorizedException",
                     "Invalid login token. Token expired: " + now + " >= " + expiry.longValue(), 400);
         }
+        if (userPoolId.isEmpty()) {
+            refuseUnverified(pool, provider, standings.get(provider));
+        }
+    }
+
+    /** Refuses a login that is not {@code TRUSTED}, or whose provider the pool has changed since it was checked. */
+    private void refuseUnverified(IdentityPool pool, String provider, CheckedLogin checked) {
+        if (!federatedLogins.checked()) {
+            return;
+        }
+        String configured = registeredProviderArn(pool, provider)
+                .orElseGet(() -> pool.getSupportedLoginProviders().get(provider));
+        Standing standing = checked != null && checked.configured().equals(configured) ? checked.standing()
+                : Standing.WRONG_AUDIENCE;
+        if (standing == Standing.TRUSTED) {
+            return;
+        }
+        throw new AwsException("NotAuthorizedException", standing == Standing.WRONG_AUDIENCE
+                ? "Invalid login token. Incorrect token audience."
+                : "Invalid login token. Token signature invalid.", 400);
+    }
+
+    private Map<String, CheckedLogin> standingsWith(String identityId, Map<String, String> logins, String region) {
+        String identityPoolId = describeIdentity(identityId, region).identityPoolId();
+        return standings(describeIdentityPool(identityPoolId, region), logins);
+    }
+
+    /**
+     * How each login with a provider other than a user pool stands. Read before the service's lock is taken, as it may
+     * ask the provider for its keys.
+     */
+    private Map<String, CheckedLogin> standings(IdentityPool pool, Map<String, String> logins) {
+        if (logins == null || !federatedLogins.checked()) {
+            return Map.of();
+        }
+        Map<String, CheckedLogin> standings = new HashMap<>();
+        logins.forEach((provider, token) -> {
+            Optional<String> registered = registeredProviderArn(pool, provider);
+            String clientId = pool.getSupportedLoginProviders().get(provider);
+            if (namedUserPoolId(provider).isPresent()) {
+                return;
+            }
+            if (registered.isPresent()) {
+                standings.put(provider, new CheckedLogin(registered.get(),
+                        federatedLogins.withRegisteredProvider(registered.get(), token)));
+            } else if (clientId != null && extractJwtSubject(token) != null) {
+                standings.put(provider, new CheckedLogin(clientId,
+                        federatedLogins.withPublicProvider(provider, clientId, token)));
+            }
+        });
+        return standings;
+    }
+
+    private static Optional<String> registeredProviderArn(IdentityPool pool, String provider) {
+        return pool.getOpenIdConnectProviderArns().stream()
+                .filter(arn -> openIdConnectProviderUrl(arn).filter(provider::equals).isPresent()).findFirst();
+    }
+
+    /** How a login stood, and what the pool had for its provider then: the provider's ARN or the app's client id. */
+    private record CheckedLogin(String configured, Standing standing) {
     }
 
     /**
@@ -1005,7 +1093,12 @@ public class CognitoIdentityService implements StoredResourceArns {
      * {@code GetOpenIdToken}, the basic (classic) flow: a token for the identity, or for the one that holds the login
      * presented with a guest's id. A login no identity holds is linked to the identity.
      */
-    public synchronized OpenIdToken getOpenIdToken(String identityId, Map<String, String> logins, String region) {
+    public OpenIdToken getOpenIdToken(String identityId, Map<String, String> logins, String region) {
+        return getOpenIdToken(identityId, logins, standingsWith(identityId, logins, region), region);
+    }
+
+    private synchronized OpenIdToken getOpenIdToken(String identityId, Map<String, String> logins,
+                                                    Map<String, CheckedLogin> standings, String region) {
         PooledIdentity identity = describeIdentity(identityId, region);
         IdentityPool pool = describeIdentityPool(identity.identityPoolId(), region);
         if (Boolean.FALSE.equals(pool.getAllowClassicFlow())) {
@@ -1021,7 +1114,7 @@ public class CognitoIdentityService implements StoredResourceArns {
             throw new AwsException("NotAuthorizedException", "Invalid login token. Can't pass in a Cognito token.",
                     400);
         }
-        String resolved = authenticate(pool, identity, presented, region);
+        String resolved = authenticate(pool, identity, presented, standings, region);
         if (ensureSigningKeys(pool)) {
             pools.put(storageKey(region, pool.getIdentityPoolId()), pool);
         }
@@ -1035,7 +1128,7 @@ public class CognitoIdentityService implements StoredResourceArns {
      * shown one of them, and takes over the holders of the others.
      */
     private String authenticate(IdentityPool pool, PooledIdentity identity, Map<String, String> presented,
-                                String region) {
+                                Map<String, CheckedLogin> standings, String region) {
         String identityId = identity.identityId();
         if (presented.isEmpty()) {
             if (!identity.logins().isEmpty()) {
@@ -1049,12 +1142,18 @@ public class CognitoIdentityService implements StoredResourceArns {
         if (pool.getDeveloperProviderName() != null && presented.containsKey(pool.getDeveloperProviderName())) {
             throw noPublicProvider();
         }
-        presented.forEach((provider, token) -> refusePresentedToken(pool, provider, token));
+        presented.forEach((provider, token) -> refusePresentedToken(pool, provider, token, standings));
         if (!presented.keySet().stream().allMatch(provider -> isConfiguredLoginProvider(pool, provider))) {
             throw loginsDontMatch();
         }
         presented.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
         presented.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
+        // A login only its provider can confirm, which Floci does not ask, opens no role.
+        if (federatedLogins.checked()
+                && presented.values().stream().anyMatch(token -> extractJwtSubject(token) == null)) {
+            throw new AwsException("NotAuthorizedException",
+                    "Invalid login token. Not a valid OpenId Connect identity token.", 400);
+        }
 
         Map<String, String> loginKeys = loginKeys(pool, presented);
         Set<String> owners = ownersOf(pool, loginKeys);
@@ -1260,10 +1359,64 @@ public class CognitoIdentityService implements StoredResourceArns {
         for (IdentityPool pool : allPools) {
             if (pool.getSigningPublicKey() != null && !pool.getSigningPublicKey().isBlank()
                     && pool.getSigningKeyId() != null && !pool.getSigningKeyId().isBlank()) {
-                result.add(new SigningKeyView(pool.getSigningKeyId(), parsePublicKey(pool.getSigningPublicKey())));
+                result.add(new SigningKeyView(pool.getIdentityPoolId(), pool.getSigningKeyId(),
+                        parsePublicKey(pool.getSigningPublicKey())));
             }
         }
+        for (RetiredKey key : validRetiredKeys()) {
+            result.add(new SigningKeyView(key.identityPoolId(), key.keyId(), parsePublicKey(key.publicKey())));
+        }
         return result;
+    }
+
+    /** The keys of deleted pools whose tokens may still be valid. */
+    private List<RetiredKey> validRetiredKeys() {
+        List<RetiredKey> keys = retiredKeys instanceof AccountAwareStorageBackend<RetiredKey> aware
+                ? aware.scanAllAccounts() : retiredKeys.scan(key -> true);
+        return keys.stream().filter(key -> now().isBefore(key.lastTokenExpiry())).toList();
+    }
+
+    // A token outlives the pool that signed it: AWS STS still takes it until it expires.
+    private void retireSigningKey(IdentityPool pool, String region) {
+        String regionPrefix = region + "::";
+        for (RetiredKey key : retiredKeys.scan(name -> name.startsWith(regionPrefix))) {
+            if (!now().isBefore(key.lastTokenExpiry())) {
+                retiredKeys.delete(storageKey(region, key.identityPoolId()));
+            }
+        }
+        if (pool.getSigningPublicKey() != null && !pool.getSigningPublicKey().isBlank()) {
+            retiredKeys.put(storageKey(region, pool.getIdentityPoolId()), new RetiredKey(pool.getIdentityPoolId(),
+                    pool.getSigningKeyId(), pool.getSigningPublicKey(),
+                    now().plusSeconds(MAX_TOKEN_DURATION_SECONDS)));
+        }
+    }
+
+    @Override
+    public Optional<PoolKey> findSigningKey(String issuer, String identityPoolId) {
+        if (!IDENTITY_POOL_ID.matcher(identityPoolId).matches()
+                || !issuerForRegion(regionOf(identityPoolId)).equals(issuer)) {
+            return Optional.empty();
+        }
+        String key = storageKey(regionOf(identityPoolId), identityPoolId);
+        return inAnyAccount(pools, key, pool -> true)
+                .map(pool -> poolKey(identityPoolId, pool.accountId(), pool.value().getSigningPublicKey()))
+                .or(() -> inAnyAccount(retiredKeys, key, retired -> now().isBefore(retired.lastTokenExpiry()))
+                        .map(retired -> poolKey(identityPoolId, retired.accountId(), retired.value().publicKey())));
+    }
+
+    private PoolKey poolKey(String identityPoolId, String accountId, String publicKey) {
+        return new PoolKey(identityPoolId, accountId, withoutScheme(issuerForRegion(LISTED_ISSUER_REGION)),
+                publicKey == null || publicKey.isBlank() ? null : parsePublicKey(publicKey));
+    }
+
+    private <V> Optional<AccountAwareStorageBackend.AccountEntry<V>> inAnyAccount(
+            StorageBackend<String, V> store, String key, Predicate<V> accept) {
+        return AccountAwareStorageBackend.entryInAnyAccount(store, regionResolver.getDefaultAccountId(), key, accept);
+    }
+
+    // A pool id is its Region, a colon and a UUID.
+    private static String regionOf(String identityPoolId) {
+        return identityPoolId.substring(0, identityPoolId.indexOf(':'));
     }
 
     public static String issuerForRegion(String region) {
@@ -1366,7 +1519,7 @@ public class CognitoIdentityService implements StoredResourceArns {
     /** Result of the {@code GetOpenIdToken} operations: the resolved identity id and signed OIDC JWT. */
     public record OpenIdToken(String identityId, String token) {}
 
-    public record SigningKeyView(String keyId, RSAPublicKey publicKey) {}
+    public record SigningKeyView(String identityPoolId, String keyId, RSAPublicKey publicKey) {}
 
     private boolean isConfiguredLoginProvider(IdentityPool pool, String providerKey) {
         if (pool.getSupportedLoginProviders().containsKey(providerKey)) {
@@ -1385,16 +1538,17 @@ public class CognitoIdentityService implements StoredResourceArns {
 
     // The provider URLs of the pool's OpenID Connect provider ARNs, the names their logins are keyed by.
     private static List<String> openIdConnectProviderUrls(IdentityPool pool) {
-        List<String> urls = new ArrayList<>();
-        for (String oidcArn : pool.getOpenIdConnectProviderArns()) {
-            if (AwsArnUtils.isArn(oidcArn)) {
-                AwsArnUtils.Arn parsed = AwsArnUtils.parse(oidcArn);
-                if (parsed.resource().startsWith("oidc-provider/")) {
-                    urls.add(parsed.resource().substring("oidc-provider/".length()));
-                }
-            }
+        return pool.getOpenIdConnectProviderArns().stream()
+                .flatMap(arn -> openIdConnectProviderUrl(arn).stream()).toList();
+    }
+
+    private static Optional<String> openIdConnectProviderUrl(String providerArn) {
+        if (!AwsArnUtils.isArn(providerArn)) {
+            return Optional.empty();
         }
-        return urls;
+        String resource = AwsArnUtils.parse(providerArn).resource();
+        return resource.startsWith(OIDC_PROVIDER_PREFIX)
+                ? Optional.of(resource.substring(OIDC_PROVIDER_PREFIX.length())) : Optional.empty();
     }
 
     private String loginStorageKey(String providerName, String loginValue, String developerProviderName) {

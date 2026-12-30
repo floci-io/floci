@@ -345,4 +345,21 @@ class WebIdentityTrustPolicyEvaluatorTest {
         assertFalse(evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), "other-session", Map.of()));
         assertFalse(allows(policy, claims("system:serviceaccount:my-namespace:other")));
     }
+
+    @Test
+    void aStatementCountsOnlyWithAConditionOnARequiredKey() {
+        List<String> required = List.of(PREFIX + ":AUD");
+        assertTrue(allowsRequiring(irsaTrustPolicy(SUBJECT), required));
+        assertFalse(allowsRequiring(irsaTrustPolicy(SUBJECT), List.of(PREFIX + ":email")));
+        // The key has to be in the statement that allows the request, not in another.
+        assertFalse(allowsRequiring("""
+                {"Statement":[
+                {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity"},
+                {"Effect":"Allow","Principal":{"Federated":"%1$s"},"Action":"sts:AssumeRoleWithWebIdentity",
+                "Condition":{"StringEquals":{"%2$s:aud":"other"}}}]}""".formatted(PROVIDER_ARN, PREFIX), required));
+    }
+
+    private boolean allowsRequiring(String policy, List<String> requiredKeys) {
+        return evaluator.allows(policy, PROVIDER_ARN, PREFIX, claims(SUBJECT), SESSION_NAME, Map.of(), requiredKeys);
+    }
 }
