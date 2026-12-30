@@ -34,6 +34,20 @@ class TrinoSqlCompatibilityTest {
         assertEquals(sql, TrinoSqlCompatibility.translate(sql));
     }
 
+    /** An unqualified call inside another macro would reach the one that hides DuckDB's {@code regexp_replace}. */
+    @Test
+    void theMacrosCallDuckDbsOwnRegexpReplaceByItsFullName() {
+        String macros = TrinoSqlCompatibility.FUNCTION_MACROS;
+        assertTrue(macros.contains("CREATE OR REPLACE MACRO regexp_replace(s, p) AS "
+                + "system.main.regexp_replace(s, p, '', 'g'), (s, p, r) AS system.main.regexp_replace(s, p, "));
+
+        String others = macros.replace("MACRO regexp_replace(", "").replace("system.main.regexp_replace(", "");
+        assertFalse(others.contains("regexp_replace("), others);
+
+        String sql = "SELECT regexp_replace(name, '(a)', '\\$$1') FROM t";
+        assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+    }
+
     @Test
     void dateParseBecomesStrptimeWithTheFormatInDuckDbSpecifiers() {
         assertEquals("SELECT date_trunc('millisecond', strptime(d, '%Y-%m-%d %H:%M:%S'))",

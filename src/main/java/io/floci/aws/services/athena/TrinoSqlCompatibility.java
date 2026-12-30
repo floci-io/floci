@@ -29,7 +29,13 @@ import java.util.stream.Stream;
  * {@code json_extract_string} returns its text), {@code json_parse}, {@code json_format},
  * {@code json_size} and {@code is_json_scalar}. {@code json_extract} and {@code json_array_length}
  * are DuckDB's own and already answer as Trino does. {@code regexp_like} is DuckDB's {@code regexp_matches},
- * which also looks for the pattern anywhere in the string. It also defines {@code from_iso8601_timestamp},
+ * which also looks for the pattern anywhere in the string. {@code regexp_replace} hides DuckDB's own (still
+ * reachable as {@code system.main.regexp_replace}, which the macros here call), which replaces the first match
+ * alone unless told otherwise: the macro replaces every match and {@code floci_regexp_replacement} writes Trino's
+ * replacement as DuckDB's, {@code $1} as {@code \1} and an escaped {@code \$} as {@code $}. DuckDB silently
+ * replaces nothing when the pattern has no such group, so {@code floci_regexp_has_group} asks first: it matches
+ * the pattern's empty alternative and sees whether a replacement naming the group is taken. It also defines
+ * {@code from_iso8601_timestamp},
  * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
  * date with an optional time and offset, after giving a time written to the minute its seconds, and
  * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
@@ -116,7 +122,9 @@ import java.util.stream.Stream;
  */
 final class TrinoSqlCompatibility {
 
-    private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
+    private static final String DUCKDB_REGEXP_REPLACE = "system.main.regexp_replace";
+    private static final String JSON_PATH =
+            DUCKDB_REGEXP_REPLACE + "(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
     private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
     private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
     private static final String ZONED_TIMESTAMP_TYPE = "'TIMESTAMP WITH TIME ZONE'";
@@ -154,6 +162,9 @@ final class TrinoSqlCompatibility {
             + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, i)) - epoch(" + DUCKDB_TIMEZONE
             + "('UTC', i)) AS BIGINT)";
 
+    /** One part of a Trino replacement: an escaped character, a group reference, plain text, or a stray one. */
+    private static final String REPLACEMENT_PART = "(?s)\\\\.|\\$\\d+|\\$\\{|[^\\\\$]+|.";
+
     /** DuckDB's date and time types that hold no zone, which its zoned timestamp type would otherwise stand in for. */
     private static final List<String> UNZONED_TYPES = List.of("DATE", "TIMESTAMP", "TIMESTAMP_S", "TIMESTAMP_MS",
             "TIMESTAMP_NS");
@@ -179,9 +190,33 @@ final class TrinoSqlCompatibility {
                     + " ELSE error('Unexpected parameters (' || typeof(x) || ') for function cardinality') END;",
             "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
             "CREATE OR REPLACE MACRO regexp_like(s, p) AS regexp_matches(s, p);",
+            "CREATE OR REPLACE MACRO floci_regexp_has_group(p, g) AS " + DUCKDB_REGEXP_REPLACE
+                    + "('', '|' || p, '\\' || g || 'x') = 'x';",
+            "CREATE OR REPLACE MACRO floci_regexp_group(p, zeros, g, digits) AS CASE WHEN g = '' THEN '\\0'"
+                    + " WHEN NOT floci_regexp_has_group(p, g) THEN CASE WHEN zeros <> '' THEN '\\0' || g || digits"
+                    + " ELSE error('INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: unknown group ' || g) END"
+                    + " WHEN digits <> '' AND floci_regexp_has_group(p, '9')"
+                    + " THEN error('NOT_SUPPORTED: Replacement group $' || g || digits"
+                    + " || ' is not bridged for a pattern with nine or more groups')"
+                    + " ELSE '\\' || g || digits END;",
+            "CREATE OR REPLACE MACRO floci_regexp_replacement(p, r) AS " + withRead(List.of("p", "r"),
+                    "array_to_string(list_transform(regexp_extract_all(floci_r, '" + REPLACEMENT_PART
+                            + "'), lambda floci_t: CASE"
+                            + " WHEN floci_t = '${' THEN error('NOT_SUPPORTED: A named group in a replacement is not"
+                            + " bridged: ' || floci_r)"
+                            + " WHEN floci_t IN ('$', '\\')"
+                            + " THEN error('INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: ' || floci_r)"
+                            + " WHEN floci_t[1] = '$' THEN floci_regexp_group(floci_p,"
+                            + " regexp_extract(floci_t, '^\\$(0*)', 1), regexp_extract(floci_t, '^\\$0*([1-9]?)', 1),"
+                            + " regexp_extract(floci_t, '^\\$0*[1-9]?(.*)', 1))"
+                            + " WHEN floci_t[1] = '\\' AND floci_t <> '\\\\' THEN floci_t[2]"
+                            + " ELSE floci_t END), '')") + ";",
+            "CREATE OR REPLACE MACRO regexp_replace(s, p) AS " + DUCKDB_REGEXP_REPLACE + "(s, p, '', 'g'),"
+                    + " (s, p, r) AS " + DUCKDB_REGEXP_REPLACE + "(s, p, floci_regexp_replacement(p, r), 'g');",
             "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
                     + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
-            "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
+            "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST("
+                    + DUCKDB_REGEXP_REPLACE + "(s, "
                     + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
                     + " AS TIMESTAMP WITH TIME ZONE));",
             "CREATE OR REPLACE MACRO floci_offset_seconds(z) AS CASE"

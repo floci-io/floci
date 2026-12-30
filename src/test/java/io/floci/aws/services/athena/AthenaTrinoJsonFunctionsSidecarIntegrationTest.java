@@ -7,6 +7,8 @@ import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Map;
@@ -20,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The Trino JSON functions, {@code cardinality} and {@code regexp_like} Athena queries call, answered by the real floci-duck sidecar through
- * {@link TrinoSqlCompatibility}, with the results Trino gives.
+ * The Trino JSON functions, {@code cardinality}, {@code regexp_like} and {@code regexp_replace} Athena queries call,
+ * answered by the real floci-duck sidecar through {@link TrinoSqlCompatibility}, with the results Trino gives.
  */
 @QuarkusTest
 @TestProfile(SidecarContainersProfile.class)
@@ -188,5 +190,84 @@ class AthenaTrinoJsonFunctionsSidecarIntegrationTest {
                 + "WHERE regexp_like(name, pattern) ORDER BY name");
 
         assertEquals(List.of("Trip", "plan"), rows.stream().map(r -> r.get("name")).toList());
+    }
+
+    @Test
+    void regexpReplaceReplacesOrRemovesEveryMatch() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace('1a 2b 14m', '\\d+[ab] ') AS removed, "
+                + "regexp_replace('1a 2b 14m', '(\\d+)([ab]) ', '3c$2 ') AS grouped, "
+                + "regexp_replace('1a 2b 14m', '\\d', '#') AS plain, regexp_replace('plan', 'z', '#') AS unmatched, "
+                + "regexp_replace('xxx', '', 'y') AS empty_pattern, regexp_replace('plan', 'l', '') AS empty_replacement");
+
+        assertEquals("14m", row.get("removed"));
+        assertEquals("3ca 3cb 14m", row.get("grouped"));
+        assertEquals("#a #b ##m", row.get("plain"));
+        assertEquals("plan", row.get("unmatched"));
+        assertEquals("yxyxyxy", row.get("empty_pattern"));
+        assertEquals("pan", row.get("empty_replacement"));
+        assertEquals(List.of("varchar", "varchar"), types(duck,
+                "SELECT regexp_replace('a', 'a') AS two, regexp_replace('a', 'a', 'b') AS three"));
+    }
+
+    @Test
+    void regexpReplaceReadsTheReplacementAsTrinoDoes() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace('abc', 'b', '[$0]') AS whole, "
+                + "regexp_replace('ab', '(a)|(b)', '<$1|$2>') AS group_not_in_the_match, "
+                + "regexp_replace('abc', 'b', '\\$1') AS escaped_dollar, "
+                + "regexp_replace('abc', 'b', 'x\\\\y') AS escaped_backslash, "
+                + "regexp_replace('abc', 'b', '\\\\$0') AS backslash_then_group, "
+                + "regexp_replace('abc', '(b)', '\\1\\t') AS escaped_character, "
+                + "regexp_replace('xxx', '(x)', '$01') AS leading_zero, "
+                + "regexp_replace('xxx', 'x', '$05') AS zero_then_digit, "
+                + "regexp_replace('xxx', '(x)', '$12') AS longest_group, "
+                + "regexp_replace('123456789', '(1)(2)(3)(4)(5)(6)(7)(8)(9)', '$9$1a') AS nine_groups");
+
+        assertEquals("a[b]c", row.get("whole"));
+        assertEquals("<a|><|b>", row.get("group_not_in_the_match"));
+        assertEquals("a$1c", row.get("escaped_dollar"));
+        assertEquals("ax\\yc", row.get("escaped_backslash"));
+        assertEquals("a\\bc", row.get("backslash_then_group"));
+        assertEquals("a1tc", row.get("escaped_character"));
+        assertEquals("xxx", row.get("leading_zero"));
+        assertEquals("x5x5x5", row.get("zero_then_digit"));
+        assertEquals("x2x2x2", row.get("longest_group"));
+        assertEquals("91a", row.get("nine_groups"));
+    }
+
+    @Test
+    void regexpReplaceIsNullForANullArgument() {
+        Map<String, Object> row = row(duck, "SELECT regexp_replace(NULL, 'a') AS string_of_two, "
+                + "regexp_replace('a', NULL) AS pattern_of_two, regexp_replace(NULL, 'a', 'b') AS string, "
+                + "regexp_replace('a', NULL, 'b') AS pattern, regexp_replace('a', 'a', NULL) AS replacement");
+
+        assertEquals(5, row.size());
+        row.forEach((name, value) -> assertNull(value, name));
+    }
+
+    @Test
+    void regexpReplaceReadsItsArgumentsFromColumnsAndSubqueries() {
+        List<Map<String, Object>> rows = rows(duck, "SELECT regexp_replace(s, p, r) AS v FROM (VALUES "
+                + "(1, 'aba', '(b)', '<$1>'), (2, 'aba', 'a', '$0$0'), (3, NULL, 'a', 'b')) AS t(id, s, p, r) ORDER BY id");
+
+        assertEquals("a<b>a", rows.get(0).get("v"));
+        assertEquals("aabaa", rows.get(1).get("v"));
+        assertNull(rows.get(2).get("v"));
+        assertEquals("a<b>c", row(duck,
+                "SELECT regexp_replace((SELECT 'abc'), (SELECT '(b)'), (SELECT '<$1>')) AS v").get("v"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = ';', value = {
+            "(x);   $2;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: unknown group 2",
+            "x;     a$;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: a$",
+            "x;     $a;      INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: $a",
+            "x;     a\\;     INVALID_FUNCTION_ARGUMENT: Illegal replacement sequence: a\\",
+            "(?P<n>x); ${n}; NOT_SUPPORTED: A named group in a replacement is not bridged: ${n}",
+            "(1)(2)(3)(4)(5)(6)(7)(8)(9)(0); $10; NOT_SUPPORTED: Replacement group $10 is not bridged"})
+    void regexpReplaceRefusesAReplacementItCannotFollow(String pattern, String replacement, String message) {
+        RuntimeException refused = assertThrows(RuntimeException.class, () -> rows(duck,
+                "SELECT regexp_replace('x', '" + pattern + "', '" + replacement + "') AS v"));
+
+        assertTrue(refused.getMessage().contains(message), refused.getMessage());
     }
 }
