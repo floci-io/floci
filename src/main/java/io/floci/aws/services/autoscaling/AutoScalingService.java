@@ -760,25 +760,15 @@ public class AutoScalingService implements PassedRoleLookup {
                 deregisterFromUnsharedTargetGroups(asg, memberIds(asg), attachedTargetGroups(asg));
                 deregisterFromUnsharedClassicLoadBalancers(asg, memberIds(asg), attachedClassicLoadBalancers(asg));
             } else if (forceDelete && ec2Service != null && !active.isEmpty()) {
-                // The instances leave the group's load balancers before they are terminated, as on a scale-in.
-                List<String> leaving = active.stream().map(AsgInstance::getInstanceId).filter(Objects::nonNull).toList();
-                if (elbV2Service != null) {
-                    deregisterFromTargetGroups(elbV2Service, asg, leaving);
+                asg.setMinSize(0);
+                asg.setMaxSize(0);
+                asg.setDesiredCapacity(0);
+                groups.put(key, asg);
+                for (AsgInstance member : active) {
+                    if (member.getInstanceId() != null) {
+                        terminateOnGroupDeletion(asg, member);
+                    }
                 }
-                if (elbClassicService != null) {
-                    deregisterFromClassicLoadBalancers(elbClassicService, asg, leaving);
-                }
-                active.stream()
-                        .map(AsgInstance::getInstanceId)
-                        .filter(Objects::nonNull)
-                        .forEach(instanceId -> {
-                            try {
-                                ec2Service.terminateInstances(region, List.of(instanceId));
-                            }
-                            catch (AwsException ignored) {
-                                // ForceDelete should remove stale ASG membership even if EC2 no longer has the instance.
-                            }
-                        });
             }
             cancelStandbyMoves(asg.getInstances());
             groups.remove(key);
@@ -795,6 +785,35 @@ public class AutoScalingService implements PassedRoleLookup {
                     && name.equals(e.getValue().getAutoScalingGroupName()));
         }
         warmPools.remove(warmPoolKey(region, name));
+    }
+
+    private void terminateOnGroupDeletion(AutoScalingGroup group, AsgInstance member) {
+        List<String> ids = List.of(member.getInstanceId());
+        try {
+            if (elbV2Service != null) {
+                deregisterFromTargetGroups(elbV2Service, group, ids);
+            }
+            deregisterFromClassicLoadBalancers(elbClassicService, group, ids);
+            terminateIfPresent(group.getRegion(), ids);
+        } catch (RuntimeException failure) {
+            if ("InService".equals(member.getLifecycleState())) {
+                if (elbV2Service != null) {
+                    registerWithTargetGroups(elbV2Service, group, attachedTargetGroups(group), ids, false);
+                }
+                registerWithClassicLoadBalancers(elbClassicService, group, attachedClassicLoadBalancers(group), ids, false);
+            }
+            throw failure;
+        }
+    }
+
+    private void terminateIfPresent(String region, List<String> instanceIds) {
+        try {
+            ec2Service.terminateInstances(region, instanceIds);
+        } catch (AwsException failure) {
+            if (!"InvalidInstanceID.NotFound".equals(failure.getErrorCode())) {
+                throw failure;
+            }
+        }
     }
 
     public List<AutoScalingGroup> describeAutoScalingGroups(String region, List<String> names) {
