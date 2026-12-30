@@ -26,6 +26,7 @@ import io.floci.aws.services.cognito.verification.SlowVerificationCodeStore;
 import io.floci.aws.services.cognito.verification.VerificationCode;
 import io.floci.aws.services.cognito.verification.VerificationCodeException;
 import io.floci.aws.services.cognito.verification.VerificationCodeService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.StorageFactories;
@@ -6364,6 +6365,33 @@ class CognitoServiceTest {
         Map<String, Object> auth = (Map<String, Object>) result.get("AuthenticationResult");
         assertNotNull(auth);
         assertNotNull(auth.get("AccessToken"));
+    }
+
+    /** A user of an identity provider has a username that is not the {@code sub}, whatever the pool signs in with. */
+    @ParameterizedTest
+    @CsvSource({"UsernameAttributes, true", "AliasAttributes, false"})
+    void aFederatedUsersRefreshTakesTheHashOfTheSubWhereNobodySignsInWithAUsername(String emailIn, boolean ofTheSub) {
+        UserPool pool = service.createUserPool(Map.of("PoolName", "TestPool", emailIn, List.of("email")), "us-east-1");
+        UserPoolClient client = openClient(service, pool.getId(), "c", true);
+        IdentityProvider google = service.createIdentityProvider(pool.getId(), "Google", "Google",
+                Map.of("client_id", "google-client"), Map.of(), List.of());
+        CognitoUser user = service.provisionFederatedUser(pool.getId(), client.getClientId(), google, "subject", null,
+                Map.of("email", "dana@example.com"));
+        String sub = user.getAttributes().get("sub");
+        assertNotEquals(sub, user.getUsername());
+        long now = System.currentTimeMillis();
+        String token = service.buildRefreshToken(pool, user.getUsername(), client.getClientId(), now, null, null,
+                now / 1000);
+
+        AwsRefusals.assertRefused("NotAuthorizedException",
+                "Unable to verify secret hash for client " + client.getClientId(),
+                () -> refresh(client, token, ofTheSub ? user.getUsername() : sub));
+        assertNotNull(refresh(client, token, ofTheSub ? sub : user.getUsername()).get("AuthenticationResult"));
+    }
+
+    private Map<String, Object> refresh(UserPoolClient client, String token, String hashedName) {
+        return service.initiateAuth(client.getClientId(), "REFRESH_TOKEN_AUTH", Map.of("REFRESH_TOKEN", token,
+                "SECRET_HASH", secretHash(client.getClientId(), client.getClientSecret(), hashedName)));
     }
 
     // =========================================================================

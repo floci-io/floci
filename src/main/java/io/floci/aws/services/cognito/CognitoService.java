@@ -1502,6 +1502,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         ClientSecrets.requireHash(describeUserPoolClient(clientId), secretHash, username);
     }
 
+    /**
+     * The name the secret hash of a token refresh is made of: the username in the user's tokens, or the {@code sub} in
+     * a pool whose users sign in with an email address or phone number. A user of an identity provider has both, and
+     * they differ.
+     */
+    String refreshHashName(UserPool pool, String username) {
+        return usesAliasUsernames(pool)
+                ? findUser(pool, username).map(CognitoService::subjectOf).orElse(username)
+                : username;
+    }
+
     public List<UserPoolClient> listUserPoolClients(String userPoolId) {
         describeUserPool(userPoolId);
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));

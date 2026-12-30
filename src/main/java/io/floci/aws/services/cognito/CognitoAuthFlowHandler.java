@@ -850,8 +850,8 @@ final class CognitoAuthFlowHandler {
         }
         CognitoService.requireRefreshTokenOfClient(client, parts);
         String username = parts[1];
-        // The request names no user: AWS takes the hash of the username in the tokens, not of an alias.
-        validateSecretHash(client, params, username);
+        // The request names no user, so the hash is over a name from the user's tokens.
+        validateSecretHash(client, params, service.refreshHashName(pool, username));
         List<String> scopes = CognitoService.refreshTokenScopes(parts);
         CognitoService.requireScopesStillAllowed(client, scopes);
         long iat;

@@ -477,7 +477,8 @@ For an app client with a secret, `SignUp`, `ConfirmSignUp`, `ResendConfirmationC
 ([Computing secret hash values](https://docs.aws.amazon.com/cognito/latest/developerguide/signing-up-users-in-your-app.html#cognito-user-pools-computing-secret-hash)).
 Without it, or with one that no secret of the client makes, they fail with `NotAuthorizedException`
 before the user or a code is looked at. For a client without a secret, a request with a
-`SecretHash` fails with `InvalidParameterException`. The managed login pages need none.
+`SecretHash` fails with `InvalidParameterException`, and so does a malformed `SecretHash` for any
+client. The managed login pages need none.
 
 When `VerificationMessageTemplate.DefaultEmailOption` is `CONFIRM_WITH_LINK`, `SignUp` and
 `ResendConfirmationCode` email `EmailSubjectByLink` and `EmailMessageByLink` (or Cognito's default

@@ -1068,7 +1068,8 @@ public class CognitoJsonHandler {
         return "REFRESH_TOKEN_AUTH".equals(flow) || "REFRESH_TOKEN".equals(flow);
     }
 
-    private void requireSecretHash(JsonNode request) {
+    private void requireSecretHash(String operation, JsonNode request) {
+        CognitoRequestShapes.checkMember(operation, "SecretHash", request);
         service.requireSecretHash(JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")), JsonNodes.asText(request.path("SecretHash"), null));
     }
@@ -1172,7 +1173,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleSignUp(JsonNode request) {
-        requireSecretHash(request);
+        requireSecretHash("SignUp", request);
         Map<String, String> attrs = readNameValuePairs(request, "UserAttributes");
         Map<String, String> validationData = readNameValuePairs(request, "ValidationData");
         Map<String, String> clientMetadata = clientMetadata(request);
@@ -1202,7 +1203,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleConfirmSignUp(JsonNode request) {
-        requireSecretHash(request);
+        requireSecretHash("ConfirmSignUp", request);
         Map<String, String> clientMetadata = clientMetadata(request);
         String session = service.confirmSignUp(
                 JsonNodes.asText(request.path("ClientId")),
@@ -1218,7 +1219,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleResendConfirmationCode(JsonNode request) {
-        requireSecretHash(request);
+        requireSecretHash("ResendConfirmationCode", request);
         Map<String, String> deliveryDetails = service.resendConfirmationCode(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1252,7 +1253,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleForgotPassword(JsonNode request) {
-        requireSecretHash(request);
+        requireSecretHash("ForgotPassword", request);
         Map<String, Object> deliveryDetails = service.forgotPassword(
                 JsonNodes.asText(request.path("ClientId")),
                 JsonNodes.asText(request.path("Username")),
@@ -1267,7 +1268,7 @@ public class CognitoJsonHandler {
     }
 
     private Response handleConfirmForgotPassword(JsonNode request) {
-        requireSecretHash(request);
+        requireSecretHash("ConfirmForgotPassword", request);
         Map<String, String> clientMetadata = clientMetadata(request);
         service.confirmForgotPassword(
                 JsonNodes.asText(request.path("ClientId")),

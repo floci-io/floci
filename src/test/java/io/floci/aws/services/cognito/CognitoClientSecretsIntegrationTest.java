@@ -222,6 +222,31 @@ class CognitoClientSecretsIntegrationTest {
 
     @ParameterizedTest
     @MethodSource("operationsOfAUsername")
+    void theFormOfAHashIsCheckedBeforeTheClientsSecret(String operation, String more, String unknownUser) {
+        theFormOfAHashIsChecked(operation, more);
+
+        createAClientWithoutASecret();
+
+        theFormOfAHashIsChecked(operation, more);
+    }
+
+    private void theFormOfAHashIsChecked(String operation, String more) {
+        String tooShort = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1";
+        String tooLong = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 128";
+        String notBase64 = "Value at 'secretHash' failed to satisfy constraint: "
+                + "Member must satisfy regular expression pattern: [\\w+=/]+";
+        refused(send(operation, about("nobody", "", more)), "InvalidParameterException",
+                "2 validation errors detected: " + tooShort + "; " + notBase64);
+        refused(send(operation, about("nobody", "a".repeat(129), more)), "InvalidParameterException",
+                "1 validation error detected: " + tooLong);
+        refused(send(operation, about("nobody", "Hq3-uX0/eVb7+Lw9Ta==", more)), "InvalidParameterException",
+                "1 validation error detected: " + notBase64);
+    }
+
+    @ParameterizedTest
+    @MethodSource("operationsOfAUsername")
     void aClientWithoutASecretTakesNoHash(String operation, String more, String unknownUser) {
         createAClientWithoutASecret();
 
