@@ -1723,8 +1723,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "The SERVICE option is not supported when running a task.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = requireLaunchableTaskDefinition(
-                findTaskRevision(request.getTaskDefinition(), region));
+        TaskDefinition taskDef = resolveTaskLaunch(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
@@ -1754,8 +1753,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "You can specify up to " + MAX_TASKS_PER_RUN + " container instances.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = requireLaunchableTaskDefinition(
-                findTaskRevision(request.getTaskDefinition(), region));
+        TaskDefinition taskDef = resolveTaskLaunch(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
@@ -7202,7 +7200,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (td != null) { return td; }
         td = taskDefinitionsIn(region)
                 .filter(d -> ref.equals(d.getTaskDefinitionArn())
-                        || (d.getFamily() + ":" + d.getRevision()).equals(ref))
+                        || d.familyRevision().equals(ref))
                 .findFirst().orElse(null);
         if (td != null) { return td; }
         return taskDefinitionsIn(region)
@@ -7216,21 +7214,26 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
-    /** A revisionless reference must still name the ACTIVE revision IAM checked for RunTask or StartTask. */
-    private TaskDefinition findTaskRevision(String ref, String region) {
+    /** Only RunTask and StartTask resolve a task definition through the generated resource table. */
+    public Optional<String> taskDefinitionArn(String ref, String region) {
         Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
-        if (ref == null || reads.isEmpty()) {
-            return findTaskDefinition(ref, region);
+        if (reads.isEmpty()) {
+            return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
         }
-        String revision = reads.get().revision(regionResolver.getAccountId(), region, ref,
-                () -> findTaskDefinition(ref, region));
-        TaskDefinition td = findTaskDefinition(revision, region);
-        return td != null && STATUS_INACTIVE.equals(td.getStatus()) && !namesARevision(ref) ? null : td;
+        return reads.get().resolve(regionResolver.getAccountId(), region, ref, () -> findTaskDefinition(ref, region));
     }
 
-    /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
-    public Optional<String> taskDefinitionArn(String ref, String region) {
-        return Optional.ofNullable(findTaskRevision(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+    private TaskDefinition checkedTaskDefinition(String ref, String region) {
+        Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
+        String reference = reads.isEmpty() ? ref : reads.get().reference(regionResolver.getAccountId(), region, ref);
+        return findTaskDefinition(reference, region);
+    }
+
+    private TaskDefinition resolveTaskLaunch(String ref, String region) {
+        TaskDefinition td = checkedTaskDefinition(ref, region);
+        // A family can only launch an ACTIVE revision. Never fall back to another one after the check.
+        return requireLaunchableTaskDefinition(
+                td != null && STATUS_INACTIVE.equals(td.getStatus()) && !namesARevision(ref) ? null : td);
     }
 
     @Override
@@ -7270,7 +7273,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!"task-definition".equals(kind)) {
             return List.of();
         }
-        TaskDefinition td = findTaskRevision(reference, region);
+        TaskDefinition td = checkedTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
         }
@@ -7304,7 +7307,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * family and revision in another region is a different definition.
      */
     private void storeTaskDefinition(TaskDefinition td) {
-        String legacyKey = td.getFamily() + ":" + td.getRevision();
+        String legacyKey = td.familyRevision();
         TaskDefinition legacy = taskDefinitions.get(legacyKey);
         if (legacy != null && Objects.equals(td.getTaskDefinitionArn(), legacy.getTaskDefinitionArn())) {
             taskDefinitions.remove(legacyKey);

@@ -53,12 +53,23 @@ class EcsTaskRevisionIntegrationTest {
 
     @Test
     @ActivateRequestContext
+    void aRoleLookupWithoutATaskResourceCheckDoesNotPinTheFamily() {
+        register("first");
+        context.setApiRequest(true);
+        assertEquals(List.of("first"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
+        RequestScopes.runAs(null, () -> register("second"));
+        assertEquals(List.of("second"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
+    }
+
+    @Test
+    @ActivateRequestContext
     void deregistrationDoesNotRedirectTheLaunchToAnOlderRevision() {
         register("first");
         String second = register("second");
         context.setApiRequest(true);
         assertEquals(second, ecs.findByMembers("task-definition", List.of("app"), REGION).orElseThrow());
         RequestScopes.runAs(null, () -> ecs.deregisterTaskDefinition(second, REGION));
+        assertEquals(List.of("second"), ecs.taskDefinitionRoles("task-definition", "app", REGION));
         assertLaunchMiss("app");
     }
 
