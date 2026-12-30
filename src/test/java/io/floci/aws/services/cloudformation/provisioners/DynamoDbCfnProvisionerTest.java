@@ -728,6 +728,20 @@ class DynamoDbCfnProvisionerTest {
         assertFalse(r.getAttributes().containsKey(CfnRollback.ROLLBACK_OWNED_ATTR));
     }
 
+    /** The backend here has no table service, so turning protection on would fail with another error. */
+    @Test
+    void createThatFailsDeletesTheTableBeforeItIsProtected() throws Exception {
+        createdTableWhoseTimeToLiveCallFails();
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        JsonNode props = props(TTL_PROPS.replaceFirst("\\{", "{\"DeletionProtectionEnabled\":true,"));
+        ProvisionContext ctx = ctx();
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("LimitExceededException", e.getErrorCode());
+        verify(dynamoDb).deleteTable(TABLE_NAME, "us-east-1");
+    }
+
     @Test
     void replacingUpdateThatFailsDeletesTheNewTableAndLeavesTheOldOne() throws Exception {
         createdTableWhoseTimeToLiveCallFails();

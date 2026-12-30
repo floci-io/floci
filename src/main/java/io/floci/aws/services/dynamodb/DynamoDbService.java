@@ -1217,6 +1217,7 @@ public class DynamoDbService implements AccountPurgeable {
         return backupLocks.lockFor(backupArn);
     }
 
+    /** Refuses a protected table as DeleteTable does, and otherwise removes it at once. */
     public void deleteTable(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
             deleteTableLocked(tableName, region, false);
@@ -1235,6 +1236,11 @@ public class DynamoDbService implements AccountPurgeable {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+        if (table.isDeletionProtectionEnabled()) {
+            throw new AwsException("ValidationException",
+                    "Resource cannot be deleted as it is currently protected against deletion. "
+                    + "Disable deletion protection first.", 400);
+        }
         if ("DELETING".equals(table.getTableStatus()) && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             removeStoredTable(storageKey, table, region);
             return;

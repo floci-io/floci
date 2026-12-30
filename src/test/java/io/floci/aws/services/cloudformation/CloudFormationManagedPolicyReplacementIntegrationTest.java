@@ -317,10 +317,8 @@ class CloudFormationManagedPolicyReplacementIntegrationTest {
     }
 
     private List<StackEvent> stackEvents(String physicalId, ResourceStatus status) {
-        return stack.client(CloudFormationClient.builder())
-                .describeStackEvents(r -> r.stackName(stack.name())).stackEvents().stream()
-                .filter(event -> physicalId.equals(event.physicalResourceId()) && event.resourceStatus() == status)
-                .toList();
+        return CfnStackWaits.resourceEvents(stack.client(CloudFormationClient.builder()), stack.name(), physicalId,
+                status);
     }
 
     /** Removes a policy the stack no longer owns, which the stack delete leaves behind. */

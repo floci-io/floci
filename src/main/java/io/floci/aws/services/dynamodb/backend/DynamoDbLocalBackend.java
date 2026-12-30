@@ -581,14 +581,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         }
     }
 
-    // The seam's direct delete skips deletion protection, like native; the wire DeleteTable still enforces it.
-    // ponytail: a DeleteTable that fails after the UpdateTable leaves protection off; the stack delete that asked
-    // for removal reports DELETE_FAILED and a retry completes it.
     @Override
     public void deleteTable(Scope scope, String tableName) {
-        if (describeTable(scope, tableName).isDeletionProtectionEnabled()) {
-            call(scope, "UpdateTable", body(tableName, "DeletionProtectionEnabled", false));
-        }
         call(scope, "DeleteTable", body(tableName));
     }
 

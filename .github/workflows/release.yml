@@ -132,6 +132,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -155,16 +163,26 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .workflow-ci/.github/ci/native-build-swap.sh
+
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
         # REST invokers for AwsQueryController.dispatch and AwsJson11Controller.handle are each the
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
-        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
-        # needs more fails with an OutOfMemoryError in the log.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
+        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
+        # cap with the swap step above fits; the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "amd64"
 
       - name: Check the x86-64 ISA level of the binary
         # The image and the release asset must run on x86-64-v2 CPUs. The runner's CPU has v3, so
@@ -207,6 +225,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -230,13 +256,26 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .workflow-ci/.github/ci/native-build-swap.sh
+
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
         # REST invokers for AwsQueryController.dispatch and AwsJson11Controller.handle are each the
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
+        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
+        # cap with the swap step above fits; the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "arm64"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
@@ -270,6 +309,14 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # The native build helpers come from the commit this workflow runs on, not from the tag: a
+      # backfill of a release cut before they existed checks out a tree without them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .workflow-ci
+          sparse-checkout: .github/ci
+          persist-credentials: false
+
       - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
@@ -293,11 +340,24 @@ jobs:
           path: ~/.m2/wrapper
           key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
 
+      - name: Grow swap for the native build
+        # Room for native-image's off-heap memory on a 16 GB runner; see the script.
+        run: .workflow-ci/.github/ci/native-build-swap.sh
+
       - name: Build ARMv8.0 baseline native executable
         # Keep the normal arm64 artifact optimized as before. This additional release-only build
         # targets ARMv8.0 explicitly so older cores such as Raspberry Pi 4's Cortex-A72 do not
         # inherit optional AArch64 features (notably LSE) from the GitHub-hosted build runner.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline"
+        # The build needs about 11 GB of heap. Uncapped, native-image takes 75% of the runner's
+        # 16 GB, which leaves too little for its off-heap memory, and the runner is killed; at 10 GB
+        # it spends most of the build in GC until the build watchdog aborts it (2026-12-29). A 12 GB
+        # cap with the swap step above fits; the report step below warns before it stops fitting.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=12g -Dquarkus.native.additional-build-args-append="-march=armv8-a,-H:-AOTSingleCallsiteInline"
+
+      - name: Record native build memory
+        # GC share, peak RSS and image size in the job summary, with a warning near the limit.
+        if: ${{ !cancelled() }}
+        run: python3 .workflow-ci/.github/ci/native-build-report.py "arm64, ARMv8.0 baseline"
 
       - name: Smoke-test the standalone binary
         # The same binary is published as a release asset (publish-binaries), so it is checked
