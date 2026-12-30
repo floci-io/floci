@@ -105,6 +105,7 @@ public class DynamoDbBulkOperationService implements Resettable {
             + "with a different payload but with an idempotent token that was already used.";
     private static final String TOO_MANY_OPERATIONS = "Too many operations for a given subscriber.";
     private static final String CONDITION_FAILED = "The conditional request failed";
+    private static final String INVALID_RECORD = "Invalid record: ";
     private static final String RESOURCE_ID_PREFIX = "bulk-operation/";
 
     private final DynamoDbService dynamoDbService;
@@ -664,6 +665,7 @@ public class DynamoDbBulkOperationService implements Resettable {
     private void readObjects(Job job, String bucket, List<S3Object> objects, Set<String> outputTypes, Report report) {
         BulkOperationDescription desc = job.operation().getDescription();
         String partition = regionResolver.partitionForRegion(job.region());
+        boolean unreadBytes = false;
         for (S3Object object : objects) {
             if (stale(job)) {
                 return;
@@ -695,6 +697,12 @@ public class DynamoDbBulkOperationService implements Resettable {
             report.manifest.add(manifestLine.toString());
             desc.setProcessedInputBytes(desc.getProcessedInputBytes() + result.bytes());
             persist(job);
+            unreadBytes |= !"FULLY_PROCESSED".equals(result.status()) && result.bytes() < object.getSize();
+        }
+        synchronized (lock) {
+            if (unreadBytes && !cancelRequested.contains(desc.getBulkOperationArn())) {
+                fail(desc, "ValidationException", "An input object could not be read to its end");
+            }
         }
     }
 
@@ -715,9 +723,8 @@ public class DynamoDbBulkOperationService implements Resettable {
 
     /**
      * Reads one object from one snapshot of it, so its records and the ETag in the manifest are the same generation.
-     * A line that is not a record, JSON or UTF-8, stops the object: the records before it are its processed range,
-     * and its own index is reported so it can be found. The bytes are the object's size when it was read to the end,
-     * and otherwise those read from S3 before it stopped.
+     * A line that is not a record, JSON or UTF-8, stops the object: the records before it are its processed range.
+     * The bytes are the object's size when it was read to the end, and otherwise those read from S3 before it stopped.
      */
     private ObjectResult readObject(Job job, String bucket, S3Object listed, String sourceArn,
                                     Set<String> outputTypes, Report report) {
@@ -735,7 +742,7 @@ public class DynamoDbBulkOperationService implements Resettable {
                 } catch (CharacterCodingException e) {
                     desc.setProcessedItemCount(desc.getProcessedItemCount() + 1);
                     return invalidLine(desc, report, outputTypes, sourceArn, index,
-                            "Invalid record: the line is not valid UTF-8", lines);
+                            INVALID_RECORD + "the line is not valid UTF-8", lines);
                 } finally {
                     consumed = lines.consumed();
                 }
@@ -795,13 +802,13 @@ public class DynamoDbBulkOperationService implements Resettable {
                 .requireKeyAllowed(DynamoDbCallerAccess.INPUT, arn, () -> s3Service.objectKmsKey(object)));
     }
 
-    /** A line that is not a record: it is reported with its index and stops its object, as AWS stops it. */
+    /** A line that is not a record: it stops its object, and AWS reports it without an index. */
     private ObjectResult invalidLine(BulkOperationDescription desc, Report report, Set<String> outputTypes,
-                                     String sourceArn, long index, String message,
+                                     String sourceArn, long processed, String message,
                                      DynamoDbS3InputReader.ObjectLines lines) {
         desc.setFailedItemCount(desc.getFailedItemCount() + 1);
-        report(report.errors, outputTypes, "ERROR", sourceArn, index, message, null, null);
-        return new ObjectResult("PARTIALLY_PROCESSED", index, lines.consumed(), lines.object().getETag());
+        report(report.errors, outputTypes, "ERROR", sourceArn, null, message, null, null);
+        return new ObjectResult("PARTIALLY_PROCESSED", processed, lines.consumed(), lines.object().getETag());
     }
 
     private JsonNode parseRecord(String line) {
@@ -821,6 +828,11 @@ public class DynamoDbBulkOperationService implements Resettable {
         }
         if (!record.path("Item").isObject()) {
             throw new IllegalArgumentException("Invalid record structure: the record has no Item object");
+        }
+        try {
+            DynamoDbRequestShapes.check("PutItem", record);
+        } catch (AwsException e) {
+            throw new IllegalArgumentException(INVALID_RECORD + e.getMessage());
         }
         return record;
     }

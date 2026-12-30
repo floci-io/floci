@@ -971,11 +971,12 @@ The operation reads every object under the input prefix (keys ending in `/` are 
 `COMPLETED_WITH_ERRORS` when `FailedItemCount` is above 0. A record that fails validation, such as a missing key
 attribute or an item or condition `PutItem` would refuse, is counted in `FailedItemCount` and reported as `ERROR`; the
 object's other records are still written. A line that is not a record (invalid JSON, content after the record, an
-unknown top-level field, no `Item`, malformed UTF-8, or a line longer than Floci's bound of 2,097,152 bytes) stops its object, which the
+unknown top-level field, no `Item`, a value of the wrong JSON type, malformed UTF-8, or a line longer than Floci's bound of 2,097,152 bytes) stops its object, which the
 manifest marks `PARTIALLY_PROCESSED` with the records before that line as its processed range, and the next object is
 read. An object S3 would not serve without extra headers (an archived object not yet restored, or one encrypted with a
 customer-provided key, which this API has no member for), or one deleted after it was listed, is reported as `ERROR`
-and marked `NOT_PROCESSED`. Each object is read from one snapshot, so the manifest's `etag` is the generation whose
+and marked `NOT_PROCESSED`. An operation that did not read every byte of an object
+that stopped ends `FAILED` with `ValidationException` after the other objects are read. Each object is read from one snapshot, so the manifest's `etag` is the generation whose
 records were written, and `ProcessedInputBytes` counts what was read of an object that stopped early.
 
 A record whose condition is false is skipped without counting as a failure and is reported as `CONDITION_CHECK_FAILURE` with its `newImage` and the stored `oldImage`. Writes produce
