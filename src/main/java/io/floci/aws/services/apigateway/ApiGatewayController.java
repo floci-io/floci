@@ -1683,7 +1683,7 @@ public class ApiGatewayController {
         if (payload == null || payload.isBlank()) {
             throw new AwsException("BadRequestException", "Body is required for OpenAPI import", 400);
         }
-        return ApiGatewayV2OpenApiImporter.restDefinition(objectMapper, payload);
+        return ApiGatewayV2OpenApiImporter.restDefinition(payload);
     }
 
     @POST

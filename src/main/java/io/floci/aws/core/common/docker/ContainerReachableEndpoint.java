@@ -36,6 +36,9 @@ import java.util.Optional;
  *
  * <p>Lambda pods on Kubernetes do not use it: {@code KubernetesFlociAddressResolver} builds their
  * endpoint without the embedded DNS server.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 @ApplicationScoped
 public class ContainerReachableEndpoint {

@@ -1464,6 +1464,27 @@ class SqsServiceTest {
     }
 
     @Test
+    void createQueueRejectsPerGroupThroughputWithDefaultScope() {
+        assertRefused("InvalidAttributeValue", SqsFifoQueueRefusals.THROUGHPUT_PAIR,
+                () -> SqsFifoQueues.create(sqsService, "orders.fifo",
+                        Map.of("FifoThroughputLimit", "perMessageGroupId"), "us-east-1"));
+        assertRefused("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist for this wsdl version.",
+                () -> sqsService.getQueueUrl("orders.fifo", "us-east-1"));
+    }
+
+    @Test
+    void createQueueReplaysHighThroughputSettingsAgainstTheExistingQueue() {
+        Map<String, String> settings = Map.of("DeduplicationScope", "messageGroup",
+                "FifoThroughputLimit", "perMessageGroupId");
+        Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", settings, "us-east-1");
+        Queue replay = SqsFifoQueues.create(sqsService, "orders.fifo",
+                Map.of("FifoThroughputLimit", "perMessageGroupId"), "us-east-1");
+        assertEquals(queue.getQueueUrl(), replay.getQueueUrl());
+        assertEquals("messageGroup", replay.getAttributes().get("DeduplicationScope"));
+        assertEquals("perMessageGroupId", replay.getAttributes().get("FifoThroughputLimit"));
+    }
+
+    @Test
     void createQueueRefusesTheNameOfAnExistingFifoQueueWithoutFifoQueueTrue() {
         Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", "eu-west-1");
 
@@ -1530,9 +1551,12 @@ class SqsServiceTest {
 
     @ParameterizedTest
     @CsvSource({"DeduplicationScope,group", "FifoThroughputLimit,perGroup"})
-    void setQueueAttributesRejectsUnsupportedFifoSettings(String attribute, String value) {
+    void createAndSetQueueAttributesRejectUnsupportedFifoSettings(String attribute, String value) {
+        String message = "Invalid value for the parameter " + attribute + ". Reason: not a supported value.";
+        assertRefused("InvalidAttributeValue", message,
+                () -> SqsFifoQueues.create(sqsService, "new.fifo", Map.of(attribute, value), "us-east-1"));
         assertSetRefusedAndNothingStored("orders.fifo", Map.of(attribute, value, "VisibilityTimeout", "7"),
-                "InvalidAttributeValue", "Invalid value for the parameter " + attribute + ". Reason: not a supported value.");
+                "InvalidAttributeValue", message);
     }
 
     @Test
