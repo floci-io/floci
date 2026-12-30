@@ -8,6 +8,7 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.UuidShapes;
@@ -40,9 +41,7 @@ import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssoadmin.model.TrustedTokenIssuer;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
-import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
@@ -1662,20 +1661,21 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     }
 
     /**
-     * Marks the roles stored provisionings made before IAM marked Identity Center's roles: the portal and a later
-     * provisioning look a provisioning's role up only among marked roles, so without this every assignment provisioned
-     * before then would answer GetRoleCredentials with "The provisioned IAM role no longer exists".
+     * Marks the roles stored provisionings made before IAM marked Identity Center's roles, in every account that holds
+     * an instance: the portal and a later provisioning look a provisioning's role up only among marked roles, so
+     * without this every assignment provisioned before then would answer GetRoleCredentials with "The provisioned IAM
+     * role no longer exists". Run once the stores are loaded ({@link SsoLegacyRoleStartupHook}).
      */
-    void onStart(@Observes StartupEvent ignored) {
-        markLegacyProvisionedRoles();
-    }
-
     void markLegacyProvisionedRoles() {
         int marked = 0;
-        for (PermissionSetProvisioning provisioning : permissionSetProvisionings.scan(key -> true)) {
+        for (AccountAwareStorageBackend.AccountEntry<PermissionSetProvisioning> entry
+                : AccountAwareStorageBackend.entriesInEveryAccount(permissionSetProvisionings, defaultAccountId,
+                        key -> true)) {
+            PermissionSetProvisioning provisioning = entry.value();
             try {
-                SsoInstance instance = requireInstance(instanceArnForPermissionSet(provisioning.permissionSetArn()));
-                if (roleProvisioner.markLegacyRole(provisioning, instance.primaryRegion())) {
+                if (RequestScopes.callAs(entry.accountId(), () -> roleProvisioner.markLegacyRole(provisioning,
+                        requireInstance(instanceArnForPermissionSet(provisioning.permissionSetArn()))
+                                .primaryRegion()))) {
                     marked++;
                 }
             } catch (RuntimeException e) {

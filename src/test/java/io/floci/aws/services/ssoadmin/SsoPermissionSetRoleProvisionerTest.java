@@ -118,10 +118,11 @@ class SsoPermissionSetRoleProvisionerTest {
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
     }
 
-    /** The role of the very ARN a provisioning holds is the one it made, so startup marks that one as IAM's says. */
+    /** The role of the ARN and ID a legacy provisioning holds is the one it made, so startup marks that one. */
     @Test
-    void aLegacyRoleOfTheProvisioningsArnIsMarked() {
-        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+    void aLegacyRoleOfTheProvisioningsArnAndIdIsMarked() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN,
+                "role-id");
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, PATH, ARN, "{}")));
         when(iam.markIdentityCenterRole(NAME)).thenReturn(true);
 
@@ -130,13 +131,26 @@ class SsoPermissionSetRoleProvisionerTest {
         verify(iam).markIdentityCenterRole(NAME);
     }
 
-    /** A role of that name on another path, or no role or ARN at all, is not the one the provisioning made. */
+    /**
+     * A role the account made in the provisioning's role's place, of its ARN but another ID, or of its name on another
+     * path, is not the one the provisioning made; nor is any role when the record holds no ARN or no ID, as a record
+     * written since roles carried the mark holds none.
+     */
     @Test
-    void noRoleButTheOneOfTheProvisioningsArnIsMarked() {
-        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+    void noRoleButTheOneOfTheProvisioningsArnAndIdIsMarked() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN,
+                "role-id");
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("accounts-role-id", NAME, PATH, ARN,
+                "{}")));
+        assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, "/",
                 "arn:aws:iam::" + ACCOUNT + ":role/" + NAME, "{}")));
         assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, PATH, ARN, "{}")));
+        assertFalse(provisioner.markLegacyRole(new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN),
+                "us-east-1"));
 
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.empty());
         assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
@@ -198,12 +212,14 @@ class SsoPermissionSetRoleProvisionerTest {
         assertEquals(ACCOUNT, legacy.accountId());
         assertEquals(STATUS, legacy.status());
         assertNull(legacy.roleArn());
+        assertFalse(mapper.writeValueAsString(original).contains("roleId"));
         PermissionSetProvisioning withRoleId = mapper.readValue("""
                 {"permissionSetArn":"permission-set","accountId":"123456789012",
                 "status":"LATEST_PERMISSION_SET_PROVISIONED",
                 "roleArn":"%s","roleId":"original-role-id"}
                 """.formatted(ARN), PermissionSetProvisioning.class);
-        assertEquals(original, withRoleId);
+        assertEquals(new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN, "original-role-id"),
+                withRoleId);
     }
 
     /** IAM's creation of an Identity Center role, on the guide's path and with its prefix. */

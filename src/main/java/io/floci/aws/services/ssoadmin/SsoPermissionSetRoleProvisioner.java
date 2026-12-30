@@ -123,20 +123,23 @@ public class SsoPermissionSetRoleProvisioner {
     }
 
     /**
-     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark:
-     * the record holds the ARN of the role this provisioning made, so a role of that ARN is the one. Without the mark
-     * the portal finds no role for the assignment and a later provisioning makes another.
+     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark.
+     * Such a record holds the ARN and the ID of the role this provisioning made, as the provisioner then told its role
+     * by both, so only a role of that ARN and that ID is the one: a role the account made in its place since, on the
+     * same path with the same name, holds another ID and is left as it is. Without the mark the portal finds no role
+     * for the assignment and a later provisioning makes another.
      *
      * @return whether the role was marked
      */
     public boolean markLegacyRole(PermissionSetProvisioning provisioning, String region) {
-        if (provisioning.roleArn() == null) {
+        if (provisioning.roleArn() == null || provisioning.roleId() == null) {
             return false;
         }
         String roleName = roleName(provisioning);
         return RequestScopes.callAs(provisioning.accountId(), region, () -> iam.findRole(provisioning.accountId(),
                         roleName)
-                .filter(role -> provisioning.roleArn().equals(role.getArn()))
+                .filter(role -> provisioning.roleArn().equals(role.getArn())
+                        && provisioning.roleId().equals(role.getRoleId()))
                 .map(role -> iam.markIdentityCenterRole(roleName))
                 .orElse(false));
     }

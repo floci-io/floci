@@ -1,9 +1,12 @@
 package io.floci.aws.services.ssoadmin;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
+import io.floci.aws.services.ssoadmin.model.PermissionSetProvisioning;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -86,6 +89,9 @@ class SsoPermissionSetRoleIntegrationTest {
 
     @Inject
     IamService iamService;
+
+    @Inject
+    StorageFactory storageFactory;
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -363,8 +369,9 @@ class SsoPermissionSetRoleIntegrationTest {
     }
 
     /**
-     * A role an assignment provisioned before IAM marked Identity Center's roles is stored without the mark: the portal
-     * answers "The provisioned IAM role no longer exists" for it until startup marks the role the provisioning names.
+     * A role an assignment provisioned before IAM marked Identity Center's roles is stored without the mark, and its
+     * provisioning holds the role's ARN and ID: the portal answers "The provisioned IAM role no longer exists" for it
+     * until startup marks the role of that ARN and ID.
      */
     @Test
     void aRoleProvisionedBeforeRolesCarriedTheMarkServesThePortalOnceStartupMarksIt() {
@@ -381,6 +388,12 @@ class SsoPermissionSetRoleIntegrationTest {
         Role role = provisionedRole(target, name);
         IamRole stored = iamService.findRole(TARGET, role.roleName()).orElseThrow();
         stored.setIdentityCenterRole(false);
+        var provisionings = storageFactory.create("ssoadmin", "ssoadmin-permission-set-provisionings.json",
+                new TypeReference<Map<String, PermissionSetProvisioning>>() {});
+        String key = permissionSet + "::" + TARGET;
+        PermissionSetProvisioning current = provisionings.get(key).orElseThrow();
+        provisionings.put(key, new PermissionSetProvisioning(current.permissionSetArn(), TARGET, current.status(),
+                current.roleArn(), role.roleId()));
 
         portalCredentials(userId, name).then().statusCode(404)
                 .body("message", equalTo("The provisioned IAM role no longer exists."));

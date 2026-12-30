@@ -3,6 +3,8 @@ package io.floci.aws.services.ssoadmin;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
@@ -1637,6 +1639,33 @@ class SsoAdminServiceTest {
                 () -> accountInstanceService.listAssignmentsForPrincipal(accountInstanceRequest, ACCOUNT_ID));
     }
 
+    /**
+     * Startup marks the roles of the provisionings stored in every account that holds an instance, each read in that
+     * account, not only the default account's.
+     */
+    @Test
+    void legacyProvisionedRolesAreMarkedInEveryAccountHoldingAnInstance() {
+        String owner = "111111111111";
+        AccountAwareStorageBackend<SsoInstance> instances = AccountAwareStorageBackend.inMemory("999999999999");
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings =
+                AccountAwareStorageBackend.inMemory("999999999999");
+        SsoPermissionSetRoleProvisioner provisioner = Mockito.mock(SsoPermissionSetRoleProvisioner.class);
+        SsoAdminService accountService = emptyService("us-east-1", instances, provisionings, provisioner);
+        SsoInstance instance = RequestScopes.callAs(owner,
+                () -> accountService.createInstance(mapper.createObjectNode(), owner, "eu-central-1"));
+        String permissionSetArn = instance.instanceArn().replace(":instance/", ":permissionSet/")
+                + "/ps-0123456789abcdef";
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning(permissionSetArn, "222222222222",
+                "LATEST_PERMISSION_SET_PROVISIONED",
+                "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/eu-central-1/AWSReservedSSO_A_0123",
+                "role-id");
+        RequestScopes.runAs(owner, () -> provisionings.put(permissionSetArn + "::222222222222", provisioning));
+
+        accountService.markLegacyProvisionedRoles();
+
+        Mockito.verify(provisioner).markLegacyRole(provisioning, "eu-central-1");
+    }
+
     @Test
     void provisionPermissionSetSupportsSingleAndAllProvisionedAccounts() {
         PermissionSet permissionSet = createPermissionSet("ProvisionAdmins");
@@ -1943,12 +1972,19 @@ class SsoAdminServiceTest {
     }
 
     private SsoAdminService emptyService(String defaultRegion, StorageBackend<String, SsoInstance> instances) {
+        return emptyService(defaultRegion, instances, new InMemoryStorage<>(),
+                Mockito.mock(SsoPermissionSetRoleProvisioner.class, Mockito.RETURNS_MOCKS));
+    }
+
+    private SsoAdminService emptyService(String defaultRegion, StorageBackend<String, SsoInstance> instances,
+                                         StorageBackend<String, PermissionSetProvisioning> provisionings,
+                                         SsoPermissionSetRoleProvisioner provisioner) {
         return new SsoAdminService(
                 new InMemoryStorage<String, PermissionSet>(),
                 new InMemoryStorage<String, Assignment>(),
                 new InMemoryStorage<String, AssignmentOperation>(),
                 new InMemoryStorage<String, AssignmentDeletionOperation>(),
-                new InMemoryStorage<String, PermissionSetProvisioning>(),
+                provisionings,
                 new InMemoryStorage<String, PermissionSetProvisioningOperation>(),
                 new InMemoryStorage<String, RegionMetadata>(),
                 new InMemoryStorage<String, SsoApplication>(),
@@ -1973,7 +2009,7 @@ class SsoAdminServiceTest {
                 organizationsService,
                 "999999999999",
                 defaultRegion,
-                Clock.systemUTC(), Mockito.mock(SsoPermissionSetRoleProvisioner.class, Mockito.RETURNS_MOCKS));
+                Clock.systemUTC(), provisioner);
     }
 
     private ObjectNode trustedTokenIssuerRequest(String name, String clientToken) {
