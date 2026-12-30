@@ -92,7 +92,7 @@ public class OpenSearchConnectionController {
         ObjectNode request = OpenSearchRequestShapes.read(objectMapper, body);
         OpenSearchRequestShapes.check("DescribeInboundConnections", request);
         return page(connections.inbound(OpenSearchConnectionJson.filters(request, UnaryOperator.identity()),
-                OpenSearchConnectionJson.maxResults(request), OpenSearchConnectionJson.nextToken(request),
+                OpenSearchPaging.maxResults(request), OpenSearchConnectionJson.nextToken(request),
                 regionResolver.resolveRegion(headers)), this::inbound);
     }
 
@@ -102,7 +102,7 @@ public class OpenSearchConnectionController {
         ObjectNode request = OpenSearchRequestShapes.read(objectMapper, body);
         OpenSearchRequestShapes.check("DescribeOutboundConnections", request);
         return page(connections.outbound(OpenSearchConnectionJson.filters(request, UnaryOperator.identity()),
-                OpenSearchConnectionJson.maxResults(request), OpenSearchConnectionJson.nextToken(request),
+                OpenSearchPaging.maxResults(request), OpenSearchConnectionJson.nextToken(request),
                 regionResolver.resolveRegion(headers)), this::outbound);
     }
 
@@ -112,7 +112,7 @@ public class OpenSearchConnectionController {
 
     private Response page(PaginatedResult<CrossClusterConnection> page,
                           Function<CrossClusterConnection, ObjectNode> node) {
-        return OpenSearchConnectionJson.page(objectMapper, "Connections", page, node);
+        return Response.ok(OpenSearchPaging.node(objectMapper, "Connections", page, node)).build();
     }
 
     private static RequestedPeer peer(JsonNode request, String member, String path) {

@@ -262,6 +262,25 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     @Test
+    void anHttpsListenersOwnSocketNegotiatesHttp2() throws Exception {
+        String certificateArn = "arn:aws:acm:us-east-1:000000000000:certificate/first";
+        Listener a = listener("a", "HTTPS");
+        a.setDefaultCertificate(certificateArn);
+        when(plane.certificateResolver.publishedMaterial(anyString(), eq(REGION), eq(certificateArn)))
+                .thenReturn(material("first", certificate("first.example.test")));
+        publishRuntime(plane, a, REGION, null, List.of(fixedResponse(a, "secure")));
+
+        int port = plane.dedicatedPort(a.getListenerArn(), candidate -> false);
+
+        try (SSLSocket socket = handshake(port, "first.example.test", "h2", "http/1.1")) {
+            assertEquals("h2", socket.getApplicationProtocol());
+        }
+        try (SSLSocket socket = handshake(port, "first.example.test", "http/1.1")) {
+            assertEquals("http/1.1", socket.getApplicationProtocol());
+        }
+    }
+
+    @Test
     void aListenerThatChangesProtocolGetsANewSocketAndTheOldOneCloses() throws Exception {
         Listener a = listener("a", "HTTP");
         publishRuntime(plane, a, REGION, null, List.of(forward(a, targetGroup("tg-a", target("A")))));
@@ -442,16 +461,28 @@ class ElbV2DedicatedListenerSocketTest {
     }
 
     private static X509Certificate serverCertificate(int port, String serverName) throws Exception {
+        try (SSLSocket socket = handshake(port, serverName)) {
+            return (X509Certificate) socket.getSession().getPeerCertificates()[0];
+        }
+    }
+
+    /** A TLS connection for {@code serverName} whose client offers {@code protocols} with ALPN. */
+    private static SSLSocket handshake(int port, String serverName, String... protocols) throws Exception {
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(null, new TrustManager[] {new TrustingManager()}, null);
-        try (SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket()) {
+        SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket();
+        try {
             socket.connect(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 5000);
             socket.setSoTimeout(5000);
             SSLParameters parameters = socket.getSSLParameters();
             parameters.setServerNames(List.of(new SNIHostName(serverName)));
+            parameters.setApplicationProtocols(protocols);
             socket.setSSLParameters(parameters);
             socket.startHandshake();
-            return (X509Certificate) socket.getSession().getPeerCertificates()[0];
+            return socket;
+        } catch (IOException e) {
+            socket.close();
+            throw e;
         }
     }
 

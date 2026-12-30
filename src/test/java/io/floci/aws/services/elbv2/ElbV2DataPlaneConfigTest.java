@@ -14,6 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -43,7 +44,7 @@ class ElbV2DataPlaneConfigTest {
 
         plane.init();
 
-        verify(plane.vertx).createHttpClient(any(HttpClientOptions.class), any(PoolOptions.class));
+        verify(plane.vertx, times(2)).createHttpClient(any(HttpClientOptions.class), any(PoolOptions.class));
     }
 
     @ParameterizedTest
@@ -61,15 +62,16 @@ class ElbV2DataPlaneConfigTest {
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 60})
-    void backendClientUsesConfiguredKeepAliveTimeout(int seconds) {
+    void backendClientsUseConfiguredKeepAliveTimeout(int seconds) {
         ElbV2DataPlane plane = plane(seconds);
         plane.vertx = mock(Vertx.class);
 
         plane.init();
 
         ArgumentCaptor<HttpClientOptions> options = ArgumentCaptor.forClass(HttpClientOptions.class);
-        verify(plane.vertx).createHttpClient(options.capture(), any(PoolOptions.class));
-        assertEquals(seconds, options.getValue().getKeepAliveTimeout());
+        verify(plane.vertx, times(2)).createHttpClient(options.capture(), any(PoolOptions.class));
+        assertEquals(seconds, options.getAllValues().getFirst().getKeepAliveTimeout());
+        assertEquals(seconds, options.getAllValues().getLast().getHttp2KeepAliveTimeout());
     }
 
     private static ElbV2DataPlane plane(int seconds) {
