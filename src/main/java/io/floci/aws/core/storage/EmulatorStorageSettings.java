@@ -34,6 +34,7 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
             "payment-cryptography", "paymentcryptography");
 
     private final ServiceConfigAccess serviceConfigAccess;
+    private volatile boolean seedsEnded;
 
     public EmulatorStorageSettings(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
         super(config);
@@ -50,6 +51,17 @@ public final class EmulatorStorageSettings extends ConfigStorageSettings {
     @Override
     public Optional<Duration> serviceFlushInterval(String service) {
         return Optional.of(Duration.ofMillis(serviceConfigAccess.storageFlushInterval(service)));
+    }
+
+    /** Whether a store in memory reads its seed file as it opens. After a reset none does. */
+    @Override
+    public boolean memoryLoadOnStart() {
+        return !seedsEnded && super.memoryLoadOnStart();
+    }
+
+    /** Lets the stores that open from now on start empty. The seed files stay for the next start. */
+    void endSeeds() {
+        seedsEnded = true;
     }
 
     /**

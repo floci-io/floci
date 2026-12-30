@@ -14,6 +14,7 @@ import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageException;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.inject.Instance;
@@ -424,6 +425,21 @@ class EmulatorInfoControllerTest {
         when(settings.configPrefix()).thenReturn("floci");
         lenient().when(settings.mode()).thenReturn(mode);
         return settings;
+    }
+
+    @Test
+    void aResetThatCannotTellWhatToKeepChangesNothing() {
+        StorageException failure = new StorageException("cannot list the data directory", new IOException());
+        lenient().when(containerTeardowns.iterator()).thenReturn(List.of(sageMakerTeardown).iterator());
+        when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
+        EmulatorInfoController unreadable = new EmulatorInfoController(serviceRegistry, initLifecycleState,
+                storageFactory, resettables, containerTeardowns, certificateAuthority, config, infoContributors, () -> {
+                    throw failure;
+                });
+
+        assertSame(failure, assertThrows(StorageException.class, unreadable::reset));
+
+        verifyNoInteractions(resettable, sageMakerTeardown, storageFactory);
     }
 
     @Test

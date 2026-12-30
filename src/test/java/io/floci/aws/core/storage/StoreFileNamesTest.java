@@ -10,14 +10,13 @@ import org.mockito.stubbing.Answer;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -35,10 +34,14 @@ import static org.mockito.Mockito.when;
  */
 class StoreFileNamesTest {
 
-    /** A service and the name of its file side by side, or a call that opens a store under a name from elsewhere. */
-    private static final Pattern STORE = Pattern.compile(
-            "(\"[\\w-]+\"|\\b[A-Z_]+)\\s*,\\s*(\"[\\w.-]+\\.json\")|\\bcreate\\w*\\(\\s*(\"[\\w-]+\"|\\w+)\\s*,\\s*(\\w+)\\s*,");
+    /** A service and the name of its file side by side, whatever call they are handed to. */
+    private static final Pattern NAMED = Pattern.compile("(\"[\\w-]+\"|[\\w.]+)\\s*,\\s*(\"[\\w.-]+\\.json\")");
+    /** The service and the file of a call that opens a store. */
+    private static final Pattern OPENED = Pattern.compile("(?:[sS]torageFactory|\\bfactory|\\bstorage)\\s*\\.\\s*"
+            + "(?:<[^()]*>\\s*)?create(?:Global|Partitioned|Regional|Scoped|Unscoped)?"
+            + "\\(\\s*([^,;]+?)\\s*,\\s*([^,;]+?)\\s*,");
     private static final Pattern CONSTANT = Pattern.compile("String (\\w+)\\s*=\\s*(\"[^\"]*\")");
+    private static final Pattern VARIABLE = Pattern.compile("[\\w.]+");
     private static final Pattern FILE_NAME = Pattern.compile("\"[\\w.-]+\\.json\"");
     private static final String OWN = "own";
     private static final String GLOBAL = "global";
@@ -50,9 +53,9 @@ class StoreFileNamesTest {
                 .map(Map.Entry::getKey).collect(Collectors.toCollection(TreeSet::new));
         EmulatorStorageSettings settings = settingsWhereAServicesModeIsItsKey(modes.keySet());
 
-        Map<String, Set<String>> files = storeFilesByService(modes.keySet());
+        Stores stores = storesInTheSources(modes.keySet());
         Set<String> wrong = new TreeSet<>();
-        files.forEach((service, names) -> names.forEach(name -> {
+        stores.files().forEach((service, names) -> names.forEach(name -> {
             String told = settings.modeOfFile(name);
             if (withOwnMode.contains(service) ? !service.equals(told) : withOwnMode.contains(told)) {
                 wrong.add(name + " of " + service + " is taken for one of " + told);
@@ -62,9 +65,11 @@ class StoreFileNamesTest {
         assertEquals(Set.of(), wrong);
         assertTrue(withOwnMode.size() > 40, "services with a mode of their own: " + withOwnMode);
         Set<String> unseen = new TreeSet<>(withOwnMode);
-        unseen.removeAll(files.keySet());
-        // Transcribe puts its names together: transcribe-vocabularies.json and its like, from VocabularyKind.
+        unseen.removeAll(stores.files().keySet());
+        // VocabularyKindTest looks at the names that Transcribe puts together.
         assertEquals(Set.of("transcribe"), unseen, "no store file found in the sources");
+        assertEquals(Set.of("VocabularyService", "RegionScopedStorage", "StorageFactory"), stores.unread(),
+                "the names of a further class here need a case of their own, as Transcribe's have");
     }
 
     private static EmulatorConfig config() {
@@ -85,41 +90,58 @@ class StoreFileNamesTest {
         return new EmulatorStorageSettings(config(), access);
     }
 
-    /** The names the sources open stores under; where the call names a variable, every file name in its class. */
-    private static Map<String, Set<String>> storeFilesByService(Set<String> services) throws IOException {
-        Map<String, Set<String>> files = new TreeMap<>();
-        List<Path> sources;
+    /**
+     * The files of the stores by service, and the classes that open one under a name that this cannot read. Where a
+     * call names a variable, every file name in its class counts.
+     */
+    private record Stores(Map<String, Set<String>> files, Set<String> unread) {}
+
+    private static Stores storesInTheSources(Set<String> services) throws IOException {
+        Map<Path, String> sources = new TreeMap<>();
+        Map<String, String> constants = new HashMap<>();
         try (Stream<Path> all = Files.walk(MainSources.BASE_DIR)) {
-            sources = all.filter(path -> path.toString().endsWith(".java")).toList();
-        }
-        for (Path source : sources) {
-            String text = Files.readString(source);
-            if (!text.contains("torageFactory")) {
-                continue;
-            }
-            Map<String, String> constants = CONSTANT.matcher(text).results()
-                    .collect(Collectors.toMap(match -> match.group(1), match -> match.group(2), (first, last) -> first));
-            Matcher store = STORE.matcher(text);
-            while (store.find()) {
-                boolean named = store.group(1) != null;
-                String service = literal(store.group(named ? 1 : 3), constants);
-                if (service == null || !services.contains(service)) {
-                    continue;
-                }
-                Set<String> names = files.computeIfAbsent(service, key -> new TreeSet<>());
-                String file = literal(store.group(named ? 2 : 4), constants);
-                if (file != null) {
-                    names.add(file);
-                } else {
-                    FILE_NAME.matcher(text).results().forEach(name -> names.add(literal(name.group(), constants)));
+            for (Path source : all.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String text = Files.readString(source);
+                CONSTANT.matcher(text).results()
+                        .forEach(match -> constants.putIfAbsent(type(source) + "." + match.group(1), match.group(2)));
+                if (text.contains("torageFactory")) {
+                    sources.put(source, text);
                 }
             }
         }
-        return files;
+        Stores stores = new Stores(new TreeMap<>(), new TreeSet<>());
+        sources.forEach((source, text) -> {
+            String type = type(source);
+            NAMED.matcher(text).results().forEach(named -> {
+                String service = literal(named.group(1), type, constants);
+                if (service != null && services.contains(service)) {
+                    stores.files().computeIfAbsent(service, key -> new TreeSet<>())
+                            .add(literal(named.group(2), type, constants));
+                }
+            });
+            OPENED.matcher(text).results().forEach(opened -> {
+                String service = literal(opened.group(1), type, constants);
+                String file = literal(opened.group(2), type, constants);
+                Set<String> names = file != null ? Set.of(file) : FILE_NAME.matcher(text).results()
+                        .map(name -> literal(name.group(), type, constants)).collect(Collectors.toSet());
+                boolean read = file != null || VARIABLE.matcher(opened.group(2)).matches() && !names.isEmpty();
+                if (service == null || !read) {
+                    stores.unread().add(type);
+                } else if (services.contains(service)) {
+                    stores.files().computeIfAbsent(service, key -> new TreeSet<>()).addAll(names);
+                }
+            });
+        });
+        return stores;
     }
 
-    private static String literal(String argument, Map<String, String> constants) {
-        String value = argument.startsWith("\"") ? argument : constants.get(argument);
+    private static String type(Path source) {
+        return source.getFileName().toString().replace(".java", "");
+    }
+
+    private static String literal(String argument, String type, Map<String, String> constants) {
+        String value = argument.matches("\"[^\"]*\"") ? argument
+                : constants.get(argument.contains(".") ? argument : type + "." + argument);
         return value == null ? null : value.substring(1, value.length() - 1);
     }
 }

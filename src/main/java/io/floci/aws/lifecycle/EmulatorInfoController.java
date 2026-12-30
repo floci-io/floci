@@ -29,6 +29,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 @Path("{prefix:(_floci|_localstack)}")
@@ -257,6 +258,8 @@ public class EmulatorInfoController {
         for (Resettable service : resettables) {
             services.add(service);
         }
+        // Before anything stops, since this searches the data directory and fails where it cannot.
+        Set<java.nio.file.Path> preservedPaths = resetPreservedPaths.paths();
         checkReset(services);
         // Containers next: they are tracked independently of StorageBackend, so this can run
         // in any order relative to the storage wipe below, but stopping them here means a
@@ -269,7 +272,7 @@ public class EmulatorInfoController {
                 service.beforeReset();
             }
             // Storage still precedes clear(): services recreate their bootstrap state there.
-            storageFactory.clearAll(resetPreservedPaths.paths());
+            storageFactory.clearAll(preservedPaths);
             for (Resettable service : services) {
                 service.clear();
             }
