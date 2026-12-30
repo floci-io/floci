@@ -1337,17 +1337,25 @@ public final class RequestResources {
         }
         List<String> arns = new ArrayList<>();
         for (String id : ids) {
-            String arn = "*";
-            for (Map.Entry<String, String> prefix : targets.prefixes().entrySet()) {
-                // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
-                if (id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0) {
-                    arn = idArn(formats.get(prefix.getKey()).format(), id, partition, region, accountId);
-                    break;
-                }
-            }
-            arns.add(arn);
+            arns.add(prefixedArn(targets.prefixes(), formats, id, partition, region, accountId).orElse("*"));
         }
         return List.copyOf(arns);
+    }
+
+    /**
+     * The ARN of the resource an id names, of the type whose id prefix it begins with ({@code prefixes}), by that
+     * type's format; empty for an id beginning with none.
+     */
+    private static Optional<String> prefixedArn(Map<String, String> prefixes,
+                                                Map<String, RequestResourceMembers.ArnFormat> formats, String id,
+                                                String partition, String region, String accountId) {
+        for (Map.Entry<String, String> prefix : prefixes.entrySet()) {
+            // A longer, uncovered resource prefix must not borrow a shorter covered type's ARN.
+            if (id.startsWith(prefix.getValue()) && id.indexOf('-', prefix.getValue().length()) < 0) {
+                return Optional.of(idArn(formats.get(prefix.getKey()).format(), id, partition, region, accountId));
+            }
+        }
+        return Optional.empty();
     }
 
     /**
@@ -1512,6 +1520,12 @@ public final class RequestResources {
                 }
             } else if (resource.path() != null) {
                 pathed(arns, resource, formats, form, body, partition, region, accountId, stored);
+            } else if (resource.through() != null && !resource.prefixes().isEmpty()) {
+                // A member giving a resource's id names it by the type whose prefix the id begins with.
+                if (!isNull(body, resource.through())) {
+                    values(form, body, resource.through()).forEach(id -> prefixedArn(resource.prefixes(), formats,
+                            id, partition, region, accountId).ifPresent(arns::add));
+                }
             } else if (resource.through() != null) {
                 through(arns, resource, formats, form, body, region, stored);
             } else if (!resource.find().isEmpty()) {

@@ -1252,6 +1252,30 @@ class RequestResourceMembersTest {
         }
     }
 
+    /**
+     * A member giving the id of a resource of one of several types names it by the type whose id prefix the value
+     * begins with ({@code prefixes}), one for each of its types, none the start of another's.
+     */
+    @Test
+    void aMemberGivingAnIdOfOneOfSeveralTypesIsReadByEachTypesPrefix() {
+        String formats = "\"arnFormats\":{\"a\":{"
+                + "\"cluster\":\"arn:${Partition}:a:${Region}:${Account}:cluster:${Name}\","
+                + "\"group\":\"arn:${Partition}:a:${Region}:${Account}:group/${Id}\"}}";
+        Resource node = parseUnchecked(document(formats, "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\","
+                + "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"}}")).operations().get("a:Op").getFirst();
+        assertEquals(new Member("NodeId", false), node.through());
+        assertEquals(Map.of("cluster", "c-", "group", "g-"), node.prefixes());
+        for (String bad : List.of("\"prefixes\":{\"cluster\":\"c-\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"c-x\"}",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\",\"pool\":\"p-\"}",
+                "\"prefixes\":{}", "\"prefixes\":[\"c-\"]",
+                "\"prefixes\":{\"cluster\":\"c-\",\"group\":\"g-\"},\"described\":\"GroupId\"")) {
+            String row = "{\"types\":[\"cluster\",\"group\"],\"through\":\"NodeId\"," + bad + "}";
+            assertThrows(IllegalStateException.class, () -> parse(document(formats, row)), bad);
+        }
+    }
+
     @Test
     void aMalformedTableFailsToLoad() {
         assertThrows(IllegalStateException.class, () -> parse("{\"operations\":{}}"));
@@ -1524,7 +1548,11 @@ class RequestResourceMembersTest {
                     ArnFormat format = table.formats().get(namespace).get(type);
                     String arn = example(format.format());
                     String account = resource.account() != null ? "111122223333" : "000000000000";
-                    String expected = resource.arn() != null || resource.through() != null || resource.byDefault()
+                    // A member giving an id of one of several types names the one whose prefix the id begins with.
+                    String id = resource.prefixes().getOrDefault(type, "") + "x";
+                    String expected = !resource.prefixes().isEmpty()
+                            ? example(format.format().replaceAll("\\$\\{(?!Partition}|Region}|Account})\\w+}", id))
+                            : resource.arn() != null || resource.through() != null || resource.byDefault()
                             || resource.used() || resource.signer() ? arn
                             : expected(format.format(), resource, account) + (format.minted() ? "/*"
                                     : format.mintedSuffix() != null && resource.fill().size() == 1
@@ -1532,7 +1560,7 @@ class RequestResourceMembersTest {
                     ObjectNode body = MAPPER.createObjectNode();
                     StringBuilder form = new StringBuilder("Action=" + name);
                     Map<Member, String> values = resource.arn() != null ? Map.of(resource.arn(), arn)
-                            : resource.through() != null ? Map.of(resource.through(), "x")
+                            : resource.through() != null ? Map.of(resource.through(), id)
                             : Stream.of(resource.fill().values().stream(), resource.find().stream(),
                                     Stream.ofNullable(resource.renames())).flatMap(members -> members).distinct()
                                     .collect(Collectors.toMap(m -> m, m -> "x"));

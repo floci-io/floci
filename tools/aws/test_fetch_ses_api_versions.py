@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for fetch_ses_api_versions.py, on pages in the markup of SES's developer guide, on an issue in the shape
-GitHub's API serves one, and on a capture and probe in the shape of the published second measurement."""
+GitHub's API serves one, and on an SCP in the shape of AWS's data perimeter examples, read against small botocore
+models."""
 from __future__ import annotations
 
 import json
@@ -69,47 +70,28 @@ EXPECTED = ("As on AWS. The capture account is in the SES sandbox and its sendin
             "Captured on AWS on 10 Dec 2026 (eu-north-1), the same calls by IAM users of one account:\n\n")
 
 
-PROBE = '''import os
+# The operations of each client's botocore model, as many as the statements below name.
+MODELS = {"ses": {"operations": {name: {} for name in ("SendBulkTemplatedEmail", "SendEmail", "SendRawEmail",
+                                                         "SendTemplatedEmail")}},
+          "sesv2": {"operations": {name: {} for name in ("SendBulkEmail", "SendEmail")}}}
+V1_SENDS = ["ses:SendBulkTemplatedEmail", "ses:SendEmail", "ses:SendRawEmail", "ses:SendTemplatedEmail"]
+RECIPIENTS = {"ses:Recipients": ["*@<trusted_email_domain>"]}
 
 
-def main():
-    if any(key.startswith('AWS_ENDPOINT_URL') for key in os.environ):
-        raise SystemExit('Native capture refuses endpoint overrides')
-'''
-ROLE = "arn:aws:sts::000000000000:assumed-role/probe-role"
-FROM = "probe@example.invalid"
-REJECTED = {"Code": "MessageRejected", "Message": "Email address is not verified."}
-# Each session's condition, and whether its SendEmail through ses and through sesv2 passes.
-SESSIONS = {"unconditional": (None, True, True),
-            "2010-12-01": ({"StringEquals": {"ses:ApiVersion": "2010-12-01"}}, False, False),
-            "1": ({"StringEquals": {"ses:ApiVersion": "1"}}, True, False),
-            "2": ({"StringEquals": {"ses:ApiVersion": "2"}}, False, True),
-            "version-absent": ({"Null": {"ses:ApiVersion": "true"}}, False, False)}
+def statement(sid: str, actions: list[str], condition: dict) -> dict:
+    return {"Sid": sid, "Effect": "Deny", "Action": actions, "Resource": "*", "Condition": condition}
 
 
-def session_calls(mode: str, condition: dict | None, v1: bool, v2: bool) -> list[dict]:
-    statement = {"Effect": "Allow", "Action": "ses:SendEmail", "Resource": "*"}
-    if condition is not None:
-        statement["Condition"] = condition
-    session = f"classic-{mode}"
-    refusal = {"Message": f"User '{ROLE}/{session}' is not authorized to perform 'ses:SendEmail' on resource "
-                          f"'arn:aws:ses:us-east-1:000000000000:identity/{FROM}'"}
-    made = [{"label": f"assume-{mode}-0", "service": "sts", "operation": "assume-role", "code": "Success",
-             "parameters": {"RoleSessionName": session,
-                            "Policy": json.dumps({"Version": "2012-10-17", "Statement": [statement]})}}]
-    for label, service, passes, member, refused in (("simple", "ses", v1, "Source", "AccessDenied"),
-                                                    ("v2-simple", "sesv2", v2, "FromEmailAddress",
-                                                     "AccessDeniedException")):
-        made.append({"label": f"iam-{mode}-{label}", "service": service, "operation": "send-email",
-                     "parameters": {member: FROM}, "code": "MessageRejected" if passes else refused,
-                     "error": REJECTED if passes else {**refusal, "Code": refused}})
-    return made
+STATEMENTS = [statement("PreventUntrustedSESv1Emails", V1_SENDS,
+                        {"ForAnyValue:StringNotLike": RECIPIENTS, "StringEquals": {"ses:ApiVersion": "1"}}),
+              statement("PreventUntrustedSESv2Emails", ["ses:SendEmail"],
+                        {"ForAnyValue:StringNotLike": RECIPIENTS, "StringEquals": {"ses:ApiVersion": "2"}}),
+              statement("PreventUntrustedSESVerificationEmails", ["ses:SendCustomVerificationEmail"],
+                        {"StringNotLike": {"ses:Recipients": "*"}})]
 
 
-def measured(sessions: dict | None = None, extra: list[dict] | None = None) -> str:
-    made = [call for mode, given in (sessions or SESSIONS).items() for call in session_calls(mode, *given)]
-    return json.dumps({"captured_at": "2026-09-28T13:36:32+00:00", "region": "us-east-1",
-                       "calls": made + (extra or [])})
+def scp(statements: list[dict] | None = None) -> str:
+    return json.dumps({"Version": "2012-10-17", "Statement": STATEMENTS if statements is None else statements})
 
 
 def page(content: str) -> str:
@@ -136,14 +118,13 @@ def issue(code: str = CODE, answers: str = ANSWERS, expected: str = EXPECTED) ->
 
 
 def pages(**replaced) -> dict[str, str]:
-    found = {f.ACCESS: access(), f.CONFIGURATION_SETS: page(CONFIGURATION_SETS), f.CAPTURE: issue(),
-             f.MEASURED: measured(), f.PROBE: PROBE}
+    found = {f.ACCESS: access(), f.CONFIGURATION_SETS: page(CONFIGURATION_SETS), f.CAPTURE: issue(), f.PERIMETER: scp()}
     found.update(replaced)
     return found
 
 
 def build(read: dict[str, str]) -> dict:
-    return f.build(read.__getitem__)
+    return f.build(read.__getitem__, MODELS, "botocore test")
 
 
 def test_the_version_the_guide_gives_a_value_takes_it_on_the_client_it_names_it_by():
@@ -170,79 +151,54 @@ def test_the_measured_calls_are_read_from_the_published_code_with_aws_answer_to_
          "refusedAction": "ses:SendEmail", "answer": "403 AccessDenied"}]
 
 
-def test_a_version_the_guide_gives_no_value_takes_the_one_its_client_alone_passes_under_in_the_second_measurement():
+def test_a_version_the_guide_gives_no_value_takes_the_one_of_the_statements_whose_actions_its_client_alone_has():
     built = build(pages())
     assert [(each["version"], each["apiValue"]) for each in built["keys"]] == [("1", "1"), ("2", "2")]
-    second = built["measured"]
-    assert (second["captured"], second["region"], second["probe"]) == ("2026-09-28T13:36:32+00:00", "us-east-1",
-                                                                       f.PROBE_PAGE)
-    assert [(each["session"], [call["passes"] for call in each["calls"]]) for each in second["sessions"]] == [
-        ("classic-unconditional", [True, True]), ("classic-2010-12-01", [False, False]), ("classic-1", [True, False]),
-        ("classic-2", [False, True]), ("classic-version-absent", [False, False])]
+    assert built["perimeter"]["page"] == f.PERIMETER_PAGE
+    statements = built["perimeter"]["statements"]
+    assert [(each["sid"], each["value"], each["version"], each["client"]) for each in statements] == [
+        ("PreventUntrustedSESv1Emails", "1", "1", "ses"), ("PreventUntrustedSESv2Emails", "2", None, None)]
 
 
-def test_a_version_no_session_passes_its_client_alone_under_takes_none():
-    sessions = {mode: given for mode, given in SESSIONS.items() if mode != "1"}
-    assert [each["version"] for each in build(pages(**{f.MEASURED: measured(sessions)}))["keys"]] == ["2"]
+def test_a_version_no_statement_is_of_takes_none():
+    assert [each["version"] for each in build(pages(**{f.PERIMETER: scp(STATEMENTS[1:])}))["keys"]] == ["2"]
 
 
-def test_a_probe_retry_is_not_read_as_a_measurement():
-    retry = session_calls("1", SESSIONS["1"][0], False, False)[1]
-    retry = {**retry, "label": "iam-1-readiness-0"}
-    assert build(pages(**{f.MEASURED: measured(extra=[retry])}))["keys"][0]["apiValue"] == "1"
+def test_a_statement_giving_the_guide_s_version_another_value_is_refused():
+    other = statement("Other", ["ses:SendBulkEmail"], {"StringEquals": {"ses:ApiVersion": "2019-09-27"}})
+    with pytest.raises(ValueError, match="gives version 2 \\['2019-09-27'\\], not the 2"):
+        build(pages(**{f.PERIMETER: scp([*STATEMENTS, other])}))
 
 
-def test_a_client_passing_where_the_key_is_absent_is_refused():
-    absent = {**SESSIONS, "version-absent": (SESSIONS["version-absent"][0], True, False)}
-    with pytest.raises(ValueError, match="passes the \\['ses'\\] client where ses:ApiVersion is absent"):
-        build(pages(**{f.MEASURED: measured(absent)}))
+def test_a_version_two_statements_give_two_values_is_refused():
+    other = statement("Other", V1_SENDS, {"StringEquals": {"ses:ApiVersion": "2010-12-01"}})
+    with pytest.raises(ValueError, match="gives version 1 \\['1', '2010-12-01'\\], not one value"):
+        build(pages(**{f.PERIMETER: scp([*STATEMENTS, other])}))
 
 
-def test_a_client_passing_alone_under_two_values_is_refused():
-    both = {**SESSIONS, "2010-12-01": (SESSIONS["2010-12-01"][0], True, False)}
-    with pytest.raises(ValueError, match="passes the aws ses client alone under \\['1', '2010-12-01'\\], not one"):
-        build(pages(**{f.MEASURED: measured(both)}))
+def test_a_statement_on_the_key_under_another_operator_is_refused():
+    other = statement("Other", V1_SENDS, {"StringLike": {"ses:ApiVersion": "1*"}})
+    with pytest.raises(ValueError, match="not one value of ses:ApiVersion over ses actions"):
+        build(pages(**{f.PERIMETER: scp([*STATEMENTS, other])}))
 
 
-def test_a_second_measurement_disagreeing_with_the_guide_is_refused():
-    swapped = {**SESSIONS, "2": (SESSIONS["2"][0], False, False), "2010-12-01": (SESSIONS["2010-12-01"][0], False, True)}
-    with pytest.raises(ValueError, match="passes the aws sesv2 client alone under \\['2010-12-01'\\], not the 2"):
-        build(pages(**{f.MEASURED: measured(swapped)}))
+def test_examples_with_no_statement_on_the_key_are_refused():
+    with pytest.raises(ValueError, match="gives no statement under a value of ses:ApiVersion"):
+        build(pages(**{f.PERIMETER: scp(STATEMENTS[2:])}))
 
 
-def test_a_second_measurement_refusing_both_clients_under_the_guide_s_value_is_refused():
-    refused = {**SESSIONS, "2": (SESSIONS["2"][0], False, False)}
-    with pytest.raises(ValueError, match="passes the aws sesv2 client alone under \\[\\], not the 2"):
-        build(pages(**{f.MEASURED: measured(refused)}))
-
-
-def test_a_session_refused_on_another_action_is_refused():
-    calls = json.loads(measured())
-    for call in calls["calls"]:
-        if call["label"] == "iam-2-simple":
-            call["error"]["Message"] = call["error"]["Message"].replace("'ses:SendEmail'", "'ses:SendRawEmail'")
-    with pytest.raises(ValueError, match="refuses iam-2-simple otherwise than its session ses:SendEmail"):
-        build(pages(**{f.MEASURED: json.dumps(calls)}))
-
-
-def test_a_session_answered_neither_as_under_no_condition_nor_refused_is_refused():
-    calls = json.loads(measured())
-    for call in calls["calls"]:
-        if call["label"] == "iam-1-simple":
-            call["code"] = "Throttling"
-    with pytest.raises(ValueError, match="neither as under no condition nor refused"):
-        build(pages(**{f.MEASURED: json.dumps(calls)}))
-
-
-def test_no_session_under_no_condition_is_refused():
-    sessions = {mode: given for mode, given in SESSIONS.items() if mode != "unconditional"}
-    with pytest.raises(ValueError, match="no one session under no condition"):
-        build(pages(**{f.MEASURED: measured(sessions)}))
-
-
-def test_a_probe_that_runs_against_any_endpoint_is_refused():
-    with pytest.raises(ValueError, match="does not refuse an endpoint other than AWS's"):
-        build(pages(**{f.PROBE: PROBE.replace("raise SystemExit", "print")}))
+def test_every_published_call_is_read_with_the_members_it_gives_and_aws_answer():
+    code = CODE.replace('send("ApiVersion", "SES v2 SendEmail")',
+                        'send("ApiVersion", "SES v2 SendEmail", FeedbackForwardingEmailAddress=f"bounce@{domain}")')
+    made = f.measured_calls(issue(code=code))
+    assert [(call["policy"], call["label"], call["client"], call["members"], call["passes"]) for call in made] == [
+        ("no condition", "From noreply@", "sesv2", ["Content", "Destination", "FromEmailAddress"], True),
+        ("ApiVersion", "SES v2 SendEmail", "sesv2",
+         ["Content", "Destination", "FeedbackForwardingEmailAddress", "FromEmailAddress"], True),
+        ("ApiVersion", "SES v1 SendEmail", "ses", ["Destination", "Message", "Source"], False)]
+    assert (made[2]["refusedAction"], made[2]["refusedResource"]) == (
+        "ses:SendEmail", "arn:aws:ses:eu-north-1:111122223333:identity/noreply@example.com")
+    assert made[2]["message"].startswith("User 'arn:aws:iam::111122223333:user/sender6' is not authorized")
 
 
 def test_a_measurement_disagreeing_with_the_guide_is_refused():
@@ -313,14 +269,15 @@ def test_a_page_without_its_main_column_is_refused():
         build(pages(**{f.ACCESS: "<html></html>"}))
 
 
-def test_stale_compares_what_the_pages_give_now():
+def test_stale_compares_what_the_pages_give_now(monkeypatch):
+    monkeypatch.setattr(f, "botocore_models", lambda clients: (MODELS, "botocore test"))
     read = pages()
     vendored = build(read)
-    rest = (read[f.MEASURED], read[f.PROBE])
+    rest = (read[f.PERIMETER],)
     assert not f.stale(vendored, read[f.ACCESS], read[f.CONFIGURATION_SETS], read[f.CAPTURE], *rest)
     changed = issue(answers=ANSWERS.replace("SES v1 SendEmail ", "SES v1 SendEmail"))
     assert not f.stale(vendored, read[f.ACCESS], read[f.CONFIGURATION_SETS], changed, *rest)
     reworded = page(CONFIGURATION_SETS.replace("to create a new", "to make a new"))
     assert f.stale(vendored, read[f.ACCESS], reworded, read[f.CAPTURE], *rest)
-    remeasured = measured().replace("2026-09-28", "2026-09-29")
-    assert f.stale(vendored, read[f.ACCESS], read[f.CONFIGURATION_SETS], read[f.CAPTURE], remeasured, read[f.PROBE])
+    renamed = scp([{**STATEMENTS[0], "Sid": "PreventUntrustedSESv1Sends"}, *STATEMENTS[1:]])
+    assert f.stale(vendored, read[f.ACCESS], read[f.CONFIGURATION_SETS], read[f.CAPTURE], renamed)
