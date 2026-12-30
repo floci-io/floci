@@ -41,7 +41,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeSet;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2197,34 +2197,13 @@ public class RedshiftQueryHandler {
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
         Map<String, String> tags = new LinkedHashMap<>();
-        readTags(params, "Tags.member", tags);
-        readTags(params, "Tags.Tag", tags);
+        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", "Tag")) {
+            String key = params.getFirst(tag.prefix() + ".Key");
+            if (key != null) {
+                tags.put(key, Objects.requireNonNullElse(params.getFirst(tag.prefix() + ".Value"), ""));
+            }
+        }
         return tags;
-    }
-
-    private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
-        String keyPrefix = prefix + ".";
-        String keySuffix = ".Key";
-        TreeSet<Integer> indices = new TreeSet<>();
-        for (String paramName : params.keySet()) {
-            if (!paramName.startsWith(keyPrefix) || !paramName.endsWith(keySuffix)) {
-                continue;
-            }
-            String indexPart = paramName.substring(keyPrefix.length(), paramName.length() - keySuffix.length());
-            if (!indexPart.matches("[1-9]\\d*")) {
-                continue;
-            }
-            try {
-                indices.add(Integer.parseInt(indexPart));
-            } catch (NumberFormatException ignored) {
-                throw new AwsException("InvalidParameterValue", "Invalid tag index: " + indexPart, 400);
-            }
-        }
-        for (int index : indices) {
-            String key = params.getFirst(keyPrefix + index + keySuffix);
-            String value = params.getFirst(keyPrefix + index + ".Value");
-            tags.put(key, value == null ? "" : value);
-        }
     }
 
     private static Integer parseOptionalInteger(MultivaluedMap<String, String> params, String parameterName) {

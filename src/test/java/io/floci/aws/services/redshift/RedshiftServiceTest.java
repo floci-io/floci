@@ -1142,6 +1142,16 @@ class RedshiftServiceTest {
                 () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
                         null, List.of(), List.of(), null, "us-east-1", null, null, nullValue)).getErrorCode());
 
+        Map<String, String> longKey = Map.of("k".repeat(129), "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, longKey)).getErrorCode());
+
+        Map<String, String> longValue = Map.of("k", "v".repeat(257));
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, longValue)).getErrorCode());
+
         Map<String, String> tooMany = new LinkedHashMap<>();
         for (int i = 0; i < 51; i++) {
             tooMany.put("k" + i, "v" + i);

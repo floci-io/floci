@@ -586,6 +586,18 @@ class RedshiftEventServiceTest {
     }
 
     @Test
+    void subscriptionTagsOverTheLengthLimitsAreRefused() {
+        create("watcher", null, List.of(), List.of(), null);
+
+        for (Map<String, String> tags : List.of(Map.of("k".repeat(129), "v"), Map.of("k", "v".repeat(257)))) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.addSubscriptionTags("watcher", tags));
+            assertEquals("InvalidTagFault", refused.getErrorCode());
+            assertFalse(refused.getMessage().contains("event subscription"), refused.getMessage());
+        }
+    }
+
+    @Test
     void tagKeyAndValueMustMatchTheSameTag() {
         service.createSubscription("wrong-value", TOPIC, null, List.of(), List.of(), null, null,
                 Map.of("team", "other"), ALL_SOURCES_EXIST);

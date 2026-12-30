@@ -220,8 +220,10 @@ class RedshiftQueryHandlerTest {
         Response response = handler.handle("CreateCluster", params);
 
         assertEquals(200, response.getStatus());
-        verify(service).createCluster("c1", "dc2.large", "admin", "pw", null, List.of(), List.of(), null,
-                null, expectedTags);
+        ArgumentCaptor<Map<String, String>> tags = ArgumentCaptor.captor();
+        verify(service).createCluster(eq("c1"), eq("dc2.large"), eq("admin"), eq("pw"), isNull(), eq(List.of()),
+                eq(List.of()), isNull(), isNull(), tags.capture());
+        assertEquals(List.of("first", "second", "third"), List.copyOf(tags.getValue().keySet()));
     }
 
     private RedshiftQueryHandler handler;
