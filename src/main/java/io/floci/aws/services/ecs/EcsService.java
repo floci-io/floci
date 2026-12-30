@@ -7214,7 +7214,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
-    /** Only RunTask and StartTask resolve a task definition through the generated resource table. */
+    /**
+     * The ARN of the revision {@code ref} names. An API request keeps the first answer, a miss included, for its role
+     * check and its launch. {@code DeleteTaskDefinitions} is checked on this ARN too, but does not read the kept answer.
+     */
     public Optional<String> taskDefinitionArn(String ref, String region) {
         Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
         if (reads.isEmpty()) {
