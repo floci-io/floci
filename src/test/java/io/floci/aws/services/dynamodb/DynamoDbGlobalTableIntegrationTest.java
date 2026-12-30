@@ -244,7 +244,15 @@ class DynamoDbGlobalTableIntegrationTest {
                     + "'exclusiveStartGlobalTableName' failed to satisfy constraint: Member must satisfy regular "
                     + "expression pattern: [a-zA-Z0-9_.-]+"));
 
-        call("ListGlobalTables", "{\"Limit\":1000,\"ExclusiveStartGlobalTableName\":null}").then().statusCode(200);
+        call("ListGlobalTables", "{\"Limit\":-4294967295}")
+            .then().statusCode(400)
+            .body("message", equalTo("1 validation error detected: Value '-2147483648' at 'limit' failed to satisfy "
+                    + "constraint: Member must have value greater than or equal to 1"));
+
+        for (String limit : List.of("1000", "4294967296", "null")) {
+            call("ListGlobalTables", "{\"Limit\":" + limit + ",\"ExclusiveStartGlobalTableName\":null}")
+                .then().statusCode(200);
+        }
     }
 
     private static String provisionedGlobalTable() {

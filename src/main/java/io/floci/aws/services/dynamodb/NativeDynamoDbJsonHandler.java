@@ -617,12 +617,10 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleListGlobalTables(JsonNode request, String region) {
         String regionFilter = JsonNodes.asText(request.path("RegionName"), null);
-        Integer limit = request.hasNonNull("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+        Integer limit = limitInIntRange(request);
         String exclusiveStart = JsonNodes.asText(request.path("ExclusiveStartGlobalTableName"), null);
         List<String> violations = new ArrayList<>();
-        if (limit != null && limit < 1) {
-            violations.add(SmithyValidationErrors.valueTooSmall("limit", limit.toString(), 1));
-        }
+        addLimitError(limit, violations);
         if (exclusiveStart != null) {
             addStartNameViolations(violations, "exclusiveStartGlobalTableName", exclusiveStart);
         }
@@ -5186,7 +5184,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB drops the fraction of Limit and holds it to the int range.
-    private static Integer partiQLLimit(JsonNode request) {
+    private static Integer limitInIntRange(JsonNode request) {
         JsonNode limit = request.get("Limit");
         return limit == null || limit.isNull() ? null : (int) JsonNodes.doubleValue(limit);
     }
@@ -5242,7 +5240,7 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         addPartiQLReturnValuesError(request, "returnValuesOnConditionCheckFailure", validationErrors);
         addLengthError(request, "NextToken", "nextToken", MAX_NEXT_TOKEN_LENGTH, validationErrors);
-        Integer limit = partiQLLimit(request);
+        Integer limit = limitInIntRange(request);
         addLimitError(limit, validationErrors);
         addStatementError(request, "statement", validationErrors);
         addReturnConsumedCapacityError(request, validationErrors);
