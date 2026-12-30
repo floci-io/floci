@@ -123,23 +123,24 @@ public class SsoPermissionSetRoleProvisioner {
     }
 
     /**
-     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark.
-     * Such a record holds the ARN and the ID of the role this provisioning made, as the provisioner then told its role
-     * by both, so only a role of that ARN and that ID is the one: a role the account made in its place since, on the
-     * same path with the same name, holds another ID and is left as it is. Without the mark the portal finds no role
-     * for the assignment and a later provisioning makes another.
+     * Marks the role {@code provisioning} names as Identity Center's when it was stored before roles carried the mark:
+     * the role of the record's ARN, and of its role ID when the record still holds one. A record stored then held the
+     * ID too, as the provisioner told its role by both, but a build that no longer read it wrote the record back
+     * without it whenever it saved the store, so a record without one is taken by its ARN alone. A role the account
+     * made in the provisioning's role's place, on the same path with the same name, is told apart only while the ID
+     * is there. Without the mark the portal finds no role for the assignment and a later provisioning makes another.
      *
      * @return whether the role was marked
      */
     public boolean markLegacyRole(PermissionSetProvisioning provisioning, String region) {
-        if (provisioning.roleArn() == null || provisioning.roleId() == null) {
+        if (provisioning.roleArn() == null) {
             return false;
         }
         String roleName = roleName(provisioning);
         return RequestScopes.callAs(provisioning.accountId(), region, () -> iam.findRole(provisioning.accountId(),
                         roleName)
                 .filter(role -> provisioning.roleArn().equals(role.getArn())
-                        && provisioning.roleId().equals(role.getRoleId()))
+                        && (provisioning.roleId() == null || provisioning.roleId().equals(role.getRoleId())))
                 .map(role -> iam.markIdentityCenterRole(roleName))
                 .orElse(false));
     }

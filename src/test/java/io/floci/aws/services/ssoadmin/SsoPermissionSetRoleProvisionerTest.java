@@ -118,6 +118,21 @@ class SsoPermissionSetRoleProvisionerTest {
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
     }
 
+    /**
+     * A legacy record a build without the role ID wrote back holds the ARN alone: the role of that ARN is the one
+     * marked, as no ID is left to tell it by.
+     */
+    @Test
+    void aLegacyRoleOfTheArnOfARecordWithoutItsIdIsMarked() {
+        PermissionSetProvisioning provisioning = new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN);
+        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("any-id", NAME, PATH, ARN, "{}")));
+        when(iam.markIdentityCenterRole(NAME)).thenReturn(true);
+
+        assertTrue(provisioner.markLegacyRole(provisioning, "us-east-1"));
+
+        verify(iam).markIdentityCenterRole(NAME);
+    }
+
     /** The role of the ARN and ID a legacy provisioning holds is the one it made, so startup marks that one. */
     @Test
     void aLegacyRoleOfTheProvisioningsArnAndIdIsMarked() {
@@ -133,8 +148,7 @@ class SsoPermissionSetRoleProvisionerTest {
 
     /**
      * A role the account made in the provisioning's role's place, of its ARN but another ID, or of its name on another
-     * path, is not the one the provisioning made; nor is any role when the record holds no ARN or no ID, as a record
-     * written since roles carried the mark holds none.
+     * path, is not the one the provisioning made; nor is any role when the record holds no ARN.
      */
     @Test
     void noRoleButTheOneOfTheProvisioningsArnAndIdIsMarked() {
@@ -147,10 +161,6 @@ class SsoPermissionSetRoleProvisionerTest {
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, "/",
                 "arn:aws:iam::" + ACCOUNT + ":role/" + NAME, "{}")));
         assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));
-
-        when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.of(new IamRole("role-id", NAME, PATH, ARN, "{}")));
-        assertFalse(provisioner.markLegacyRole(new PermissionSetProvisioning("permission-set", ACCOUNT, STATUS, ARN),
-                "us-east-1"));
 
         when(iam.findRole(ACCOUNT, NAME)).thenReturn(Optional.empty());
         assertFalse(provisioner.markLegacyRole(provisioning, "us-east-1"));

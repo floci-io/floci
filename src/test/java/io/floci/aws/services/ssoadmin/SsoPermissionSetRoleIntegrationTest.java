@@ -371,11 +371,12 @@ class SsoPermissionSetRoleIntegrationTest {
 
     /**
      * A role an assignment provisioned before IAM marked Identity Center's roles is stored without the mark, and its
-     * provisioning holds the role's ARN and ID: the portal answers "The provisioned IAM role no longer exists" for it
-     * until startup marks the role of that ARN and ID.
+     * provisioning holds the role's ARN, with its ID or, once a build that no longer read the ID saved the store,
+     * without: the portal answers "The provisioned IAM role no longer exists" for it until startup marks the role.
      */
-    @Test
-    void aRoleProvisionedBeforeRolesCarriedTheMarkServesThePortalOnceStartupMarksIt() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aRoleProvisionedBeforeRolesCarriedTheMarkServesThePortalOnceStartupMarksIt(boolean recordHoldsRoleId) {
         String name = "LegacyPortal" + suffix();
         String permissionSet = permissionSet(name);
         IamClient target = iam(TARGET);
@@ -394,7 +395,7 @@ class SsoPermissionSetRoleIntegrationTest {
         String key = permissionSet + "::" + TARGET;
         PermissionSetProvisioning current = provisionings.get(key).orElseThrow();
         provisionings.put(key, new PermissionSetProvisioning(current.permissionSetArn(), TARGET, current.status(),
-                current.roleArn(), role.roleId()));
+                current.roleArn(), recordHoldsRoleId ? role.roleId() : null));
 
         portalCredentials(userId, name).then().statusCode(404)
                 .body("message", equalTo("The provisioned IAM role no longer exists."));
