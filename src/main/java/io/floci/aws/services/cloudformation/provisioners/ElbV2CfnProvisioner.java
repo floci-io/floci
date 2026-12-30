@@ -94,6 +94,11 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public Map<String, Set<String>> commaListAttributes() {
+        return Map.of(TARGET_GROUP, Set.of("LoadBalancerArns"));
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.LOAD_BALANCER_SUBNETS_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR);
@@ -516,8 +521,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("TargetGroupArn", tg.getTargetGroupArn());
         r.getAttributes().put("TargetGroupName", tg.getTargetGroupName());
         r.getAttributes().put("TargetGroupFullName", targetGroupFullName(tg.getTargetGroupArn()));
-        // A list-valued attribute, joined the way Route53's NameServers is. Empty until a listener
-        // forwards to the group, as on AWS.
+        // Empty until a listener forwards to the group, as on AWS.
         r.getAttributes().put("LoadBalancerArns", String.join(",", tg.getLoadBalancerArns()));
         TargetGroup group = tg;
         boolean createdGroup = created;

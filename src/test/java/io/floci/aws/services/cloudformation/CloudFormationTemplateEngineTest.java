@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.Ec2NetworkCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.RedshiftServerlessCfnProvisioner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -332,6 +333,43 @@ class CloudFormationTemplateEngineTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private CloudFormationTemplateEngine engineWithListAttribute(String stored) {
+        RedshiftServerlessCfnProvisioner provisioner = new RedshiftServerlessCfnProvisioner(null);
+        return new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack", "stack/id",
+                Map.of(), Map.of(), Map.of("Wg", Map.of("Workgroup.SubnetIds", stored)),
+                Map.of(), Map.of(), mapper, name -> null, null, null, Map.of(),
+                (id, attribute, value) ->
+                        provisioner.attributeValue("AWS::RedshiftServerless::Workgroup", attribute, value));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', emptyValue = "", value = {
+        "''                | []                          | ''                | ''",
+        "subnet-1          | [\"subnet-1\"]              | subnet-1          | ''",
+        "subnet-1,subnet-2 | [\"subnet-1\",\"subnet-2\"] | subnet-1/subnet-2 | subnet-2"
+    })
+    void getAttOfAListAttributeIsAListThatJoinSelectAndListPropertiesRead(String stored, String list,
+                                                                         String joined, String second) {
+        CloudFormationTemplateEngine e = engineWithListAttribute(stored);
+        String getAtt = "{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}";
+
+        assertEquals(json(list), e.resolveNode(json(getAtt)));
+        assertEquals(joined, e.resolve(json("{\"Fn::Join\":[\"/\"," + getAtt + "]}")));
+        assertEquals(second, e.resolve(json("{\"Fn::Select\":[1," + getAtt + "]}")));
+        assertEquals(json(list), mapper.valueToTree(e.resolveStringList(json(getAtt))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"Fn::Sub\":\"${Wg.Workgroup.SubnetIds}\"}",
+        "{\"Fn::Split\":[\",\",{\"Fn::GetAtt\":[\"Wg\",\"Workgroup.SubnetIds\"]}]}"
+    })
+    void aListAttributeCannotBeUsedAsAString(String intrinsic) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> engineWithListAttribute("subnet-1,subnet-2").resolveNode(json(intrinsic)));
+        assertEquals("ValidationError", error.getErrorCode());
     }
 
     private CloudFormationTemplateEngine engineWithNumericAttribute() {
