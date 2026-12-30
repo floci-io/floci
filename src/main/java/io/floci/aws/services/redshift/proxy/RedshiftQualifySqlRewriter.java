@@ -64,19 +64,21 @@ public final class RedshiftQualifySqlRewriter {
             "OVER", "FILTER", "WITHIN", "AT", "ZONE", "DISTINCT", "ALL", "SELECT", "CAST",
             "ANY", "SOME", "ARRAY", "ROW", "EXISTS", "FROM", "INTERVAL");
 
-    private static final Set<String> QUALIFY_SQL_KEYWORDS = Set.of(
-            "AND", "OR", "NOT", "IS", "NULL", "TRUE", "FALSE", "IN", "BETWEEN", "SYMMETRIC",
-            "ASYMMETRIC", "LIKE", "ILIKE", "SIMILAR", "TO", "ESCAPE", "CASE", "WHEN", "THEN",
-            "ELSE", "END", "OVER", "PARTITION", "ORDER", "BY", "ASC", "DESC", "NULLS", "FIRST",
-            "LAST", "ROWS", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING", "FOLLOWING", "CURRENT",
-            "ROW", "EXCLUDE", "TIES", "OTHERS", "NO", "FILTER", "WHERE", "WITHIN", "GROUP",
-            "CAST", "AS", "DISTINCT", "ALL", "ANY", "SOME", "EXISTS", "ARRAY", "AT", "TIME",
-            "ZONE", "COLLATE", "USING", "FROM", "SELECT", "HAVING", "WINDOW", "QUALIFY",
-            "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT", "EXCEPT", "MINUS",
-            "SYSDATE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME",
-            "LOCALTIMESTAMP", "CURRENT_USER", "SESSION_USER", "USER", "CURRENT_CATALOG",
-            "CURRENT_SCHEMA", "CURRENT_ROLE", "RESPECT", "IGNORE", "DEFAULT",
-            "ROLLUP", "CUBE", "GROUPING", "SETS");
+    /** The words Redshift reserves that an expression may hold, none of which names a column unless quoted. */
+    private static final Set<String> RESERVED_EXPRESSION_WORDS = Set.of(
+            "AND", "OR", "NOT", "IS", "NULL", "TRUE", "FALSE", "IN", "BETWEEN", "LIKE", "ILIKE", "SIMILAR", "TO",
+            "CASE", "WHEN", "THEN", "ELSE", "END", "PARTITION", "ORDER", "GROUP", "ASC", "DESC", "NULLS", "WHERE",
+            "CAST", "AS", "DISTINCT", "ALL", "ANY", "SOME", "ARRAY", "COLLATE", "USING", "FROM", "FOR", "SELECT",
+            "HAVING", "LIMIT", "OFFSET", "UNION", "INTERSECT", "EXCEPT", "MINUS", "WITH", "ON", "BOTH", "LEADING",
+            "TRAILING", "PLACING", "OVERLAPS", "INTERVAL", "SYSDATE", "CURRENT_DATE", "CURRENT_TIME",
+            "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_USER", "SESSION_USER", "USER", "RESPECT",
+            "IGNORE", "DEFAULT");
+
+    /** The words an operand follows. After any other word, the next one continues or ends the expression. */
+    private static final Set<String> OPERAND_INTRODUCERS = Set.of(
+            "AND", "OR", "NOT", "IN", "LIKE", "ILIKE", "TO", "BETWEEN", "SYMMETRIC", "ASYMMETRIC", "ESCAPE", "CASE",
+            "WHEN", "THEN", "ELSE", "BY", "DISTINCT", "ALL", "ANY", "SOME", "FROM", "FOR", "USING", "WHERE", "HAVING",
+            "ON", "ZONE", "BOTH", "LEADING", "TRAILING", "PLACING", "OVERLAPS");
 
     private static final Set<String> QUALIFY_PREV_BLOCK_KEYWORDS = Set.of(
             "WHERE", "HAVING", "ON", "AND", "OR", "NOT", "IS", "IN", "BETWEEN", "LIKE",
@@ -362,7 +364,7 @@ public final class RedshiftQualifySqlRewriter {
                 continue;
             }
             String upper = upper(t.text());
-            if (!SELECT_TERMINATING_CLAUSES.contains(upper)) {
+            if (!SELECT_TERMINATING_CLAUSES.contains(upper) || isUnreservedName(tokens, i)) {
                 continue;
             }
             if ("FROM".equals(upper) && fromIdx < 0 && whereIdx < 0 && groupIdx < 0
@@ -470,6 +472,15 @@ public final class RedshiftQualifySqlRewriter {
                 qualifySpan,
                 orderBySpan,
                 trailingSpan);
+    }
+
+    /** Whether a {@code WINDOW} or {@code FETCH}, which Redshift does not reserve, is a name and opens no clause. */
+    private static boolean isUnreservedName(List<Token> tokens, int i) {
+        if (tokens.get(i).keyword("WINDOW")) {
+            return i + 3 >= tokens.size() || !tokens.get(i + 2).keyword("AS") || !isSymbol(tokens.get(i + 3), "(");
+        }
+        return tokens.get(i).keyword("FETCH") && (i + 1 >= tokens.size()
+                || !(tokens.get(i + 1).keyword("FIRST") || tokens.get(i + 1).keyword("NEXT")));
     }
 
     private static boolean isAfterSetOperator(List<Token> tokens, int[] depths, int selectIdx, int baseDepth) {
@@ -620,7 +631,7 @@ public final class RedshiftQualifySqlRewriter {
             Token t = tokens.get(i);
             if (depths[i] == 0 && t.kind() == Kind.WORD) {
                 String u = upper(t.text());
-                if (SELECT_TERMINATING_CLAUSES.contains(u)
+                if (SELECT_TERMINATING_CLAUSES.contains(u) && !isUnreservedName(tokens, i)
                         && !("FROM".equals(u) && i > cursor && tokens.get(i - 1).keyword("DISTINCT"))) {
                     endIdx = i;
                     break;
@@ -1440,28 +1451,54 @@ public final class RedshiftQualifySqlRewriter {
         return references;
     }
 
+    /** Most keywords are not reserved, so whether a word is one or names a column is decided by where it stands. */
     private static boolean isColumnReference(List<Token> tokens, int i) {
         Token token = tokens.get(i);
         if (!isIdentifierLike(token)
-                || (token.kind() == Kind.WORD && QUALIFY_SQL_KEYWORDS.contains(upper(token.text())))) {
+                || (token.kind() == Kind.WORD && RESERVED_EXPRESSION_WORDS.contains(upper(token.text())))) {
             return false;
         }
-        if (i > 0) {
-            Token prev = tokens.get(i - 1);
-            if (isSymbol(prev, ":") || prev.keyword("OVER") || prev.keyword("AS") || isIntervalUnitSuffix(tokens, i)) {
-                return false;
-            }
-            if (isSymbol(prev, "(") && i >= 2 && tokens.get(i - 2).kind() == Kind.WORD
-                    && DATEPART_FUNCTIONS.contains(upper(tokens.get(i - 2).text()))) {
+        if (i > 0 && (isSymbol(tokens.get(i - 1), ":") || endsOperand(tokens, i - 1))) {
+            return false;
+        }
+        if (i >= 2 && isSymbol(tokens.get(i - 1), "(")) {
+            Token caller = tokens.get(i - 2);
+            // a window definition opens with the name of another window or with a keyword
+            if (caller.keyword("OVER")
+                    || (caller.kind() == Kind.WORD && DATEPART_FUNCTIONS.contains(upper(caller.text())))) {
                 return false;
             }
         }
-        if (i + 1 < tokens.size()) {
-            Token next = tokens.get(i + 1);
-            // before a string, as in DATE '2025-01-01', the word is a type
-            return !isSymbol(next, "(") && !isSymbol(next, ".") && next.kind() != Kind.STRING;
+        if (i + 1 == tokens.size()) {
+            return true;
         }
-        return true;
+        Token next = tokens.get(i + 1);
+        // before a string, as in DATE '2025-01-01', the word is a type
+        if (isSymbol(next, "(") || isSymbol(next, ".") || next.kind() == Kind.STRING) {
+            return false;
+        }
+        return !isFrameBound(token, next) && !isBetweenModifier(tokens, i);
+    }
+
+    /** Whether the token at {@code i} ends an operand or belongs to a keyword phrase, so that no operand follows it. */
+    private static boolean endsOperand(List<Token> tokens, int i) {
+        Token token = tokens.get(i);
+        if (token.kind() == Kind.SYMBOL) {
+            return isSymbol(token, ")") || isSymbol(token, "]");
+        }
+        return token.kind() != Kind.WORD || !OPERAND_INTRODUCERS.contains(upper(token.text()))
+                || isColumnReference(tokens, i);
+    }
+
+    private static boolean isFrameBound(Token token, Token next) {
+        return (token.keyword("UNBOUNDED") && (next.keyword("PRECEDING") || next.keyword("FOLLOWING")))
+                || (token.keyword("CURRENT") && next.keyword("ROW"));
+    }
+
+    /** Whether the token is the {@code SYMMETRIC} of {@code BETWEEN SYMMETRIC a AND b}, not of {@code BETWEEN symmetric AND b}. */
+    private static boolean isBetweenModifier(List<Token> tokens, int i) {
+        return (tokens.get(i).keyword("SYMMETRIC") || tokens.get(i).keyword("ASYMMETRIC"))
+                && i > 0 && tokens.get(i - 1).keyword("BETWEEN") && !tokens.get(i + 1).keyword("AND");
     }
 
     private static String rewriteDistinctOn(String distinctOnSql, Map<String, String> aliasExprs,

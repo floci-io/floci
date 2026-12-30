@@ -1121,6 +1121,26 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertFalse(rs.next());
             }
 
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id, date_trunc('hour', TIMESTAMP '2025-01-01 10:30:00' + ts * INTERVAL '1 hour') AS time FROM "
+                            + src + " WHERE id = 3 QUALIFY ROW_NUMBER() OVER (ORDER BY time DESC NULLS LAST) = 1")) {
+                assertEquals("time", rs.getMetaData().getColumnLabel(2));
+                assertTrue(rs.next());
+                assertTrue(rs.getString(2).startsWith("2025-01-01 14:00"), rs.getString(2));
+                assertFalse(rs.next());
+            }
+
+            // Groups by the column, whose four values the alias would merge into three.
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT time / 2 AS time, count(*) FROM (SELECT ts AS time FROM " + src + ") e GROUP BY time"
+                            + " QUALIFY ROW_NUMBER() OVER (ORDER BY time) <= 10")) {
+                int groups = 0;
+                while (rs.next()) {
+                    groups++;
+                }
+                assertEquals(4, groups);
+            }
+
             s.execute("CREATE TEMP TABLE " + ctas + " AS SELECT id, amt FROM " + src
                     + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
             try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + ctas)) {

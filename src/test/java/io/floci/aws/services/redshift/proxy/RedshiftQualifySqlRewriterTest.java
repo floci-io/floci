@@ -305,6 +305,70 @@ class RedshiftQualifySqlRewriterTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"time", "first", "last", "rows", "range", "current", "row", "zone", "at", "no", "filter",
+            "over", "by", "escape", "window", "fetch", "exclude", "symmetric"})
+    void expandsAnAliasRedshiftDoesNotReserve(String alias) {
+        String out = RedshiftQualifySqlRewriter.rewrite("SELECT f(ts) AS " + alias + " FROM t QUALIFY "
+                + "ROW_NUMBER() OVER (PARTITION BY " + alias + " ORDER BY " + alias + " DESC) = 1 AND " + alias
+                + " BETWEEN 1 AND 3");
+        assertTrue(out.contains("(ROW_NUMBER() OVER (PARTITION BY (f(ts)) ORDER BY (f(ts)) DESC) = 1 AND (f(ts)) "
+                + "BETWEEN 1 AND 3) AS __floci_qpred_1"), out);
+    }
+
+    @Test
+    void columnRedshiftDoesNotReserveTakesPriorityOverItsAlias() {
+        String out = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT date_trunc('hour', time) AS time, count(*) FROM t GROUP BY time "
+                        + "QUALIFY ROW_NUMBER() OVER (ORDER BY time) = 1");
+        assertTrue(out.contains("(ROW_NUMBER() OVER (ORDER BY time) = 1) AS __floci_qpred_1"), out);
+        assertTrue(out.contains("GROUP BY time)"), out);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "first     | RANK() OVER (ORDER BY id NULLS FIRST) = 1",
+            "last      | RANK() OVER (ORDER BY id DESC NULLS LAST) = 1",
+            "at        | RANK() OVER (ORDER BY ts AT TIME ZONE 'UTC') = 1",
+            "time      | RANK() OVER (ORDER BY ts AT TIME ZONE 'UTC') = 1",
+            "zone      | RANK() OVER (ORDER BY ts AT TIME ZONE tz) = 1",
+            "time      | RANK() OVER (ORDER BY ts::timestamp with time zone) = 1",
+            "time      | RANK() OVER (ORDER BY id) = 1 AND ts > TIME '10:00'",
+            "by        | RANK() OVER (PARTITION BY id ORDER BY ts) = 1",
+            "rows      | SUM(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING) > 1",
+            "rows      | SUM(v) OVER (ORDER BY id DESC NULLS LAST ROWS 1 PRECEDING) > 1",
+            "rows      | SUM(v) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) > 1",
+            "range     | SUM(v) OVER (ORDER BY id RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) > 1",
+            "unbounded | SUM(v) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) > 1",
+            "preceding | SUM(v) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) > 1",
+            "current   | SUM(v) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) > 1",
+            "row       | SUM(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) > 1",
+            "exclude   | SUM(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE TIES) > 1",
+            "ties      | SUM(v) OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE TIES) > 1",
+            "over      | RANK() OVER w = 1",
+            "w         | RANK() OVER (w ORDER BY id) = 1",
+            "filter    | COUNT(*) FILTER (WHERE v > 1) OVER () = 1",
+            "symmetric | RANK() OVER (ORDER BY id) BETWEEN SYMMETRIC 3 AND 1",
+            "escape    | RANK() OVER (ORDER BY id) = 1 AND name LIKE 'a!%' ESCAPE '!'"
+    })
+    void doesNotExpandAnUnreservedKeywordUsedAsOne(String alias, String predicate) {
+        String out = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT id, f(u) AS " + alias + " FROM t QUALIFY " + predicate);
+        assertTrue(out.contains("(" + predicate + ") AS __floci_qpred_1"), out);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"d > 1 AND d < 9", "NOT d", "d IN (1, d)", "name LIKE d", "name SIMILAR TO d",
+            "v BETWEEN d AND d", "v BETWEEN SYMMETRIC d AND 1", "CASE d WHEN d THEN d ELSE d END",
+            "COUNT(DISTINCT d) > 1", "v = ANY (d)", "v IS DISTINCT FROM d", "EXTRACT(year FROM d) = 1",
+            "ts AT TIME ZONE d > ts", "trim(both d from name) = d", "substring(name FROM d FOR d) = 'x'",
+            "COUNT(*) FILTER (WHERE d) > 1", "name LIKE 'a' ESCAPE d", "-d + (d) * d"})
+    void expandsAnAliasWhereverAnOperandStarts(String condition) {
+        String out = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT f(u) AS d FROM t QUALIFY RANK() OVER (ORDER BY id) = 1 AND " + condition);
+        assertTrue(out.contains("AND " + condition.replaceAll("\\bd\\b", "(f(u))") + ") AS __floci_qpred_1"), out);
+    }
+
+    @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
             "d, region                         | (f(ts)), region",
             "(d)                               | ((f(ts)))",
