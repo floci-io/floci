@@ -1125,6 +1125,21 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
+    void theFileGivesTheSessionPoliciesOfAnIdentityPoolsGuests() {
+        IamAuthorizedActions.GuestSessionPolicy policy = IamAuthorizedActions.guestSessionPolicy();
+        assertTrue(policy.defaultRegions().contains("\"textract:AnalyzeDocument\""), policy.defaultRegions());
+        assertFalse(policy.otherRegions().contains("\"textract:AnalyzeDocument\""), policy.otherRegions());
+        assertTrue(AwsManagedPolicies.POLICIES.stream().anyMatch(each -> each.name().equals(policy.managedPolicy())),
+                policy.managedPolicy());
+        for (String given : List.of("{}", "{\"defaultRegions\": {\"Statement\": []}, \"managedPolicy\": \"P\"}",
+                "{\"defaultRegions\": {\"Statement\": []}, \"otherRegions\": {\"Statement\": []}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{\"authorizedActions\": "
+                    + "{\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                    + "\"authorizedByMethod\": {}, \"guestSessionPolicy\": " + given + "}")), given);
+        }
+    }
+
+    @Test
     void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
         String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
                 + "\"authorizedByMethod\": {}, ";
