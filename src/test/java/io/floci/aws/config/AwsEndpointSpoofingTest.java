@@ -86,6 +86,16 @@ class AwsEndpointSpoofingTest {
     }
 
     @Test
+    void warnsWhenTheCertificateNamesAnotherRegionsEcrApiHost() {
+        TlsHostnameContributor.ConfigLookup unset = lookup(Map.of());
+        TlsHostnameContributor.ConfigLookup set = lookup(Map.of("floci.default-region", "eu-west-1"));
+        assertTrue(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", true, unset));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", true, set));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("us-east-1", true, unset));
+        assertFalse(AwsEndpointSpoofing.shouldWarnRegionInvisibleToTls("eu-west-1", false, unset));
+    }
+
+    @Test
     void certificateSansNameTheEksIssuerHostUnderEachRegionsOwnSuffix() {
         List<String> sans = AwsEndpointSpoofing.certificateSans();
         assertTrue(sans.contains("oidc.eks.eu-west-1.amazonaws.com"));

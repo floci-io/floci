@@ -223,7 +223,7 @@ Combine it with `FLOCI_TLS_ENABLED=true` so hardcoded `https://` endpoints work 
 - the TLS proxy already serves HTTPS on port 443, where those clients connect;
 - the generated self-signed certificate additionally covers each of those suffixes and `*.<region>.<suffix>` for every published region, plus the multi-label and S3 endpoint forms and each region's EKS OIDC issuer host `oidc.eks.<region>.<suffix>` and the ECR API host `api.ecr.<region>.<suffix>` of `FLOCI_DEFAULT_REGION` (flipping the flag regenerates the certificate).
 
-With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there.
+With TLS, set `FLOCI_DNS_SPOOF_AWS_ENDPOINTS` as an environment variable (or `-Dfloci.dns.spoof-aws-endpoints=true`), because the certificate generator does not read `application.yml`; Floci logs a warning at startup if the flag is only set there. The same holds for `FLOCI_DEFAULT_REGION`, which picks the ECR API host the certificate names.
 
 ### Floci running natively
 

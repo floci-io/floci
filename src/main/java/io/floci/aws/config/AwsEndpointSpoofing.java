@@ -106,7 +106,17 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      * published region takes the certificate message past the 32 KiB a Java client accepts.
      */
     private static String ecrApiHost(ConfigLookup config) {
-        return AwsEndpoints.host("api.ecr", config.get(DEFAULT_REGION_PROPERTY).orElse(DEFAULT_REGION));
+        return AwsEndpoints.host("api.ecr", certificateRegion(config));
+    }
+
+    /** The default region as the certificate generator reads it, which cannot see application.yml. */
+    private static String certificateRegion(ConfigLookup config) {
+        return config.get(DEFAULT_REGION_PROPERTY).orElse(DEFAULT_REGION);
+    }
+
+    /** Whether TLS is on and the certificate names the ECR API host of another region than {@code defaultRegion}. */
+    static boolean shouldWarnRegionInvisibleToTls(String defaultRegion, boolean tlsEnabled, ConfigLookup config) {
+        return tlsEnabled && !certificateRegion(config).equals(defaultRegion);
     }
 
     /**
