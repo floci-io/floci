@@ -1669,7 +1669,7 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
     void markLegacyProvisionedRoles() {
         int marked = 0;
         for (AccountAwareStorageBackend.AccountEntry<PermissionSetProvisioning> entry
-                : AccountAwareStorageBackend.entriesInEveryAccount(permissionSetProvisionings, defaultAccountId,
+                : AccountAwareStorageBackend.entriesOnceInEveryAccount(permissionSetProvisionings, defaultAccountId,
                         key -> true)) {
             PermissionSetProvisioning provisioning = entry.value();
             try {
@@ -2168,7 +2168,8 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
             if (permissionSetArn.equals(provisioning.permissionSetArn())) {
                 permissionSetProvisionings.put(permissionSetArn + "::" + provisioning.accountId(),
                         new PermissionSetProvisioning(permissionSetArn, provisioning.accountId(),
-                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn()));
+                                "LATEST_PERMISSION_SET_NOT_PROVISIONED", provisioning.roleArn(),
+                                provisioning.roleId()));
             }
         }
     }
