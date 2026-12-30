@@ -14,6 +14,7 @@ import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.dsql.DsqlService;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.s3.S3Service;
 
@@ -73,7 +74,8 @@ public record AmplifyGen3TestService(AmplifyGen3Service gen3, Gen3Domains domain
         return new Gen3Integrations(gen3, connect, s3, dsql, bedrock, regions, JacksonConfig.jsonMapper(), clock);
     }
 
-    public Gen3NetworkConnectors connectors(Ec2Service ec2, RegionResolver regions, Clock clock) {
-        return new Gen3NetworkConnectors(gen3, connect, ec2, regions, JacksonConfig.jsonMapper(), clock);
+    public Gen3NetworkConnectors connectors(Ec2Service ec2, ServiceRoleAuthorizer roles, RegionResolver regions,
+                                            Clock clock) {
+        return new Gen3NetworkConnectors(gen3, connect, ec2, roles, regions, JacksonConfig.jsonMapper(), clock);
     }
 }

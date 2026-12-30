@@ -2,17 +2,16 @@ package io.floci.aws.services.amplifygen3;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.amplify.AmplifyJobStore;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.aws.services.amplify.SiteServers;
 import io.floci.aws.services.amplify.SiteServers.Program;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
-import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
@@ -25,13 +24,11 @@ public class Gen3Servers {
     private static final Set<String> RUNTIME_SCOPES = Set.of("RUNTIME", "ALL");
 
     private final SiteServers servers;
-    private final LaunchedContainerAwsEnv awsEnv;
     private final EmulatorConfig config;
 
     @Inject
-    public Gen3Servers(SiteServers servers, LaunchedContainerAwsEnv awsEnv, EmulatorConfig config) {
+    public Gen3Servers(SiteServers servers, EmulatorConfig config) {
         this.servers = servers;
-        this.awsEnv = awsEnv;
         this.config = config;
     }
 
@@ -46,7 +43,9 @@ public class Gen3Servers {
                 deployment.region(), deployment.appName() + "/" + deployment.environmentName() + "/" + deployment.id()
                         + "/" + name, deployment.arn(),
                 // What a build made with native modules runs in the image it was built in.
-                config.services().amplifygen3().buildImage(), environment(deployment), server.entrypoint(),
+                config.services().amplifygen3().buildImage(),
+                deployment.role() == null ? null : roleOf(deployment, deployment.role().sessionPolicy()),
+                environment(deployment), server.entrypoint(),
                 AmplifyJobStore.bucket(deployment.accountId(), deployment.region()),
                 Gen3DeploymentStore.siteFolder(deployment) + server.folder(), logGroup(deployment),
                 deployment.id() + "/" + name), deployed);
@@ -56,9 +55,14 @@ public class Gen3Servers {
         return servers.hasExited(server);
     }
 
-    private List<String> environment(Gen3Deployment deployment) {
-        List<String> environment = new ArrayList<>(awsEnv.sdkBaselineEnv(deployment.region(), Optional.empty(),
-                Optional.empty(), deployment.accountId()));
+    /** The role of {@code deployment}, limited to {@code sessionPolicy} unless that is null, as a build's is not. */
+    static Role roleOf(Gen3Deployment deployment, String sessionPolicy) {
+        return new Role(AmplifyGen3Service.SERVICE, deployment.role().arn(), deployment.role().sourceArn(),
+                deployment.accountId(), deployment.id(), sessionPolicy);
+    }
+
+    private static List<String> environment(Gen3Deployment deployment) {
+        List<String> environment = new ArrayList<>();
         deployment.variables().forEach((name, variable) -> {
             if (variable.scope() == null || RUNTIME_SCOPES.contains(variable.scope())) {
                 environment.add(name + "=" + variable.value());

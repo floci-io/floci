@@ -294,8 +294,8 @@ class AmplifyBuilderTest {
     private static AmplifyBuilder builder(ContainerLifecycleManager containers) {
         DockerClient docker = mock(DockerClient.class);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        return new AmplifyBuilder(new BuildContainers(docker, docker, mock(ContainerBuilder.class), containers, config),
-                docker, config);
+        return new AmplifyBuilder(new BuildContainers(docker, docker, mock(ContainerBuilder.class), containers,
+                mock(RoleCredentials.class), config), docker, config);
     }
 
     private static Job job() {
@@ -304,7 +304,7 @@ class AmplifyBuilderTest {
     }
 
     private static Request request(Job job, String repository) {
-        return new Request(job, repository, null, Optional.empty(), Map.of(), Duration.ofMinutes(5));
+        return new Request(job, repository, null, Optional.empty(), Map.of(), null, Duration.ofMinutes(5));
     }
 
     private String run(int exitCode, String buildSpec) throws Exception {

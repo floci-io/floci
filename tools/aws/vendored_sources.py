@@ -13,8 +13,11 @@ A source that cannot be read fails with status 2, so a caller tells an unreachab
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -32,6 +35,10 @@ RETRY_STATUSES = (429, 502, 503, 504)
 ATTEMPTS = 6
 WAIT_LIMIT_SECONDS = 120.0
 
+# The variable naming a directory in which the checks of one run keep the pages they read, so that one does not ask AWS
+# for a page another has read. The CI job sets it to a directory of its own. Unset, each page is asked for.
+PAGES_VARIABLE = "FLOCI_AWS_PAGES"
+
 
 def asked_again_when_refused(error: OSError) -> bool:
     """Whether a failure is one a page is asked for again after: an answer with one of RETRY_STATUSES, or a connection
@@ -45,6 +52,32 @@ def fetch_bytes(url: str, agent: str = "floci-tools", *, headers: dict[str, str]
                 attempts: int = ATTEMPTS, retry: Callable[[OSError], bool] = asked_again_when_refused,
                 timeout: float = 60, opener: Callable | None = None, sleep: Callable[[float], None] | None = None,
                 now: Callable[[], float] | None = None) -> bytes:
+    """The page at `url`: the one an earlier check of the run has kept (PAGES_VARIABLE), or else asked for (`_ask`)."""
+    kept = _kept_page(url, agent, headers)
+    if kept is not None and kept.exists():
+        return kept.read_bytes()
+    page = _ask(url, agent, headers, attempts, retry, timeout, opener, sleep, now)
+    if kept is not None:
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        # Renamed into place, so that a check running at the same time never reads half a page.
+        with tempfile.NamedTemporaryFile(dir=kept.parent, delete=False) as written:
+            written.write(page)
+        os.replace(written.name, kept)
+    return page
+
+
+def _kept_page(url: str, agent: str, headers: dict[str, str] | None) -> Path | None:
+    """Where the page is kept, named by all that a request for it says, or None when pages are not kept."""
+    directory = os.environ.get(PAGES_VARIABLE)
+    if not directory:
+        return None
+    request = json.dumps([url, agent, sorted((headers or {}).items())])
+    return Path(directory) / hashlib.sha256(request.encode("utf-8")).hexdigest()
+
+
+def _ask(url: str, agent: str, headers: dict[str, str] | None, attempts: int, retry: Callable[[OSError], bool],
+         timeout: float, opener: Callable | None, sleep: Callable[[float], None] | None,
+         now: Callable[[], float] | None) -> bytes:
     """The page at `url`, asked for again within `attempts` tries and the bounds above, while `retry` says so for its
     failure. Any other failure is raised at once, and so is the last one once the tries or the bounds are spent. A
     Retry-After is read for RETRY_STATUSES only; any other retried failure waits as the backoff says."""

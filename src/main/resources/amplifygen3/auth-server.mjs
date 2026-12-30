@@ -50,6 +50,8 @@ const WRONG_CODES_MILLIS = 900_000;
 const ADMIN = `${BASE_PATH}/admin/`;
 /** Set by Floci on a request that was signed with AWS credentials, which acts for no user. */
 const SIGNED = 'x-signed';
+/** Floci's, on each request. A server that was started without one takes any. */
+const KEY = 'x-floci-key';
 const MAX_PAGE = 1000;
 const MAX_OFFSET = 1_000_000;
 /** The routes that create or use a passkey. */
@@ -935,6 +937,10 @@ async function serve(request, response) {
   if (request.url === '/health') {
     return answer(response, 200, { status: 'ok', name: 'better-auth', version: VERSION, contract: '1' });
   }
+  if (process.env.FLOCI_KEY && request.headers[KEY] !== process.env.FLOCI_KEY) {
+    return answer(response, 403, { code: 'FORBIDDEN' });
+  }
+  delete request.headers[KEY];
   const [, id, path = '', query = ''] = ROUTE.exec(request.url) ?? [];
   if (!id) {
     return answer(response, 404, { code: 'NOT_FOUND' });

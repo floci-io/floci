@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.amplifygen3.AmplifyGen3Service;
@@ -103,7 +104,7 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
         body.set("Tags", MAPPER.valueToTree(tags));
         AmplifyGen3CfnProvisioner.handled(type, name, () -> {
             if (CONNECTOR.equals(type)) {
-                describe(r, connectors.create(body, ctx.region()));
+                settled(r, connectors.create(body, ctx.region()));
             } else {
                 describe(r, integrations.create(body, ctx.region()));
             }
@@ -143,7 +144,7 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
                     if (before instanceof Gen3Integration integration) {
                         describe(r, integrations.update(name, withDropped(integration, body), named.region()));
                     } else {
-                        describe(r, connectors.update(name, body, named.region()));
+                        settled(r, connectors.update(name, body, named.region()));
                     }
                     CfnRollback.reconcileTags(gen3.listTags(named.region(), id).keySet(), tags,
                             dropped -> gen3.untagResource(named.region(), id, dropped),
@@ -174,6 +175,14 @@ public class AmplifyGen3ConnectCfnProvisioner implements CfnResourceProvisioner 
             request.set("RemoveEnvironmentVariableKeys", removed);
         }
         return request;
+    }
+
+    /** Describes a connector that was created or changed, and fails the resource when that failed. */
+    private static void settled(StackResource r, Gen3NetworkConnector connector) {
+        describe(r, connector);
+        if (connector.failure() != null) {
+            throw new AwsException("NotStabilized", connector.failure(), 400);
+        }
     }
 
     private static void describe(StackResource r, Gen3NetworkConnector connector) {

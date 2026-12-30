@@ -1,0 +1,1050 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/waf/latest/developerguide/security_iam_service-with-iam.md",
+      "https://docs.aws.amazon.com/amplify/hosting/userguide/amplify-waf-configuration.md"
+    ],
+    "fetcher": "tools/aws/fetch_wafv2_association_permissions.py",
+    "retrieved": "2026-12-29",
+    "note": "The policy statements AWS WAF's operations on the association of a web ACL need for each type of resource, from the AWS WAF developer guide, and the actions the association with an app of Amplify Hosting needs, from its user guide."
+  },
+  "operations": {
+    "AssociateWebACL": [
+      {
+        "type": "Amazon API Gateway REST API",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "apigateway:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:apigateway:*::/restapis/*/stages/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Application Load Balancer",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:elasticloadbalancing:*:{{account-id}}:loadbalancer/app/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:CreateWebACLAssociation"
+                ],
+                "resources": [
+                  "arn:aws:elasticloadbalancing:*:{{account-id}}:loadbalancer/app/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Elastic Load Balancing for Envoy proxy",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:CreateProxyWafAssociation"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Amplify Gen 3 application",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL",
+                  "wafv2:GetPermissionPolicy",
+                  "wafv2:PutPermissionPolicy"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:us-east-1:{{account-id}}:global/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "amplifygen3:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:amplifygen3:{{region}}:{{account-id}}:app/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS AppSync GraphQL API",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "appsync:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:appsync:*:{{account-id}}:apis/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:region:account-id:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "appsync:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:appsync:*:account-id:apis/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Cognito user pool",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "cognito-idp:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:cognito-idp:*:{{account-id}}:userpool/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS App Runner service",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "apprunner:AssociateWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:apprunner:*:{{account-id}}:service/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Bedrock AgentCore Gateway",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock-agentcore:GatewayAssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:bedrock-agentcore:*:{{account-id}}:gateway/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Verified Access instance",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:AssociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "ec2:AssociateVerifiedAccessInstanceWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:ec2:*:{{account-id}}:verified-access-instance/*"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "DisassociateWebACL": [
+      {
+        "type": "Amazon API Gateway REST API",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "apigateway:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:apigateway:*::/restapis/*/stages/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Application Load Balancer",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "elasticloadbalancing:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:elasticloadbalancing:*:{{account-id}}:loadbalancer/app/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:DeleteWebACLAssociation"
+                ],
+                "resources": [
+                  "arn:aws:elasticloadbalancing:*:{{account-id}}:loadbalancer/app/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Elastic Load Balancing for Envoy proxy",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:DeleteProxyWafAssociation"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Amplify Gen 3 application",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL",
+                  "wafv2:GetPermissionPolicy",
+                  "wafv2:PutPermissionPolicy"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:us-east-1:{{account-id}}:global/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "amplifygen3:DisassociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:amplifygen3:{{region}}:{{account-id}}:app/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS AppSync GraphQL API",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "appsync:SetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:appsync:*:{{account-id}}:apis/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "appsync:DisassociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:appsync:*:account-id:apis/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Cognito user pool",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "cognito-idp:DisassociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:cognito-idp:*:{{account-id}}:userpool/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS App Runner service",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "apprunner:DisassociateWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:apprunner:*:{{account-id}}:service/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Bedrock AgentCore Gateway",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock-agentcore:GatewayDisassociateWebACL"
+                ],
+                "resources": [
+                  "arn:aws:bedrock-agentcore:*:{{account-id}}:gateway/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Verified Access instance",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:DisassociateWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              },
+              {
+                "actions": [
+                  "ec2:DisassociateVerifiedAccessInstanceWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:ec2:*:{{account-id}}:verified-access-instance/*"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "GetWebACLForResource": [
+      {
+        "type": "Amazon API Gateway REST API",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Application Load Balancer",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:GetLoadBalancerWebACL"
+                ],
+                "resources": [
+                  "arn:aws:elasticloadbalancing:*:{{account-id}}:loadbalancer/app/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Elastic Load Balancing for Envoy proxy",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:GetProxyWafAssociation"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Amplify Gen 3 application",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:us-east-1:{{account-id}}:global/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "amplifygen3:GetWebACLForResource"
+                ],
+                "resources": [
+                  "arn:aws:amplifygen3:{{region}}:{{account-id}}:app/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS AppSync GraphQL API",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "appsync:GetWebACLForResource"
+                ],
+                "resources": [
+                  "arn:aws:appsync:*:{{account-id}}:apis/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Cognito user pool",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "cognito-idp:GetWebACLForResource"
+                ],
+                "resources": [
+                  "arn:aws:cognito-idp:*:{{account-id}}:userpool/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS App Runner service",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "apprunner:DescribeWebAclForService"
+                ],
+                "resources": [
+                  "arn:aws:apprunner:*:{{account-id}}:service/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Bedrock AgentCore Gateway",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock-agentcore:GatewayGetWebACLForResource"
+                ],
+                "resources": [
+                  "arn:aws:bedrock-agentcore:*:{{account-id}}:gateway/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Verified Access instance",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:GetWebACLForResource",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "ec2:GetVerifiedAccessInstanceWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:ec2:*:{{account-id}}:verified-access-instance/*"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "ListResourcesForWebACL": [
+      {
+        "type": "Amazon API Gateway REST API",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Application Load Balancer",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:DescribeWebACLAssociation"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Elastic Load Balancing for Envoy proxy",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "elasticloadbalancing:ListProxyWafAssociations"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Amplify Gen 3 application",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL",
+                  "wafv2:GetWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:us-east-1:{{account-id}}:global/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "amplifygen3:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS AppSync GraphQL API",
+        "settings": [
+          {
+            "setting": "Old Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              }
+            ]
+          },
+          {
+            "setting": "New Permission Setting",
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "appsync:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Cognito user pool",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "cognito-idp:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:cognito-idp:*:{{account-id}}:userpool/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS App Runner service",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "apprunner:ListAssociatedServicesForWebAcl"
+                ],
+                "resources": [
+                  "arn:aws:apprunner:*:{{account-id}}:service/*/*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "Amazon Bedrock AgentCore Gateway",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "bedrock-agentcore:GatewayListResourcesForWebACL"
+                ],
+                "resources": [
+                  "*"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "AWS Verified Access instance",
+        "settings": [
+          {
+            "statements": [
+              {
+                "actions": [
+                  "wafv2:ListResourcesForWebACL"
+                ],
+                "resources": [
+                  "arn:aws:wafv2:{{region}}:{{account-id}}:regional/webacl/*/*"
+                ]
+              },
+              {
+                "actions": [
+                  "ec2:DescribeVerifiedAccessInstanceWebAclAssociations"
+                ],
+                "resources": [
+                  "arn:aws:ec2:*:{{account-id}}:verified-access-instance/*"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "association": {
+    "page": "https://docs.aws.amazon.com/amplify/hosting/userguide/amplify-waf-configuration.md",
+    "actions": [
+      "amplify:AssociateWebACL",
+      "wafv2:AssociateWebACL",
+      "wafv2:PutPermissionPolicy",
+      "wafv2:GetPermissionPolicy"
+    ]
+  }
+}

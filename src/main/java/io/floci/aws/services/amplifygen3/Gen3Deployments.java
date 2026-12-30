@@ -12,6 +12,7 @@ import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
+import io.floci.aws.services.amplify.RoleCredentials;
 import io.floci.aws.services.amplifygen3.model.Gen3Branch;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment;
 import io.floci.aws.services.amplifygen3.model.Gen3Deployment.Backend;
@@ -68,6 +69,8 @@ public class Gen3Deployments implements Resettable {
     private final Gen3Builder builder;
     private final BuildContainers containers;
     private final Gen3Servers servers;
+    private final Gen3SessionPolicies policies;
+    private final RoleCredentials credentials;
     private final AmplifyJobStore buckets;
     private final AmplifySiteFiles siteFiles;
     private final RegionResolver regionResolver;
@@ -84,17 +87,20 @@ public class Gen3Deployments implements Resettable {
     public Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                            Gen3Branches branches, Gen3ApiKeys keys, Gen3Migrations migrations, Gen3Site site,
                            TlsCertificateManager certificates, Gen3SourceUploads uploads, Gen3Builder builder,
-                           BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
-                           AmplifySiteFiles siteFiles, RegionResolver regionResolver, Clock clock) {
+                           BuildContainers containers, Gen3Servers servers, Gen3SessionPolicies policies,
+                           RoleCredentials credentials, AmplifyJobStore buckets, AmplifySiteFiles siteFiles,
+                           RegionResolver regionResolver, Clock clock) {
         this(gen3, deployments, aliases, branches, keys, migrations, site, certificates, uploads, builder, containers,
-                servers, buckets, siteFiles, regionResolver, clock, task -> Thread.ofVirtual().start(task));
+                servers, policies, credentials, buckets, siteFiles, regionResolver, clock,
+                task -> Thread.ofVirtual().start(task));
     }
 
     Gen3Deployments(AmplifyGen3Service gen3, Gen3DeploymentStore deployments, Gen3Aliases aliases,
                     Gen3Branches branches, Gen3ApiKeys keys, Gen3Migrations migrations, Gen3Site site,
                     TlsCertificateManager certificates, Gen3SourceUploads uploads, Gen3Builder builder,
-                    BuildContainers containers, Gen3Servers servers, AmplifyJobStore buckets,
-                    AmplifySiteFiles siteFiles, RegionResolver regionResolver, Clock clock, Executor workers) {
+                    BuildContainers containers, Gen3Servers servers, Gen3SessionPolicies policies,
+                    RoleCredentials credentials, AmplifyJobStore buckets, AmplifySiteFiles siteFiles,
+                    RegionResolver regionResolver, Clock clock, Executor workers) {
         this.gen3 = gen3;
         this.deployments = deployments;
         this.aliases = aliases;
@@ -107,6 +113,8 @@ public class Gen3Deployments implements Resettable {
         this.builder = builder;
         this.containers = containers;
         this.servers = servers;
+        this.policies = policies;
+        this.credentials = credentials;
         this.buckets = buckets;
         this.siteFiles = siteFiles;
         this.regionResolver = regionResolver;
@@ -131,13 +139,13 @@ public class Gen3Deployments implements Resettable {
                 source.isObject() ? source.get("SourceType").stringValue() : Gen3Deployment.SOURCE_CODE,
                 request.path("Description").stringValue(null), AmplifyGen3Service.tags(request), repository,
                 request.path("BranchArn").stringValue(null),
-                "CREATE_NEW".equals(request.path("PublishableKeyAction").stringValue(null)), region);
+                "CREATE_NEW".equals(request.path("PublishableKeyAction").stringValue(null)), true, region);
     }
 
     /** Deploys a commit that a Git provider told of. */
     Gen3Deployment create(String appName, String environmentName, GitSource commit, String region) {
         return create(appName, environmentName, null, Gen3Deployment.SOURCE_CODE, null, Map.of(), commit, null,
-                false, region);
+                false, false, region);
     }
 
     /** What is not deployed yet of a pull request gets no URL any more. Called with the service's lock. */
@@ -149,9 +157,13 @@ public class Gen3Deployments implements Resettable {
         aliases.closed(region, appName, environmentName, pullRequest);
     }
 
+    /**
+     * @param refused whether a role that Amplify cannot assume refuses the deployment. One that no caller waits for
+     *                fails with it.
+     */
     private Gen3Deployment create(String appName, String environmentName, String uploadId, String sourceType,
                                   String description, Map<String, String> tags, GitSource repository,
-                                  String branchArn, boolean newKey, String region) {
+                                  String branchArn, boolean newKey, boolean refused, String region) {
         Gen3Environment environment = gen3.requireEnvironment(appName, environmentName, region);
         Backend backend = branches.backendOf(appName, environment, branchArn, newKey, region);
         String id = newId(region, appName, environmentName);
@@ -159,7 +171,12 @@ public class Gen3Deployments implements Resettable {
                 environment.arn() + "/deployment/" + id, uploadId,
                 sourceType, description, tags, gen3.deployedVariables(environment, region),
                 Gen3Deployment.QUEUED, null, null, now(), null, null, null, null, repository,
-                backend);
+                backend, policies.roleOf(environment, backend != null, region));
+        if (refused) {
+            credentials.refusal(Gen3Servers.roleOf(created, null)).ifPresent(reason -> {
+                throw new AwsException("RoleNotAssumableException", reason, 409);
+            });
+        }
         List<String> hosts = new ArrayList<>(Gen3Site.LOCAL_HOSTS);
         if (backend != null) {
             hosts.addAll(branches.certificateHosts());
@@ -286,12 +303,28 @@ public class Gen3Deployments implements Resettable {
         }
     }
 
+    private void checkRole(Gen3Deployment deployment) throws Gen3Builder.BuildException {
+        if (deployment.role() == null) {
+            return;
+        }
+        Optional<String> refusal = credentials.refusal(Gen3Servers.roleOf(deployment, null));
+        if (refusal.isPresent()) {
+            throw new Gen3Builder.BuildException("ROLE_NOT_ASSUMABLE", refusal.get(), null);
+        }
+        // AWS documents that the deployment fails, but not with what code.
+        if (Gen3SessionPolicies.tooLarge(deployment.role())) {
+            throw new Gen3Builder.BuildException("BINDING_RESOLUTION_FAILED", "The session policy of the deployment is "
+                    + "larger than " + Gen3SessionPolicies.MAX_BYTES + " bytes. Disconnect an integration.", null);
+        }
+    }
+
     /** Answers the deployment to go on with. */
     private Optional<Gen3Deployment> deploy(Gen3Deployment deployment, int generation) {
         String status = Gen3Deployment.FAILED;
         String reason;
         String code;
         try {
+            checkRole(deployment);
             Gen3Branch branch = deployment.backend() == null ? null
                     : branches.use(deployment, name -> onBranch(deployment, name));
             Gen3Deployment running = branch == null ? deployment : bind(deployment, branch);

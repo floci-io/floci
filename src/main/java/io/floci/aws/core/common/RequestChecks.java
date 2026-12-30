@@ -213,7 +213,8 @@ public final class RequestChecks {
      * label of a URI is none the request sets, and a value only a copy's source or the caller carries is none either,
      * nor is one a resource's record holds ({@link IamAuthorizedActions.Companion#held}), or what a companion's own
      * service asks another for on what one holds ({@link IamAuthorizedActions.Companion#forwarded}), which only the
-     * filter reads.
+     * filter reads. A companion that another action may stand in for ({@link IamAuthorizedActions.Companion#or}) gives
+     * a check of each, any one of which will do.
      */
     private static List<Check> companionChecks(String operation, SentRequest request,
                                                List<Map<String, List<String>>> contexts, List<String> resources,
@@ -229,7 +230,7 @@ public final class RequestChecks {
                 continue;
             }
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()
-                    || companion.held() != null || !setIn(companion, request)) {
+                    || companion.held() != null || !setIn(operation, companion, request)) {
                 continue;
             }
             Map<String, List<String>> keys = new LinkedHashMap<>();
@@ -239,8 +240,11 @@ public final class RequestChecks {
                     keys.put(key, values);
                 }
             });
+            boolean oneOf = !companion.or().isEmpty();
+            List<String> actions = new ArrayList<>(List.of(companion.action()));
+            actions.addAll(companion.or());
             if (companion.anyResource()) {
-                checks.add(new Check(companion.action(), "*", Map.copyOf(keys)));
+                actions.forEach(action -> checks.add(new Check(action, "*", Map.copyOf(keys), null, oneOf)));
                 continue;
             }
             if (companion.checkedInRegions()) {
@@ -263,7 +267,8 @@ public final class RequestChecks {
                     : RequestResources.ofTypes(operation, companion.types(), resources, request, partition,
                             region, accountId);
             for (String resource : on) {
-                contexts.forEach(context -> checks.add(new Check(companion.action(), resource, Map.copyOf(context))));
+                contexts.forEach(context -> actions.forEach(action ->
+                        checks.add(new Check(action, resource, Map.copyOf(context), null, oneOf))));
             }
         }
         return checks;
@@ -273,9 +278,13 @@ public final class RequestChecks {
      * Whether {@code request} sets what {@code companion} is needed for, as the filter reads a request; a member sent
      * in a header is no member of it.
      */
-    private static boolean setIn(IamAuthorizedActions.Companion companion, SentRequest request) {
+    private static boolean setIn(String operation, IamAuthorizedActions.Companion companion, SentRequest request) {
         if (companion.always()) {
             return true;
+        }
+        if (!companion.memberTypes().isEmpty()) {
+            return !RequestResources.namedIn(operation, companion.memberTypes(), List.of(companion.member()), request)
+                    .isEmpty();
         }
         return companion.readsPath() ? companion.givenIn(request.values(companion.member()))
                 : !companion.values().isEmpty() ? companion.setTo(request.values(companion.member()))

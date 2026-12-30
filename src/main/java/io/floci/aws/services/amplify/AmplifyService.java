@@ -21,6 +21,7 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.AutoBranchCreationConfig;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
@@ -53,12 +54,14 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Amplify Hosting's apps, branches, webhooks and backend environments, kept per account and Region. */
 @ApplicationScoped
@@ -114,6 +117,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     private final RegionResolver regionResolver;
     private final TlsCertificateManager certificates;
     private final WafV2Service waf;
+    private final RoleCredentials credentials;
     // Taken before a Region's lock, never inside it.
     private final Object pinLock = new Object();
     private final StripedLocks locks = new StripedLocks(64);
@@ -122,20 +126,20 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     @Inject
     public AmplifyService(StorageFactory storageFactory, AmplifyJobStore jobs, AmplifyVisits visits,
                           AmplifyDomainStore domains, RegionResolver regionResolver,
-                          TlsCertificateManager certificates, WafV2Service waf) {
+                          TlsCertificateManager certificates, WafV2Service waf, RoleCredentials credentials) {
         this(storageFactory.create(SERVICE, "amplify-apps.json", new TypeReference<Map<String, App>>() {}),
                 storageFactory.create(SERVICE, "amplify-branches.json", new TypeReference<Map<String, Branch>>() {}),
                 storageFactory.create(SERVICE, "amplify-webhooks.json", new TypeReference<Map<String, Webhook>>() {}),
                 storageFactory.create(SERVICE, "amplify-backend-environments.json",
                         new TypeReference<Map<String, BackendEnvironment>>() {}),
-                jobs, visits, domains, regionResolver, certificates, waf);
+                jobs, visits, domains, regionResolver, certificates, waf, credentials);
     }
 
     AmplifyService(AccountAwareStorageBackend<App> apps, AccountAwareStorageBackend<Branch> branches,
                    AccountAwareStorageBackend<Webhook> webhooks,
                    AccountAwareStorageBackend<BackendEnvironment> environments, AmplifyJobStore jobs,
                    AmplifyVisits visits, AmplifyDomainStore domains, RegionResolver regionResolver,
-                   TlsCertificateManager certificates, WafV2Service waf) {
+                   TlsCertificateManager certificates, WafV2Service waf, RoleCredentials credentials) {
         this.apps = apps;
         this.branches = branches;
         this.webhooks = webhooks;
@@ -146,6 +150,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         this.regionResolver = regionResolver;
         this.certificates = certificates;
         this.waf = waf;
+        this.credentials = credentials;
     }
 
     // ------------------------------------------------------------------ apps
@@ -194,6 +199,8 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
             app.setDefaultDomain(appId + "." + DEFAULT_DOMAIN);
             app.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             app.setUpdateTime(app.getCreateTime());
+            checkRole(app.getIamServiceRoleArn(), branchArns(app, region));
+            checkRole(app.getComputeRoleArn(), branchArns(app, region));
             apps.put(appKey(region, appId), app);
             return keepingToken(body, app, region);
         }
@@ -213,12 +220,66 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
     public App updateApp(String appId, JsonNode body, String region) {
         AmplifyRequestShapes.check("UpdateApp", identified(body).put("appId", appId));
         synchronized (lock(region)) {
-            App app = read(changes("UpdateApp", body), copy(requireApp(appId, region), App.class));
+            App before = requireApp(appId, region);
+            App app = read(changes("UpdateApp", body), copy(before, App.class));
             settle(app);
+            if (body.hasNonNull("iamServiceRoleArn")) {
+                checkRole(app.getIamServiceRoleArn(), branchArns(app, region));
+            }
+            if (body.hasNonNull("computeRoleArn")) {
+                checkRole(app.getComputeRoleArn(), branchArns(app, region));
+            }
             app.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
             apps.put(appKey(region, appId), app);
+            if (!Objects.equals(before.getComputeRoleArn(), app.getComputeRoleArn())) {
+                jobs.stopServers(region, appId, branch -> true);
+            }
             return keepingToken(body, app, region);
         }
+    }
+
+    /**
+     * Refuses a role that Amplify cannot assume: "If the trust relationship isn't defined correctly, you will get an
+     * error when you try to add the role" (Amplify Hosting User Guide, "Adding an SSR Compute role"). The guide does
+     * not give the error.
+     *
+     * @param branchArns the branches it is for, one of which is enough
+     */
+    private void checkRole(String roleArn, Stream<String> branchArns) {
+        if (roleArn == null || roleArn.isEmpty()) {
+            return;
+        }
+        List<Optional<String>> refusals = branchArns
+                .map(branchArn -> credentials.refusal(role(roleArn, branchArn, "check"))).toList();
+        if (refusals.stream().allMatch(Optional::isPresent)) {
+            throw badRequest("Amplify cannot assume the role: " + refusals.getLast().orElseThrow());
+        }
+    }
+
+    /**
+     * The branches of the app, and any it may get. "The value of {@code aws:SourceArn} must be the branch ARN of the
+     * Amplify app" (Amplify Hosting User Guide, "Cross-service confused deputy prevention").
+     */
+    private Stream<String> branchArns(App app, String region) {
+        return Stream.concat(inRegion(branches, appPrefix(region, app.getAppId())).stream().map(Branch::getBranchArn),
+                Stream.of(app.getAppArn() + "/branches/*"));
+    }
+
+    private static Role role(String arn, String sourceArn, String sessionName) {
+        return arn == null || arn.isEmpty() ? null : new Role(SERVICE, arn, sourceArn,
+                AwsArnUtils.parse(sourceArn).accountId(), sessionName, null);
+    }
+
+    /** What builds of the branch call AWS as, or null for an app without a service role. */
+    static Role serviceRole(App app, Branch branch) {
+        return role(app.getIamServiceRoleArn(), branch.getBranchArn(), "AmplifyBuild-" + app.getAppId());
+    }
+
+    /** What the server of the branch calls AWS as: its own compute role, or else the app's, or null for neither. */
+    static Role computeRole(HostedBranch hosted) {
+        String own = hosted.branch().getComputeRoleArn();
+        return role(own == null || own.isEmpty() ? hosted.app().getComputeRoleArn() : own,
+                hosted.branch().getBranchArn(), "AmplifyCompute-" + hosted.app().getAppId());
     }
 
     /** Puts {@code prior} back in place of what an update made of it. */
@@ -409,6 +470,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
                         + MAX_BRANCHES_PER_APP + ".");
             }
             branch.setBranchArn(app.getAppArn() + "/branches/" + name);
+            checkRole(branch.getComputeRoleArn(), Stream.of(branch.getBranchArn()));
             branch.setCreateTime(EpochSeconds.fromInstant(Instant.now()));
             branch.setUpdateTime(branch.getCreateTime());
             branches.put(inAppKey(region, appId, name), branch);
@@ -445,10 +507,17 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         synchronized (lock(region)) {
             ObjectNode changes = changes("UpdateBranch", body);
             changes.remove("branchName");
-            Branch branch = read(changes, copy(requireBranch(appId, branchName, region), Branch.class));
+            Branch before = requireBranch(appId, branchName, region);
+            Branch branch = read(changes, copy(before, Branch.class));
             settle(branch);
+            if (body.hasNonNull("computeRoleArn")) {
+                checkRole(branch.getComputeRoleArn(), Stream.of(branch.getBranchArn()));
+            }
             branch.setUpdateTime(EpochSeconds.fromInstant(Instant.now()));
             branches.put(inAppKey(region, appId, branchName), branch);
+            if (!Objects.equals(before.getComputeRoleArn(), branch.getComputeRoleArn())) {
+                jobs.stopServers(region, appId, branchName::equals);
+            }
             return branch;
         }
     }
@@ -693,7 +762,7 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
         return tagsOf(served(region, arn)).orElseThrow(() -> resourceNotFound(arn));
     }
 
-    /** The tags of the app, branch or webhook {@code arn} names, empty when there is none. */
+    /** The tags of the app, branch or webhook {@code arn} names, of any account, empty when there is none. */
     Map<String, String> storedTags(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!regionResolver.partitionForRegion(parsed.region()).equals(parsed.partition())) {
@@ -747,17 +816,18 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
      * What an ARN names: a webhook when {@code webhookId} is set, else a branch when {@code branchName} is, else an
      * app. A webhook's {@code appId} is null in the form of its ARN that names no app.
      */
-    private record Tagged(String region, String appId, String branchName, String webhookId) {
+    private record Tagged(String accountId, String region, String appId, String branchName, String webhookId) {
     }
 
     private static Optional<Tagged> tagged(AwsArnUtils.Arn arn) {
         Matcher webhook = WEBHOOK.matcher(arn.resource());
         if (webhook.matches()) {
-            return Optional.of(new Tagged(arn.region(), webhook.group(1), null, webhook.group(2)));
+            return Optional.of(new Tagged(arn.accountId(), arn.region(), webhook.group(1), null, webhook.group(2)));
         }
         Matcher resource = TAGGABLE.matcher(arn.resource());
         return resource.matches()
-                ? Optional.of(new Tagged(arn.region(), resource.group(1), resource.group(2), null))
+                ? Optional.of(new Tagged(arn.accountId(), arn.region(), resource.group(1), resource.group(2),
+                        null))
                 : Optional.empty();
     }
 
@@ -773,13 +843,14 @@ public class AmplifyService implements AccountPurgeable, Resettable, TagHandler 
 
     private Optional<Map<String, String>> tagsOf(Tagged tagged) {
         if (tagged.webhookId() != null) {
-            return webhooks.get(webhookKey(tagged.region(), tagged.webhookId()))
+            return webhooks.getForAccount(tagged.accountId(), webhookKey(tagged.region(), tagged.webhookId()))
                     .filter(webhook -> tagged.appId() == null || tagged.appId().equals(webhook.getAppId()))
                     .map(Webhook::getTags);
         }
         return tagged.branchName() == null
-                ? apps.get(appKey(tagged.region(), tagged.appId())).map(App::getTags)
-                : branches.get(inAppKey(tagged.region(), tagged.appId(), tagged.branchName())).map(Branch::getTags);
+                ? apps.getForAccount(tagged.accountId(), appKey(tagged.region(), tagged.appId())).map(App::getTags)
+                : branches.getForAccount(tagged.accountId(), inAppKey(tagged.region(), tagged.appId(),
+                        tagged.branchName())).map(Branch::getTags);
     }
 
     private void retag(String region, String arn, Function<Map<String, String>, Map<String, String>> change) {

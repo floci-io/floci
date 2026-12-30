@@ -9,6 +9,9 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.iam.ServiceCaller;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +21,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -44,8 +48,9 @@ class Gen3NetworkConnectorsTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final AmplifyGen3TestService services = AmplifyGen3TestService.create(ACCOUNT, REGION,
             mock(CloudWatchLogsService.class), new MutableClock(), 0);
-    private final Gen3NetworkConnectors connectors = new Gen3NetworkConnectors(services.gen3(), services.connect(),
-            ec2, new RegionResolver(REGION, ACCOUNT), MAPPER, new MutableClock());
+    private final ServiceRoleAuthorizer roles = mock(ServiceRoleAuthorizer.class);
+    private final Gen3NetworkConnectors connectors = services.connectors(ec2, roles,
+            new RegionResolver(REGION, ACCOUNT), new MutableClock());
     private final Set<String> interfaces = new HashSet<>();
 
     @BeforeEach
@@ -137,6 +142,41 @@ class Gen3NetworkConnectorsTest {
         services.gen3().updateEnvironment("shop", "preview", json(attach.formatted("")), REGION);
         connectors.delete("vpc", REGION);
         assertTrue(connectors.list(null, null, null, REGION).items().isEmpty());
+    }
+
+    @Test
+    void connectorFailsWhoseRoleAmplifyCannotUse() {
+        when(roles.enforces()).thenReturn(true);
+        ServiceCaller amplify = ServiceCaller.of("network-connectors.amplifygen3.amazonaws.com", null, null);
+        String ec2Arn = "arn:aws:ec2:us-east-1:000000000000:";
+        List<Permission> needed = List.of(
+                new Permission("ec2:CreateNetworkInterface", ec2Arn + "subnet/subnet-aaaaaaaa"),
+                new Permission("ec2:CreateNetworkInterface", ec2Arn + "security-group/sg-aaaaaaaa"),
+                new Permission("ec2:DescribeSubnets", "*"), new Permission("ec2:DescribeSecurityGroups", "*"));
+        when(roles.refusal(ROLE, ACCOUNT, amplify, List.of())).thenReturn(Optional.of("untrusted"));
+        when(roles.refusal(ROLE, ACCOUNT, amplify, needed)).thenReturn(Optional.of("not allowed"));
+
+        Gen3NetworkConnector failed = create("\"subnet-aaaaaaaa\"", "\"sg-aaaaaaaa\"");
+        assertEquals("CREATE_FAILED", failed.status());
+        assertEquals("The service is unable to assume the provided NetworkConnectorOperatorRole", failed.failure());
+        assertTrue(interfaces.isEmpty());
+        assertEquals(List.of(failed), connectors.list("CREATE_FAILED", null, null, REGION).items());
+        assertTrue(connectors.list("ACTIVE", null, null, REGION).items().isEmpty());
+
+        when(roles.refusal(ROLE, ACCOUNT, amplify, List.of())).thenReturn(Optional.empty());
+        assertEquals("unauthorized operation while calling EC2 due to invalid ConnectorOperatorRole permissions",
+                connectors.update("vpc", json("{}"), REGION).failure());
+
+        when(roles.refusal(ROLE, ACCOUNT, amplify, needed)).thenReturn(Optional.empty());
+        Gen3NetworkConnector active = connectors.update("vpc", json("{}"), REGION);
+        assertEquals("ACTIVE", active.status());
+        assertEquals(1, interfaces.size());
+
+        when(roles.refusal(ROLE, ACCOUNT, amplify, List.of())).thenReturn(Optional.of("untrusted"));
+        Gen3NetworkConnector kept = connectors.update("vpc", json("{\"SubnetIds\":[\"subnet-bbbbbbbb\"]}"), REGION);
+        assertEquals("UPDATE_FAILED", kept.status());
+        assertEquals(active.subnetIds(), kept.subnetIds());
+        assertEquals(1, interfaces.size());
     }
 
     private Gen3NetworkConnector create(String subnets, String groups) {

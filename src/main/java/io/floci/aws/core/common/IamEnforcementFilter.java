@@ -800,7 +800,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
                 continue;
             }
-            boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
+            boolean sets = companion.always() || (!companion.memberTypes().isEmpty()
+                    ? !RequestResources.namedIn(resolvedOperation.operation(), action, companion.memberTypes(),
+                            List.of(companion.member()), credentialScope, ctx).isEmpty()
+                    : companion.header() != null ? companion.setIn(ctx::getHeaderString)
                     : companion.readsPath() ? companion.givenIn(RequestResources.routedValues(
                             resolvedOperation.operation(), companion.member(), credentialScope, ctx))
                     : companion.readsDefinition() ? PassedRoles.importedDefinitionHolds(resolvedOperation.operation(),
@@ -825,6 +828,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         return;
                     }
                 }
+                continue;
+            }
+            if (sets && !companion.or().isEmpty() && hasAnother(ctx, caller, principal, callerArns.orElse(null),
+                    companion, resolvedOperation.operation(), action, credentialScope, targetContexts, region,
+                    accountId)) {
                 continue;
             }
             if (companion.anyResource()) {
@@ -1682,6 +1690,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         context.putAll(companionKeys(companion, credentialScope, ctx, region));
         return abortIfDenied(ctx, caller, principal, companion.action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * Whether the caller has one of the actions that stand in for {@code companion}'s ({@link Companion#or}), on what
+     * the companion is checked on: {@code appsync:SetWebACL} for the association of a web ACL with a GraphQL API.
+     */
+    private boolean hasAnother(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                               CallerArns callerArns, Companion companion, String operation, String operationAction,
+                               String credentialScope, List<Map<String, List<String>>> targetContexts, String region,
+                               String accountId) {
+        List<String> on = companion.anyResource() ? List.of("*") : RequestResources.namedIn(operation,
+                companion.action(), companion.types(), companion.on(), credentialScope, ctx);
+        return !on.isEmpty() && companion.or().stream().anyMatch(other -> firstDenial(ctx, caller, principal, other,
+                operationAction, credentialScope, on, companion.anyResource()
+                        ? List.of(anyResourceContext(credentialScope, other, callerArns, ctx)) : targetContexts,
+                region, accountId, null) == null);
     }
 
     /**
