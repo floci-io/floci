@@ -4,6 +4,7 @@ import io.floci.aws.testing.IndependentServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
@@ -17,7 +18,7 @@ class ApiGatewayV2ImportStringLimitIntegrationTest {
 
     @Test
     void theEnvelopesDefinitionIsImportedWhateverStandsBesideIt() {
-        String apiId = given()
+        ValidatableResponse created = given()
                 .contentType(ContentType.JSON)
                 .body("""
                         {
@@ -30,11 +31,13 @@ class ApiGatewayV2ImportStringLimitIntegrationTest {
                         }
                         """.formatted("a".repeat(IndependentServiceSettingsProfile.MAX_STRING_LENGTH + 1)))
                 .when().put("/v2/apis")
-                .then().statusCode(201)
-                .body("name", equalTo("envelope"))
-                .extract().path("apiId");
-
-        given().when().get("/v2/apis/" + apiId + "/routes").then().statusCode(200).body("items", empty());
-        given().when().delete("/v2/apis/" + apiId).then().statusCode(204);
+                .then().statusCode(201);
+        String apiId = created.extract().path("apiId");
+        try {
+            created.body("name", equalTo("envelope"));
+            given().when().get("/v2/apis/" + apiId + "/routes").then().statusCode(200).body("items", empty());
+        } finally {
+            given().when().delete("/v2/apis/" + apiId).then().statusCode(204);
+        }
     }
 }
