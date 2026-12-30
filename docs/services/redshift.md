@@ -936,6 +936,9 @@ For `AWS::Redshift::ClusterParameterGroup`, `Parameters` is applied via `ModifyC
 | `FLOCI_SERVICES_REDSHIFT_SCHEDULED_ACTION_SWEEP_INTERVAL_SECONDS` | `60` | Delay between scheduled action sweeps |
 | `FLOCI_SERVICES_REDSHIFT_IMAGE_VERSION` | `postgres:15-alpine` | PostgreSQL Docker image backing each cluster |
 | `FLOCI_SERVICES_REDSHIFT_DEFAULT_PORT` | `5439` | Reported Redshift port hint (the real host port is dynamic and comes from `DescribeClusters`) |
+| `FLOCI_SERVICES_REDSHIFT_DEFAULT_CREDENTIAL_DURATION_SECONDS` | `900` | Lifetime of `GetClusterCredentials` and `GetClusterCredentialsWithIAM` credentials when the request omits `DurationSeconds` (AWS allows 900 to 3600) |
+| `FLOCI_SERVICES_REDSHIFT_SPECTRUM_MAX_ROWS` | `1000000` | Most rows Floci loads from one external table; a query that needs more fails |
+| `FLOCI_SERVICES_REDSHIFT_POLL_INTERVAL_MS` | `1000` | How often (ms) S3 auto-copy jobs and DynamoDB zero-ETL integrations look for new data; auto-copy rounds down to whole seconds, at least one |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_BASE_PORT` | `7100` | Lowest host port the per-cluster auth proxies bind |
 | `FLOCI_SERVICES_REDSHIFT_PROXY_MAX_PORT` | `7199` | Highest host port the per-cluster auth proxies bind |
 | `FLOCI_SERVICES_REDSHIFT_ENDPOINT_HOST` | _(unset)_ | Hostname advertised in `DescribeClusters`; unset resolves from the Docker host |
@@ -1046,8 +1049,12 @@ Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire pro
 
 ### Redshift Spectrum Phase 1
 
-The PostgreSQL wire proxy supports a bounded Spectrum subset for CSV data in S3. The supported
-statements are:
+This section describes external schemas whose database does not exist in Glue. A schema over a Glue
+database supports much more: see [Relational queries](#relational-queries-over-glue-backed-external-csv-tables)
+and [Glue-backed external table lifecycle](#glue-backed-external-table-lifecycle).
+
+For a database that is not in Glue, the PostgreSQL wire proxy supports a bounded Spectrum subset for
+CSV data in S3. The supported statements are:
 
 ```sql
 CREATE EXTERNAL SCHEMA <schema>
@@ -1074,11 +1081,11 @@ session-scoped and is cleaned up when the connection terminates, avoiding race c
 with the streaming backend-to-client pump. Each query materializes its own table, so a
 long-lived or pooled connection holds one copy per query until it closes.
 
-`IAM_ROLE` is parsed and retained in the external schema metadata. Phase 1 does not yet assume
-the role or evaluate its IAM policy for Spectrum reads. S3 authorization therefore follows the
-current S3 emulator authorization mode, and role-specific Spectrum access enforcement is a
-future phase. Parquet, JSON, Avro, ORC, partition discovery, `ALTER`, and `DROP` lifecycle
-operations are not supported in Phase 1.
+For these schemas `IAM_ROLE` is parsed and retained in the external schema metadata, but Floci does not
+assume the role or evaluate its IAM policy for reads. S3 authorization follows the current S3
+emulator authorization mode. Formats other than CSV, partitions, `ALTER` and `DROP` are not supported
+for them. A schema over a Glue database checks its role and adds Parquet, JSON through a JSON SerDe,
+partitions, `ALTER TABLE ... ADD PARTITION` and `DROP`.
 
 ### Relational queries over Glue-backed external CSV tables
 
@@ -1899,11 +1906,11 @@ These views expose the documented Redshift column names, types, and ordering map
 
 ## Out of Scope
 
-- Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside the documented [Phase 1 subset](#redshift-spectrum-phase-1) are not emulated.
-- Multi-node clusters: `NodeType` and `NumberOfNodes` are stored as metadata; every cluster is a single PostgreSQL container.
+- Real Redshift SQL semantics: the data plane is stock PostgreSQL. Redshift-only table DDL keywords (DISTSTYLE / DISTKEY / SORTKEY / ENCODE) are stripped so CREATE TABLE / ALTER TABLE executes (see [SQL Interceptor](#sql-interceptor)), but the distribution/sort behavior they request is not; SUPER and Spectrum features outside those documented under [SUPER and VARBYTE](#super-and-varbyte) and [Redshift Spectrum](#redshift-spectrum-phase-1) are not emulated.
+- Multi-node clusters: `NodeType` is stored as metadata and `NumberOfNodes` is accepted but not stored; every cluster is a single PostgreSQL container.
 - Parameter groups apply no real engine settings; values are stored and echoed back only.
 - Subnet groups, VPC routing, and security groups are metadata only. A subnet group still records its tags, and takes its VPC and each subnet's availability zone from EC2 when the subnets exist there; subnets EC2 does not know are kept as given.
-- Resize, pause/resume, and IAM authentication.
+- Resizing a cluster.
 - A role of another account is supported for COPY, UNLOAD, Spectrum external schemas and Lambda UDFs only as a later
   role of a chain, `IAM_ROLE '<cluster-account-role>,<other-account-role>'`. The first role must be associated with
   the cluster. AWS does not allow role chaining with

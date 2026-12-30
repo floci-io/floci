@@ -1106,8 +1106,7 @@ omitted from the response entirely when no blocks are set, rather than sent empt
 Creating a gateway with either default-route-table option enabled also creates the route table
 AWS creates, and reports its id as `associationDefaultRouteTableId` and
 `propagationDefaultRouteTableId`. Both name the same table. Disabling both leaves the ids absent.
-The actions that operate on transit gateway route tables directly — creating them, associating
-attachments, enabling propagation — are not implemented yet, and neither are attachments.
+Attachments and further route tables have their own actions, described below.
 
 State is reported settled rather than transitional: AWS returns a new gateway as `pending` and
 reaches `available` roughly a minute later, and reports `deleting` before `deleted`. Nothing here
@@ -2025,6 +2024,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_START` | `30000` | Start of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_APP_PORT_RANGE_END` | `30999` | End of the host-port range for published app ports |
 | `FLOCI_SERVICES_EC2_MAX_PUBLISHED_PORTS_PER_INSTANCE` | `20` | Max published ports per instance; also the widest single-rule span published |
+| `FLOCI_SERVICES_EC2_VOLUME_HELPER_IMAGE` | `floci/ec2-volume-helper:local` | Image of the helper container that manages volume devices. Floci builds the default itself; an image without zstd keeps EBS snapshots without data |
 | `FLOCI_SERVICES_EC2_SOCAT_IMAGE` | `alpine/socat:1.8.1.3` | Image used for the port-forwarding sidecar |
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |

@@ -127,14 +127,16 @@ a response; when the writer falls 10,000 lines behind, new lines are dropped and
 
 ### Per-service storage overrides
 
-Each service can override the global storage mode and flush interval. Replace `<SERVICE>` with the uppercase service name:
+The services listed below can override the global storage mode and flush interval; the others follow the global mode. Replace `<SERVICE>` with the name in the list:
 
 ```
 FLOCI_STORAGE_SERVICES_<SERVICE>_MODE=hybrid
 FLOCI_STORAGE_SERVICES_<SERVICE>_FLUSH_INTERVAL_MS=5000
 ```
 
-Available service names: `SSM`, `SQS`, `S3`, `DYNAMODB`, `SNS`, `LAMBDA`, `CLOUDWATCHLOGS`, `CLOUDWATCHMETRICS`, `SECRETSMANAGER`, `ACM`, `OPENSEARCH`, `RDS`, `ELASTICACHE`, `APPCONFIG`, `APPCONFIGDATA`, `BACKUP`, `FIS`.
+Available service names: `ACM`, `APPCONFIG`, `APPCONFIGDATA`, `APPSYNC`, `APS`, `BACKUP`, `BATCH`, `CLOUDFRONT`, `CLOUDTRAIL`, `CLOUDWATCHLOGS`, `CLOUDWATCHMETRICS`, `CODEBUILD`, `CODEDEPLOY`, `CODEPIPELINE`, `CONFIG`, `CONTROLTOWER`, `DYNAMODB`, `EC2`, `ECS`, `EFS`, `ELASTICACHE`, `ELASTICBEANSTALK`, `EMRCONTAINERS`, `EMRSERVERLESS`, `FIS`, `GUARDDUTY`, `LAKEFORMATION`, `LAMBDA`, `LIGHTSAIL`, `MEMORYDB`, `NEPTUNE`, `OPENSEARCH`, `PAYMENTCRYPTOGRAPHY`, `RDS`, `REDSHIFT`, `REKOGNITION`, `RESOURCE_GROUPS`, `RESOURCEEXPLORER2`, `RUM`, `S3`, `S3TABLES`, `S3VECTORS`, `SAGEMAKER`, `SECRETSMANAGER`, `SNS`, `SQS`, `SSM`, `TAGGING`, `TRANSCRIBE`.
+
+`CLOUDFRONT`, `EC2`, `NEPTUNE`, `RDS`, `REDSHIFT`, `S3`, `SQS` take only the mode, not a flush interval.
 
 See [Storage Modes](./storage.md) for a full explanation of each mode.
 
@@ -385,7 +387,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_SERVICES_IAM_ENABLED` | `true` | Enable the IAM service |
+| `FLOCI_SERVICES_IAM_ENABLED` | `true` | Enable the IAM and STS services |
 | `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` | `false` | When `true`, enforce IAM policies on API calls. Leave `false` for most local development scenarios |
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_PRINCIPAL` | `false` | Create a local `floci-deployer` IAM user with `AdministratorAccess` and static `floci`/`floci` credentials |
 | `FLOCI_SERVICES_IAM_SEED_DEPLOYER_ACCESS_KEY_ID` | `floci` | Access key ID of the seeded deployer's key: `floci`, or 16 to 128 word characters (for example `AKIA` plus 16 uppercase letters and digits) to be able to deactivate or delete it. Floci refuses to start with any other value |
@@ -464,6 +466,7 @@ See [Initialization Hooks](./initialization-hooks.md) for lifecycle phases and s
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_STEPFUNCTIONS_ENABLED` | `true` | Enable the Step Functions service |
+| `FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP` | `false` | Let HTTP Tasks call plain `http://` endpoints; AWS allows only HTTPS |
 
 ### CloudFormation
 
@@ -790,5 +793,26 @@ See [Web Console](../ui/index.md) for running the console and swapping in a thir
 | `FLOCI_SERVICES_RESOURCEEXPLORER2_ENABLED` | `true` | Enable the Resource Explorer 2 service |
 | `FLOCI_SERVICES_APPCONFIG_ENABLED` | `true` | Enable the AppConfig service |
 | `FLOCI_SERVICES_APPCONFIGDATA_ENABLED` | `true` | Enable the AppConfig Data service |
+| `FLOCI_SERVICES_APPLICATIONAUTOSCALING_ENABLED` | `true` | Enable the Application Auto Scaling service |
+| `FLOCI_SERVICES_CLOUDHSMV2_ENABLED` | `true` | Enable the AWS CloudHSM v2 service |
+| `FLOCI_SERVICES_DETECTIVE_ENABLED` | `true` | Enable the Amazon Detective service |
+| `FLOCI_SERVICES_EC2INSTANCECONNECT_ENABLED` | `true` | Enable the EC2 Instance Connect service |
+| `FLOCI_SERVICES_EFS_ENABLED` | `true` | Enable the Amazon EFS service |
+| `FLOCI_SERVICES_EMRSERVERLESS_ENABLED` | `true` | Enable the EMR Serverless service |
+| `FLOCI_SERVICES_IOTDATA_ENABLED` | `true` | Enable the IoT Data service |
+| `FLOCI_SERVICES_KINESISVIDEO_ENABLED` | `true` | Enable the Kinesis Video Streams service |
+| `FLOCI_SERVICES_LIGHTSAIL_ENABLED` | `true` | Enable the Amazon Lightsail service |
+| `FLOCI_SERVICES_MACIE2_ENABLED` | `true` | Enable the Amazon Macie service |
+| `FLOCI_SERVICES_OBSERVABILITYADMIN_ENABLED` | `true` | Enable the CloudWatch Observability Admin service |
+| `FLOCI_SERVICES_ROLESANYWHERE_ENABLED` | `true` | Enable the IAM Roles Anywhere service |
+| `FLOCI_SERVICES_ROUTE53RESOLVER_ENABLED` | `true` | Enable the Route 53 Resolver service |
+| `FLOCI_SERVICES_S3VECTORS_ENABLED` | `true` | Enable the S3 Vectors service |
+| `FLOCI_SERVICES_SAGEMAKER_ENABLED` | `true` | Enable the Amazon SageMaker service |
+| `FLOCI_SERVICES_WAFV2_ENABLED` | `true` | Enable the AWS WAF v2 service |
+| `FLOCI_SERVICES_XRAY_ENABLED` | `true` | Enable the AWS X-Ray service |
+| `FLOCI_SERVICES_SAGEMAKER_DOCKER_NETWORK` | _(none)_ | Docker network for SageMaker containers |
+| `FLOCI_SERVICES_SAGEMAKER_GPU_ENABLED` | `false` | Attach local GPUs to training containers. See [GPU-backed training](../services/sagemaker.md#gpu-backed-training) |
+| `FLOCI_SERVICES_SAGEMAKER_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
+| `FLOCI_SERVICES_SAGEMAKER_GPU_DEVICES` | _(none)_ | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 
 The shared Docker network uses `FLOCI_DOCKER_NETWORK`. The former `FLOCI_SERVICES_DOCKER_NETWORK` remains a deprecated alias; the canonical key wins when both are explicitly set at the same configuration priority.

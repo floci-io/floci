@@ -601,7 +601,7 @@ Supported target types are:
 - `AWS::DocDB::DBCluster`
 
 Redshift clusters, Redshift Serverless namespaces, and DocumentDB Elastic clusters are not supported
-because their backing services are not implemented. A `SecretId` change is applied in place rather
+as targets. A `SecretId` change is applied in place rather
 than reproducing CloudFormation's replacement event sequence; failed changes restore affected secret
 data and attachment ownership.
 

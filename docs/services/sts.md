@@ -305,7 +305,7 @@ each call and without secrets. See [CloudTrail STS coverage](cloudtrail.md#sts-c
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_SERVICES_STS_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_IAM_ENABLED` | `true` | Enable or disable IAM and STS together; STS has no switch of its own |
 
 ## Session Token and Federation Token Permissions
 
