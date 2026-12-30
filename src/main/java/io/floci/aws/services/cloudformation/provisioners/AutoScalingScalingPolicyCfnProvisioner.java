@@ -8,6 +8,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -19,9 +21,8 @@ import java.util.Set;
  * <p>PutScalingPolicy is an upsert keyed by group and name, so an update reuses the name recorded
  * at create time and rewrites the policy in place. AutoScalingGroupName is createOnly: moving the
  * policy to another group is refused as a replacement rather than left behind on the old group.
- * StepAdjustments, MinAdjustmentMagnitude, MetricAggregationType, PredictiveScalingConfiguration
- * and the customized-metric and DisableScaleIn parts of TargetTrackingConfiguration have no
- * counterpart in {@link ScalingPolicy} and are accepted without effect.
+ * PredictiveScalingConfiguration and the customized-metric and DisableScaleIn parts of
+ * TargetTrackingConfiguration are accepted without effect.
  * A failed stack update rolls the policy back by rewriting the previous template's properties.
  */
 @ApplicationScoped
@@ -30,9 +31,6 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
     private static final String TYPE = "AWS::AutoScaling::ScalingPolicy";
     /** The Auto Scaling API's limit on a policy name. */
     private static final int POLICY_NAME_MAX = 255;
-    /** The defaults the Query handler applies when PutScalingPolicy omits these, kept in step with it. */
-    private static final int DEFAULT_SCALING_ADJUSTMENT = 0;
-    private static final int DEFAULT_COOLDOWN = 300;
 
     private final AutoScalingService autoScalingService;
 
@@ -68,10 +66,13 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         ScalingPolicy policy = autoScalingService.putScalingPolicy(ctx.region(), asgName, policyName,
                 ctx.resolveOptional(props, "PolicyType"),
                 ctx.resolveOptional(props, "AdjustmentType"),
-                intOrDefault(ctx.resolveOptional(props, "ScalingAdjustment"), DEFAULT_SCALING_ADJUSTMENT),
-                intOrDefault(ctx.resolveOptional(props, "Cooldown"), DEFAULT_COOLDOWN),
+                nullableInt(ctx.resolveOptional(props, "ScalingAdjustment")),
+                nullableInt(ctx.resolveOptional(props, "Cooldown")),
                 nullableInt(ctx.resolveOptional(props, "EstimatedInstanceWarmup")),
-                targetTracking(props, ctx));
+                targetTracking(props, ctx),
+                new ScalingPolicy.Steps(stepAdjustments(props, ctx),
+                        nullableInt(ctx.resolveOptional(props, "MinAdjustmentMagnitude")),
+                        ctx.resolveOptional(props, "MetricAggregationType"), null));
 
         r.setPhysicalId(policy.getPolicyArn());
         r.getAttributes().put("Arn", policy.getPolicyArn());
@@ -117,8 +118,22 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
         return configuration;
     }
 
-    private static int intOrDefault(String value, int fallback) {
-        return value == null || value.isBlank() ? fallback : Integer.parseInt(value.trim());
+    private static List<ScalingPolicy.StepAdjustment> stepAdjustments(JsonNode props, ProvisionContext ctx) {
+        if (props == null || !props.hasNonNull("StepAdjustments")) {
+            return List.of();
+        }
+        List<ScalingPolicy.StepAdjustment> steps = new ArrayList<>();
+        for (JsonNode step : ctx.engine().resolveNode(props.get("StepAdjustments"))) {
+            steps.add(new ScalingPolicy.StepAdjustment(
+                    nullableDouble(ctx.resolveOptional(step, "MetricIntervalLowerBound")),
+                    nullableDouble(ctx.resolveOptional(step, "MetricIntervalUpperBound")),
+                    nullableInt(ctx.resolveOptional(step, "ScalingAdjustment"))));
+        }
+        return steps;
+    }
+
+    private static Double nullableDouble(String value) {
+        return value == null || value.isBlank() ? null : Double.valueOf(value.trim());
     }
 
     private static Integer nullableInt(String value) {

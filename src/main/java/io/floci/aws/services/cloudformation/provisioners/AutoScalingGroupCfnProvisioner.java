@@ -375,7 +375,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         int minSize = parseIntProp(props, "MinSize", ctx, 0);
         int maxSize = parseIntProp(props, "MaxSize", ctx, 0);
         int desiredCapacity = parseIntProp(props, "DesiredCapacity", ctx, 0);
-        int cooldown = parseIntProp(props, "Cooldown", ctx, 0);
+        int cooldown = parseIntProp(props, "Cooldown", ctx, 300);
         List<String> availabilityZones = ctx.resolveStringList(props, "AvailabilityZones");
         List<String> subnetIds = ctx.resolveStringList(props, "VPCZoneIdentifier");
         String healthCheckType = ctx.resolveOptional(props, "HealthCheckType");
