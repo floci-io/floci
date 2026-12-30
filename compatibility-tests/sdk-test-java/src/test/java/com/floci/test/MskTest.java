@@ -106,7 +106,12 @@ class MskTest {
 
     @Test
     @Order(4)
-    void getBootstrapBrokers() {
+    void getBootstrapBrokers() throws InterruptedException {
+        // GetBootstrapBrokers answers BadRequestException until the cluster is ACTIVE, as AWS does.
+        TestFixtures.await(() -> kafka.describeCluster(request -> request.clusterArn(clusterArn))
+                        .clusterInfo().state() == ClusterState.ACTIVE,
+                "MSK cluster", "ACTIVE", Duration.ofMinutes(2).toNanos(), 250);
+
         GetBootstrapBrokersResponse response = kafka.getBootstrapBrokers(GetBootstrapBrokersRequest.builder()
                 .clusterArn(clusterArn)
                 .build());
