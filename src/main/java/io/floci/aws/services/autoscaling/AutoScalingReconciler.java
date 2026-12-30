@@ -151,6 +151,11 @@ public class AutoScalingReconciler {
             replaceMarkedUnhealthy(asg);
             promoteReadyInstances(asg);
             reconcileRefreshReplacements(asg);
+            InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+            if (refresh != null && "Cancelling".equals(refresh.getStatus())) {
+                // Before the group's own scale-out, whose failure must not hold the cancellation back.
+                asgService.completeInstanceRefreshIfSettled(asg.getRegion(), asg.getAutoScalingGroupName());
+            }
 
             long activeCapacity = activeCapacity(asg);
             long reservedCapacity = reservedRefreshCapacity(asg);
@@ -196,7 +201,9 @@ public class AutoScalingReconciler {
 
     private void reconcileRefreshReplacements(AutoScalingGroup asg) {
         InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
-        if (refresh == null || refresh.getReplacements() == null || refreshPaused(asg)) {
+        // A refresh being cancelled starts no launch, so there is nothing of it to pause.
+        boolean cancelling = refresh != null && "Cancelling".equals(refresh.getStatus());
+        if (refresh == null || refresh.getReplacements() == null || !cancelling && refreshPaused(asg)) {
             return;
         }
         Map<String, List<Instance>> acceptedLaunches = null;
@@ -222,19 +229,59 @@ public class AutoScalingReconciler {
                 acceptedLaunches = refreshLaunches(asg);
             }
             List<Instance> existing = acceptedLaunches.getOrDefault(replacement.getLaunchClientToken(), List.of());
-            if (activeCapacity(asg) >= asg.getDesiredCapacity() && existing.isEmpty()) {
+            // Once cancelled, what the refresh has not launched is left to the group's desired capacity.
+            if (existing.isEmpty() && (cancelling || activeCapacity(asg) >= asg.getDesiredCapacity())) {
                 replacement.setPhase("NoLongerRequired");
                 asgService.saveInstanceRefresh(refresh);
                 continue;
             }
-            replacement.setPhase("AwaitingReplacement");
+            launchReplacement(asg, refresh, replacement, existing, acceptedLaunches);
+        }
+    }
+
+    private void launchReplacement(AutoScalingGroup asg, InstanceRefresh refresh,
+                                   InstanceRefreshReplacement replacement, List<Instance> existing,
+                                   Map<String, List<Instance>> acceptedLaunches) {
+        replacement.setPhase("AwaitingReplacement");
+        asgService.saveInstanceRefresh(refresh);
+        List<String> launched = launchInstances(asg, refresh, replacement, existing, acceptedLaunches);
+        if (!launched.isEmpty()) {
+            replacement.setReplacementInstanceId(launched.getFirst());
+            replacement.setPhase("Warming");
             asgService.saveInstanceRefresh(refresh);
-            List<String> launched = launchInstances(asg, refresh, replacement, existing, acceptedLaunches);
-            if (!launched.isEmpty()) {
-                replacement.setReplacementInstanceId(launched.getFirst());
-                replacement.setPhase("Warming");
-                asgService.saveInstanceRefresh(refresh);
-            }
+        }
+    }
+
+    /**
+     * Takes into the group the replacements EC2 launched for its refresh that the group never recorded, as when Floci
+     * stopped in between, so that stopping the refresh accounts for them. Launches nothing.
+     */
+    void recoverRefreshLaunches(String region, String asgName) {
+        for (AutoScalingGroup asg : asgService.describeAutoScalingGroups(region, List.of(asgName))) {
+            asgService.reconcileIfPresent(asg, () -> {
+                InstanceRefresh refresh = asgService.activeInstanceRefresh(asg);
+                if (refresh == null || refresh.getReplacements() == null) {
+                    return;
+                }
+                Set<String> members = asg.getInstances().stream().map(AsgInstance::getInstanceId)
+                        .collect(Collectors.toSet());
+                List<InstanceRefreshReplacement> unrecorded = refresh.getReplacements().stream()
+                        .filter(replacement -> !replacement.isComplete())
+                        .filter(replacement -> !members.contains(replacement.getOriginalInstanceId()))
+                        .filter(replacement -> replacement.getReplacementInstanceId() == null
+                                || !members.contains(replacement.getReplacementInstanceId()))
+                        .toList();
+                if (unrecorded.isEmpty()) {
+                    return;
+                }
+                Map<String, List<Instance>> acceptedLaunches = refreshLaunches(asg);
+                for (InstanceRefreshReplacement replacement : unrecorded) {
+                    List<Instance> existing = acceptedLaunches.get(replacement.getLaunchClientToken());
+                    if (existing != null) {
+                        launchReplacement(asg, refresh, replacement, existing, acceptedLaunches);
+                    }
+                }
+            });
         }
     }
 

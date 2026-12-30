@@ -6,10 +6,12 @@
   "operations": {
     "BatchDeleteScheduledAction": "BatchDeleteScheduledActionType",
     "BatchPutScheduledUpdateGroupAction": "BatchPutScheduledUpdateGroupActionType",
+    "CancelInstanceRefresh": "CancelInstanceRefreshType",
     "DeleteNotificationConfiguration": "DeleteNotificationConfigurationType",
     "DescribeAccountSettings": "DescribeAccountSettingsType",
     "DescribeNotificationConfigurations": "DescribeNotificationConfigurationsType",
-    "PutNotificationConfiguration": "PutNotificationConfigurationType"
+    "PutNotificationConfiguration": "PutNotificationConfigurationType",
+    "RollbackInstanceRefresh": "RollbackInstanceRefreshType"
   },
   "shapes": {
     "AsciiStringMaxLen255": {
@@ -57,6 +59,19 @@
         "ScheduledUpdateGroupActions": "ScheduledUpdateGroupActionRequests"
       }
     },
+    "BooleanType": {
+      "type": "boolean"
+    },
+    "CancelInstanceRefreshType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "WaitForTransitioningInstances": "BooleanType"
+      }
+    },
     "DeleteNotificationConfigurationType": {
       "type": "structure",
       "required": [
@@ -102,6 +117,15 @@
         "AutoScalingGroupName": "XmlStringMaxLen255",
         "TopicARN": "XmlStringMaxLen255",
         "NotificationTypes": "AutoScalingNotificationTypes"
+      }
+    },
+    "RollbackInstanceRefreshType": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255"
       }
     },
     "ScheduledActionNames": {

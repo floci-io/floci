@@ -22,6 +22,15 @@ public class InstanceRefresh {
     private Instant endTime;
     private String region;
     private List<InstanceRefreshReplacement> replacements;
+    private InstanceRefreshLaunch previousLaunch;
+    private InstanceRefreshRollback rollback;
+
+    /** What the group launched from before this refresh, or null for a refresh an earlier Floci started. */
+    public InstanceRefreshLaunch getPreviousLaunch() { return previousLaunch; }
+    public void setPreviousLaunch(InstanceRefreshLaunch value) { previousLaunch = value; }
+
+    public InstanceRefreshRollback getRollback() { return rollback; }
+    public void setRollback(InstanceRefreshRollback value) { rollback = value; }
 
     public List<InstanceRefreshReplacement> getReplacements() { return replacements; }
     public void setReplacements(List<InstanceRefreshReplacement> value) { replacements = value; }

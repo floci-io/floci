@@ -95,7 +95,8 @@ class AutoScalingStandbyTest {
         elbV2 = mock(ElbV2Service.class);
         elbClassic = mock(ElbClassicService.class);
         service.ec2Service = ec2;
-        handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         reconciler = new AutoScalingReconciler(service, ec2, elbV2, elbClassic, null,
                 mock(AutoScalingNotifications.class));
         when(ec2.instanceContainerLiveness(anyString())).thenAnswer(invocation -> {
