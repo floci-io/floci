@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3tables;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -439,7 +438,6 @@ public class S3TablesController {
         }
     }
 
-    /** Unlike an absent parameter, an explicitly blank page size is not an integer. */
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }
     private String decode(String value) { return value == null ? null : URLDecoder.decode(value, StandardCharsets.UTF_8); }
     private String string(Map<String, Object> value, String key) { return value == null ? null : (String) value.get(key); }
