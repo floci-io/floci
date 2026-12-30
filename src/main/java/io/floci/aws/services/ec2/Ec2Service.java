@@ -3290,11 +3290,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * A Local Zone's name after its Region id ({@code -bos-1a} in {@code us-east-1-bos-1a}), or a Wavelength Zone's
-     * ({@code -wl1-bos-wlz-1} in {@code us-east-1-wl1-bos-wlz-1}).
+     * A Local Zone's name after its Region id ({@code -bos-1a} in {@code us-east-1-bos-1a}), or a Wavelength Zone's,
+     * in either form AWS names them ({@code -wl1-bos-wlz-1} in {@code us-east-1-wl1-bos-wlz-1}, {@code -cmn-wlz-1a}
+     * in {@code eu-west-3-cmn-wlz-1a}).
      */
     private static final Pattern LOCAL_OR_WAVELENGTH_ZONE_SUFFIX =
-            Pattern.compile("^-(?:[a-z]{3}-[0-9]+[a-z]|wl[0-9]+-[a-z]{3}-wlz-[0-9]+)$");
+            Pattern.compile("^-(?:[a-z]{3}-[0-9]+[a-z]|wl[0-9]+-[a-z]{3}-wlz-[0-9]+|[a-z]{3}-wlz-[0-9]+[a-z])$");
 
     /**
      * Refuses a CreateVolume in a zone of the Region no AWS zone name can have, such as {@code us-east-1zz}, with

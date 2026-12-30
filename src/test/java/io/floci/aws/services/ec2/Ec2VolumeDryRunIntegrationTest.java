@@ -142,10 +142,10 @@ class Ec2VolumeDryRunIntegrationTest {
     /**
      * A zone name of the Region's shape is not refused as a missing zone, whether or not Floci models it: AWS has
      * zones past the three Floci models ({@code us-east-1f}), Local Zones ({@code us-east-1-bos-1a}) and Wavelength
-     * Zones ({@code us-east-1-wl1-bos-wlz-1}).
+     * Zones in both forms AWS names them ({@code us-east-1-wl1-bos-wlz-1}, {@code eu-west-3-cmn-wlz-1a}).
      */
     @ParameterizedTest
-    @ValueSource(strings = {"f", "-bos-1a", "-wl1-bos-wlz-1"})
+    @ValueSource(strings = {"f", "-bos-1a", "-wl1-bos-wlz-1", "-cmn-wlz-1a"})
     void aDryRunCreateVolumeInAZoneNameOfTheRegionsShapeIsAnsweredWithDryRunOperation(String suffix) {
         List<String> before = volumes();
         String region = zone.substring(0, zone.length() - 1);
