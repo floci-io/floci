@@ -57,13 +57,18 @@ class Ec2EndpointServicePrivateDnsNameIntegrationTest {
         }
     }
 
-    /** The hosts botocore's endpoint ruleset gives the service in each partition. */
+    /**
+     * The hosts botocore's endpoint ruleset gives eks-auth in each partition, and the ones AWS documents
+     * for S3 Vectors and Aurora DSQL.
+     */
     @ParameterizedTest
     @CsvSource({
             "com.amazonaws.us-east-1.eks-auth, us-east-1, eks-auth.us-east-1.api.aws",
             "com.amazonaws.us-gov-east-1.eks-auth, us-gov-east-1, eks-auth.us-gov-east-1.api.aws",
             "cn.com.amazonaws.cn-north-1.eks-auth, cn-north-1, eks-auth.cn-north-1.api.amazonwebservices.com.cn",
-            "com.amazonaws.eusc-de-east-1.eks-auth, eusc-de-east-1, eks-auth.eusc-de-east-1.api.amazonwebservices.eu"})
+            "com.amazonaws.eusc-de-east-1.eks-auth, eusc-de-east-1, eks-auth.eusc-de-east-1.api.amazonwebservices.eu",
+            "com.amazonaws.us-west-2.s3vectors, us-west-2, s3vectors.us-west-2.api.aws",
+            "com.amazonaws.us-east-1.dsql, us-east-1, dsql.us-east-1.api.aws"})
     void theDualStackSuffixIsThePartitionsOwn(String serviceName, String region, String expected) {
         assertEquals(expected, Ec2Service.awsServicePrivateDnsName(serviceName, region));
     }

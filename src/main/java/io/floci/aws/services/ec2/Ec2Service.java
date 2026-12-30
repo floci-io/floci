@@ -311,11 +311,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "data.iot", "",
             "dynamodb", "");
     /**
-     * Services with no endpoint on the partition's plain DNS suffix, by the token in the endpoint
-     * service name: AWS serves them on the dual-stack suffix alone, such as
-     * {@code eks-auth.<region>.api.aws}.
+     * The services confirmed so far to have no endpoint on the partition's plain DNS suffix, by the
+     * token in the endpoint service name: AWS documents them on the dual-stack suffix alone, such as
+     * {@code eks-auth.<region>.api.aws}. A service missing here gets the plain suffix.
      */
-    private static final Set<String> DUAL_STACK_ONLY_SERVICES = Set.of("eks-auth");
+    private static final Set<String> DUAL_STACK_ONLY_SERVICES = Set.of("dsql", "eks-auth", "s3vectors");
     // A first launch may need to pull a large AMI-backed image. Keep a finite CloudFormation
     // bound, but allow enough time for that legitimate cold-start path before cancellation.
     private static final Duration CONTAINER_LAUNCH_TIMEOUT = Duration.ofMinutes(5);
@@ -10797,9 +10797,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The private DNS name of the interface endpoints of an AWS service, such as
      * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for
-     * the services AWS serves no private name for. The suffix is the one the service's own endpoint
-     * is on ({@link #DUAL_STACK_ONLY_SERVICES}). DescribeVpcEndpoints reports it as the private
-     * DnsEntry and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
+     * the services AWS serves no private name for. The suffix is the partition's plain one, or
+     * the dual-stack one for the services confirmed so far to be on it alone
+     * ({@link #DUAL_STACK_ONLY_SERVICES}). DescribeVpcEndpoints reports it as the private DnsEntry
+     * and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
      */
     static String awsServicePrivateDnsName(String serviceName, String region) {
         String serviceToken = endpointServiceToken(serviceName, region);
