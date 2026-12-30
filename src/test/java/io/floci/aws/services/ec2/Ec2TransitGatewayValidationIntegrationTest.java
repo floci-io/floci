@@ -77,17 +77,6 @@ class Ec2TransitGatewayValidationIntegrationTest {
     }
 
     @Test
-    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNothing() {
-        noItems(call("DescribeTransitGatewayAttachments",
-                "Filter.1.Name", "association.transit-gateway-policy-table-id", "Filter.1.Value.1", "ptb-1")
-                .statusCode(200), "DescribeTransitGatewayAttachmentsResponse.transitGatewayAttachments.item");
-        refused(call("DescribeTransitGatewayVpcAttachments",
-                "Filter.1.Name", "association.transit-gateway-policy-table-id", "Filter.1.Value.1", "ptb-1"),
-                "InvalidParameterValue",
-                "Value (association.transit-gateway-policy-table-id) for parameter Filter is invalid. ");
-    }
-
-    @Test
     void vpcAttachmentModifyAndDeleteNameTheAttachmentAsAVpcAttachment() {
         String message = "Transit Gateway VPC Attachment " + BOGUS_ATTACHMENT + " was deleted or does not exist.";
         refused(call("ModifyTransitGatewayVpcAttachment", "TransitGatewayAttachmentId", BOGUS_ATTACHMENT),

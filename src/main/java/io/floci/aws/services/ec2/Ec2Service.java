@@ -299,8 +299,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Set<String> TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES = Set.of(
             "association.state", "association.transit-gateway-policy-table-id",
             "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id", "resource-type",
-            "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id", "transit-gateway-owner-id",
-            "vpc-id", "vpc-owner-id");
+            "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id",
+            "transit-gateway-owner-id", "vpc-id", "vpc-owner-id");
     private static final Set<String> TRANSIT_GATEWAY_VPC_ATTACHMENT_FILTER_NAMES = Set.of(
             "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id", "vpc-id");
     private static final Set<String> TRANSIT_GATEWAY_CONNECT_FILTER_NAMES = Set.of(
@@ -1164,7 +1164,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 new InMemoryStorage<>());
     }
 
-    // Same, with the deleted-transit-gateway store as well.
     Ec2Service(EmulatorConfig config, Ec2ContainerManager containerManager,
                Ec2PortForwardManager portForwardManager,
                AmiImageResolver amiImageResolver, Ec2ImageCatalog imageCatalog,

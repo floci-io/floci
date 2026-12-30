@@ -85,6 +85,11 @@ class Ec2TransitGatewayRefusalSdkIntegrationTest {
             refused(() -> client.describeTransitGatewayVpcAttachments(r -> r.filters(
                             f -> f.name("resource-type").values("vpc"))),
                     "InvalidParameterValue", "Value (resource-type) for parameter Filter is invalid. ");
+            // Documented only on the resource-agnostic describe, which accepts it.
+            refused(() -> client.describeTransitGatewayVpcAttachments(r -> r.filters(
+                            f -> f.name("association.transit-gateway-policy-table-id").values("ptb-1"))),
+                    "InvalidParameterValue",
+                    "Value (association.transit-gateway-policy-table-id) for parameter Filter is invalid. ");
             String routeTable = client.createTransitGatewayRouteTable(r -> r.transitGatewayId(createGateway(client)))
                     .transitGatewayRouteTable().transitGatewayRouteTableId();
             refused(() -> client.searchTransitGatewayRoutes(r -> r.transitGatewayRouteTableId(routeTable)

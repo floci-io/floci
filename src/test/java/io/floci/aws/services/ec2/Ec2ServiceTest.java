@@ -10339,6 +10339,7 @@ class Ec2ServiceTest {
         String attachmentId = created.getTransitGatewayAttachmentId();
         String tableId = created.getAssociationRouteTableId();
 
+        // This entry point serves DescribeTransitGatewayAttachments; the VPC-only describe refuses the name.
         assertEquals(List.of(attachmentId), service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
                 Map.of("association.transit-gateway-route-table-id", List.of(tableId))).stream()
                 .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
