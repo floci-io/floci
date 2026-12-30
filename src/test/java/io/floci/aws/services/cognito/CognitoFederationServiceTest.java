@@ -581,12 +581,11 @@ class CognitoFederationServiceTest {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
         String username = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of()).getUsername();
-        CognitoUser stored = cognitoService.adminGetUser(pool.getId(), username);
-        stored.getAttributes().put("identities", """
+        CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), username,
+                user -> user.getAttributes().put("identities", """
                 [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
                   "primary":false,"dateCreated":1642699117273}]
-                """);
-        userStore.put(pool.getId() + "::" + username, stored);
+                """));
 
         CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider, "google-subject", null,
                 Map.of());
