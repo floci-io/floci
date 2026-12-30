@@ -73,6 +73,24 @@ class ExternalGlueCatalogTest {
     }
 
     @Test
+    void aSingleRoleOfAnotherAccountNeverReachesThatAccountsCatalogWithoutEnforcement() {
+        String otherRole = "arn:aws:iam::111122223333:role/R";
+        ExternalSchemaBinding crossAccount = new ExternalSchemaBinding(ACCOUNT, ACCOUNT + ":c", "dev", "lake", "sales",
+                otherRole);
+        RedshiftRoleCaller caller = caller(otherRole);
+        Table table = new Table();
+        table.setName("orders");
+
+        assertRefused(() -> catalog.getDatabase(crossAccount, caller));
+        assertRefused(() -> catalog.createDatabase(crossAccount, caller));
+        assertRefused(() -> catalog.createTable(crossAccount, caller, table));
+        assertRefused(() -> catalog.requireMayDeleteTable(crossAccount, caller, "orders"));
+        assertRefused(() -> catalog.requireMayCreatePartitions(crossAccount, caller, "orders", List.of()));
+        assertEquals(List.of(), catalog.listing(crossAccount, caller).tables());
+        verifyNoInteractions(glue);
+    }
+
+    @Test
     void aCatalogRoleTheClusterDoesNotHaveIsRefusedWithoutEnforcement() {
         SpectrumSqlException refused = assertThrows(SpectrumSqlException.class,
                 () -> catalog.getTable(binding(CATALOG_ROLE), caller(ROLE), "orders"));

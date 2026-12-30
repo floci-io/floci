@@ -31,8 +31,9 @@ import java.util.function.Function;
  * cluster's.
  *
  * <p>With IAM enforcement on, a statement needs the Glue actions the Redshift guide's "Controlling access to the AWS
- * Glue Data Catalog" gives it, on the resources the same Glue request made directly needs them on. A chain, or a
- * {@code CATALOG_ROLE}, is always checked to be one Redshift can assume, as the {@code IAM_ROLE} of a read is.
+ * Glue Data Catalog" gives it, on the resources the same Glue request made directly needs them on. A chain, a
+ * {@code CATALOG_ROLE} or a role of another account is always checked to be one Redshift can assume, as the
+ * {@code IAM_ROLE} of a read is.
  */
 @ApplicationScoped
 public class ExternalGlueCatalog {
@@ -68,7 +69,7 @@ public class ExternalGlueCatalog {
         this.access = access;
     }
 
-    /** A catalog whose roles are not checked. */
+    /** A catalog whose roles are not checked, for tests: the beans are all given the checked one. */
     static ExternalGlueCatalog unchecked(GlueService glue) {
         return new ExternalGlueCatalog(glue, new Access() {
             @Override
@@ -197,7 +198,8 @@ public class ExternalGlueCatalog {
         public Optional<String> chainRefusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
             String roles = binding.catalogAccessRoleArn();
             boolean chained = !RedshiftRoleAccess.RoleChain.terminalRoleArn(roles).equals(roles);
-            if (!enforced() && binding.catalogRoleArn() == null && !chained) {
+            boolean crossAccount = !binding.catalogAccountId().equals(binding.accountId());
+            if (!enforced() && binding.catalogRoleArn() == null && !chained && !crossAccount) {
                 return Optional.empty();
             }
             return RedshiftRoleAccess.chainRefusal(roles, iamService, caller);

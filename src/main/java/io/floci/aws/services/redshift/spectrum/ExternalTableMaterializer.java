@@ -195,9 +195,9 @@ public class ExternalTableMaterializer {
         }
     }
 
-    public ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
-                                     IamService iamService, EmulatorConfig config,
-                                     LakeFormationAuthorizer lakeFormation) {
+    ExternalTableMaterializer(FlociDuckClient duckClient, GlueService glueService, S3Service s3Service,
+                              IamService iamService, EmulatorConfig config,
+                              LakeFormationAuthorizer lakeFormation) {
         this(duckClient, ExternalGlueCatalog.unchecked(glueService), s3Service, iamService, config, lakeFormation,
                 new ExternalCatalogLocks());
     }

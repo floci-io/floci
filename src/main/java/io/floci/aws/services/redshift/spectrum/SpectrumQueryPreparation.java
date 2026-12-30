@@ -88,14 +88,14 @@ public class SpectrumQueryPreparation {
     /** What to bind once the statement that created each schema has committed, by backend. */
     private final Map<BackendSql, List<Runnable>> pendingBindings = new ConcurrentHashMap<>();
 
-    public SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
-                                    ExternalStatementParser parser, GlueService glue, ExternalMetadataWriter metadata) {
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
+                             ExternalStatementParser parser, GlueService glue, ExternalMetadataWriter metadata) {
         this(registry, materializer, parser, glue, metadata, new ExternalCatalogLocks());
     }
 
-    public SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
-                                    ExternalStatementParser parser, GlueService glue, ExternalMetadataWriter metadata,
-                                    ExternalCatalogLocks catalogLocks) {
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, ExternalTableMaterializer materializer,
+                             ExternalStatementParser parser, GlueService glue, ExternalMetadataWriter metadata,
+                             ExternalCatalogLocks catalogLocks) {
         this(registry, new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory("000000000000")),
                 materializer, parser, glue, metadata, catalogLocks, (accountId, clusterIdentifier) -> null);
     }

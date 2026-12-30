@@ -1074,7 +1074,8 @@ The catalog is the one of the account that the last role reading it belongs to, 
 `analytics` database of account `111122223333`. An `IAM_ROLE` chain that ends in another account reads that
 account's catalog too. To chain into another account for the data only, name a role of the cluster's own
 account as `CATALOG_ROLE`. A `CATALOG_ROLE`, or a chain that reads the catalog, that Redshift cannot assume is
-refused with SQLSTATE `42501`. When a schema also names a `CATALOG_ROLE`, creating it checks only the format of
+refused with SQLSTATE `42501`. So is a single role of another account, which must be chained from a role of the
+cluster's account. When a schema also names a `CATALOG_ROLE`, creating it checks only the format of
 its `IAM_ROLE` chain, and a query fails if that chain cannot be assumed. When a schema names a `CATALOG_ROLE` or
 reads another account's catalog and its database does not exist, the statement fails with `42P01` unless it
 creates the database.
