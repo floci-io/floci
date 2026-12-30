@@ -106,10 +106,7 @@ class Ec2VolumeDryRunIntegrationTest {
                         equalTo("Request would have succeeded, but DryRun flag is set."));
 
         assertEquals(before, volumes());
-        verify(blockDevices, never()).createVolume(anyString(), anyInt());
-        verify(blockDevices, never()).deleteVolume(anyString());
-        verify(blockDevices, never()).attachVolume(any(), any(), anyString());
-        verify(blockDevices, never()).detachVolume(any(), any(), anyString());
+        verifyNoBlockDeviceChange();
     }
 
     /**
@@ -139,6 +136,7 @@ class Ec2VolumeDryRunIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo(errorCode));
 
         assertEquals(before, volumes());
+        verifyNoBlockDeviceChange();
     }
 
     /**
@@ -158,7 +156,7 @@ class Ec2VolumeDryRunIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo("DryRunOperation"));
 
         assertEquals(before, volumes());
-        verify(blockDevices, never()).createVolume(anyString(), anyInt());
+        verifyNoBlockDeviceChange();
     }
 
     /**
@@ -183,6 +181,15 @@ class Ec2VolumeDryRunIntegrationTest {
                 .body("Response.Errors.Error.Code", equalTo(realCallsError));
 
         assertEquals(before, volumes());
+        verifyNoBlockDeviceChange();
+    }
+
+    /** No volume's backing device was created, deleted, attached or detached. */
+    private void verifyNoBlockDeviceChange() {
+        verify(blockDevices, never()).createVolume(anyString(), anyInt());
+        verify(blockDevices, never()).deleteVolume(anyString());
+        verify(blockDevices, never()).attachVolume(any(), any(), anyString());
+        verify(blockDevices, never()).detachVolume(any(), any(), anyString());
     }
 
     /** A DryRun value that is not a boolean is refused as one, and the request changes nothing. */
