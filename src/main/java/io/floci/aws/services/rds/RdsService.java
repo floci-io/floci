@@ -113,6 +113,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Core RDS business logic — DB instances, clusters, and parameter groups.
  * Starts DB containers and auth proxies on creation.
@@ -1692,6 +1694,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 instance.getCreatedAt(), instance.getEndpoint() != null ? instance.getEndpoint().port() : instance.getProxyPort(),
                 instance.isIamDatabaseAuthenticationEnabled(), instance.getDbiResourceId(), instance.getDbInstanceClass());
         snapshot.setStorageType(instance.getStorageType());
+        // DescribeDBSnapshots' Iops: "the Provisioned IOPS (I/O operations per second) value of the DB instance at
+        // the time of the snapshot", as DescribeDBInstances reports it.
+        String iops = RdsQueryHandler.iops(instance);
+        snapshot.setIops(iops == null ? null : Integer.valueOf(iops));
         snapshot.setDbName(instance.getDbName());
         snapshot.setSnapshotType("manual");
         snapshot.setOptionGroupName(instance.getOptionGroupName());
@@ -1852,6 +1858,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         copy.setDbiResourceId(source.getDbiResourceId());
         copy.setDbName(source.getDbName());
         copy.setDbInstanceClass(source.getDbInstanceClass());
+        copy.setIops(source.getIops());
         copy.setOptionGroupName(source.getOptionGroupName());
         copy.setStorageEncrypted(source.isStorageEncrypted());
         copy.setKmsKeyId(source.getKmsKeyId());
@@ -1970,6 +1977,17 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                                                        Map<String, String> tags, String region,
                                                        Integer requestedPort, Boolean iamEnabled, String storageType,
                                                        String caCertificateIdentifier) {
+        return restoreDbInstanceFromDbSnapshot(instanceId, snapshotId, dbInstanceClass, availabilityZone,
+                multiAz, dbSubnetGroupName, vpcSecurityGroupIds, tags, region, requestedPort, iamEnabled,
+                storageType, caCertificateIdentifier, null);
+    }
+
+    public DbInstance restoreDbInstanceFromDbSnapshot(String instanceId, String snapshotId, String dbInstanceClass,
+                                                       String availabilityZone, boolean multiAz,
+                                                       String dbSubnetGroupName, List<String> vpcSecurityGroupIds,
+                                                       Map<String, String> tags, String region,
+                                                       Integer requestedPort, Boolean iamEnabled, String storageType,
+                                                       String caCertificateIdentifier, Integer iops) {
         String effectiveRegion = effectiveRegion(region);
         DbSnapshot snapshot = Optional.ofNullable(findSnapshotForScope(currentAccountId(), effectiveRegion, snapshotId))
                 .orElseThrow(() -> new AwsException("DBSnapshotNotFound", "DBSnapshot " + snapshotId + " not found.", 404));
@@ -1981,10 +1999,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         if (targetClass == null || targetClass.isBlank()) {
             targetClass = "db.t3.micro";
         }
-        // Use the parameters from the snapshot
+        // Use the parameters from the snapshot: its Provisioned IOPS too, where the request gives none and keeps its
+        // storage type ("If this parameter isn't specified, the IOPS value is taken from the backup.").
+        String restoredType = storageType != null ? storageType : snapshot.getStorageType();
+        Integer restoredIops = iops != null ? iops
+                : Objects.equals(restoredType, snapshot.getStorageType()) ? snapshot.getIops() : null;
         DbInstanceSettings restoreSettings = new DbInstanceSettings(
                 snapshot.isStorageEncrypted(), snapshot.getKmsKeyId(), null, null, null, null)
-                .withStorageType(storageType != null ? storageType : snapshot.getStorageType())
+                .withStorageType(restoredType)
+                .withIops(restoredIops)
                 .withCaCertificateIdentifier(caCertificateIdentifier);
         DbInstance instance = createDbInstance(instanceId, snapshot.getEngine().name().toLowerCase(), snapshot.getEngineVersion(),
                 snapshot.getMasterUsername(), snapshot.getMasterPassword(),
@@ -3765,6 +3788,35 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 DbInstance::getDbInstanceArn);
     }
 
+    /** The DB snapshot {@code snapshotArn} names, read by exact ARN without creating or migrating a record. */
+    public Optional<DbSnapshot> storedSnapshot(String snapshotArn) {
+        return readTagResource(snapshots, snapshotArn, AwsArnUtils.parse(snapshotArn).resourceId(),
+                DbSnapshot::getDbSnapshotArn);
+    }
+
+    /**
+     * The DB instance the automated backup {@code backupsArn} names was kept of, as the backup holds it, in the
+     * caller's account: a live instance's own backup, or one retained or replicated. Read as stored, without creating,
+     * migrating or changing a record. Empty for none.
+     */
+    public Optional<DbInstance> storedBackupInstance(String backupsArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(backupsArn);
+        if (!currentAccountId().equals(arn.accountId())) {
+            return Optional.empty();
+        }
+        Optional<DbInstance> live = storedInRegion(instances, arn.accountId(), arn.region()).stream()
+                .filter(instance -> isBlank(instance.getDbClusterIdentifier())
+                        && instance.getBackupRetentionPeriod() > 0 && instance.getDbiResourceId() != null
+                        && backupsArn.equals(instanceBackupArn(arn.region(), instance.getDbiResourceId())))
+                .findFirst();
+        if (live.isPresent()) {
+            return live;
+        }
+        return storedInRegion(instanceAutomatedBackups, arn.accountId(), arn.region()).stream()
+                .filter(backup -> backupsArn.equals(backup.getDbInstanceAutomatedBackupsArn()))
+                .map(DbInstanceAutomatedBackup::getInstance).filter(Objects::nonNull).findFirst();
+    }
+
     /** Finds generated identities by the names supplied in the generated request-resource table. */
     public Optional<String> findStoredArn(String type, List<String> names, String region) {
         if (names.isEmpty() || names.stream().anyMatch(name -> name == null || name.isBlank())) {
@@ -3772,10 +3824,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String account = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
-        String selector = names.getFirst();
-        String snapshotName = AwsArnUtils.isArnFor(selector, "rds")
-                ? AwsArnUtils.parse(selector).resource().substring(AwsArnUtils.parse(selector).resource().indexOf(':') + 1)
-                : selector;
         Optional<String> found = switch (type) {
             case "proxy" -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
@@ -3783,17 +3831,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             case "proxy-endpoint" -> names.size() == 1
                     ? readScopedResource(proxyEndpoints, account, effectiveRegion, names.getFirst())
                             .map(DbProxyEndpoint::getDbProxyEndpointArn) : Optional.empty();
+            // The target group RDS holds of the proxy, the one it makes with it, or that one where the request
+            // names it too.
             case "target-group" -> names.size() == 1 || names.size() == 2
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
-                            .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
+                            .filter(group -> names.size() == 1 || names.get(1).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
-            case "snapshot" -> names.size() == 1
-                    ? readScopedResource(clusterSnapshots, account, effectiveRegion, snapshotName)
-                            .map(DbClusterSnapshot::getDbClusterSnapshotArn)
-                            .or(() -> readScopedResource(snapshots, account, effectiveRegion, snapshotName)
-                                    .map(DbSnapshot::getDbSnapshotArn))
-                            .filter(value -> !AwsArnUtils.looksLikeArn(selector) || selector.equals(value))
-                    : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))
@@ -3837,18 +3880,24 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private <T> Optional<T> readTagResourceByArn(StorageBackend<String, T> store, String resourceArn,
                                                 Function<T, String> name, Function<T, String> identity) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        Predicate<String> inRegion = key -> key.startsWith(arn.region() + "::") || !key.contains("::");
-        List<T> candidates;
-        if (store instanceof AccountAwareStorageBackend<T> aware) {
-            String prefix = arn.accountId() + "/";
-            candidates = aware.scanRaw(key -> key.startsWith(prefix) && inRegion.test(key.substring(prefix.length()))
-                    || arn.accountId().equals(defaultAccountId()) && !key.contains("/") && inRegion.test(key));
-        } else {
-            candidates = store.scan(inRegion);
-        }
-        return candidates.stream().filter(value -> resourceArn.equals(identity.apply(value)))
+        return storedInRegion(store, arn.accountId(), arn.region()).stream()
+                .filter(value -> resourceArn.equals(identity.apply(value)))
                 .map(value -> readTagResource(store, resourceArn, name.apply(value), identity))
                 .flatMap(Optional::stream).findFirst();
+    }
+
+    /**
+     * What {@code store} holds of {@code account} in {@code region}, its legacy keys included, read as stored without
+     * migrating a key.
+     */
+    private <T> List<T> storedInRegion(StorageBackend<String, T> store, String account, String region) {
+        Predicate<String> inRegion = key -> key.startsWith(region + "::") || !key.contains("::");
+        if (store instanceof AccountAwareStorageBackend<T> aware) {
+            String prefix = account + "/";
+            return aware.scanRaw(key -> key.startsWith(prefix) && inRegion.test(key.substring(prefix.length()))
+                    || account.equals(defaultAccountId()) && !key.contains("/") && inRegion.test(key));
+        }
+        return store.scan(inRegion);
     }
 
     public Map<String, String> listTagsForResource(String resourceName) {
@@ -10615,7 +10664,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             proxyManager.coverTlsHost(host);
         } catch (RuntimeException e) {
             // The name still resolves; only a client that checks the certificate's names refuses it.
-            LOG.warnv(e, "The RDS proxies' certificate does not cover {0}", host);
+            LOG.warnv(e, "The RDS proxies'' certificate does not cover {0}", host);
         }
     }
 
@@ -14299,10 +14348,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                         + " is named more than once for DB cluster " + clusterId + ".", 400);
             }
         }
-    }
-
-    private static String blankToNull(String value) {
-        return isBlank(value) ? null : value;
     }
 
     /**

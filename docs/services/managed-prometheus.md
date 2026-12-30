@@ -516,7 +516,7 @@ and [The managed OpenSearch exporter](#the-managed-opensearch-exporter).
   they end and revoked when the collector stops. Each session is one of its role's own account, so a
   scraper writes to another account's workspace or dataset as the user guide's cross-account setups
   have it: as a `targetRoleArn` of that account, while its `sourceRoleArn` is its own account's, as
-  IAM passes a role only "to a service that shares the same AWS account". A source role of another
+  IAM passes a role only "to a service in the same AWS account". A source role of another
   account, or a workspace or dataset of another account than the role the scraper writes as, fails
   the scraper with a reason saying so. Under IAM enforcement the roles are taken as
   AMP takes them, by their trust policies (see [IAM](#iam)). An update of the destination without a

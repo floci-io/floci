@@ -103,7 +103,8 @@ class AmplifyDomainServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class), regions,
                         mock(AmplifyBuilder.class), mock(AmplifyCompute.class)),
-                new AmplifyVisits(), domains, regions, certificates, mock(WafV2Service.class));
+                new AmplifyVisits(), domains, regions, certificates, mock(WafV2Service.class),
+                mock(RoleCredentials.class));
         service = new AmplifyDomainService(amplify, domains, acm, regions, config);
         appId = app();
     }

@@ -21,10 +21,14 @@ MODEL = Path("autoscaling/2011-01-01")
 OPERATIONS = (
     "BatchDeleteScheduledAction",
     "BatchPutScheduledUpdateGroupAction",
+    "CancelInstanceRefresh",
     "DeleteNotificationConfiguration",
     "DescribeAccountSettings",
     "DescribeNotificationConfigurations",
+    "ExecutePolicy",
+    "LaunchInstances",
     "PutNotificationConfiguration",
+    "RollbackInstanceRefresh",
 )
 
 

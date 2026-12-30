@@ -2336,7 +2336,7 @@ public class RdsQueryHandler {
                     dbInstanceClass, availabilityZone, multiAz, dbSubnetGroupName,
                     vpcSecurityGroupIds, tags, region, requestedPort,
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"), params.getFirst("StorageType"),
-                    params.getFirst("CACertificateIdentifier"));
+                    params.getFirst("CACertificateIdentifier"), parseIntegerParam(params, "Iops"));
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -3512,8 +3512,13 @@ public class RdsQueryHandler {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
 
+    /** The Engine DescribeDBSnapshots reports of a DB snapshot. */
+    static String snapshotEngine(DbSnapshot s) {
+        return s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
+    }
+
     private String dbSnapshotXml(DbSnapshot s) {
-        String engineStr = s.getEngine() != null ? s.getEngine().name().toLowerCase() : "";
+        String engineStr = snapshotEngine(s);
         XmlBuilder xml = new XmlBuilder().start("DBSnapshot")
                 .elem("DBSnapshotIdentifier", s.getDbSnapshotIdentifier())
                 .elem("DBInstanceIdentifier", s.getDbInstanceIdentifier())
@@ -3529,6 +3534,9 @@ public class RdsQueryHandler {
         if (s.getSourceDbSnapshotIdentifier() != null
                 && !s.getSourceDbSnapshotIdentifier().isBlank()) {
             xml.elem("SourceDBSnapshotIdentifier", s.getSourceDbSnapshotIdentifier());
+        }
+        if (s.getIops() != null) {
+            xml.elem("Iops", s.getIops());
         }
         if (s.getOptionGroupName() != null && !s.getOptionGroupName().isBlank()) {
             xml.elem("OptionGroupName", s.getOptionGroupName());

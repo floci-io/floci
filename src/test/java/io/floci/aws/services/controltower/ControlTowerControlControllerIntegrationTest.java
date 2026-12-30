@@ -160,15 +160,38 @@ class ControlTowerControlControllerIntegrationTest {
         post("/list-enabled-controls", body + ",\"maxResults\":1}")
                 .then().statusCode(200).body("enabledControls", hasSize(1))
                 .body("nextToken", equalTo("1"));
-        for (String suffix : new String[] {"}", ",\"maxResults\":null}", ",\"maxResults\":100}"}) {
+        for (String suffix : new String[] {"}", ",\"maxResults\":null}", ",\"maxResults\":100}",
+                ",\"maxResults\":101}", ",\"maxResults\":200}"}) {
             post("/list-enabled-controls", body + suffix)
                     .then().statusCode(200).body("enabledControls", hasSize(2));
         }
-        for (String value : new String[] {"0", "101", "\"1\""}) {
+        for (String value : new String[] {"0", "201", "\"1\""}) {
             post("/list-enabled-controls", body + ",\"maxResults\":" + value + "}")
                     .then().statusCode(400).body("__type", containsString("ValidationException"))
-                    .body("message", equalTo("maxResults must be between 1 and 100."));
+                    .body("message", equalTo("maxResults must be between 1 and 200."));
         }
+        post("/list-control-operations", "{\"maxResults\":101}")
+                .then().statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("maxResults must be between 1 and 100."));
+    }
+
+    @Test
+    void listEnabledControlsUsesDocumentedDefaultPageSize() {
+        String target = "arn:aws:organizations::000000000000:ou/o-example/ou-default-12345678";
+        for (int index = 0; index < 101; index++) {
+            String control = "arn:aws:controltower:us-east-1::control/AWS-GR_PAGE_SIZE_" + index;
+            post("/enable-control", "{\"controlIdentifier\":\"" + control
+                    + "\",\"targetIdentifier\":\"" + target + "\"}")
+                    .then().statusCode(200);
+        }
+
+        post("/list-enabled-controls", "{\"targetIdentifier\":\"" + target + "\"}")
+                .then().statusCode(200).body("enabledControls", hasSize(100))
+                .body("nextToken", equalTo("100"));
+        post("/list-enabled-controls", "{\"targetIdentifier\":\"" + target
+                + "\",\"maxResults\":200}")
+                .then().statusCode(200).body("enabledControls", hasSize(101))
+                .body("nextToken", nullValue());
     }
 
     @Test

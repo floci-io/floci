@@ -6,18 +6,25 @@
 |---|---|---|---|
 | `4566` | HTTP | AWS APIs and ECR Docker Distribution | Yes |
 | `4500` | HTTP | Web console sidecar, bound directly by the console container | **No** (see note) |
+| `1883`, `8883` | MQTT | IoT Core broker, `8883` with TLS enabled (inside Floci) | Yes |
+| `2200–2299` | SSH | EC2 instances, bound directly by Docker | **No** |
 | `5100–5199` | HTTP | ECR Registry backing container, loopback-only implementation ports | No |
+| `5432` | TCP | Aurora DSQL cluster endpoints (inside Floci) | Yes |
 | `5672–5699` | AMQP | Amazon MQ (RabbitMQ) AMQP listener, bound directly by each broker container | **No** |
 | `6379–6399` | TCP | ElastiCache Redis proxy (inside Floci) | Yes |
 | `6400–6419` | TCP | MemoryDB proxy (inside Floci) | Yes |
 | `6500–6599` | HTTPS | EKS k3s API server — bound directly by each k3s container | **No** |
 | `7001–7099` | TCP | RDS proxy (inside Floci) | Yes |
+| `7100–7199` | TCP | Redshift proxy (inside Floci) | Yes |
+| `8086–8185` | HTTP | Timestream for InfluxDB, bound directly by each instance container | **No** |
 | `8182–8282` | TCP | Neptune Gremlin proxy (inside Floci) | Yes |
 | `8700–8799` | HTTP | MWAA Airflow webserver proxy (inside Floci) | Yes |
+| `9300–9399` | TCP | MSK Kafka listeners, bound directly by each broker container | **No** |
 | `9400–9499` | HTTP | OpenSearch data-plane — bound directly by each OpenSearch container | **No** |
 | `9500–9599` | HTTP | OpenSearch SigV4 front of a domain with fine-grained access control (inside Floci) | Yes |
 | `12000–12499` | HTTP | Lambda Runtime API (internal, Docker-network only) | **No** |
 | `15672–15699` | HTTP | Amazon MQ (RabbitMQ) management console, bound directly by each broker container | **No** |
+| `30000–30999` | TCP | Application ports of EC2 instances, opened by their security groups | **No** |
 
 ## Why some ports don't need docker-compose mapping
 
@@ -180,7 +187,7 @@ repository URI returned by `CreateRepository`, for example
 
 ## Exposing Ports in Docker Compose
 
-Only the proxy-based services (ElastiCache, MemoryDB, RDS, Neptune, MWAA) need port mappings in `docker-compose.yml`. Direct-binding services (EKS, OpenSearch, Amazon MQ) bind their ports on the host automatically via Docker:
+Only the services Floci listens for itself (ElastiCache, MemoryDB, RDS, Redshift, Aurora DSQL, Neptune, MWAA, IoT Core) need port mappings in `docker-compose.yml`. Direct-binding services (EKS, OpenSearch, MSK, Timestream for InfluxDB, Amazon MQ, EC2) bind their ports on the host automatically via Docker:
 
 ```yaml
 services:
@@ -191,6 +198,9 @@ services:
       - "6379-6399:6379-6399" # ElastiCache / Redis proxy (proxy in Floci)
       - "6400-6419:6400-6419" # MemoryDB proxy (proxy in Floci)
       - "7001-7099:7001-7099" # RDS proxy (proxy in Floci)
+      - "7100-7199:7100-7199" # Redshift proxy (proxy in Floci)
+      - "5432:5432"           # Aurora DSQL endpoints
+      - "1883:1883"           # IoT Core MQTT
       - "8182-8282:8182-8282" # Neptune Gremlin proxy (proxy in Floci)
       - "8700-8799:8700-8799" # MWAA webserver proxy (proxy in Floci)
       - "9500-9599:9500-9599" # OpenSearch SigV4 fronts (proxy in Floci, fine-grained access control only)
@@ -198,6 +208,6 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
 ```
 
-EKS (6500–6599), OpenSearch (9400–9499) and Amazon MQ (5672–5699, 15672–15699) ports are bound directly on the host by Docker and are accessible without any `ports:` entry. ECR uses the existing `4566` mapping.
+EKS (6500–6599), OpenSearch (9400–9499), MSK (9300–9399), Timestream for InfluxDB (8086–8185), Amazon MQ (5672–5699, 15672–15699) and EC2 (2200–2299, 30000–30999) ports are bound directly on the host by Docker and are accessible without any `ports:` entry. ECR uses the existing `4566` mapping.
 
 If your application runs inside the same Docker Compose network, it can reach Floci directly on container port `4566` — the host port mapping is only needed for tools running on the host (CLI, IDE plugins, etc.).

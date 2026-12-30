@@ -1,15 +1,22 @@
 package io.floci.aws.services.codedeploy;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.codedeploy.CodeDeployClient;
+import software.amazon.awssdk.services.codedeploy.model.InvalidNextTokenException;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -202,6 +209,13 @@ class CodeDeployServerIntegrationTest {
                 .when().post("/")
                 .then().statusCode(200)
                 .body("targetIds", hasItem("on-prem-test-1"));
+
+        try (CodeDeployClient client = AwsTestClients.create(CodeDeployClient.builder(), "test", Region.US_EAST_1)) {
+            assertEquals(List.of(), client.listDeploymentTargets(request -> request.deploymentId(deploymentId)
+                    .targetFiltersWithStrings(Map.of("TargetStatus", List.of("Failed")))).targetIds());
+            assertThrows(InvalidNextTokenException.class, () -> client.listDeploymentTargets(request ->
+                    request.deploymentId(deploymentId).nextToken("broken")));
+        }
     }
 
     @Test

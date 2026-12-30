@@ -730,8 +730,8 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                  r"model versions created by a different SageMaker Canvas AWS account than the AWS account in which "
                  r"SageMaker model registry is set up\.",
          "guide": {"page": IAM_GUIDE + "id_roles_use_passrole.html",
-                   "says": r"You can only use the PassRole permission to pass an IAM role to a service that shares the "
-                           r"same AWS account\."}},
+                   "says": r"You can use the PassRole permission only to pass an IAM role to a service in the same AWS "
+                           r"account\."}},
     ),
     "servicecatalog": (
         {"operation": "CreateServiceAction", "member": "Definition", "key": "AssumeRole", "reads": "namesRole",

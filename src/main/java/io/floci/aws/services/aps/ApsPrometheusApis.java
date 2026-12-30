@@ -26,6 +26,8 @@ final class ApsPrometheusApis {
 
     static final String RESOURCE_NAME = "aws/aps-prometheus-apis.json";
 
+    /** The start of every route's path. */
+    private static final String PATH_START = "/workspaces/";
     private static final Pattern PLACEHOLDER = Pattern.compile("^\\{[A-Za-z][A-Za-z0-9-]*}$");
     /**
      * What a placeholder matches: one segment of unreserved characters, not {@code .} or {@code ..}.
@@ -63,7 +65,7 @@ final class ApsPrometheusApis {
             for (JsonNode route : api.path("routes")) {
                 String method = JsonNodes.asText(route.path("method"), null);
                 String path = JsonNodes.asText(route.path("path"), null);
-                if (name == null || method == null || path == null || !path.startsWith("/workspaces/")) {
+                if (name == null || method == null || path == null || !path.startsWith(PATH_START)) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + api + ", which is not an API with "
                             + "its routes");
                 }
@@ -83,7 +85,9 @@ final class ApsPrometheusApis {
 
     /** Whether some API is served on the path, whatever the method. */
     boolean servesPath(String path) {
-        return routes.stream().anyMatch(route -> route.pattern().matcher(path).matches());
+        // Requests of every service are asked here.
+        return path.startsWith(PATH_START)
+                && routes.stream().anyMatch(route -> route.pattern().matcher(path).matches());
     }
 
     /** The route served on the path for the method, if any. */

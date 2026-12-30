@@ -4,7 +4,7 @@
 
 **Endpoint:** `http://localhost:4566`
 
-Floci supports alternate contacts, primary contact information with phone number verification, account information, Regions and primary email updates over the AWS REST JSON protocol.
+Floci supports alternate contacts, primary contact information with phone number verification, account information, Regions, primary email updates and multi-party approval over the AWS REST JSON protocol.
 
 ## Supported Actions
 
@@ -28,6 +28,9 @@ Floci supports alternate contacts, primary contact information with phone number
 | `StartPrimaryEmailUpdate` | Mails a one-time passcode to the new primary email of a member account (`POST /startPrimaryEmailUpdate`) |
 | `AcceptPrimaryEmailUpdate` | Changes the primary email with that passcode (`POST /acceptPrimaryEmailUpdate`) |
 | `GetPrimaryEmailUpdateStatus` | Returns the status of the last primary email update (`POST /getPrimaryEmailUpdateStatus`) |
+| `PutMpaConfiguration` | Enables multi-party approval for the management account, or changes its approval team (`POST /putMpaConfiguration`) |
+| `GetMpaConfiguration` | Returns the approval team in effect and the last configuration request (`POST /getMpaConfiguration`) |
+| `DeleteMpaConfiguration` | Removes multi-party approval from the management account (`POST /deleteMpaConfiguration`) |
 | `GetGovCloudAccountInformation` | Returns the AWS GovCloud (US) account linked to a standard account (`POST /getGovCloudAccountInformation`) |
 <!-- floci:actions:end -->
 
@@ -51,13 +54,21 @@ Floci does not refuse requests to a disabled Region.
 
 ## Primary email
 
-`StartPrimaryEmailUpdate` mails a six-digit passcode to the new address and answers `PENDING`. The mail goes through SES and is kept for the member account, so a test reads it back from `GET /_aws/ses` signed as that account (`Your verification code is 123456`). `AcceptPrimaryEmailUpdate` with that passcode as its `Otp` and the same `PrimaryEmail` answers `ACCEPTED` and changes the email in the account's Organizations record at once, after which `GetPrimaryEmailUpdateStatus` reports `COMPLETED`. An address another account of an organization has fails with `ConflictException`. The passcode is valid for 24 hours, or until a new update replaces it.
+`StartPrimaryEmailUpdate` mails a six-digit passcode to the new address and answers `PENDING`. The mail goes through SES and is kept for the member account, so a test reads it back from `GET /_aws/ses` signed as that account (`Your verification code is 123456`). `AcceptPrimaryEmailUpdate` with that passcode as its `Otp` and the same `PrimaryEmail` answers `ACCEPTED` and changes the email in the account's Organizations record at once, after which `GetPrimaryEmailUpdateStatus` reports `COMPLETED`. An address another account of an organization has fails with `ConflictException`. The passcode is valid for 24 hours, or until a new update replaces it. The account keeps its changed email when it leaves the organization or deletes it, and has it in the next one.
 
 `GetGovCloudAccountInformation` answers the account that Organizations `CreateGovCloudAccount` made along with the standard one, always `ACTIVE`.
 
+## Multi-party approval
+
+`PutMpaConfiguration` associates an approval team with the management account of an organization, and `DeleteMpaConfiguration` removes it. Any other account gets `AccessDeniedException`. On AWS the change waits for the team to approve a session. Floci does not serve the Multi-party approval service, so nobody can vote: every session is approved at once, and `GetMpaConfiguration` reports the request as `APPROVED`, never as `PENDING`. For the same reason Floci cannot look the team up: it only checks that `MpaApprovalTeamArn` names a team of the calling account other than the current one. AWS also takes the first request from the root user only, which Floci does not check.
+
+A repeated `ClientToken` answers the last request again, or fails with `ConflictException` when its parameters differ. Earlier tokens are not kept. The configuration ends with the organization, so a new organization starts without one.
+
+With multi-party approval enabled, the management account can leave `AccountId` out of `GetPrimaryEmail`, `StartPrimaryEmailUpdate` and `AcceptPrimaryEmailUpdate` to act on its own email; without it that fails with `AccessDeniedException`. `AcceptPrimaryEmailUpdate` then answers `PENDING_APPROVAL` with the approval session, and `GetPrimaryEmailUpdateStatus` reports it `COMPLETED` with an `APPROVED` session.
+
 ## AWS-compatible failures
 
-Requests of all eighteen operations are checked by `RequestConstraintCheck` against the member types, required members, lengths, patterns and enum values generated from botocore's Account model, such as the `AlternateContactType` values (`BILLING`, `OPERATIONS`, `SECURITY`), the `PhoneNumber` pattern of `PutContactInformation` (a `+` followed by digits, spaces, parentheses, or hyphens), the six letters or digits of the `Otp` of `VerifyPhoneNumber`, and the `AccountName` of `PutAccountName` (1 to 50 printable ASCII characters other than `<` and `>`). `tools/aws/regen_account_shapes.py` vendors them; `make aws-data-sync` regenerates them and `make aws-data-check` checks for drift. A member of the wrong JSON type fails with `SerializationException` and any other violation with `ValidationException`. `PutContactInformation` also requires `StateOrRegion` for the countries the API reference documents as requiring it (`US`, `CA`, `GB`, `DE`, `JP`, `IN`, `BR`), a rule the model does not carry. `GetAlternateContact` and `DeleteAlternateContact` return `ResourceNotFoundException` when the requested contact has not been configured, and `GetContactInformation`, `SendPhoneNumberVerification` and `VerifyPhoneNumber` when no contact information has been stored.
+Requests of all twenty-one operations are checked by `RequestConstraintCheck` against the member types, required members, lengths, patterns and enum values generated from botocore's Account model, such as the `AlternateContactType` values (`BILLING`, `OPERATIONS`, `SECURITY`), the `PhoneNumber` pattern of `PutContactInformation` (a `+` followed by digits, spaces, parentheses, or hyphens), the six letters or digits of the `Otp` of `VerifyPhoneNumber`, and the `AccountName` of `PutAccountName` (1 to 50 printable ASCII characters other than `<` and `>`). `tools/aws/regen_account_shapes.py` vendors them; `make aws-data-sync` regenerates them and `make aws-data-check` checks for drift. A member of the wrong JSON type fails with `SerializationException` and any other violation with `ValidationException`. `PutContactInformation` also requires `StateOrRegion` for the countries the API reference documents as requiring it (`US`, `CA`, `GB`, `DE`, `JP`, `IN`, `BR`), a rule the model does not carry. `GetAlternateContact` and `DeleteAlternateContact` return `ResourceNotFoundException` when the requested contact has not been configured, and `GetContactInformation`, `SendPhoneNumberVerification` and `VerifyPhoneNumber` when no contact information has been stored.
 
 A request that names an `AccountId` runs in the organizations context: the caller must be the organization's management account or its delegated administrator for Account Management, the organization must have all features and trusted access for Account Management enabled, and the `AccountId` must name a member account of that organization other than the management account. Any other request that names an `AccountId` returns `AccessDeniedException`, including the management account naming itself, whose own contacts and account information are reached by leaving `AccountId` out.
 

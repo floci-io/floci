@@ -18,11 +18,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -933,25 +930,17 @@ final class CognitoAuthFlowHandler {
     }
 
     private void validateSecretHash(UserPoolClient client, Map<String, String> params, String username) {
-        String secret = client.getClientSecret();
-        if (secret == null || secret.isBlank()) return;
+        if (!ClientSecrets.has(client)) {
+            return;
+        }
         String provided = params.get("SECRET_HASH");
         if (provided == null || provided.isBlank()) {
-            throw new AwsException("InvalidParameterException",
-                    "Client " + client.getClientId() + " has a secret; SECRET_HASH is required", 400);
+            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
+                    + " is configured with secret but SECRET_HASH was not received", 400);
         }
-        String expected;
-        try {
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-            byte[] sig = mac.doFinal((username + client.getClientId()).getBytes(StandardCharsets.UTF_8));
-            expected = Base64.getEncoder().encodeToString(sig);
-        } catch (Exception e) {
-            throw new AwsException("InternalErrorException", "SECRET_HASH computation failed", 500);
-        }
-        if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
-                provided.getBytes(StandardCharsets.UTF_8))) {
-            throw new AwsException("NotAuthorizedException", "SECRET_HASH does not match", 400);
+        if (!ClientSecrets.matchesHash(client, provided, username)) {
+            throw new AwsException("NotAuthorizedException",
+                    "Unable to verify secret hash for client " + client.getClientId(), 400);
         }
     }
 

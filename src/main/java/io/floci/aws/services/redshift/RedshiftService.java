@@ -492,11 +492,21 @@ public class RedshiftService implements ManagedSecretRotator {
     public Cluster createCluster(String identifier, String nodeType, String username, String password,
                                  String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
                                  List<String> iamRoleArns, String defaultIamRoleArn, Integer automatedRetention) {
+        return createCluster(identifier, nodeType, username, password, clusterSubnetGroupName,
+                vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention, null);
+    }
+
+    public Cluster createCluster(String identifier, String nodeType, String username, String password,
+                                 String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
+                                 List<String> iamRoleArns, String defaultIamRoleArn, Integer automatedRetention,
+                                 Map<String, String> tags) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        RedshiftTags.validate(tags);
         // The event is recorded under the cluster lock so a queued delete or reboot cannot log first.
         return mutateCluster(identifier, () -> {
             Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
-                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
+                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                    automatedRetention, tags);
             emitClusterCreated(identifier);
             return cluster;
         });
@@ -510,7 +520,7 @@ public class RedshiftService implements ManagedSecretRotator {
     private Cluster createClusterLocked(String identifier, String nodeType, String username, String password,
                                                String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
                                                List<String> iamRoleArns, String defaultIamRoleArn,
-                                               Integer automatedRetention) {
+                                               Integer automatedRetention, Map<String, String> tags) {
         if (clusters.get(identifier).isPresent()) {
             throw new AwsException("ClusterAlreadyExists", "Cluster " + identifier + " already exists", 400);
         }
@@ -536,6 +546,9 @@ public class RedshiftService implements ManagedSecretRotator {
         // A group named at create time is applied afterwards via modifyCluster.
         cluster.setClusterParameterGroupName(DEFAULT_PARAMETER_GROUP_NAME);
         cluster.setUserActivityLoggingEnabled(userActivityLoggingEnabled(DEFAULT_PARAMETER_GROUP_NAME));
+        if (tags != null && !tags.isEmpty()) {
+            cluster.setTags(new LinkedHashMap<>(tags));
+        }
         cluster.setClusterStatus("creating");
         clusters.put(identifier, cluster);
         clusters.flush();
@@ -613,21 +626,33 @@ public class RedshiftService implements ManagedSecretRotator {
             String identifier, String nodeType, String username, String clusterSubnetGroupName,
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention) {
+        return createClusterWithManagedMasterPassword(identifier, nodeType, username, clusterSubnetGroupName,
+                vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region, defaultIamRoleArn, automatedRetention, null);
+    }
+
+    public Cluster createClusterWithManagedMasterPassword(
+            String identifier, String nodeType, String username, String clusterSubnetGroupName,
+            List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
+            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
+            Map<String, String> tags) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        RedshiftTags.validate(tags);
         return mutateCluster(identifier, () -> createClusterWithManagedMasterPasswordLocked(identifier,
                 nodeType, username, clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region,
-                defaultIamRoleArn, automatedRetention));
+                defaultIamRoleArn, automatedRetention, tags));
     }
 
     private Cluster createClusterWithManagedMasterPasswordLocked(
             String identifier, String nodeType, String username, String clusterSubnetGroupName,
             List<String> vpcSecurityGroupIds, List<String> iamRoleArns,
-            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention) {
+            String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
+            Map<String, String> tags) {
         requireSecretsManager();
         String password = RandomPasswordGenerator.generate(objectMapper.createObjectNode());
         // Runs under the cluster lock taken by the caller, which also covers the event recorded below.
         Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
-                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
+                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                automatedRetention, tags);
         if (region != null) {
             cluster.setSnapshotRegion(region);
         }
@@ -4304,17 +4329,21 @@ public class RedshiftService implements ManagedSecretRotator {
         handle.save().accept(updated);
     }
 
-    public List<TaggedResource> describeTags(String resourceName, String resourceType, List<String> tagKeysFilter) {
+    public List<TaggedResource> describeTags(String resourceName, String resourceType,
+                                             List<String> tagKeys, List<String> tagValues) {
+        BiPredicate<String, String> tagFilter = (key, value) ->
+                (tagKeys == null || tagKeys.isEmpty() || tagKeys.contains(key))
+                        && (tagValues == null || tagValues.isEmpty() || tagValues.contains(value));
         List<TaggedResource> result = new ArrayList<>();
         if (resourceName != null && !resourceName.isBlank()) {
             TagHandle handle = resolveTagHandle(resourceName);
             String type = arnResourceType(resourceName);
-            addTaggedResources(result, resourceName, type, handle.tags(), tagKeysFilter);
+            addTaggedResources(result, resourceName, type, handle.tags(), tagFilter);
             return result;
         }
         if (resourceType == null || "cluster".equalsIgnoreCase(resourceType)) {
             for (Cluster c : regionalClusters()) {
-                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), "cluster", c.getTags(), tagKeysFilter);
+                addTaggedResources(result, clusterArn(c.getClusterIdentifier()), "cluster", c.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "snapshot".equalsIgnoreCase(resourceType)) {
@@ -4323,41 +4352,41 @@ public class RedshiftService implements ManagedSecretRotator {
                     continue;
                 }
                 addTaggedResources(result, snapshotArn(s.getClusterIdentifier(), s.getSnapshotIdentifier()),
-                        "snapshot", s.getTags(), tagKeysFilter);
+                        "snapshot", s.getTags(), tagFilter);
             }
             for (Snapshot s : copiesInRegion(regionResolver.getRegion())) {
-                addTaggedResources(result, s.getSnapshotArn(), "snapshot", s.getTags(), tagKeysFilter);
+                addTaggedResources(result, s.getSnapshotArn(), "snapshot", s.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "parametergroup".equalsIgnoreCase(resourceType)) {
             for (ClusterParameterGroup g : parameterGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, parameterGroupArn(g.getParameterGroupName()),
-                        "parametergroup", g.getTags(), tagKeysFilter);
+                        "parametergroup", g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "subnetgroup".equalsIgnoreCase(resourceType)) {
             for (ClusterSubnetGroup g : subnetGroups.scan(inRequestRegion())) {
                 addTaggedResources(result, subnetGroupArn(g.getClusterSubnetGroupName()),
-                        "subnetgroup", g.getTags(), tagKeysFilter);
+                        "subnetgroup", g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "snapshotcopygrant".equalsIgnoreCase(resourceType)) {
             for (SnapshotCopyGrant g : snapshotCopyGrants.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotCopyGrantArn(g.getSnapshotCopyGrantName()),
-                        "snapshotcopygrant", g.getTags(), tagKeysFilter);
+                        "snapshotcopygrant", g.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "snapshotschedule".equalsIgnoreCase(resourceType)) {
             for (SnapshotSchedule s : snapshotSchedules.scan(inRequestRegion())) {
                 addTaggedResources(result, snapshotScheduleArn(s.getScheduleIdentifier()),
-                        "snapshotschedule", s.getTags(), tagKeysFilter);
+                        "snapshotschedule", s.getTags(), tagFilter);
             }
         }
         if (resourceType == null || "integration".equalsIgnoreCase(resourceType)) {
             for (Integration integration : integrations.scan(k -> true)) {
                 if (isInRequestRegion(integration)) {
                     addTaggedResources(result, integration.getIntegrationArn(), "integration",
-                            integration.getTags(), tagKeysFilter);
+                            integration.getTags(), tagFilter);
                 }
             }
         }
@@ -4365,23 +4394,23 @@ public class RedshiftService implements ManagedSecretRotator {
             for (EventSubscription subscription : events.describeSubscriptions(null, null, null, null, null).items()) {
                 addTaggedResources(result, regionResolver.buildArn("redshift", regionResolver.getRegion(),
                                 "eventsubscription:" + subscription.getCustSubscriptionId()),
-                        "eventsubscription", subscription.getTags(), tagKeysFilter);
+                        "eventsubscription", subscription.getTags(), tagFilter);
             }
         }
         for (Map.Entry<String, TagStore> store : tagStores.entrySet()) {
             if (resourceType == null || store.getKey().equalsIgnoreCase(resourceType)) {
                 store.getValue().tagsById().forEach((id, tags) -> addTaggedResources(result,
                         regionResolver.buildArn("redshift", regionResolver.getRegion(), store.getKey() + ":" + id),
-                        store.getKey(), tags, tagKeysFilter));
+                        store.getKey(), tags, tagFilter));
             }
         }
         return result;
     }
 
     private void addTaggedResources(List<TaggedResource> out, String arn, String type,
-                                     Map<String, String> tags, List<String> tagKeysFilter) {
+                                     Map<String, String> tags, BiPredicate<String, String> tagFilter) {
         for (Map.Entry<String, String> e : tags.entrySet()) {
-            if (tagKeysFilter != null && !tagKeysFilter.isEmpty() && !tagKeysFilter.contains(e.getKey())) {
+            if (!tagFilter.test(e.getKey(), e.getValue())) {
                 continue;
             }
             out.add(new TaggedResource(arn, type, e.getKey(), e.getValue()));

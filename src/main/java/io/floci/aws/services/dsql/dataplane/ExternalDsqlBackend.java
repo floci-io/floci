@@ -484,7 +484,7 @@ public class ExternalDsqlBackend implements DsqlBackend {
      */
     private static String knownMarker(DsqlCluster cluster) {
         if (cluster.getArn() == null) {
-            LOG.warnv("DSQL cluster {0} has no ARN: none of the server's objects are taken for its own",
+            LOG.warnv("DSQL cluster {0} has no ARN: none of the server''s objects are taken for its own",
                     cluster.getIdentifier());
             return null;
         }

@@ -170,7 +170,7 @@ A matching pod is patched exactly the way real EKS patches it. Every init contai
 
 The volume is a projected service account token with audience `pods.eks.amazonaws.com`, `expirationSeconds: 86400` and path `eks-pod-identity-token`. A name the pod already carries (a volume, a mount, or any of the environment variables) is left as the workload set it.
 
-Real EKS sets neither endpoint variable. Floci adds them so the credentials it hands out are used against Floci, as every container Floci launches already is, instead of being sent to AWS, which rejects them. `AWS_ENDPOINT_URL_STS` is set beside the global variable because the AWS SDK for Go v2 builds the STS client of its web identity provider before it reads `AWS_ENDPOINT_URL`. A pod cannot resolve the Docker host name (`host.docker.internal` lives only in the cluster container's `/etc/hosts`) or, unless the cluster's pods resolve through Floci's embedded DNS (see [DNS resolution](#dns-resolution-and-route-53-private-hosted-zones)), Floci's hostname (k3s replaces a custom Docker network's loopback resolver `127.0.0.11` with a public one, so `localhost.floci.io` answers `127.0.0.1`), so the endpoint is the Docker host address and is injected only when that is an IP address, as it is when Floci runs in a container. A container that sets `AWS_ENDPOINT_URL` itself gets no `AWS_ENDPOINT_URL_STS`, which would override its choice for STS. A container with any `envFrom` source gets no endpoint variable, because its values are unknown at admission and an injected `env` entry would take precedence over them; it still gets the credentials variables.
+Real EKS sets neither endpoint variable. Floci adds them so the credentials it hands out are used against Floci, as every container Floci launches already is, instead of being sent to AWS, which rejects them. `AWS_ENDPOINT_URL_STS` is set beside the global variable because the AWS SDK for Go v2 builds the STS client of its web identity provider before it reads `AWS_ENDPOINT_URL`. A pod cannot resolve the Docker host name (`host.docker.internal` lives only in the cluster container's `/etc/hosts`) or, unless the cluster's pods resolve through Floci's embedded DNS (see [DNS resolution](#dns-resolution-and-route-53-private-hosted-zones)), Floci's hostname (k3s replaces a custom Docker network's loopback resolver `127.0.0.11` with a public one, so `localhost.floci.io` answers `127.0.0.1`), so the endpoint is the Docker host address when that is an IP address, as it is when Floci runs in a container. When the Docker host is configured as a name (`FLOCI_DOCKER_HOST_OVERRIDE`), a pod in a cluster whose k3s container hands its pods Floci's embedded DNS gets Floci's hostname (`FLOCI_HOSTNAME`, else `localhost.floci.io`), which that DNS answers, unless it names its own nameservers (`dnsPolicy: None`); any other pod gets no endpoint, and so does every pod when `FLOCI_HOSTNAME` is `localhost`, a `.localhost` name or a loopback address, which a pod resolves to itself. Whether a cluster's pods resolve through Floci's DNS is decided when its container starts or is adopted, as for the webhook URL below: after a Floci restart, pods admitted before the cluster is adopted, and those of a cluster adopted while Floci's DNS server was not up, get no endpoint. A container that sets `AWS_ENDPOINT_URL` itself gets no `AWS_ENDPOINT_URL_STS`, which would override its choice for STS. A container with any `envFrom` source gets no endpoint variable, because its values are unknown at admission and an injected `env` entry would take precedence over them; it still gets the credentials variables.
 
 #### IAM roles for service accounts
 
@@ -1900,13 +1900,11 @@ eks.tagResource(r -> r
 eks.deleteCluster(r -> r.name("my-cluster"));
 ```
 
-## Not Implemented (Phase 1)
+## Not Implemented
 
 The following EKS features are not yet supported:
 
 - `UpdateClusterVersion`
 - `UpdateClusterConfig` members other than `resourcesVpcConfig`, `logging`, `accessConfig.authenticationMode`, `upgradePolicy`, `deletionProtection` and the EKS Auto Mode members
 - `UpdateNodegroupConfig` / `UpdateNodegroupVersion`
-- Add-ons (`CreateAddon`, `DescribeAddon`, `ListAddons`)
-- Identity provider configs
-- Access policies
+- Associating identity provider configs: `ListIdentityProviderConfigs` is always empty

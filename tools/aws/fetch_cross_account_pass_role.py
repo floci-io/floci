@@ -2,8 +2,8 @@
 """Vendor what each AWS API answers a request passing it a role, or a Lambda network connector, of another account
 into src/main/resources/aws/cross-account-pass-role.json, which CrossAccountPassRoles reads.
 
-The IAM user guide gives the rule: "You can only use the PassRole permission to pass an IAM role to a service that
-shares the same AWS account." Botocore and the Service Reference give no answer to a role that breaks it. AWS's
+The IAM user guide gives the rule: "You can use the PassRole permission only to pass an IAM role to a service in the
+same AWS account." Botocore and the Service Reference give no answer to a role that breaks it. AWS's
 evaluation suite, whose checks were each verified against real AWS, records the answer a service gives, in a check
 comparing the answer of a call with it:
 

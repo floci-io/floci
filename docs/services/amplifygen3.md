@@ -91,9 +91,10 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListGitBranches` | Lists the branches of a repository, in pages. |
 | `GetFile` | Returns a file of up to 1 MiB from a branch. |
 | `GetFolder` | Lists what is directly inside a folder of a branch. |
+| `ListTagsForResource` | Lists the tags of an app, an environment, a deployment or a domain. |
+| `TagResource` | Adds or replaces tags on an app, an environment, a deployment or a domain. |
+| `UntagResource` | Removes tags from an app, an environment, a deployment or a domain. |
 <!-- floci:actions:end -->
-
-`TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
 
 ## Usage
 
@@ -175,6 +176,17 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
   environment's variables of the scope `RUNTIME` or `ALL`. It stops when nothing routes to its deployment any more, and
   its next visitor starts it again. A server that sends nothing for 60 seconds, or a middleware for 10, is given up, and
   the answer is a 500 with an empty body. An answer that has begun is cut off.
+- Builds and servers get credentials of the role of their environment, which the AWS SDKs find by themselves. A
+  deployment keeps the role and the permission mode it was made with.
+    - In the mode `SCOPED`, a session policy limits a server to what its integrations need on their resources, and for
+      an app with a backend to `amplifygen3:Connect` on the branches of the environment. A build gets the whole role.
+      `GetDeployment` answers the policy as `SessionPolicy`. On AWS it also covers writing logs and refreshing the
+      cache, whose actions AWS does not document, so Floci's leaves them out.
+    - A session policy of more than 2,048 bytes fails the deployment with the code `BINDING_RESOLUTION_FAILED`, which is
+      Floci's own choice.
+    - With IAM enforcement on, `CreateDeployment` refuses a role that `amplifygen3.amazonaws.com` cannot assume with a
+      `RoleNotAssumableException`, and a push fails its deployment with `ROLE_NOT_ASSUMABLE`. The `aws:SourceArn` is the
+      ARN of the environment. With it off, a role that does not exist gives the placeholder credentials of the account.
 - A server's output goes to the log group `/aws/amplifygen3/<app>/<environment>/runtime-logs.local`. AWS does not
   document its streams. Floci's are `<deployment ID>/<server>`.
 - Images are served as they are, without the size and format a visitor asks for. For one of another host that the
@@ -185,8 +197,8 @@ curl -H "Host: my-app.amplify.app" http://localhost:4566/
 - The sample for an S3 bucket, which has a rate of its own, is delivered once a minute and when Floci stops, as gzip
   files of the same lines, one for each hour of visits:
   `AWSLogs/<account>/amplifygen3/<region>/<yyyy>/<MM>/<dd>/<HH>/<app>_<environment>_<time>_<random>.log.gz`. AWS does not
-  document the names of the files, so they are Floci's own. Floci does not check that the bucket's policy lets
-  `delivery.logs.amazonaws.com` write to it.
+  document the names of the files, so they are Floci's own. With IAM enforcement on, lines for a bucket whose policy
+  does not let `delivery.logs.amazonaws.com` write them are dropped, and Floci logs a warning.
 - With TLS enabled, `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost` to Floci's server
   certificate.
 
@@ -263,7 +275,9 @@ aws amplifygen3 create-integration-connection --integration-arn $INTEGRATION_ARN
   lets go of both.
 - A network connector gets a network interface in each of its subnets, and is `ACTIVE` at once. The builds and servers
   of an environment still run in Floci's own network, so its connector has no effect on what they reach.
-- Floci does not check that Amplify can assume the role of a connector, only that it is one of the account.
+- With IAM enforcement on, a connector whose role `network-connectors.amplifygen3.amazonaws.com` cannot assume, or that
+  does not give it the EC2 permissions of the Amplify User Guide, becomes `CREATE_FAILED` or `UPDATE_FAILED`, with the
+  reason. One that failed to change stays as it was. Without enforcement, the role only has to be of the account.
 
 ## Git connections
 
@@ -397,7 +411,8 @@ aws amplifygen3 list-api-keys \
 - The build and the server get the key as `AMPLIFY_BACKEND_PUBLISHABLE_KEY`, the ARN of the branch as
   `AMPLIFY_BACKEND_BRANCH_ARN` and the URL of the backend as `AMPLIFY_BACKEND_URL` and `AMPLIFY_BACKEND_PUBLIC_URL`.
   Outside `preview` they also get `AMPLIFY_APP_URL`, the `amplify.app` address of the environment. The
-  `AMPLIFY_DATABASE_*` variables are not set yet.
+  `AMPLIFY_DATABASE_*` variables are not set: on AWS an app logs in to that address with an AWS Sign-In access token,
+  and Floci does not issue those.
 - A variable of the environment with one of these names fails the deployment with `BINDING_RESOLUTION_FAILED`, unless its
   scope is `BACKEND`.
 - A branch has up to 5 active keys. A deployment that needs a sixth fails with `PUBLISHABLE_KEY_LIMIT_EXCEEDED`.
@@ -418,7 +433,8 @@ curl "$API/rest/products?select=id,name" -H "apikey: $KEY"
 - A request with the publishable key runs as `anon`. One signed with AWS credentials for `amplifygen3` needs no key and
   runs as `service_role`, for credentials of the account of the backend. Floci verifies the signature only with
   [`FLOCI_AUTH_VALIDATE_SIGNATURES`](../configuration/multi-account.md), so without it anyone who reaches Floci can read
-  and change every row. The permission `amplifygen3:Connect` is not checked, even with IAM enforcement.
+  and change every row. With [IAM enforcement](iam.md) the
+  credentials also need `amplifygen3:Connect` on the ARN of the branch, or the answer is a 403 `FORBIDDEN`.
 - A request with the publishable key and the token of a signed-in user runs as `authenticated`, and `auth.uid()` is the
   ID of the user.
 - Row-level security is on for every new table in `public`, and `anon` and `authenticated` cannot call a new function,
@@ -504,7 +520,7 @@ curl "$API/auth/admin/list-users?searchField=email&searchValue=ann" --user test:
 ```
 
 - The credentials have to be of the account of the backend. As with the [Data API](#data-api), the signature is only
-  verified with `FLOCI_AUTH_VALIDATE_SIGNATURES`, and `amplifygen3:Connect` is not checked.
+  verified with `FLOCI_AUTH_VALIDATE_SIGNATURES`, and IAM enforcement checks `amplifygen3:Connect`.
 - `createServerAdmin` takes a URL over HTTPS or one on a `localhost` name. Without TLS, set `FLOCI_HOSTNAME` to a name
   that ends in `.localhost`.
 - A signed-in user with the role `admin` can also use the admin routes of Better Auth, such as `impersonate-user`.

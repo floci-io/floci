@@ -7,6 +7,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * A SigV4 signature as a request carries it, in the {@code Authorization} header or in a presigned
@@ -22,6 +24,9 @@ public record SigV4SignedRequest(String credential, String signedHeaders, String
     /** The query parameters a presigned request carries its signature and its session token in. */
     public static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date",
             "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", "X-Amz-Security-Token");
+    /** {@link #PRESIGN_PARAMETERS} and the one a request presigned with SigV4A names its Regions in. */
+    public static final Set<String> SIGNING_PARAMETERS = Stream.concat(PRESIGN_PARAMETERS.stream(),
+            Stream.of(SigV4aSignature.REGION_SET)).collect(Collectors.toUnmodifiableSet());
     /** The parameters whose presence makes S3 read a query as a presign, complete or not. */
     public static final Set<String> PRESIGN_SIGNAL_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
             "X-Amz-Signature");

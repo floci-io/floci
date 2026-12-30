@@ -240,6 +240,7 @@ public class Route53Controller {
                                      @QueryParam("maxitems") @DefaultValue("100") int maxItems,
                                      @QueryParam("delegationsetid") String delegationSetId) {
         try {
+            Route53Pagination.requirePositive(maxItems);
             Route53Pagination.Page<HostedZone> page = service.pageHostedZones(marker, maxItems, delegationSetId);
 
             XmlBuilder xml = new XmlBuilder()
@@ -638,6 +639,7 @@ public class Route53Controller {
     public Response listHealthChecks(@QueryParam("marker") String marker,
                                       @QueryParam("maxitems") @DefaultValue("100") int maxItems) {
         try {
+            Route53Pagination.requirePositive(maxItems);
             int pageSize = Math.min(maxItems, 1000);
             Route53Pagination.Page<HealthCheck> page = service.pageHealthChecks(marker, pageSize);
 

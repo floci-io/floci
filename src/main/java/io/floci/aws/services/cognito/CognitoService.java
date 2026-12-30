@@ -118,8 +118,10 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 @ApplicationScoped
 public class CognitoService implements ResourceProvider, StoredResourceArns {
@@ -1619,7 +1621,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
-            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, hasSecret(stored));
+            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, ClientSecrets.has(stored));
             UserPoolClient settings = requestedClientSettings(
                     clientName != null ? clientName : stored.getClientName(),
                     Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
@@ -1757,10 +1759,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null || !client.getUserPoolClientSecrets().isEmpty();
-    }
-
     /** The name and every field {@link #updateUserPoolClient} sets. */
     private static void copyUserPoolClientSettings(UserPoolClient from, UserPoolClient to) {
         to.setClientName(from.getClientName());
@@ -1803,51 +1801,54 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public UserPoolClientSecret addUserPoolClientSecret(String clientId, String clientSecret, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        return changeUserPoolClient(userPoolId, clientId, client -> {
+            if (client.getUserPoolClientSecrets().size() >= 2) {
+                throw new AwsException("LimitExceededException",
+                        "Client secrets cannot exceed limit of 2 secrets.", 400);
+            }
 
-        if (client.getUserPoolClientSecrets().size() >= 2) {
-            throw new AwsException("LimitExceededException", "Client secrets cannot exceed limit of 2 secrets.", 400);
-        }
+            if (clientSecret != null && !clientSecret.matches("\\w{24,64}")) {
+                throw new AwsException("InvalidParameterException",
+                        "Client secret format is invalid.", 400);
+            }
+            long epochMillis = System.currentTimeMillis();
+            UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
+                    clientId + "--" + epochMillis,
+                    epochMillis / 1000,
+                    clientSecret == null ? generateSecretValue() : clientSecret
+            );
 
-        if (clientSecret == null) {
-            clientSecret = generateSecretValue();
-        } else if (!clientSecret.matches("\\w{24,64}")) {
-            throw new AwsException("InvalidParameterException",
-                    "Client secret format is invalid.", 400);
-        }
-        long epochMillis = System.currentTimeMillis();
-        UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
-                clientId + "--" + epochMillis,
-                epochMillis / 1000,
-                clientSecret
-        );
+            client.getUserPoolClientSecrets().add(userPoolClientSecret);
 
-        client.getUserPoolClientSecrets().add(userPoolClientSecret);
-
-        return userPoolClientSecret;
+            return userPoolClientSecret;
+        });
     }
 
     public void deleteUserPoolClientSecret(String clientId, String clientSecretId, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        changeUserPoolClient(userPoolId, clientId, client -> {
+            UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
+                    .filter(s -> s.getClientSecretId().equals(clientSecretId))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException(
+                            "ResourceNotFoundException", "Client secret does not exist", 400));
 
-        UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
-                .filter(s -> s.getClientSecretId().equals(clientSecretId))
-                .findFirst()
-                .orElseThrow(() -> new AwsException(
-                        "ResourceNotFoundException", "Client secret does not exist", 400));
+            if (client.getUserPoolClientSecrets().size() <= 1) {
+                throw new AwsException(
+                        "InvalidParameterException", "Cannot delete the only " +
+                        "client secret.", 400
+                );
+            }
 
-        if (client.getUserPoolClientSecrets().size() <= 1) {
-            throw new AwsException(
-                    "InvalidParameterException", "Cannot delete the only " +
-                    "client secret.", 400
-            );
-        }
+            if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
+                client.setClientSecret(null);
+            }
 
-        if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
-            client.setClientSecret(null);
-        }
-
-        client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+            return client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+        });
     }
 
     // ──────────────────────────── Resource Servers ────────────────────────────
@@ -2599,6 +2600,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             return withUnusedSub(pool, sub, () -> {
                 String password = initialPassword(pool, temporaryPassword);
                 CognitoUser user = newAdminCreatedUser(pool, username, attributes, password);
+                requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
 
                 // Before anything is stored, so a trigger that refuses the user leaves the pool unchanged.
                 authFlowHandler.firePreSignUpForAdminCreateUser(pool, user, validationData, clientMetadata);
@@ -2855,18 +2857,32 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         // pool may have been deleted or another request may have taken the username.
         UserPool pool = describeUserPool(userPoolId);
         requireUsernameAvailable(pool, username);
-        // Sent once nothing else can refuse the request and before anything is stored, so a failed
-        // delivery leaves no user behind.
+        if (!user.getAttributes().containsKey(IDENTITIES_ATTRIBUTE)) {
+            return deliverAndStore(pool, user, invitation);
+        }
+        synchronized (identityLinkLock) {
+            requireUnusedIdentities(pool, user.getUsername(), user.getAttributes());
+            return deliverAndStore(pool, user, invitation);
+        }
+    }
+
+    /**
+     * The invitation is sent once nothing else can refuse the request and before anything is stored, so a failed
+     * delivery leaves no user behind.
+     */
+    private CognitoUser deliverAndStore(UserPool pool, CognitoUser user, Invitation invitation) {
         deliverInvitation(pool, user, invitation);
-        userStore.put(userKey(userPoolId, user.getUsername()), user);
-        LOG.infov("Created user {0} in pool {1}", user.getUsername(), userPoolId);
+        userStore.put(userKey(pool.getId(), user.getUsername()), user);
+        LOG.infov("Created user {0} in pool {1}", user.getUsername(), pool.getId());
         return user;
     }
 
     void adminCreateMigratedUser(String userPoolId, String username, String password,
                                   Map<String, String> attributes, String finalUserStatus) {
         synchronized (userLock(userPoolId, username)) {
-            adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes, finalUserStatus);
+            synchronized (identityLinkLock) {
+                adminCreateMigratedUserUnderUserLock(userPoolId, username, password, attributes, finalUserStatus);
+            }
         }
     }
 
@@ -2893,6 +2909,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 resolvedAttributes.put("sub", subjectOf(existing));
             }
         }
+        requireUnusedIdentities(pool, canonicalUsername, resolvedAttributes);
         String key = userKey(userPoolId, canonicalUsername);
 
         CognitoUser user = existing != null ? existing : new CognitoUser();
@@ -3039,17 +3056,21 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return user.getAttributes().getOrDefault("sub", user.getUsername());
     }
 
-    /** A user's sub is fixed: a write or a delete of it is refused. */
+    /** A user's sub and identities do not change directly: a write or a delete of either is refused. */
     static void requireMutableAttributes(Iterable<String> attributeNames) {
         for (String name : attributeNames) {
-            if ("sub".equals(name)) {
-                throw subRefused();
+            if (isNonMutable(name)) {
+                throw nonMutableAttribute(name);
             }
         }
     }
 
-    private static AwsException subRefused() {
-        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute sub", 400);
+    private static boolean isNonMutable(String name) {
+        return "sub".equals(name) || IDENTITIES_ATTRIBUTE.equals(name);
+    }
+
+    private static AwsException nonMutableAttribute(String name) {
+        return new AwsException("InvalidParameterException", "Cannot modify the non-mutable attribute " + name, 400);
     }
 
     private record SubClaim(String accountId, String userPoolId, String sub) {
@@ -3066,14 +3087,11 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         SubClaim claim = new SubClaim(regionResolver.getAccountId(), pool.getId(), sub);
         if (!subClaims.add(claim)) {
-            throw subRefused();
+            throw nonMutableAttribute("sub");
         }
         try {
-            String prefix = pool.getId() + "::";
-            // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
-            if (userStore.scan(key -> key.startsWith(prefix)).stream()
-                    .anyMatch(user -> pool.getId().equals(user.getUserPoolId()) && sub.equals(subjectOf(user)))) {
-                throw subRefused();
+            if (usersOf(pool).anyMatch(user -> sub.equals(subjectOf(user)))) {
+                throw nonMutableAttribute("sub");
             }
             return creation.get();
         } finally {
@@ -3081,10 +3099,38 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    /** A federated user's sub is Cognito's: a provider's attribute mapping that names it is not written. */
+    /**
+     * Refuses {@code attributes} for {@code username} that name an identity another user of the pool has: an identity
+     * is that of one user, as for AdminLinkProviderForUser. Asked under {@link #identityLinkLock} when the user is
+     * stored.
+     */
+    private void requireUnusedIdentities(UserPool pool, String username, Map<String, String> attributes) {
+        ArrayNode identities = readIdentities(username, attributes.get(IDENTITIES_ATTRIBUTE));
+        if (identities.isEmpty()) {
+            return;
+        }
+        List<CognitoUser> others = usersOf(pool).filter(user -> !username.equals(user.getUsername())).toList();
+        for (JsonNode identity : identities) {
+            String providerName = JsonNodes.asText(identity.path("providerName"), "");
+            String userId = JsonNodes.asText(identity.path("userId"), "");
+            if (!providerName.isEmpty() && !userId.isEmpty()
+                    && others.stream().anyMatch(user -> hasIdentity(user, providerName, userId))) {
+                throw nonMutableAttribute(IDENTITIES_ATTRIBUTE);
+            }
+        }
+    }
+
+    private Stream<CognitoUser> usersOf(UserPool pool) {
+        String prefix = pool.getId() + "::";
+        // A pool's ID may hold "::" too, so the prefix alone can match a user of another pool.
+        return userStore.scan(key -> key.startsWith(prefix)).stream()
+                .filter(user -> pool.getId().equals(user.getUserPoolId()));
+    }
+
+    /** A federated user's sub and identities are Cognito's: a mapping that names one of them is not written. */
     static void putFederatedAttributes(CognitoUser user, Map<String, String> mappedAttributes) {
         mappedAttributes.forEach((name, value) -> {
-            if (!"sub".equals(name)) {
+            if (!isNonMutable(name)) {
                 user.getAttributes().put(name, value);
             }
         });
@@ -3333,7 +3379,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                         VerificationCodeService.IssuedCode issued) {
     }
 
-    // Serializes adminLinkProviderForUser's check-then-write.
+    // Serializes the check-then-write of every request that gives a user an identity.
     private final Object identityLinkLock = new Object();
 
     // Identity provider mutations are read-modify-write (update) and check-then-act
@@ -3412,16 +3458,19 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     private static ArrayNode readIdentities(CognitoUser user) {
-        String raw = user.getAttributes().get(IDENTITIES_ATTRIBUTE);
+        return readIdentities(user.getUsername(), user.getAttributes().get(IDENTITIES_ATTRIBUTE));
+    }
+
+    private static ArrayNode readIdentities(String username, String raw) {
         if (raw != null && !raw.isBlank()) {
             try {
                 if (MAPPER.readTree(raw) instanceof ArrayNode stored) {
                     stringifyIdentityFields(stored);
                     return stored;
                 }
-                LOG.warnv("Discarding non-array identities attribute for user {0}", user.getUsername());
+                LOG.warnv("Discarding non-array identities attribute for user {0}", username);
             } catch (JacksonException e) {
-                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", user.getUsername());
+                LOG.warnv(e, "Discarding malformed identities attribute for user {0}", username);
             }
         }
         return MAPPER.createArrayNode();
@@ -3458,10 +3507,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
         return userStore.scan(key -> key.startsWith(prefix)).stream()
-                .filter(user -> (providerName.equals(user.getFederatedProviderName())
-                                && subject.equals(user.getFederatedSubject()))
-                        || hasLinkedIdentity(user, providerName, subject))
+                .filter(user -> hasIdentity(user, providerName, subject))
                 .findFirst();
+    }
+
+    /** Whether {@code user} signs in with the identity: created from it, or linked to it. */
+    private boolean hasIdentity(CognitoUser user, String providerName, String subject) {
+        return (providerName.equals(user.getFederatedProviderName()) && subject.equals(user.getFederatedSubject()))
+                || hasLinkedIdentity(user, providerName, subject);
     }
 
     /**
@@ -6061,8 +6114,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         // Authenticate the caller before disclosing configuration state: a confidential client must
         // present a valid secret first, matching AWS which validates identity ahead of feature checks.
-        String secret = client.getClientSecret();
-        if (secret != null && !secret.isBlank() && !secret.equals(clientSecret)) {
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
             throw new AwsException("UnauthorizedException", "Invalid client secret", 403);
         }
 
@@ -6515,16 +6567,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (clientSecret == null || clientSecret.isBlank()) {
             throw new AwsException("InvalidClientException", "Client secret is required", 400);
         }
-        for (UserPoolClientSecret userPoolClientSecret : client.getUserPoolClientSecrets()) {
-            if (clientSecret.equals(userPoolClientSecret.getClientSecretValue())) {
-                return;
-            }
+        if (!ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
         }
-        // for "legacy" clients
-        if (expectedSecret != null && expectedSecret.equals(clientSecret)) {
-            return;
-        }
-        throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
     }
 
     private void validateClientAllowsClientCredentials(UserPoolClient client) {
@@ -8201,13 +8246,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         return "*".repeat(phoneNumber.length() - 4)
                 + phoneNumber.substring(phoneNumber.length() - 4);
-    }
-
-    private String blankToNull(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value;
     }
 
     private static String trimTrailingSlash(String value) {

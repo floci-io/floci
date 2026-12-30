@@ -101,7 +101,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
         if (host == null) {
             return;
         }
-        Optional<UserPoolDomain> domain = cognitoService.findCustomDomain(stripPort(host));
+        Optional<UserPoolDomain> domain = cognitoService.findCustomDomain(RequestHost.withoutPort(host));
         if (domain.isEmpty()) {
             return;
         }
@@ -152,16 +152,5 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
             return path.substring(0, path.length() - 1);
         }
         return path;
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String maybePort = host.substring(colonIndex + 1);
-            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 }

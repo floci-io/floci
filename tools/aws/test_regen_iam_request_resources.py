@@ -506,6 +506,44 @@ def test_a_resource_member_taking_only_an_arn_holds_the_resource_the_action_acts
     assert entry["located"] == {"Resource": "?Resource"}
 
 
+def test_a_member_documented_to_take_one_type_by_its_name_and_another_by_its_arn_alone_reads_each_so():
+    """DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier`, which its lead names a `snapshot` by, says it
+    takes a cluster snapshot by its name or its ARN and a snapshot by its ARN alone."""
+    documentation = ("<p>The identifier for the snapshot or cluster snapshot to restore from.</p> <p>You can use "
+                     "either the name or the Amazon Resource Name (ARN) to specify a cluster snapshot. However, you "
+                     "can use only the ARN to specify a snapshot.</p>")
+    model = {"metadata": {"apiVersion": "2014-10-31", "protocol": "query"},
+             "operations": {"RestoreDBClusterFromSnapshot": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {
+                            "SnapshotIdentifier": {"shape": "String", "documentation": documentation}}},
+                        "String": {"type": "string"}}}
+    formats = {"cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:${ClusterSnapshotName}",
+               "snapshot": "arn:${Partition}:rds:${Region}:${Account}:snapshot:${SnapshotName}"}
+    read = [{"type": "snapshot", "fill": {}, "find": ["SnapshotIdentifier"]}]
+    types = ["cluster-snapshot", "snapshot"]
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # Each model sharing the namespace is read, whichever comes first: RDS's "DB cluster snapshot" names no type.
+    rds = json.loads(json.dumps(model))
+    rds["shapes"]["In"]["members"]["SnapshotIdentifier"]["documentation"] = documentation.replace(
+        "cluster snapshot", "DB cluster snapshot").replace("a snapshot", "a DB snapshot")
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"rds": rds}) == read
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats,
+                            {"rds": rds, "docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # A type of more than one variable a name fills none of alone is found by its service by the member.
+    two = dict(formats, **{"cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:"
+                                               "${ClusterId}/${ClusterSnapshotName}"})
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, two, {"docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {}, "find": ["SnapshotIdentifier"]},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # A member saying neither is read as it was.
+    model["shapes"]["In"]["members"]["SnapshotIdentifier"]["documentation"] = "<p>The identifier for the snapshot.</p>"
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"docdb": model}) == read
+
+
 def reference(namespace: str, operations: dict[str, list[str]], resources: dict[str, str]) -> dict:
     """A Service Reference document: each operation its own action, acting on the types given."""
     return {"Name": namespace,
@@ -4509,6 +4547,20 @@ def test_mixed_json_targets_keep_the_named_document_and_derive_disjoint_prefixes
         r.patterned_id_prefixes({"ssm": ssm}, formats, NODE_ACTIONS)
 
 
+def test_an_association_of_one_node_names_it_by_the_instance_id_with_each_types_prefix():
+    models, prefixes = {"ssm": node_model()}, {"instance": "i-", "managed-instance": "mi-"}
+    node = {"types": ["instance", "managed-instance"], "through": "InstanceId", "prefixes": prefixes}
+    assert r.with_node_ids([], "ssm:CreateAssociation", list(NODE_FORMATS), prefixes, models) == [node]
+    # Not where the reference lets the action act on one of the two alone.
+    assert r.with_node_ids([], "ssm:CreateAssociation", ["document", "instance"], prefixes, models) == []
+    # Nor for a member whose id shape takes one type's ids alone.
+    assert r.with_node_ids([], "ssm:DeregisterManagedInstance", ["managed-instance"], prefixes, models) == []
+    table = json.loads(r.OUTPUT.read_text())["operations"]
+    for operation in ("CreateAssociation", "DescribeInstanceAssociationsStatus",
+                      "DescribeEffectiveInstanceAssociations", "DescribeInstancePatches", "UpdateAssociationStatus"):
+        assert {**node, "apis": ["json/2014-11-06"]} in table["ssm:" + operation]["resources"]
+
+
 def test_send_command_checks_the_instances_it_names_beside_its_document():
     entry = json.loads(r.OUTPUT.read_text())["operations"]["ssm:SendCommand"]
     assert entry["targets"] == {"member": "InstanceIds[]", "query": "InstanceIds",
@@ -4928,6 +4980,30 @@ def test_a_resource_one_optional_member_qualifies_is_named_only_when_the_request
     assert r.with_optional_qualifier(resources, {"ClusterIdentifier", "DbName"}) == [
         dict(resources[0], unless={"DbName": [None]}), resources[1]]
     assert r.with_optional_qualifier(resources, {"ClusterIdentifier"}) == resources
+
+
+def test_an_id_the_service_makes_for_a_request_leaving_it_out_is_open():
+    # Amplify's StartJob retries the job of its jobId, or starts a new one, which its response names.
+    text = {"shape": "String"}
+    models = {"amplify": {"operations": {"StartJob": {"input": {"shape": "In"}, "output": {"shape": "Out"}}},
+                          "shapes": {
+        "String": {"type": "string"}, "In": {"type": "structure", "members": {"jobId": text, "branchName": text}},
+        "Out": {"type": "structure", "members": {"jobSummary": {"shape": "Job"}}},
+        "Job": {"type": "structure", "members": {"jobId": text}}}}}
+    answered = r.answered_members(models, "StartJob")
+    assert answered == {"jobId"}
+    job = {"type": "jobs", "fill": {"BranchName": "branchName", "JobId": "jobId"}}
+    assert r.with_optional_qualifier([job], {"jobId"}, answered) == [
+        {"type": "jobs", "fill": {"BranchName": "branchName"}, "when": {"jobId": [None]}},
+        dict(job, unless={"jobId": [None]})]
+    # Not where the response does not answer it, nor beside another resource, nor for what is no id of the type.
+    assert r.with_optional_qualifier([job], {"jobId"}) == [dict(job, unless={"jobId": [None]})]
+    branch = {"type": "branches", "fill": {"BranchName": "branchName"}}
+    assert r.with_optional_qualifier([job, branch], {"jobId"}, answered) == [
+        dict(job, unless={"jobId": [None]}), branch]
+    package = {"type": "package", "fill": {"PackageName": "package", "PackageNamespace": "namespace"}}
+    assert r.with_optional_qualifier([package], {"namespace"}, {"namespace"}) == [
+        dict(package, unless={"namespace": [None]})]
 
 
 CLUSTERS = {"cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
@@ -7305,6 +7381,8 @@ def test_the_vendored_ec2_examples_give_tag_calls_the_endpoint_prefix_and_leave_
         r.id_targets("ec2:DeleteVpcEndpoints", ["vpc-endpoint"], formats, models, known)
 
 
+SSM_NODE_PREFIXES = {"instance": "i-", "managed-instance": "mi-"}
+SSM_SESSION_TARGET = {"types": ["instance", "managed-instance"], "through": "Target", "prefixes": SSM_NODE_PREFIXES}
 SSM_SESSION_FORMATS = {
     "document": "arn:${Partition}:ssm:${Region}:${Account}:document/${DocumentName}",
     "instance": "arn:${Partition}:ec2:${Region}:${Account}:instance/${InstanceId}",
@@ -7335,18 +7413,27 @@ def session_models() -> dict[str, dict]:
 def test_start_session_names_both_the_document_and_ec2_target(session_models: dict[str, dict]) -> None:
     operation = "ssm:StartSession"
     upstream = {"action": operation, "types": list(SSM_SESSION_FORMATS)}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models,
+                       SSM_NODE_PREFIXES)["resources"] == [
         {"type": "document", "fill": {"DocumentName": "DocumentName"}, "defaults": {"DocumentName": "document"}},
-        {"types": ["instance"], "through": "Target"},
+        SSM_SESSION_TARGET,
     ]
 
 
-def test_connection_status_names_only_the_ec2_target(session_models: dict[str, dict]) -> None:
+def test_connection_status_names_the_node_its_target_ids(session_models: dict[str, dict]) -> None:
     operation = "ssm:GetConnectionStatus"
     upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
-    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, {})["resources"] == [
-        {"types": ["instance"], "through": "Target"},
-    ]
+    assert r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models,
+                       SSM_NODE_PREFIXES)["resources"] == [SSM_SESSION_TARGET]
+
+
+def test_a_session_target_needs_the_id_prefixes_the_guide_tells_nodes_apart_by(
+        session_models: dict[str, dict]) -> None:
+    operation = "ssm:GetConnectionStatus"
+    upstream = {"action": operation, "types": ["instance", "managed-instance", "task"]}
+    for prefixes in ({"instance": "i-"}, {"instance": "i-", "managed-instance": "hy-"}, {}):
+        with pytest.raises(ValueError, match="not the guide's"):
+            r.entry_for(operation, upstream, SSM_SESSION_FORMATS, session_models, prefixes)
 
 
 def test_session_evidence_does_not_apply_to_another_ssm_target(session_models: dict[str, dict]) -> None:
@@ -7377,7 +7464,7 @@ def test_start_session_requires_an_account_owned_default_in_the_policy(session_m
     with pytest.raises(ValueError, match="no account-owned default document"):
         r.session_permissions([{"type": "document", "fill": {"DocumentName": "DocumentName"}}],
                               operation, source, list(SSM_SESSION_FORMATS),
-                              SSM_SESSION_FORMATS, session_models)
+                              SSM_SESSION_FORMATS, session_models, SSM_NODE_PREFIXES)
 
 
 def created_model(operation: str, request: dict[str, str], output: str, answered: dict[str, str]) -> dict:
@@ -10162,3 +10249,69 @@ def test_each_operation_read_in_its_functions_account_has_a_test_of_its_handler_
 
 def test_no_two_operations_share_a_foreign_arn_pin():
     assert len(set(FOREIGN_ARN_PINS.values())) == len(FOREIGN_ARN_PINS)
+
+
+@pytest.mark.parametrize("route, types, expected", [
+    ("/backend/{appId}/auth/{environment}/details", ["auth", "backend", "environment"],
+     [{"type": "auth", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/job/{environment}/{jobId}", ["backend", "job"], [{"type": "job", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{appId}/details", ["backend", "environment"], [{"type": "backend", "fill": {"AppId": "AppId"}}]),
+    ("/backend/{jobId}/details", ["backend"], None),
+    ("/other/{appId}/auth", ["auth", "backend"], None),
+])
+def test_an_operation_acts_on_the_type_whose_path_its_route_follows_furthest(route, types, expected):
+    formats = {kind: "arn:${Partition}:ab:${Region}:${Account}:/backend/${AppId}/" + path for kind, path in
+               {"auth": "auth/*", "backend": "*", "environment": "environments/*", "job": "job/*"}.items()}
+    members = {"AppId": {"shape": "S", "location": "uri", "locationName": "appId"},
+               "JobId": {"shape": "S", "location": "uri", "locationName": "jobId"}}
+    models = {"ab": {"operations": {"Get": {"http": {"requestUri": route}, "input": {"shape": "In"}}},
+                     "shapes": {"In": {"type": "structure", "members": members}, "S": {"type": "string"}}}}
+    assert r.routed_resource(models, "Get", types, formats) == expected
+
+
+def test_a_types_record_shape_is_its_botocore_structure_with_the_member_its_id_key_reads(tmp_path):
+    service = model({"DescribeThings": {}})
+    service["shapes"].update(
+        Thing={"type": "structure", "members": {"ThingId": {"shape": "String"}, "Tags": {"shape": "Strings"}}},
+        OtherThing={"type": "structure", "members": {"Id": {"shape": "Strings"}}},
+        Pair={"type": "structure", "members": {"A": {"shape": "String"}}})
+    write_models(tmp_path, {"svc": service})
+    formats = {"svc": {"thing": "arn:${Partition}:svc:${Region}:${Account}:thing/${ThingId}",
+                       "other-thing": "arn:${Partition}:svc:${Region}:${Account}:other/${OtherThingId}",
+                       "pair": "arn:${Partition}:svc:${Region}:${Account}:pair/${A}/${B}",
+                       "unshaped": "arn:${Partition}:svc:${Region}:${Account}:unshaped/${UnshapedId}"}}
+    keys = {"svc": {"thing": {"svc:ThingId": {"member": "ThingId"}, "svc:Tag": {"member": "Tags"}},
+                    # Its id key reads a list, which holds no one id.
+                    "other-thing": {"svc:OtherThingId": {"member": "Id"}},
+                    # Its format names two ids.
+                    "pair": {"svc:A": {"member": "A"}},
+                    # botocore has no structure of its name.
+                    "unshaped": {"svc:UnshapedId": {"member": "UnshapedId"}}},
+            "absent": {"thing": {"absent:ThingId": {"member": "ThingId"}}}}
+    shapes = r.record_shapes(formats, tmp_path, {"svc": ["svc"]}, keys)
+    assert shapes == {"svc": {"thing": {"shape": "Thing", "id": "ThingId"}}}
+    assert r._valid_record_shapes(shapes, keys)
+    for broken in ({"svc": {"thing": {"shape": "Other", "id": "ThingId"}}},
+                   {"svc": {"thing": {"shape": "Thing", "id": "Tags2"}}},
+                   {"svc": {"thing": {"shape": "Thing"}}}, {"svc": {}}):
+        assert not r._valid_record_shapes(broken, keys)
+
+
+def test_an_operation_making_or_using_a_type_is_a_dry_run_where_its_request_has_a_dry_run_flag(tmp_path):
+    service = model({"MakeThing": {"DryRun": "Boolean"}, "UseThing": {"DryRun": "String"}, "AllocateThing": {},
+                     "ReadThing": {"DryRun": "Boolean"}})
+    service["shapes"]["Boolean"] = {"type": "boolean"}
+    write_models(tmp_path, {"svc": service})
+    operations = {"svc:MakeThing": {"resources": [{"type": "thing", "made": True}]},
+                  # Its DryRun is no flag.
+                  "svc:UseThing": {"resources": [{"type": "thing", "used": True}]},
+                  # Its request has no DryRun: served for its authorization, it would make what it makes.
+                  "svc:AllocateThing": {"resources": [{"type": "thing", "made": True}]},
+                  # It makes and uses nothing.
+                  "svc:ReadThing": {"resources": [{"type": "thing"}]},
+                  "unread:MakeThing": {"resources": [{"type": "thing", "made": True}]}}
+    assert r.dry_runs(operations, {"svc": ["svc"]}, tmp_path) == ["svc:MakeThing"]
+    assert r._valid_dry_runs(["svc:MakeThing"], operations)
+    for broken in (["svc:ReadThing"], ["svc:UseThing", "svc:MakeThing"], ["svc:MakeThing", "svc:MakeThing"],
+                   {"svc:MakeThing": True}):
+        assert not r._valid_dry_runs(broken, operations)

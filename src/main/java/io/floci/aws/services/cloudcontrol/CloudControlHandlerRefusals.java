@@ -94,6 +94,12 @@ public final class CloudControlHandlerRefusals {
                 wording.listingStatus());
     }
 
+    /** What a request on the {@code typeName} resource {@code identifier}, which does not exist, is refused with. */
+    static AwsException notFound(String typeName, String identifier) {
+        return new AwsException("ResourceNotFoundException", verdict(typeName, "Resource of type '" + typeName
+                + "' with identifier '" + identifier + "' was not found.", "NotFound"), 400);
+    }
+
     /**
      * The name of the session a request's role makes its handler's calls under, minted for the request as its token
      * is, or empty where the emulator names none.

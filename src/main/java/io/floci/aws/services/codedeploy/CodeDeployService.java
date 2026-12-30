@@ -1104,12 +1104,49 @@ public class CodeDeployService {
     }
 
     public List<String> listDeploymentTargets(String region, String deploymentId) {
-        getDeployment(region, deploymentId);
-        Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deploymentId);
-        if (targets == null) {
-            return List.of();
+        return listDeploymentTargets(region, requireTargetDeployment(region, deploymentId), Map.of());
+    }
+
+    Deployment requireTargetDeployment(String region, String deploymentId) {
+        if (deploymentId == null || deploymentId.isEmpty()) {
+            throw new AwsException("DeploymentIdRequiredException", "At least one deployment ID must be specified.", 400);
         }
-        return new ArrayList<>(targets.keySet());
+        return getDeployment(region, deploymentId);
+    }
+
+    List<String> listDeploymentTargets(String region, Deployment deployment, Map<String, Set<String>> filters) {
+        if (!Set.of("TargetStatus", "ServerInstanceLabel").containsAll(filters.keySet())) {
+            throw new AwsException("InvalidTargetFilterNameException", "The target filter name is invalid.", 400);
+        }
+        Set<String> statuses = filters.getOrDefault("TargetStatus", Set.of());
+        if (!Set.of("Pending", "InProgress", "Succeeded", "Failed", "Skipped", "Unknown", "Ready")
+                .containsAll(statuses)) {
+            throw new AwsException("InvalidInstanceStatusException", "The specified instance status does not exist.", 400);
+        }
+        Set<String> labels = filters.getOrDefault("ServerInstanceLabel", Set.of());
+        if (!Set.of("Blue", "Green").containsAll(labels)) {
+            throw new AwsException("InvalidInstanceTypeException",
+                    "An invalid instance type was specified for instances in a blue/green deployment. "
+                            + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement environment.", 400);
+        }
+        String member = switch (deployment.getComputePlatform()) {
+            case "Lambda" -> "lambdaTarget";
+            case "ECS" -> "ecsTarget";
+            default -> "instanceTarget";
+        };
+        Map<String, Map<String, Object>> targets = deploymentTargetsFor(region).get(deployment.getDeploymentId());
+        if (!labels.isEmpty() && (targets == null || targets.values().stream().noneMatch(target ->
+                target.get("instanceTarget") instanceof Map<?, ?> instance && instance.containsKey("instanceLabel")))) {
+            throw new AwsException("InvalidDeploymentInstanceTypeException",
+                    "An instance type was specified for an in-place deployment. "
+                            + "Instance types are supported for blue/green deployments only.", 400);
+        }
+        return targets == null ? List.of() : targets.entrySet().stream()
+                .filter(entry -> entry.getValue().get(member) instanceof Map<?, ?> target
+                        && (statuses.isEmpty() || statuses.contains(target.get("status")))
+                        && (labels.isEmpty() || target.get("instanceLabel") instanceof String label && labels.contains(label)))
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     public List<Map<String, Object>> batchGetDeploymentTargets(String region, String deploymentId, List<String> targetIds) {
@@ -1128,10 +1165,7 @@ public class CodeDeployService {
     }
 
     public Map<String, Object> getDeploymentTarget(String region, String deploymentId, String targetId) {
-        if (deploymentId == null || deploymentId.isEmpty()) {
-            throw new AwsException("DeploymentIdRequiredException", "At least one deployment ID must be specified.", 400);
-        }
-        getDeployment(region, deploymentId);
+        requireTargetDeployment(region, deploymentId);
         if (targetId == null || targetId.isEmpty()) {
             throw new AwsException("DeploymentTargetIdRequiredException", "A deployment target ID was not provided.", 400);
         }

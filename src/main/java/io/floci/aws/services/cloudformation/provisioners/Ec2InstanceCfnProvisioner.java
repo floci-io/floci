@@ -10,6 +10,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2LaunchTemplateInputs;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.Ec2Service.InstanceBlockDeviceMappingChange;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -58,16 +59,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // The MetadataOptions members declared last time, the instance's own or its launch template's, so
     // an update can return the ones it no longer declares to their launch defaults.
     private static final String DECLARED_METADATA_OPTIONS_ATTR = "__FlociDeclaredMetadataOptions";
+    // A launch template version can disappear or move ($Latest) before the next stack update.
+    private static final String DECLARED_MAPPINGS_ATTR = "__FlociDeclaredBlockDeviceMappings";
     // The tag keys the last deployment wrote, as Ec2Tags.recordKeys records them, so an update
     // removes only those and keeps a tag added outside the stack.
     static final String DECLARED_TAG_KEYS_ATTR = "__FlociDeclaredTagKeys";
     // The __FlociDeclared records as they stood before a replacing update, for rollbackUpdate to put
     // back with the instance it restores; ReplacementCleanup leaves __Floci attributes alone.
     private static final String PRIOR_DECLARATIONS_ATTR = "__FlociPriorDeclarations";
-    // What an update that kept the instance changed it from: its region, its MetadataOptions and its
-    // instance profile if the update changed them, its __FlociDeclared records, and whether the
-    // update also changed something with no rollback here (type, groups, user data, tags), for
-    // rollbackUpdate to put back.
+    // For rollbackUpdate, save the region, __FlociDeclared records and prior values of changed
+    // MetadataOptions, instance profile and DeleteOnTermination attachment flags by volume ID.
+    // Also record changes with no rollback here (type, groups, user data, tags).
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -108,18 +110,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
         // An instance may reference a LaunchTemplate for its config; fields the
         // properties don't set resolve from the template's data, as on AWS.
-        JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
-        String ltId = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateId"), null) : null;
-        String ltName = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateName"), null) : null;
-        // Only look one up when the property actually names a template. An Fn::If that selects
-        // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
-        // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
-        LaunchTemplateData ltData = null;
-        if (ltRef != null && ltRef.isObject() && (ltId != null || ltName != null)) {
-            // A LaunchTemplate the stack references but that does not resolve is a real error, as on
-            // AWS: let it fail the resource rather than silently launching with default config.
-            ltData = ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
-                    JsonNodes.asText(ltRef.path("Version"), null), false);
+        LaunchTemplateData ltData = launchTemplate(props, engine, region);
+        if (ltData != null) {
             if (imageId == null || imageId.isBlank()) {
                 imageId = ltData.getImageId();
             }
@@ -157,18 +149,20 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             iamInstanceProfileArn = ec2Service.iamInstanceProfileArn(ltData);
         }
 
-        // On update, keep the existing instance unless a createOnly property changed: a changed
+        List<LaunchTemplateData.BlockDeviceMapping> mappings = blockDeviceMappings(props, engine, ltData);
+        // Except for DeleteOnTermination, changing a mapping requires a new instance. A changed
         // ImageId, SubnetId or KeyName replaces it (compared against the instance, which carries
         // them), as does a changed PrivateIpAddress or AvailabilityZone (compared against the value
         // declared last time, see DECLARED_PRIVATE_IP_ATTR). A mutable-only change (tags, and the
         // like) reuses it. Launching unconditionally would leak the prior instance every update. A
         // changed LaunchTemplate reuses it too, where AWS replaces the instance: the change-set
         // preview and the template's own versioning would have to agree on that property first.
-        // What the template declares is reconciled in place instead, unless the ImageId or KeyName
-        // it supplies changed, which replaces the instance as above.
+        // Changes to the image, key or mappings it supplies follow the same rules as direct inputs.
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
+        List<InstanceBlockDeviceMappingChange> mappingChanges = new ArrayList<>();
         if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
-                && !declaredCreateOnlyChanged(attributesBefore, privateIpAddress, availabilityZone)) {
+                && !declaredCreateOnlyChanged(attributesBefore, privateIpAddress, availabilityZone)
+                && canUpdateMappings(ctx, prior, attributesBefore.get(DECLARED_MAPPINGS_ATTR), mappings, mappingChanges)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
             LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
@@ -181,18 +175,27 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
-            // The profile and the options are the changes a rollback can undo, so they come after
-            // everything else: when an earlier step fails, the engine restores the resource without
-            // the record saved below, so neither may have changed yet. The options, checked up front,
-            // cannot fail once the profile has changed.
+            Map<String, Boolean> flagsBefore = new HashMap<>();
             String profileBefore = prior.getIamInstanceProfileArn();
-            boolean profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
-                    attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
+            boolean profileChange;
+            try {
+                // A failed provision loses its rollback record. Keep each previous flag as we
+                // go in case a later volume has been detached or the profile change fails.
+                for (InstanceBlockDeviceMappingChange change : mappingChanges) {
+                    flagsBefore.putAll(ec2Service.modifyInstanceBlockDeviceMappings(
+                            region, prior.getInstanceId(), List.of(change)));
+                }
+                profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
+                        attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
+            } catch (RuntimeException failure) {
+                restoreMappings(region, prior.getInstanceId(), flagsBefore);
+                throw failure;
+            }
             // Saved on every update that keeps the instance, also one that changes no EC2 setting but
             // only what is declared, so a rollback can always put the declarations back.
             r.getAttributes().put(PRIOR_IN_PLACE_ATTR, priorInPlaceUpdate(region,
-                    metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, attributesBefore,
-                    otherChange || tagsChanged));
+                    metadataOptionsChange ? optionsBefore : null, profileChange, profileBefore, flagsBefore,
+                    attributesBefore, otherChange || tagsChanged));
             if (metadataOptionsChange) {
                 // The last change the step makes: when an earlier one fails, the engine restores the
                 // resource as it was, without the record saved above, so the options must not have
@@ -204,23 +207,32 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(current.getInstanceId());
             publishInstanceAttributes(r, current);
             storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+            putOrRemove(r, DECLARED_MAPPINGS_ATTR, ltData == null ? null : MAPPER.writeValueAsString(mappings));
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
             putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
             Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
             return;
         }
 
-        // The launch-time public-IP override rides on the primary network
-        // interface spec; absent means the subnet's MapPublicIpOnLaunch default.
-        Boolean associatePublicIp = null;
-        if (props != null) {
-            JsonNode networkInterfaces = props.path("NetworkInterfaces");
-            if (networkInterfaces.isArray() && !networkInterfaces.isEmpty()) {
-                String assocRaw = engine.resolve(networkInterfaces.get(0).path("AssociatePublicIpAddress"));
-                if (assocRaw != null && !assocRaw.isBlank()) {
-                    associatePublicIp = Boolean.parseBoolean(assocRaw);
-                }
+        JsonNode interfaces = props == null ? null : engine.resolvePropertyShape(props.get("NetworkInterfaces"));
+        boolean suppliedInterfaces = interfaces != null && interfaces.isArray() && !interfaces.isEmpty();
+        JsonNode primary = suppliedInterfaces ? primaryNetworkInterface(interfaces, ctx) : null;
+        // As in RunInstances, supplying interfaces replaces the template's placement.
+        LaunchTemplateData.NetworkInterface templatePrimary = suppliedInterfaces || ltData == null
+                ? null : ltData.primaryNetworkInterface();
+        if (subnetId == null) {
+            subnetId = templatePrimary == null ? ctx.resolveOptional(primary, "SubnetId") : templatePrimary.getSubnetId();
+        }
+        if (props != null && !props.has("SecurityGroupIds")) {
+            securityGroupIds = ctx.resolveStringList(primary, "GroupSet");
+            if (securityGroupIds.isEmpty() && ltData != null) {
+                securityGroupIds = ltData.effectiveSecurityGroupIds();
             }
+        }
+        String assocRaw = ctx.resolveOptional(primary, "AssociatePublicIpAddress");
+        Boolean associatePublicIp = templatePrimary == null ? null : templatePrimary.getAssociatePublicIpAddress();
+        if (assocRaw != null && !assocRaw.isBlank()) {
+            associatePublicIp = Boolean.parseBoolean(assocRaw);
         }
 
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
@@ -232,13 +244,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
-        if (ltData != null && !props.has("SecurityGroupIds")) {
-            securityGroupIds = ltData.getSecurityGroupIds();
-        }
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
                 associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                blockDeviceMappings(props, engine, ltData), false, privateIpAddress);
+                mappings, false, privateIpAddress);
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());
@@ -250,9 +259,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Instance launched = findInstance(region, instance.getInstanceId());
         publishInstanceAttributes(r, launched != null ? launched : instance);
         storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+        putOrRemove(r, DECLARED_MAPPINGS_ATTR, ltData == null ? null : MAPPER.writeValueAsString(mappings));
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
+    }
+
+    private LaunchTemplateData launchTemplate(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
+        String ltId = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateId"), null) : null;
+        String ltName = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateName"), null) : null;
+        // Only look one up when the property actually names a template. An Fn::If that selects
+        // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
+        // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
+        if (ltRef != null && ltRef.isObject() && (ltId != null || ltName != null)) {
+            // A LaunchTemplate the stack references but that does not resolve is a real error, as on
+            // AWS: let it fail the resource rather than silently launching with default config.
+            return ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
+                    JsonNodes.asText(ltRef.path("Version"), null), false);
+        }
+        return null;
     }
 
     private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
@@ -275,6 +301,56 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         return Ec2LaunchTemplateInputs.launchMappings(template, devices);
+    }
+
+    private boolean canUpdateMappings(ProvisionContext ctx, Instance instance, String saved,
+                                      List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                                      List<InstanceBlockDeviceMappingChange> changes) {
+        List<LaunchTemplateData.BlockDeviceMapping> before = saved == null
+                ? blockDeviceMappings(ctx.priorProperties(), ctx.priorEngine(), ctx.previouslyDeclared("LaunchTemplate")
+                        ? launchTemplate(ctx.priorProperties(), ctx.priorEngine(), ctx.region()) : null)
+                : List.of(MAPPER.readValue(saved, LaunchTemplateData.BlockDeviceMapping[].class));
+        if ((before == null || before.isEmpty()) && (mappings == null || mappings.isEmpty())) {
+            return true;
+        }
+        List<LaunchTemplateData.BlockDeviceMapping> prior = ec2Service.instanceMappings(ctx.region(), instance, before);
+        List<LaunchTemplateData.BlockDeviceMapping> desired = ec2Service.instanceMappings(ctx.region(), instance, mappings);
+        Map<String, JsonNode> previous = new HashMap<>();
+        for (LaunchTemplateData.BlockDeviceMapping mapping : prior) {
+            previous.put(mapping.getDeviceName(), MAPPER.valueToTree(mapping));
+        }
+        for (LaunchTemplateData.BlockDeviceMapping mapping : Ec2Service.spelledAs(prior, desired)) {
+            String device = mapping.getDeviceName();
+            JsonNode old = previous.remove(device);
+            if (old == null) {
+                return false;
+            }
+            JsonNode current = MAPPER.valueToTree(mapping);
+            if (old.equals(current)) {
+                continue;
+            }
+            if (!(old.get("ebs") instanceof ObjectNode was) || !(current.get("ebs") instanceof ObjectNode now)) {
+                return false;
+            }
+            boolean delete = JsonNodes.asBoolean(now.path("deleteOnTermination"), true);
+            boolean deletedBefore = JsonNodes.asBoolean(was.path("deleteOnTermination"), true);
+            now.remove("deleteOnTermination");
+            was.remove("deleteOnTermination");
+            if (!old.equals(current)) {
+                return false;
+            }
+            if (delete != deletedBefore) {
+                changes.add(new InstanceBlockDeviceMappingChange(device, null, delete));
+            }
+        }
+        return previous.isEmpty();
+    }
+
+    private void restoreMappings(String region, String id, Map<String, Boolean> flags) {
+        if (!flags.isEmpty()) {
+            ec2Service.modifyInstanceBlockDeviceMappings(region, id, flags.entrySet().stream()
+                    .map(e -> new InstanceBlockDeviceMappingChange(null, e.getKey(), e.getValue())).toList());
+        }
     }
 
     private Instance findInstance(String region, String instanceId) {
@@ -315,6 +391,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     /** A property forces replacement only when the template declares a value that differs. */
     private static boolean changed(String declared, String actual) {
         return declared != null && !declared.equals(actual);
+    }
+
+    private static JsonNode primaryNetworkInterface(JsonNode interfaces, ProvisionContext ctx) {
+        for (JsonNode entry : interfaces) {
+            JsonNode networkInterface = ctx.engine().resolvePropertyShape(entry);
+            Integer index = ctx.resolveOptionalInt(networkInterface, "DeviceIndex");
+            if (Integer.valueOf(0).equals(index) || (index == null && interfaces.size() == 1)) {
+                return networkInterface;
+            }
+        }
+        return null;
     }
 
     private List<String> resolveSecurityGroupIds(JsonNode props, CloudFormationTemplateEngine engine) {
@@ -565,7 +652,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Undoes an update that kept the instance: puts back the MetadataOptions and the instance profile
+     * Undoes an update that kept the instance: puts back the attachment flags, MetadataOptions and instance profile
      * it changed, if it changed them, and the instance's {@code __FlociDeclared} records, so a stack
      * rollback leaves neither settings nor declarations the stack no longer has. The rollback counts
      * as done only when nothing else changed in that update: the instance type, groups, user data and
@@ -583,6 +670,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the saved in-place update of " + resource.getLogicalId(), e);
         }
+        Map<String, Boolean> flags = new HashMap<>();
+        prior.path("volumes").properties().forEach(e -> flags.put(e.getKey(), e.getValue().booleanValue()));
+        restoreMappings(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(), flags);
         JsonNode profile = prior.path("profile");
         if (profile.isObject()) {
             restoreIamInstanceProfile(JsonNodes.asText(prior.path("region")), resource.getPhysicalId(),
@@ -625,13 +715,17 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
      * What {@link #restoreInPlaceUpdate} needs, as a JSON object: {@code options} is the instance's
      * MetadataOptions before the update, or null when the update left them as they were, and
      * {@code profile} holds the instance profile ARN before the update, null for none, only when the
-     * update changed it.
+     * update changed it. The volumes hold the prior DeleteOnTermination flags by volume ID.
      */
     private static String priorInPlaceUpdate(String region, LaunchTemplateData.MetadataOptions options,
                                              boolean profileChanged, String profileBefore,
+                                             Map<String, Boolean> flagsBefore,
                                              Map<String, String> attributesBefore, boolean otherChanges) {
         ObjectNode saved = MAPPER.createObjectNode();
         saved.put("region", region);
+        if (!flagsBefore.isEmpty()) {
+            saved.set("volumes", MAPPER.valueToTree(flagsBefore));
+        }
         if (options != null) {
             ObjectNode members = saved.putObject("options");
             members.put("HttpTokens", options.getHttpTokens());

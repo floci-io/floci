@@ -1014,8 +1014,6 @@ signatures must still return 403. Verify those cases through the proxy after con
 - CloudFormation provisioning of `AWS::CloudFront::KeyValueStore`, and `KeyValueStoreAssociations` on
   `AWS::CloudFront::Function`
 - Publishing the additional metrics a monitoring subscription turns on
-- CloudFormation provisioning of custom `AWS::CloudFront::ResponseHeadersPolicy` resources
-  (literal custom or managed policy IDs are supported on distributions)
 - Persistent edge caching and global CDN propagation
 - Forwarding POST, PUT, PATCH and DELETE without a presigned query to S3 origins. AWS passes them to
   S3, which evaluates them against the bucket policy (OAC supports `PUT` and `DELETE`); Floci's

@@ -8,8 +8,8 @@
       "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html"
     ],
     "fetcher": "tools/aws/fetch_rds_conditions.py",
-    "retrieved": "2026-12-24",
-    "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore names for it on each operation listing it, and the member of the DB instance holding it; the keys whose rows give them a resource's tags; the key whose row gives it a request's; and the user guide's policy conditioning every resource of a create."
+    "retrieved": "2026-12-30",
+    "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore names for it on each operation listing it, and the member of the DB instance holding it; the keys whose rows give them a resource's tags; the key whose row gives it a request's; and the user guide's policy conditioning every resource of a create; and what a restore or a read replica leaving a member out takes from what it restores or replicates, with the members naming that."
   },
   "keys": [
     {
@@ -34,7 +34,60 @@
         "RestoreDBInstanceFromS3",
         "RestoreDBInstanceToPointInTime"
       ],
-      "row": "Filters access by the type of DB instance class"
+      "row": "Filters access by the type of DB instance class",
+      "sources": [
+        {
+          "operation": "CreateDBInstanceReadReplica",
+          "sentence": "Default: Inherits the value from the source DB instance",
+          "from": [
+            {
+              "member": "SourceDBInstanceIdentifier",
+              "by": "identifier",
+              "thing": "DB instance"
+            }
+          ],
+          "recorded": "DBInstanceClass"
+        },
+        {
+          "operation": "RestoreDBInstanceFromDBSnapshot",
+          "sentence": "Default: The same DBInstanceClass as the original DB instance",
+          "from": [
+            {
+              "member": "DBClusterSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "Multi-AZ DB cluster snapshot"
+            },
+            {
+              "member": "DBSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "DB snapshot"
+            }
+          ],
+          "recorded": "DBInstanceClass"
+        },
+        {
+          "operation": "RestoreDBInstanceToPointInTime",
+          "sentence": "Default: The same DB instance class as the original DB instance",
+          "from": [
+            {
+              "member": "SourceDBInstanceAutomatedBackupsArn",
+              "by": "Amazon Resource Name (ARN)",
+              "thing": "replicated automated backups"
+            },
+            {
+              "member": "SourceDBInstanceIdentifier",
+              "by": "identifier",
+              "thing": "source DB instance"
+            },
+            {
+              "member": "SourceDbiResourceId",
+              "by": "resource ID",
+              "thing": "source DB instance"
+            }
+          ],
+          "recorded": "DBInstanceClass"
+        }
+      ]
     },
     {
       "key": "rds:DatabaseClass",
@@ -55,7 +108,48 @@
         "RestoreDBInstanceFromS3",
         "RestoreDBInstanceToPointInTime"
       ],
-      "row": "Filters access by the database engine. For possible values refer to the engine parameter in CreateDBInstance API"
+      "row": "Filters access by the database engine. For possible values refer to the engine parameter in CreateDBInstance API",
+      "sources": [
+        {
+          "operation": "RestoreDBInstanceFromDBSnapshot",
+          "sentence": "Default: The same as source",
+          "from": [
+            {
+              "member": "DBClusterSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "Multi-AZ DB cluster snapshot"
+            },
+            {
+              "member": "DBSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "DB snapshot"
+            }
+          ],
+          "recorded": "Engine"
+        },
+        {
+          "operation": "RestoreDBInstanceToPointInTime",
+          "sentence": "Default: The same as source",
+          "from": [
+            {
+              "member": "SourceDBInstanceAutomatedBackupsArn",
+              "by": "Amazon Resource Name (ARN)",
+              "thing": "replicated automated backups"
+            },
+            {
+              "member": "SourceDBInstanceIdentifier",
+              "by": "identifier",
+              "thing": "source DB instance"
+            },
+            {
+              "member": "SourceDbiResourceId",
+              "by": "resource ID",
+              "thing": "source DB instance"
+            }
+          ],
+          "recorded": "Engine"
+        }
+      ]
     },
     {
       "key": "rds:DatabaseName",
@@ -115,6 +209,26 @@
       "defaultSentence": "To indicate a DB instance that does not have PIOPS enabled, specify 0",
       "defaultOperations": [
         "CreateDBInstance"
+      ],
+      "sources": [
+        {
+          "operation": "RestoreDBInstanceFromDBSnapshot",
+          "sentence": "the IOPS value is taken from the backup",
+          "from": [
+            {
+              "member": "DBClusterSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "Multi-AZ DB cluster snapshot"
+            },
+            {
+              "member": "DBSnapshotIdentifier",
+              "by": "identifier",
+              "thing": "DB snapshot"
+            }
+          ],
+          "recorded": "Iops",
+          "unset": "0"
+        }
       ]
     },
     {

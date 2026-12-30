@@ -6,6 +6,8 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyService.HostedApp;
+import io.floci.aws.services.amplify.AmplifyService.HostedBranch;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.aws.services.amplify.model.App;
 import io.floci.aws.services.amplify.model.BackendEnvironment;
 import io.floci.aws.services.amplify.model.Branch;
@@ -31,7 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,18 +49,82 @@ class AmplifyServiceTest {
 
     private final TlsCertificateManager certificates = mock(TlsCertificateManager.class);
     private final WafV2Service waf = mock(WafV2Service.class);
+    private final AccountAwareStorageBackend<App> apps = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Branch> branches = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Webhook> webhooks = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final RoleCredentials credentials = mock(RoleCredentials.class);
+    private final AmplifyCompute compute = mock(AmplifyCompute.class);
     private AmplifyService service;
 
     @BeforeEach
     void setUp() {
-        service = new AmplifyService(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+        service = new AmplifyService(apps, branches, webhooks,
                 AccountAwareStorageBackend.inMemory(ACCOUNT),
                 new AmplifyJobStore(AccountAwareStorageBackend.inMemory(ACCOUNT), mock(S3Service.class),
                         new RegionResolver(REGION, ACCOUNT), mock(AmplifyBuilder.class),
-                        mock(AmplifyCompute.class)),
+                        compute),
                 new AmplifyVisits(),
-                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT), certificates, waf);
+                mock(AmplifyDomainStore.class), new RegionResolver(REGION, ACCOUNT), certificates, waf,
+                credentials);
+    }
+
+    @Test
+    void roleThatAmplifyCannotAssumeCannotBeAdded() {
+        String role = "arn:aws:iam::000000000000:role/untrusted";
+        when(credentials.refusal(argThat(given -> given != null && given.arn().equals(role))))
+                .thenReturn(Optional.of("It is not trusted."));
+        String appId = app("{\"name\":\"site\"}").getAppId();
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+
+        for (String member : List.of("iamServiceRoleArn", "computeRoleArn")) {
+            String given = "\"" + member + "\":\"" + role + "\"";
+            assertError("BadRequestException", 400, () -> app("{\"name\":\"other\"," + given + "}"));
+            assertError("BadRequestException", 400, () -> service.updateApp(appId, json("{" + given + "}"), REGION));
+        }
+        String compute = "\"computeRoleArn\":\"" + role + "\"";
+        assertError("BadRequestException", 400,
+                () -> service.updateBranch(appId, "main", json("{" + compute + "}"), REGION));
+        assertError("BadRequestException", 400,
+                () -> service.createBranch(appId, json("{\"branchName\":\"dev\"," + compute + "}"), REGION));
+        assertEquals(1, service.listApps(null, null, REGION).items().size());
+        assertEquals(1, service.listBranches(appId, null, null, REGION).items().size());
+    }
+
+    @Test
+    void roleOfAnAppIsForItsBranchesAndNotForTheAppItself() {
+        String role = "\"computeRoleArn\":\"arn:aws:iam::000000000000:role/one-branch\"";
+        String appId = app("{\"name\":\"site\"}").getAppId();
+        when(credentials.refusal(argThat(given -> given != null && !given.sourceArn().endsWith("/branches/main"))))
+                .thenReturn(Optional.of("It is not trusted."));
+        assertError("BadRequestException", 400, () -> service.updateApp(appId, json("{" + role + "}"), REGION));
+
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+        service.createBranch(appId, json("{\"branchName\":\"dev\"}"), REGION);
+        service.updateApp(appId, json("{" + role + "}"), REGION);
+    }
+
+    @Test
+    void serverRunsAsTheComputeRoleOfItsBranchOrElseTheApps() {
+        String arn = "arn:aws:iam::000000000000:role/";
+        String appId = app("{\"name\":\"site\",\"computeRoleArn\":\"" + arn + "app\"}").getAppId();
+        service.createBranch(appId, json("{\"branchName\":\"main\"}"), REGION);
+        assertEquals(arn + "app", computeRole(appId).arn());
+        assertEquals(branches.get(REGION + "/" + appId + "/main").orElseThrow().getBranchArn(),
+                computeRole(appId).sourceArn());
+        verify(compute, never()).stopOf(any(), any(), any(), any());
+
+        service.updateBranch(appId, "main", json("{\"computeRoleArn\":\"" + arn + "branch\"}"), REGION);
+        assertEquals(arn + "branch", computeRole(appId).arn());
+        verify(compute).stopOf(eq(ACCOUNT), eq(REGION), eq(appId), argThat(wanted -> wanted.test("main")
+                && !wanted.test("dev")));
+
+        service.updateBranch(appId, "main", json("{\"description\":\"same role\"}"), REGION);
+        verify(compute).stopOf(any(), any(), any(), any());
+    }
+
+    private Role computeRole(String appId) {
+        return AmplifyService.computeRole(new HostedBranch(ACCOUNT, REGION, service.getApp(appId, REGION),
+                service.getBranch(appId, "main", REGION), Optional.empty()));
     }
 
     @Test
@@ -421,6 +491,33 @@ class AmplifyServiceTest {
 
         App other = app("{\"name\":\"other\"}");
         assertTrue(service.listWebhooks(other.getAppId(), null, null, REGION).items().isEmpty());
+    }
+
+    @Test
+    void storedTagsAreReadFromTheAccountOfTheArnAndTagCallsAreNot() {
+        String other = "111111111111";
+        App app = app("{\"name\":\"site\",\"tags\":{\"team\":\"app\"}}");
+        Branch branch = branch(app, "{\"branchName\":\"main\",\"tags\":{\"team\":\"branch\"}}");
+        Webhook webhook = webhook(app, "{\"branchName\":\"main\"}");
+        service.tagResource(REGION, webhook.getWebhookArn(), Map.of("team", "webhook"));
+        move(apps, other);
+        move(branches, other);
+        move(webhooks, other);
+
+        Map.of(app.getAppArn(), "app", branch.getBranchArn(), "branch", webhook.getWebhookArn(), "webhook")
+                .forEach((arn, team) -> {
+                    String named = arn.replace("000000000000", other);
+                    assertEquals(Map.of("team", team), service.storedTags(named));
+                    assertEquals(Map.of(), service.storedTags(arn));
+                    assertError("ResourceNotFoundException", 404, () -> service.listTags(REGION, named));
+                });
+    }
+
+    private static <T> void move(AccountAwareStorageBackend<T> store, String account) {
+        for (String key : List.copyOf(store.keys())) {
+            store.putForAccount(account, key, store.get(key).orElseThrow());
+            store.delete(key);
+        }
     }
 
     @Test

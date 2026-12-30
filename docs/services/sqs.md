@@ -105,7 +105,11 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 
 `SetQueueAttributes` cannot change a queue's type. On a FIFO queue, any `FifoQueue` value other than `true` fails with `InvalidAttributeValue` (`Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.`), and `FifoQueue=true` is accepted. On a standard queue, `FifoQueue` fails with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`) whatever its value. The other attributes in a refused call are not stored either. Earlier Floci versions stored the value: a FIFO queue saved with `FifoQueue=false` still works as a FIFO queue and keeps reporting `false` until you set `FifoQueue=true` on it.
 
-`SetQueueAttributes` checks both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
+`CreateQueue` and `SetQueueAttributes` check both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. If you omit the scope on a new queue, it defaults to `queue`. An invalid pair returns `InvalidAttributeValue` and no queue is created.
+
+For an existing FIFO queue, `CreateQueue` compares only the throughput settings you supply. Floci uses `DeduplicationScope=queue` and `FifoThroughputLimit=perQueue` for missing or empty stored values. An empty value in a retry also selects the default. A different value returns `QueueAlreadyExists` (`QueueNameExists` over JSON) and leaves the queue unchanged.
+
+You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
 
 `CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80.
 
@@ -143,6 +147,10 @@ A message a redrive policy moved carries `DeadLetterQueueSourceArn`, the ARN of 
 A message moved from a FIFO queue to its dead-letter queue gets its `MessageId` as its `MessageDeduplicationId`, in place of the ID it was sent with, and keeps its `MessageId` and `MessageGroupId`. The move is not checked against the dead-letter queue's deduplication interval, so messages sent under one deduplication ID more than five minutes apart all arrive. `StartMessageMoveTask` gives the message a new `MessageId` and leaves its `MessageDeduplicationId` as it is. A message an earlier Floci version moved keeps the ID it was sent with.
 
 `SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
+
+## Tags on new queues
+
+`CreateQueue` accepts up to 50 tags on a new queue. If you supply more than 50 tags or a key that starts with `aws:`, Floci returns `InvalidParameterValue` and does not create the queue.
 
 ## Message Retention
 

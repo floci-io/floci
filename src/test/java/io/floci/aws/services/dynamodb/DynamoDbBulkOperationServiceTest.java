@@ -12,6 +12,8 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -100,6 +102,17 @@ class DynamoDbBulkOperationServiceTest {
         verify(loading.tables, times(1)).putItem(eq("Loading"), any(), isNull(), isNull(), isNull(), eq(REGION),
                 eq("ALL_OLD"));
         verify(loading.s3, never()).openObject("in", "part-b.json", null);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"20000, FAILED", "0, COMPLETED_WITH_ERRORS"})
+    void anObjectOverwrittenAfterTheListingIsJudgedByTheSizeThatWasRead(int padding, String status) {
+        LoadingTable loading = new LoadingTable(DynamoDbCallerAccess.Caller.UNCHECKED);
+        loading.store("part-b.json", "x\n" + " ".repeat(padding));
+        String arn = loading.service.start(startRequest("Loading"), REGION, record -> { }).getBulkOperationArn();
+        loading.runWorkers();
+
+        assertEquals(status, describe(loading.service, arn).getBulkOperationStatus());
     }
 
     /** A cancel accepted while the caller is checked again ends the operation CANCELLED, not FAILED. */
@@ -226,14 +239,7 @@ class DynamoDbBulkOperationServiceTest {
             when(s3.getBucketOwnerAccountId(anyString())).thenReturn(ACCOUNT);
             List<S3Object> objects = new ArrayList<>();
             for (String pk : List.of("a", "b")) {
-                String body = "{\"Item\":{\"pk\":{\"S\":\"" + pk + "\"}}}\n";
-                S3Object object = new S3Object();
-                object.setKey("part-" + pk + ".json");
-                object.setETag("\"etag-" + pk + "\"");
-                object.setSize(body.length());
-                objects.add(object);
-                when(s3.openObject("in", object.getKey(), null)).thenAnswer(call -> new S3Service.ObjectRead(object,
-                        new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
+                objects.add(store("part-" + pk + ".json", "{\"Item\":{\"pk\":{\"S\":\"" + pk + "\"}}}\n"));
             }
             when(s3.listObjects("in", "", null, Integer.MAX_VALUE)).thenReturn(List.copyOf(objects));
             DynamoDbCallerAccess callerAccess = mock(DynamoDbCallerAccess.class);
@@ -241,6 +247,16 @@ class DynamoDbBulkOperationServiceTest {
             service = new DynamoDbBulkOperationService(tables, s3, callerAccess, new RegionResolver(REGION, ACCOUNT),
                     MAPPER, AccountAwareStorageBackend.inMemory(ACCOUNT), clock);
             service.useWorkers(held::add);
+        }
+
+        S3Object store(String key, String body) {
+            S3Object object = new S3Object();
+            object.setKey(key);
+            object.setETag("\"etag-" + key + "\"");
+            object.setSize(body.length());
+            when(s3.openObject("in", key, null)).thenAnswer(call -> new S3Service.ObjectRead(object,
+                    new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
+            return object;
         }
 
         void runWorkers() {

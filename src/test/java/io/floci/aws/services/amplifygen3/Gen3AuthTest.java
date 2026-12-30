@@ -72,6 +72,7 @@ class Gen3AuthTest {
         server.createContext("/", this::handle);
         server.start();
         when(sidecar.ensureReady()).thenReturn("http://127.0.0.1:" + server.getAddress().getPort());
+        when(sidecar.key()).thenReturn("key");
         when(host.url(any())).thenReturn(URL);
         when(databases.authDatabase(any(), any())).thenReturn(new AuthDatabase("10.0.0.2", "secret"));
     }
@@ -115,6 +116,16 @@ class Gen3AuthTest {
         assertEquals("secret", sent.path("secret").stringValue());
         assertEquals(URL, sent.path("baseURL").stringValue());
         assertTrue(sent.at("/options/emailAndPassword/enabled").booleanValue());
+    }
+
+    @Test
+    void eachRequestCarriesTheKeyOfTheSidecarAndNoneOfTheCaller() {
+        ask(branch, Map.of("X-Floci-Key", "guess"));
+
+        assertEquals(2, asked.size());
+        for (Asked request : asked) {
+            assertEquals(List.of("key"), request.headers().get("X-floci-key"));
+        }
     }
 
     @Test

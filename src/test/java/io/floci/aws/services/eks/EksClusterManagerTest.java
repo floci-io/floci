@@ -12,6 +12,7 @@ import com.github.dockerjava.api.command.InspectExecCmd;
 import com.github.dockerjava.api.command.InspectExecResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
@@ -6041,11 +6042,18 @@ class EksClusterManagerTest {
         }
 
         private void survivingNodeResolvesThrough(String... resolvers) {
+            survivingNodeStartedWith(List.of("floci-k3s", "server"), resolvers);
+        }
+
+        private void survivingNodeStartedWith(List<String> cmd, String... resolvers) {
             InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
             InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+            ContainerConfig config = Mockito.mock(ContainerConfig.class);
             when(dockerClient.inspectContainerCmd("cid-1")).thenReturn(inspect);
             when(inspect.exec()).thenReturn(response);
             when(response.getHostConfig()).thenReturn(HostConfig.newHostConfig().withDns(resolvers));
+            when(response.getConfig()).thenReturn(config);
+            when(config.getCmd()).thenReturn(cmd.toArray(String[]::new));
         }
 
         private Cluster cluster() {
@@ -6196,6 +6204,59 @@ class EksClusterManagerTest {
             adoptSurvivingCluster();
 
             assertTrue(writtenManifest().contains("url: \"https://host.docker.internal:4566/"));
+        }
+
+        @Test
+        void anAdoptedNodeStartedWithFlocisResolverFileHandsItsPodsFlocisDns() {
+            flocisDnsServerIsUp();
+            survivingNodeStartedWith(
+                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
+                    "172.18.0.2");
+
+            assertTrue(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
+        }
+
+        @Test
+        void anAdoptedNodeStartedWithoutFlocisResolverFileLeavesItsPodsOnK3sResolver() {
+            // Created by a Floci that handed pods no resolver file, or by a cluster setting the kubelet's own.
+            flocisDnsServerIsUp();
+            survivingNodeStartedWith(List.of("floci-k3s", "server"), "172.18.0.2");
+
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
+        }
+
+        @Test
+        void anAdoptedNodeCreatedWhenFlocisDnsHadAnotherAddressLeavesItsPodsWithoutIt() {
+            // Its resolver file names the address the DNS server had then.
+            flocisDnsServerIsUp();
+            survivingNodeStartedWith(
+                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
+                    "172.18.0.9");
+
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
+        }
+
+        @Test
+        void anAdoptedNodeWhoseCommandCannotBeReadHandsItsPodsNoName() {
+            flocisDnsServerIsUp();
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+            when(dockerClient.inspectContainerCmd("cid-1")).thenReturn(inspect);
+            when(response.getHostConfig()).thenReturn(HostConfig.newHostConfig().withDns(new String[] {"172.18.0.2"}));
+            when(response.getConfig()).thenThrow(new IllegalStateException("Docker is not answering"));
+            when(inspect.exec()).thenReturn(response);
+
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
+        }
+
+        @Test
+        void aNodeAdoptedWhileFlocisDnsIsDownHandsItsPodsNoName() {
+            // As the webhook's URL: decided at adoption, from what the server's address was then.
+            survivingNodeStartedWith(
+                    List.of("floci-k3s", "server", "--resolv-conf=" + EksClusterManager.POD_RESOLV_CONF_PATH),
+                    "172.18.0.2");
+
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
         }
 
         @Test
@@ -8933,8 +8994,11 @@ class EksClusterManagerTest {
         void aDriverImageThatFailsStillHandsTheOldVolumesToTheirProvisioner() {
             Mockito.doThrow(new IllegalStateException("build failed")).when(manager).blockStorageDriverDockerImage();
 
-            assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null));
+            List<String> messages = LogCapture.formattedFromThisThread(EksClusterManager.class,
+                    () -> assertFalse(manager.reconcileBlockStorageDriverOnce(cluster, "cid", null)));
 
+            assertTrue(messages.stream().anyMatch(message -> message.contains("cluster ebs: build failed")),
+                    messages::toString);
             Mockito.verify(manager).execInContainerForResult(eq("cid"),
                     eq(EksAutoModeBlockStorageDriver.relabelCommand()), anyInt());
         }

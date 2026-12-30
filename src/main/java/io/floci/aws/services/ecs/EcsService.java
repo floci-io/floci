@@ -193,6 +193,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private Map<String, Integer> latestRevisions = new ConcurrentHashMap<>();
     // taskArn → EcsTask
     private final Map<String, EcsTask> tasks = new ConcurrentHashMap<>();
+    // Reset hides the task from ECS, but a retained handle can still hold its network.
+    private final Map<String, EcsTask> resetNetworkCleanupTasks = new ConcurrentHashMap<>();
     // taskArn → EcsTaskHandle (running containers or pending resource cleanup)
     private final Map<String, EcsTaskHandle> taskHandles = new ConcurrentHashMap<>();
     // taskArn → the Docker stop the task stopper is running for that task, until the stop has landed.
@@ -548,21 +550,38 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             } catch (Exception e) {
                 LOG.warnv("Failed to stop ECS task {0} on shutdown: {1}", taskArn, e.getMessage());
             } finally {
-                if (claimed.hasTaskVolumes()) {
+                EcsTask task = taskForCleanup(taskArn);
+                boolean networkPending = task != null && task.getNetworkInterfaceId() != null
+                        && (!claimed.allContainersRemoved() || claimed.isNamespaceHelperPending());
+                if (claimed.hasTaskVolumes() || networkPending) {
                     taskHandles.put(taskArn, claimed);
                     shutdownCleanupTasks.add(taskArn);
+                } else {
+                    shutdownCleanupTasks.remove(taskArn);
                 }
             }
         }
         // Task state is memory-only, so an ENI left behind here would outlive every task that
         // could claim it and reload from EC2's store as an orphan on the next start.
         for (EcsTask task : tasks.values()) {
-            try {
-                containerManager.releaseTaskNetwork(task, taskRegion(task));
-            } catch (Exception e) {
-                LOG.warnv("Failed to release the ENI of ECS task {0} on shutdown: {1}",
-                        task.getTaskArn(), e.getMessage());
+            releaseTaskNetworkOnShutdown(task);
+        }
+        // A second reset may finish cleanup of tasks hidden by the first reset.
+        for (EcsTask task : resetNetworkCleanupTasks.values()) {
+            String taskArn = task.getTaskArn();
+            RequestScopes.runAs(taskAccountId(taskArn), () -> releaseTaskNetworkOnShutdown(task));
+            if (!taskHandles.containsKey(taskArn) && !taskStops.containsKey(taskArn)) {
+                resetNetworkCleanupTasks.remove(taskArn, task);
             }
+        }
+    }
+
+    private void releaseTaskNetworkOnShutdown(EcsTask task) {
+        try {
+            containerManager.releaseTaskNetwork(task, taskRegion(task));
+        } catch (Exception e) {
+            LOG.warnv("Failed to release the ENI of ECS task {0} on shutdown: {1}",
+                    task.getTaskArn(), e.getMessage());
         }
     }
 
@@ -589,6 +608,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // wipes CloudWatch, so the Container Insights samples it held must be written again.
         launchFailures.clear();
         publishedInsights.clear();
+        // Pending handles can still have DNS ownership that prevents releasing the task's ENI.
+        // Keep their network metadata out of the API-visible task map until cleanup succeeds.
+        tasks.forEach((taskArn, task) -> {
+            if (task.getNetworkInterfaceId() != null && taskHandles.containsKey(taskArn)) {
+                resetNetworkCleanupTasks.put(taskArn, task);
+            }
+        });
+        tasks.clear();
+        containerInstances.clear();
         taskSets.clear();
         scheduledTaskSetIds.clear();
         serviceDeployments.clear();
@@ -1537,7 +1565,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(status) == hasActiveRevision;
     }
 
+    /**
+     * Moves a task definition revision to {@code INACTIVE}.
+     *
+     * <p>The revision has to be named, as {@code family:revision} or an ARN with its revision: a family alone
+     * would otherwise resolve to its latest {@code ACTIVE} revision, and a repeated call would walk down the
+     * family.
+     */
     public TaskDefinition deregisterTaskDefinition(String taskDefinitionRef, String region) {
+        boolean named = taskDefinitionRef != null && !taskDefinitionRef.isBlank();
+        if (named && !namesARevision(taskDefinitionRef)) {
+            throw new AwsException("InvalidParameterException",
+                    "You must specify a revision to deregister a task definition: " + taskDefinitionRef, 400);
+        }
         TaskDefinition td = resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
         td.setStatus(STATUS_INACTIVE);
         td.setDeregisteredAt(Instant.now());
@@ -1683,7 +1723,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "The SERVICE option is not supported when running a task.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = resolveTaskLaunch(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
@@ -1713,7 +1753,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "You can specify up to " + MAX_TASKS_PER_RUN + " container instances.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = resolveTaskLaunch(request.getTaskDefinition(), region);
         checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
@@ -6425,7 +6465,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return regionResolver != null ? regionResolver.getDefaultRegion() : "us-east-1"; // partition-literal: reached only when constructed without a resolver (test constructors)
     }
 
+    private EcsTask taskForCleanup(String taskArn) {
+        EcsTask task = tasks.get(taskArn);
+        return task != null ? task : resetNetworkCleanupTasks.get(taskArn);
+    }
+
     private void reconcileStoppedTask(String taskArn) {
+        if (taskStops.containsKey(taskArn)) {
+            return; // an interrupted teardown may still have a stop landing for this task
+        }
         EcsTaskHandle claimed = taskHandles.remove(taskArn);
         if (claimed == null) {
             return;
@@ -6433,7 +6481,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         try {
             containerManager.stopTaskAndCollectExitCodes(claimed);
-            EcsTask task = tasks.get(taskArn);
+            EcsTask task = taskForCleanup(taskArn);
             if (task != null) {
                 containerManager.releaseTaskNetwork(task, taskRegion(task));
             }
@@ -6450,6 +6498,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             taskHandles.put(taskArn, handle);
         } else {
             shutdownCleanupTasks.remove(taskArn);
+            resetNetworkCleanupTasks.remove(taskArn);
         }
     }
 
@@ -7151,7 +7200,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (td != null) { return td; }
         td = taskDefinitionsIn(region)
                 .filter(d -> ref.equals(d.getTaskDefinitionArn())
-                        || (d.getFamily() + ":" + d.getRevision()).equals(ref))
+                        || d.familyRevision().equals(ref))
                 .findFirst().orElse(null);
         if (td != null) { return td; }
         return taskDefinitionsIn(region)
@@ -7165,9 +7214,29 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
-    /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
+    /**
+     * The ARN of the revision {@code ref} names. An API request keeps the first answer, a miss included, for its role
+     * check and its launch. {@code DeleteTaskDefinitions} is checked on this ARN too, but does not read the kept answer.
+     */
     public Optional<String> taskDefinitionArn(String ref, String region) {
-        return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+        Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
+        if (reads.isEmpty()) {
+            return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+        }
+        return reads.get().resolve(regionResolver.getAccountId(), region, ref, () -> findTaskDefinition(ref, region));
+    }
+
+    private TaskDefinition checkedTaskDefinition(String ref, String region) {
+        Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
+        String reference = reads.isEmpty() ? ref : reads.get().reference(regionResolver.getAccountId(), region, ref);
+        return findTaskDefinition(reference, region);
+    }
+
+    private TaskDefinition resolveTaskLaunch(String ref, String region) {
+        TaskDefinition td = checkedTaskDefinition(ref, region);
+        // A family can only launch an ACTIVE revision. Never fall back to another one after the check.
+        return requireLaunchableTaskDefinition(
+                td != null && STATUS_INACTIVE.equals(td.getStatus()) && !namesARevision(ref) ? null : td);
     }
 
     @Override
@@ -7183,7 +7252,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The revision a task definition reference a request names resolves to, as {@code RunTask} resolves it (a family
-     * alone is its latest revision), for a request the table finds its task definition for ({@code find}). Reads only.
+     * alone is its latest ACTIVE revision), for a request the table finds its task definition for ({@code find}). Reads only.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
@@ -7207,7 +7276,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!"task-definition".equals(kind)) {
             return List.of();
         }
-        TaskDefinition td = findTaskDefinition(reference, region);
+        TaskDefinition td = checkedTaskDefinition(reference, region);
         if (td == null) {
             return List.of();
         }
@@ -7241,7 +7310,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * family and revision in another region is a different definition.
      */
     private void storeTaskDefinition(TaskDefinition td) {
-        String legacyKey = td.getFamily() + ":" + td.getRevision();
+        String legacyKey = td.familyRevision();
         TaskDefinition legacy = taskDefinitions.get(legacyKey);
         if (legacy != null && Objects.equals(td.getTaskDefinitionArn(), legacy.getTaskDefinitionArn())) {
             taskDefinitions.remove(legacyKey);
@@ -7281,7 +7350,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, while the tasks already on it keep running.
      */
     private TaskDefinition resolveLaunchableTaskDefinition(String ref, String region) {
-        TaskDefinition td = findTaskDefinition(ref, region);
+        return requireLaunchableTaskDefinition(findTaskDefinition(ref, region));
+    }
+
+    private static TaskDefinition requireLaunchableTaskDefinition(TaskDefinition td) {
         if (td == null) {
             // a call that puts the revision to work words the miss differently from a read of it
             throw taskDefinitionMiss("TaskDefinition not found.");

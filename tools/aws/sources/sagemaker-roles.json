@@ -10,7 +10,7 @@
       "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html"
     ],
     "fetcher": "tools/aws/fetch_member_roles.py",
-    "retrieved": "2026-12-06",
+    "retrieved": "2026-12-30",
     "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
   },
   "members": [
@@ -55,7 +55,7 @@
       "description": "The Amazon Resource Name (ARN) of the SageMaker model registry account. Required only to register model versions created by a different SageMaker Canvas AWS account than the AWS account in which SageMaker model registry is set up.",
       "sentence": "The Amazon Resource Name (ARN) of the SageMaker model registry account. Required only to register model versions created by a different SageMaker Canvas AWS account than the AWS account in which SageMaker model registry is set up.",
       "guidePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_passrole.html",
-      "guideSentence": "You can only use the PassRole permission to pass an IAM role to a service that shares the same AWS account.",
+      "guideSentence": "You can use the PassRole permission only to pass an IAM role to a service in the same AWS account.",
       "passesNone": true
     }
   ]

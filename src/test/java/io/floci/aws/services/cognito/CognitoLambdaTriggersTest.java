@@ -21,11 +21,13 @@ import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -923,6 +925,38 @@ class CognitoLambdaTriggersTest {
         // The creation that failed gives the sub back.
         assertEquals("one-user", CognitoService.subjectOf(
                 service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS")));
+    }
+
+    /** The identity is free when the creation begins, and another user's when its trigger has run. */
+    @Test
+    void anIdentityLinkedWhileTheTriggerOfACreationRunsIsNotGivenTwice() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()))
+                .thenAnswer(invocation -> {
+                    callFromFunction(() -> {
+                        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+                        return null;
+                    });
+                    return ok(Map.of());
+                });
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), null, "SUPPRESS");
+        Map<String, String> attributes = Map.of("identities",
+                "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]");
+
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+        // The second request is refused before its trigger sees it.
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    private static void assertIdentitiesRefused(Executable creation) {
+        AwsRefusals.assertRefused("InvalidParameterException", "Cannot modify the non-mutable attribute identities",
+                creation);
     }
 
     @Test
@@ -1992,6 +2026,23 @@ class CognitoLambdaTriggersTest {
         assertEquals("newcomer@example.com", user.getAttributes().get("email"));
         assertEquals("CONFIRMED", user.getUserStatus());
         assertTrue(user.isEnabled());
+    }
+
+    /** The sign-in is answered as one of a user the function does not know. */
+    @Test
+    void userMigrationStoresNoUserWithAnIdentityOfAnother() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!", "SUPPRESS");
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("userAttributes", Map.of("identities",
+                        "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]"))));
+
+        AwsRefusals.assertRefused("UserNotFoundException", "User does not exist.",
+                () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                        Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!")));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
     }
 
     @ParameterizedTest

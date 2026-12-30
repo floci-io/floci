@@ -44,6 +44,14 @@ final class EcsServiceFixtures {
                 .toList();
     }
 
+    /** Runs the emulator's state reset sequence against a service and its test storage. */
+    static void reset(EcsService service, StorageFactory storage) {
+        service.stopManagedContainers();
+        storage.clearAll();
+        service.clear();
+        service.afterReset();
+    }
+
     static Builder builder() {
         return new Builder();
     }

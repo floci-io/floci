@@ -434,7 +434,7 @@ public class DocDbService {
             return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
         } catch (AwsException e) {
             LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
-                    + "region's", name, e.getErrorCode());
+                    + "region''s", name, e.getErrorCode());
             return Ec2Service.modelledAvailabilityZones(region);
         }
     }
@@ -1526,22 +1526,6 @@ public class DocDbService {
     /** A resolved tag target: the record's key, its tags, and a sink that persists an update. */
     private record TagTarget(String lockKey, Map<String, String> tags,
                              Consumer<Map<String, String>> save) {}
-
-    public Optional<String> findStoredSnapshotArn(String name, String region) {
-        String arn = AwsArnUtils.isArnFor(name, "rds") ? name
-                : regionResolver.buildArn("rds", region, "cluster-snapshot:" + name);
-        if (!AwsArnUtils.isArnFor(arn, "rds")) {
-            return Optional.empty();
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (!parsed.accountId().equals(regionResolver.getAccountId()) || !parsed.region().equals(region)
-                || !parsed.partition().equals(regionResolver.partitionForRegion(region))
-                || !parsed.resource().startsWith("cluster-snapshot:")) {
-            return Optional.empty();
-        }
-        return readTagResource(snapshots, arn, parsed.resource().substring("cluster-snapshot:".length()),
-                DocDbClusterSnapshot::getDbClusterSnapshotArn).map(DocDbClusterSnapshot::getDbClusterSnapshotArn);
-    }
 
     /** Exact stored tags for IAM, without legacy-record migration or resource creation. */
     public Optional<Map<String, String>> storedResourceTags(String resourceArn) {

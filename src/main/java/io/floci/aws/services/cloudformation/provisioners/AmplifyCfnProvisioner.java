@@ -15,7 +15,6 @@ import io.floci.aws.services.amplify.model.Webhook;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -41,7 +40,7 @@ import java.util.function.Supplier;
  * <p>An update of a domain does not wait until the domain is {@code AVAILABLE}, as AWS's handler does.
  */
 @ApplicationScoped
-public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
+public class AmplifyCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String APP = "AWS::Amplify::App";
     private static final String BRANCH = "AWS::Amplify::Branch";
@@ -335,46 +334,26 @@ public class AmplifyCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
-    }
-
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot == null) {
-            return;
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
         Named named = Named.of(resource.getPhysicalId());
         String region = named.region();
-        try {
-            switch (resource.getResourceType()) {
-                case APP -> amplify.restore(MAPPER.treeToValue(snapshot, App.class), region);
-                case BRANCH -> amplify.restore(named.appId(), MAPPER.treeToValue(snapshot, Branch.class), region);
-                case DOMAIN -> domains.restore(MAPPER.treeToValue(snapshot, DomainAssociation.class));
-                case WEBHOOK -> amplify.restore(MAPPER.treeToValue(snapshot, Webhook.class), region);
-                default -> throw unsupported(resource.getResourceType());
-            }
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the Amplify update snapshot for "
-                    + resource.getLogicalId(), e);
+        switch (resource.getResourceType()) {
+            case APP -> amplify.restore(MAPPER.treeToValue(snapshot, App.class), region);
+            case BRANCH -> amplify.restore(named.appId(), MAPPER.treeToValue(snapshot, Branch.class), region);
+            case DOMAIN -> domains.restore(MAPPER.treeToValue(snapshot, DomainAssociation.class));
+            case WEBHOOK -> amplify.restore(MAPPER.treeToValue(snapshot, Webhook.class), region);
+            default -> throw unsupported(resource.getResourceType());
         }
-        resource.getAttributes().remove(SNAPSHOT);
     }
 
     private static IllegalArgumentException unsupported(String type) {

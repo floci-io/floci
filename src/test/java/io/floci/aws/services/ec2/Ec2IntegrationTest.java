@@ -1676,6 +1676,19 @@ class Ec2IntegrationTest {
     @Test
     @Order(12)
     void modifyVpcAttribute() {
+        // The DNS resolution and DNS hostnames attributes cannot be changed in the same request.
+        given()
+            .formParam("Action", "ModifyVpcAttribute")
+            .formParam("VpcId", vpcId)
+            .formParam("EnableDnsSupport.Value", "false")
+            .formParam("EnableDnsHostnames.Value", "true")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
+
         given()
             .formParam("Action", "ModifyVpcAttribute")
             .formParam("VpcId", vpcId)
@@ -4467,7 +4480,7 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceID.Malformed"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidNetworkInterfaceId.Malformed"));
     }
 
     // =========================================================================

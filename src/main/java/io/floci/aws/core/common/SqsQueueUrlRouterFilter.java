@@ -58,6 +58,7 @@ public class SqsQueueUrlRouterFilter implements ContainerRequestFilter {
     // it names the queue in its QueueUrl body field, while a Query request is named by its path and is routed
     // only without the prefix.
     private static final Pattern QUEUE_PATH = Pattern.compile("^/(queue/[a-z0-9-]+/)?(\\d+)/([^/]+)/?$");
+    private static final int SHORTEST_QUEUE_PATH = "/1/q".length();
 
     // S3 POSTs to /{bucket}/{key} always carry one of these parameters, and SQS never sends them.
     private static final List<String> S3_OBJECT_POST_PARAMS = List.of("uploads", "uploadId", "restore", "select");
@@ -70,6 +71,10 @@ public class SqsQueueUrlRouterFilter implements ContainerRequestFilter {
         }
 
         String path = ctx.getUriInfo().getPath();
+        if (path.length() < SHORTEST_QUEUE_PATH) {
+            // Too short to name a queue, as the root is, where most JSON and Query calls go.
+            return;
+        }
         Matcher matcher = QUEUE_PATH.matcher(path);
         if (!matcher.matches()) {
             return;

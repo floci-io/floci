@@ -1397,6 +1397,63 @@ def test_the_vendored_table_reads_each_marketplace_changes_type():
     assert document["members"]["aws-marketplace:StartChangeSet"]["catalog:ChangeType"] == ["ChangeSet.*.ChangeType"]
 
 
+def test_a_source_is_the_resource_its_member_fills_or_gives_the_arn_of(monkeypatch, tmp_path):
+    table = tmp_path / "iam-request-resources.json"
+    arn = "arn:${Partition}:svc:${Region}:${Account}:"
+    table.write_text(json.dumps({"arnFormats": {"svc": {
+        "db": arn + "db:${DbInstanceName}", "snapshot": arn + "snapshot:${SnapshotName}",
+        "auto-backup": arn + "auto-backup:${BackupId}"}}, "operations": {
+        "svc:Restore": {"resources": [{"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"},
+                                       "apis": ["query/2014-10-31"]}]},
+        "svc:RestoreToTime": {"resources": [{"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}},
+                                            {"types": ["auto-backup", "db"], "arn": "BackupsArn"}]},
+        "svc:Replicate": {"resources": [{"type": "db", "fill": {"DbInstanceName": "Identifier"}}]}}}))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+
+    def source(operation, *members, **unset):
+        return {"operation": operation, "sentence": "Default: The same as source", "recorded": "Class", **unset,
+                "from": [{"member": member, "by": "identifier", "thing": "source"} for member in members]}
+    monkeypatch.setattr(r, "SERVICES", {"svc": {**r.NO_SERVICE, "sources": {"svc:Class": [
+        source("Restore", "SnapshotIdentifier", unset="0"),
+        source("RestoreToTime", "BackupsArn", "SourceIdentifier", "ResourceId"),
+        source("Replicate", "SourceIdentifier")]}}})
+    actions = {action: ["svc:Class"] for action in ("svc:Restore", "svc:RestoreToTime", "svc:Replicate")}
+    members = {action: {"svc:Class": ["Class"]} for action in actions}
+    instance = {"type": "db", "fill": {"DbInstanceName": "SourceIdentifier"}}
+    # Replicate's own resources fill nothing from SourceIdentifier, so it takes the type every resource of the
+    # namespace filling one from it gives; a resource ID no resource names gives none.
+    assert r.source_members(actions, members) == {
+        "svc:Replicate": {"svc:Class": {"member": "Class", "sources": [instance]}},
+        "svc:Restore": {"svc:Class": {"member": "Class", "unset": "0", "sources": [
+            {"type": "snapshot", "fill": {"SnapshotName": "SnapshotIdentifier"}}]}},
+        "svc:RestoreToTime": {"svc:Class": {"member": "Class", "sources": [
+            {"types": ["auto-backup", "db"], "arn": "BackupsArn"}, instance]}}}
+    with pytest.raises(ValueError, match="the action takes no member of the key"):
+        r.source_members({**actions, "svc:Restore": []}, members)
+
+
+def test_a_restore_or_a_replica_takes_the_rds_keys_of_what_it_names():
+    db = {"type": "db", "fill": {"DbInstanceName": "SourceDBInstanceIdentifier"}}
+    snapshots = [{"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "DBClusterSnapshotIdentifier"}},
+                 {"type": "snapshot", "fill": {"SnapshotName": "DBSnapshotIdentifier"}}]
+    sources = json.loads(OUTPUT.read_text())["sourceMembers"]
+    assert sources["rds:CreateDBInstanceReadReplica"] == {
+        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [db]}}
+    assert sources["rds:RestoreDBInstanceFromDBSnapshot"]["rds:Piops"] == {"member": "Iops", "unset": "0",
+                                                                           "sources": snapshots}
+
+
+@pytest.mark.parametrize("resource", [{}, {"type": "db"}, {"type": "db", "fill": {}},
+                                      {"type": "db", "fill": {"DbInstanceName": 1}}, {"types": [], "arn": "Arn"},
+                                      {"types": ["db"], "arn": "Arn", "fill": {"DbInstanceName": "Id"}}])
+def test_a_source_naming_no_resource_the_way_the_generator_writes_one_fails_validation(resource):
+    document = json.loads(OUTPUT.read_text())
+    broken = {**document["sourceMembers"], "rds:CreateDBInstanceReadReplica": {
+        "rds:DatabaseClass": {"member": "DBInstanceClass", "sources": [resource]}}}
+    assert any(problem.startswith("sourceMembers is not")
+               for problem in validate({**document, "sourceMembers": broken}))
+
+
 def test_an_xml_member_the_body_does_not_nest_fails():
     with pytest.raises(ValueError, match="a map or a flattened list"):
         request_members("route53", xml_model(flattened=True), ROUTE53_ACTIONS)
@@ -2692,12 +2749,84 @@ def test_each_action_listing_the_attribute_key_on_a_resource_takes_one_key_per_p
     assert r.attribute_keys("s3", reference, {"ec2": _attribute_model()}) == {}
 
 
+def test_the_attribute_key_holds_the_names_of_the_properties_a_managed_policy_compares_it_to(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "_request_resource_rows", lambda: {
+        "ec2:ModifyThing": [{"type": "thing", "fill": {"ThingId": "ThingId"}}],
+        "ec2:SetThing": [{"type": "thing", "fill": {"ThingId": "ThingId"}}]})
+    model = _attribute_model()
+    model["operations"]["SetThing"] = {"input": {"shape": "SetThingRequest"}}
+    model["shapes"]["SetThingRequest"] = {"type": "structure", "members": {
+        "ThingId": {"shape": "String"}, "Size": {"shape": "Integer"}, "Description": {"shape": "AttributeValue"}}}
+    reference = {"Name": "ec2", "Actions": [
+        {"Name": name, "Resources": [{"Name": "thing", "ConditionKeys": ["ec2:Attribute",
+                                                                         "ec2:Attribute/${AttributeName}"]}]}
+        for name in ("SetThing", "ModifyThing")]}
+    # No policy compares the key on SetThing, whose request has no Attribute property: the key stays unread there.
+    monkeypatch.setattr(r, "compared_values", lambda key: ())
+    assert "ec2:Attribute" not in r.attribute_keys("ec2", reference, {"ec2": model})["ec2:SetThing"]
+    # A policy comparing it to the names of SetThing's properties alone gives it them, the Value of an object holding
+    # only that read under the object's name; one comparing it to another name, or on another action, gives nothing.
+    monkeypatch.setattr(r, "compared_values", lambda key: (
+        (("ec2:SetThing",), frozenset({"Description"})), (("ec2:Set*",), frozenset({"Size", "Description"})),
+        (("ec2:SetThing",), frozenset({"Colour"})), (("ec2:OtherThing",), frozenset({"Size"}))))
+    assert r.attribute_keys("ec2", reference, {"ec2": model})["ec2:SetThing"] == [
+        "ec2:Attribute", "ec2:Attribute/Description", "ec2:Attribute/Size"]
+    keys = ["ec2:Attribute", "ec2:Attribute/Description", "ec2:Attribute/Size"]
+    assert r.property_names("ec2:SetThing", keys, model) == {
+        "Description.Value": ("Description", "String"), "Size": ("Size", "Integer")}
+    assert r.names_properties("ec2:SetThing", ["Description"])
+    assert not r.names_properties("ec2:SetThing", ["Size"])
+    assert not r.names_properties("ec2:ModifyThing", ["Size", "Description", "Colour"])
+    # An action no policy names so keeps the key's reading from its Attribute property alone.
+    assert r.property_names("ec2:ModifyThing", ["ec2:Attribute", "ec2:Attribute/Size"], model) == {}
+    # Where the policies compare it to an object's name alone, a primitive property's name is not one it holds.
+    monkeypatch.setattr(r, "compared_values", lambda key: ((("ec2:SetThing",), frozenset({"Description"})),))
+    assert r.property_names("ec2:SetThing", keys, model) == {"Description.Value": ("Description", "String")}
+    assert r.compared_properties("ec2:SetThing", ["Description", "Size"]) == {"Description"}
+    assert r.property_names("ec2:SetThing", ["ec2:Attribute/Size"], model) == {}
+
+
+def test_the_policies_aws_gives_compare_the_attribute_key_to_the_properties_of_three_actions():
+    import regen_request_condition_keys as r
+    compared = {(actions, values) for actions, values in r.compared_values("ec2:Attribute")}
+    # The EC2 user guide's example, and two AWS managed policies.
+    assert (("ec2:ModifyImageAttribute",), frozenset({"Description"})) in compared
+    assert (("ec2:ModifyVpcAttribute",), frozenset({"EnableDnsSupport", "EnableDnsHostnames"})) in compared
+    assert (("ec2:ModifyInstanceAttribute",), frozenset({"InstanceType"})) in compared
+    # The guide's other example compares ec2:Attribute/Description, another key.
+    assert not any("Production" in values for _, values in compared)
+    document = json.loads(OUTPUT.read_text())
+    # Each compares it to an object's name, so the primitive Value and OperationType are not names it holds.
+    assert document["propertyNames"] == {
+        "ec2:ModifyImageAttribute": {"ec2:Attribute": {
+            "Description.Value": "Description", "ImdsSupport.Value": "ImdsSupport"}},
+        "ec2:ModifyInstanceAttribute": {"ec2:Attribute": {
+            f"{name}.Value": name for name in (
+                "DisableApiStop", "DisableApiTermination", "EbsOptimized", "EnaSupport",
+                "InstanceInitiatedShutdownBehavior", "InstanceType", "Kernel", "Ramdisk", "SourceDestCheck",
+                "SriovNetSupport")}},
+        "ec2:ModifyVpcAttribute": {"ec2:Attribute": {
+            "EnableDnsHostnames.Value": "EnableDnsHostnames", "EnableDnsSupport.Value": "EnableDnsSupport",
+            "EnableNetworkAddressUsageMetrics.Value": "EnableNetworkAddressUsageMetrics"}}}
+    assert "ec2:Attribute" in document["actions"]["ec2:ModifyVpcAttribute"]
+    assert document["members"]["ec2:ModifyVpcAttribute"]["ec2:Attribute"] == [
+        "EnableDnsHostnames.Value", "EnableDnsSupport.Value", "EnableNetworkAddressUsageMetrics.Value"]
+    # The Attribute property's value stays the key's where the request has it.
+    assert document["members"]["ec2:ModifyInstanceAttribute"]["ec2:Attribute"][0] == "Attribute"
+    broken = json.loads(json.dumps(document))
+    broken["propertyNames"]["ec2:ModifyVpcAttribute"]["ec2:Attribute"]["VpcId"] = "VpcId"
+    assert "propertyNames is not the name of the property each member a key reads is" in validate(broken)
+
+
 def test_the_vendored_table_reads_a_fleets_and_an_images_attributes_from_their_requests():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["ec2:ModifyFleet"]["ec2:Attribute/ExcessCapacityTerminationPolicy"] == [
         "ExcessCapacityTerminationPolicy"]
     assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute/Description"] == ["Description.Value"]
-    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute"] == ["Attribute"]
+    # The key itself is the Attribute property, and the name of each property set, as the guide's example reads it.
+    assert document["members"]["ec2:ModifyImageAttribute"]["ec2:Attribute"] == [
+        "Attribute", "Description.Value", "ImdsSupport.Value"]
     assert document["members"]["ec2:ModifyInstanceMetadataOptions"]["ec2:Attribute/HttpTokens"] == ["HttpTokens"]
     # A property sent under another name is read by it; the request's own dry run, token and ids are none.
     assert document["members"]["ec2:ModifyLaunchTemplate"] == {"ec2:Attribute/SetDefaultVersion": ["SetDefaultVersion"]}

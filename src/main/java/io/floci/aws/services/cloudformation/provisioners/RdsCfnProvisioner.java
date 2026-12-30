@@ -38,6 +38,8 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for RDS: the two parameter-group types, {@code DBSubnetGroup},
  * {@code DBInstance}, {@code DBCluster}, {@code DBProxy} and {@code DBProxyTargetGroup}.
@@ -1312,10 +1314,6 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
     private static boolean containsRole(List<DbRoleAssociation> roles, DbRoleAssociation role) {
         return roles.stream().anyMatch(candidate -> Objects.equals(candidate.getRoleArn(), role.getRoleArn())
                 && Objects.equals(blankToNull(candidate.getFeatureName()), blankToNull(role.getFeatureName())));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String associatedRolesRecord(List<DbRoleAssociation> roles) {

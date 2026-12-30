@@ -23,7 +23,7 @@ import java.util.Set;
  * <p>A part's physical id is the id API Gateway gave it; a version's is {@code <version>|<REST API id>}.
  */
 @ApplicationScoped
-public class ApiGatewayDocumentationCfnProvisioner implements CfnResourceProvisioner {
+public class ApiGatewayDocumentationCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String PART = "AWS::ApiGateway::DocumentationPart";
     private static final String VERSION = "AWS::ApiGateway::DocumentationVersion";
@@ -125,34 +125,20 @@ public class ApiGatewayDocumentationCfnProvisioner implements CfnResourceProvisi
     }
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
-    }
-
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot != null) {
-            replace(PART.equals(resource.getResourceType()), snapshot.path("region").stringValue(),
-                    snapshot.path("apiId").stringValue(), snapshot.path("id").stringValue(),
-                    CfnRollback.snapshotText(snapshot, "value"));
-            resource.getAttributes().remove(SNAPSHOT);
-        }
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
+        replace(PART.equals(resource.getResourceType()), snapshot.path("region").stringValue(),
+                snapshot.path("apiId").stringValue(), snapshot.path("id").stringValue(),
+                CfnRollback.snapshotText(snapshot, "value"));
     }
 
     /** An API's id has no {@code |}; a version can. */

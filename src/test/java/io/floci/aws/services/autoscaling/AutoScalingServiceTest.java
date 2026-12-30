@@ -98,6 +98,15 @@ class AutoScalingServiceTest {
     }
 
     @Test
+    void aGroupKeepsADefaultCooldownOfZero() {
+        AutoScalingGroup group = service.createAutoScalingGroup(REGION, "no-cooldown", null, "lt-original", null, "1",
+                null, 0, 3, 1, 0, List.of("us-east-1a"), List.of("subnet-12345678"), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+
+        assertEquals(0, group.getDefaultCooldown());
+    }
+
+    @Test
     void describeScalingActivitiesFiltersIdsInNewestFirstOrder() {
         ScalingActivity oldest = recordActivityAt(REGION, "test-asg", 0);
         recordActivityAt(REGION, "test-asg", 1);
@@ -1235,6 +1244,42 @@ class AutoScalingServiceTest {
         service.deleteAutoScalingGroup(REGION, "test-asg", true);
 
         verify(ec2Service).terminateInstances(REGION, List.of("i-stale"));
+        assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
+    }
+
+    @Test
+    void forceDeleteAutoScalingGroupCanRetryAfterPartialTermination() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        service.ec2Service = ec2;
+        AutoScalingGroup initial = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        initial.setMinSize(2);
+        initial.setDesiredCapacity(2);
+        service.suspendProcesses(REGION, "test-asg", List.of("Terminate"));
+        AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-first", "InService", "lt-original", "1");
+        AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-second", "InService", "lt-original", "1");
+        service.putLifecycleHook(REGION, "test-asg", "hook", "autoscaling:EC2_INSTANCE_LAUNCHING",
+                null, null, null, null, null);
+        AwsException failure = new AwsException("InternalError", "Termination failed", 500);
+        when(ec2.terminateInstances(REGION, List.of("i-second"))).thenThrow(failure).thenReturn(List.of());
+
+        assertSame(failure, assertThrows(AwsException.class,
+                () -> service.deleteAutoScalingGroup(REGION, "test-asg", true)));
+        verify(ec2).terminateInstances(REGION, List.of("i-first"));
+        AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        assertTrue(group.getInstances().stream().anyMatch(instance -> "i-second".equals(instance.getInstanceId())));
+        assertEquals(1, service.describeLifecycleHooks(REGION, "test-asg", List.of("hook")).size());
+        assertEquals(0, group.getMinSize());
+        assertEquals(0, group.getMaxSize());
+        assertEquals(0, group.getDesiredCapacity());
+
+        AutoScalingGroupFixtures.reportRunningExcept(ec2, Set.of("i-first"));
+        AutoScalingReconcilers.create(service, ec2, null).reconcile(group);
+        assertEquals(List.of("i-second"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        verify(ec2, never()).describeLaunchTemplates(eq(REGION), anyList(), anyList(), eq(Map.of()));
+
+        service.deleteAutoScalingGroup(REGION, "test-asg", true);
+
+        verify(ec2, times(2)).terminateInstances(REGION, List.of("i-second"));
         assertTrue(service.describeAutoScalingGroups(REGION, List.of("test-asg")).isEmpty());
     }
 

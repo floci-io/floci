@@ -38,6 +38,7 @@ public class CloudControlJsonHandler {
             case "ListResources" -> listResources(request, region, accountId);
             case "GetResource" -> getResource(request, region, accountId);
             case "CreateResource" -> createResource(request, region, accountId);
+            case "UpdateResource" -> updateResource(request, region, accountId);
             case "DeleteResource" -> deleteResource(request, region, accountId);
             case "GetResourceRequestStatus" -> progressResponse(
                     service.requestStatus(region, accountId, requestToken(action, request)));
@@ -55,6 +56,16 @@ public class CloudControlJsonHandler {
         return progressResponse(service.createResource(region, accountId, typeName,
                 JsonNodes.asText(request.path("DesiredState"), null),
                 authorizer.creates(typeName, roleArn, region, accountId)));
+    }
+
+    private Response updateResource(JsonNode request, String region, String accountId) {
+        CloudControlRequestShapes.check("UpdateResource", request);
+        String typeName = JsonNodes.asText(request.path("TypeName"));
+        String identifier = JsonNodes.asText(request.path("Identifier"));
+        String roleArn = assumableRole(request, accountId);
+        return progressResponse(service.updateResource(region, accountId, typeName, identifier,
+                JsonNodes.asText(request.path("PatchDocument")), (model, before, after) -> authorizer.updateRefusal(
+                        typeName, identifier, model, before, after, roleArn, region, accountId)));
     }
 
     private Response deleteResource(JsonNode request, String region, String accountId) {

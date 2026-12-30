@@ -145,7 +145,7 @@ final class OpenSearchSecurityFront {
                 vertx.executeBlocking(() -> identityToken(request, body), false)
                         .onSuccess(token -> relay(request, body, token))
                         .onFailure(e -> {
-                            LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request's signature",
+                            LOG.warnv(e, "SigV4 front of OpenSearch domain {0} could not check a request''s signature",
                                     domainName);
                             request.response().setStatusCode(500).end();
                         });

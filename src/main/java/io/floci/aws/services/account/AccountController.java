@@ -4,9 +4,12 @@ import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.account.model.AcceptedPrimaryEmail;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.GovCloudAccount;
+import io.floci.aws.services.account.model.MpaConfiguration;
+import io.floci.aws.services.account.model.MpaConfigurationRequest;
 import io.floci.aws.services.account.model.PrimaryContact;
 import io.floci.aws.services.account.model.PrimaryEmailUpdate;
 import io.floci.aws.services.account.model.RegionStatus;
@@ -30,13 +33,18 @@ import java.time.temporal.ChronoUnit;
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AccountController {
+    private static final String APPROVED = "APPROVED";
+
     private final AccountService accountService;
+    private final MpaConfigurationService mpaConfigurations;
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
 
     @Inject
-    public AccountController(AccountService accountService, ObjectMapper objectMapper, RequestContext requestContext) {
+    public AccountController(AccountService accountService, MpaConfigurationService mpaConfigurations,
+                             ObjectMapper objectMapper, RequestContext requestContext) {
         this.accountService = accountService;
+        this.mpaConfigurations = mpaConfigurations;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
     }
@@ -174,8 +182,11 @@ public class AccountController {
     @POST
     @Path("/acceptPrimaryEmailUpdate")
     public Response acceptPrimaryEmailUpdate(String body) {
-        String status = accountService.acceptPrimaryEmailUpdate(requestContext.getAccountId(), readTree(body));
-        return Response.ok(objectMapper.createObjectNode().put("Status", status)).build();
+        AcceptedPrimaryEmail accepted = accountService.acceptPrimaryEmailUpdate(
+                requestContext.getAccountId(), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode().put("Status", accepted.status());
+        putPresent(response, "MpaSessionArn", accepted.mpaSessionArn());
+        return Response.ok(response).build();
     }
 
     @POST
@@ -183,8 +194,51 @@ public class AccountController {
     public Response getPrimaryEmailUpdateStatus(String body) {
         PrimaryEmailUpdate update = accountService.getPrimaryEmailUpdateStatus(
                 requestContext.getAccountId(), readTree(body));
-        return Response.ok(objectMapper.createObjectNode().put("Status", update.status())
-                .put("UpdatedAt", update.updatedAt().getEpochSecond())).build();
+        ObjectNode response = objectMapper.createObjectNode().put("Status", update.status())
+                .put("UpdatedAt", update.updatedAt().getEpochSecond());
+        if (update.mpaSessionArn() != null) {
+            response.putObject("MpaStatus").put("SessionArn", update.mpaSessionArn()).put("Status", APPROVED);
+        }
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/putMpaConfiguration")
+    public Response putMpaConfiguration(String body) {
+        MpaConfigurationRequest started = mpaConfigurations.put(requestContext.getAccountId(), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        putPresent(response, "CurrentTeamSessionArn", started.currentTeamSessionArn());
+        response.put("NewTeamSessionArn", started.newTeamSessionArn());
+        return Response.accepted(response).build();
+    }
+
+    @POST
+    @Path("/getMpaConfiguration")
+    public Response getMpaConfiguration(String body) {
+        MpaConfiguration configuration = mpaConfigurations.get(requestContext.getAccountId(), readTree(body));
+        ObjectNode response = objectMapper.createObjectNode();
+        putPresent(response, "MpaApprovalTeamArn", configuration.teamArn());
+        putPresent(response, "ProtectedActionsVersion", configuration.protectedActionsVersion());
+        MpaConfigurationRequest request = configuration.request();
+        if (request != null) {
+            ObjectNode details = response.putObject("ConfigurationRequest");
+            putPresent(details, "CurrentTeamSessionArn", request.currentTeamSessionArn());
+            putPresent(details, "NewTeamSessionArn", request.newTeamSessionArn());
+            details.put("Operation", request.operation()).put("Status", APPROVED);
+            putPresent(details, "RequestedTeamArn", request.requestedTeamArn());
+            putPresent(details, "RequestedProtectedActionsVersion", request.requestedVersion());
+            details.put("StartedAt", request.startedAt().truncatedTo(ChronoUnit.SECONDS).toString())
+                    .put("CompletedAt", request.completedAt().truncatedTo(ChronoUnit.SECONDS).toString());
+        }
+        return Response.ok(response).build();
+    }
+
+    @POST
+    @Path("/deleteMpaConfiguration")
+    public Response deleteMpaConfiguration(String body) {
+        MpaConfigurationRequest started = mpaConfigurations.delete(requestContext.getAccountId(), readTree(body));
+        return Response.accepted(objectMapper.createObjectNode()
+                .put("MpaSessionArn", started.currentTeamSessionArn())).build();
     }
 
     @POST
@@ -194,6 +248,12 @@ public class AccountController {
                 requestContext.getAccountId(), readTree(body));
         return Response.ok(objectMapper.createObjectNode().put("GovCloudAccountId", linked.accountId())
                 .put("AccountState", linked.state())).build();
+    }
+
+    private static void putPresent(ObjectNode node, String member, String value) {
+        if (value != null) {
+            node.put(member, value);
+        }
     }
 
     private ObjectNode regionNode(RegionStatus status) {

@@ -2,7 +2,6 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.AndExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.BetweenExpr;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.CompareExpr;
@@ -61,20 +60,11 @@ final class DynamoDbAccessPathValidator {
 
     static void validateSelection(String select, String indexName,
                                   String projectionExpression, JsonNode attributesToGet) {
-        validateAttributesToGet(attributesToGet);
         rejectWithSelect("ProjectionExpression", projectionExpression != null, select);
         rejectWithSelect("AttributesToGet", attributesToGet != null, select);
         if ("ALL_PROJECTED_ATTRIBUTES".equals(select) && indexName == null) {
             throw validationException("1 validation error detected: "
                     + "ALL_PROJECTED_ATTRIBUTES can be used only when Querying using an IndexName");
-        }
-    }
-
-    static void validateAttributesToGet(JsonNode attributesToGet) {
-        int minimum = DynamoDbConditionKeyMembers.attributesToGetMinimum();
-        if (attributesToGet != null && attributesToGet.isArray() && attributesToGet.size() < minimum) {
-            throw validationException("1 validation error detected: " + SmithyValidationErrors.lengthTooShort(
-                    "attributesToGet", attributesToGet.toString(), minimum));
         }
     }
 

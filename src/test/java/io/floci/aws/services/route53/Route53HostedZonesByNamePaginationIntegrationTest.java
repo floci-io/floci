@@ -84,14 +84,16 @@ class Route53HostedZonesByNamePaginationIntegrationTest {
                     secondPage.getString("ListHostedZonesByNameResponse.HostedZones.HostedZone.Id"));
             assertEquals(name, secondPage.getString("ListHostedZonesByNameResponse.DNSName"));
             assertEquals(expectedNextId, secondPage.getString("ListHostedZonesByNameResponse.HostedZoneId"));
-            given().queryParam("maxitems", 0)
-                    .when().get("/2013-04-01/hostedzonesbyname")
-                    .then().statusCode(400);
         } finally {
             if (secondId != null) {
                 given().when().delete("/2013-04-01/hostedzone/" + secondId).then().statusCode(200);
             }
             given().when().delete("/2013-04-01/hostedzone/" + firstId).then().statusCode(200);
         }
+    }
+
+    @Test
+    void listHostedZonesByNameWithANonPositiveMaxItemsIsInvalidInput() {
+        Route53PaginationTestSupport.assertNonPositiveMaxItemsIsInvalidInput("/2013-04-01/hostedzonesbyname");
     }
 }

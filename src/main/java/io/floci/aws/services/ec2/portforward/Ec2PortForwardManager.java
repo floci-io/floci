@@ -420,7 +420,8 @@ public class Ec2PortForwardManager {
                 } catch (RuntimeException e) {
                     // An idle auto-removing relay may exit before Docker reports the exec result.
                     if (Boolean.TRUE.equals(dockerClient.inspectContainerCmd(id).exec().getState().getRunning())) {
-                        LOG.warnv(e, "Could not close EC2 relay {0}'s listener, removing the relay to revoke host access", id);
+                        LOG.warnv(e, "Could not close EC2 relay {0}''s listener, removing the relay to revoke "
+                                + "host access", id);
                         lifecycleManager.removeIfExistsStrict(id);
                     }
                     forget(instance, appPort);

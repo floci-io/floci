@@ -39,12 +39,15 @@ any attributes, so a rejected request does not save partial changes.
 validate custom attributes before changing the password or consuming the challenge session. An
 undeclared attribute leaves both unchanged, so the client can correct the attributes and retry.
 
-`sub` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`, `AdminUpdateUserAttributes`,
-`AdminDeleteUserAttributes` and `SignUp` refuse it with `InvalidParameterException` and
-`Cannot modify the non-mutable attribute sub`. A `NEW_PASSWORD_REQUIRED` response that names `sub` is refused
-the same way, before the password is changed or the challenge session is consumed. AWS records that answer for
-`DeleteUserAttributes`; Floci gives the same answer to the other operations. `AdminCreateUser` and a migration
-trigger may give a new user a `sub` that no user of the pool has, but not one that a user of the pool already has.
+`sub` and `identities` cannot be written or deleted: `UpdateUserAttributes`, `DeleteUserAttributes`,
+`AdminUpdateUserAttributes`, `AdminDeleteUserAttributes` and `SignUp` refuse them with `InvalidParameterException`
+and `Cannot modify the non-mutable attribute sub` (or `identities`). A `NEW_PASSWORD_REQUIRED` response that names
+one of them is refused the same way, before the password is changed or the challenge session is consumed. AWS
+records that answer for `DeleteUserAttributes` and `sub`; Floci gives the same answer to the other operations and
+for `identities`, which AWS documents as not directly changeable without naming an error. `AdminLinkProviderForUser`
+and a federated sign-in add to `identities`. `AdminCreateUser` and a migration trigger may give a new user a `sub`
+that no user of the pool has, but not one that a user of the pool already has. The same holds for each identity,
+a provider and a user ID, in `identities`.
 
 `CreateUserPool` supports overriding several values using user-pool tags **only** at creation time:
 * `floci:override-id`, to pin the resulting `UserPool.Id`. Because a pinned id is caller-chosen it can be reused, which AWS never does. `DeleteUserPool` therefore deletes everything the pool owns (users, groups, app clients, resource servers, revoked token records and outstanding verification codes) so a pool recreated on the same id starts empty rather than inheriting the deleted pool's password hashes and client secrets.
@@ -140,9 +143,9 @@ pool's alternate Region principal. Floci sends in the user pool's Region rather 
 | ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
-| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. |
+| AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. While a client has two, each request that has to prove the client's secret can use either, as on AWS. A client created without a secret has one from then on, and its requests need it; AWS takes the call only for a client created with a secret. |
 | ListUserPoolClientSecrets | Lists an app client's client secrets, without their values. |
-| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. |
+| DeleteUserPoolClientSecret | Deletes one of an app client's client secrets. The client's only secret cannot be deleted. Requests that have to prove the client's secret then need the one that stays, also after the secret that the client was created with is deleted. |
 
 ### Resource Servers
 
