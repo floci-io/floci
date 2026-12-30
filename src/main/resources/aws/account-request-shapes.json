@@ -6,12 +6,14 @@
   "operations": {
     "AcceptPrimaryEmailUpdate": "AcceptPrimaryEmailUpdateRequest",
     "DeleteAlternateContact": "DeleteAlternateContactRequest",
+    "DeleteMpaConfiguration": "DeleteMpaConfigurationRequest",
     "DisableRegion": "DisableRegionRequest",
     "EnableRegion": "EnableRegionRequest",
     "GetAccountInformation": "GetAccountInformationRequest",
     "GetAlternateContact": "GetAlternateContactRequest",
     "GetContactInformation": "GetContactInformationRequest",
     "GetGovCloudAccountInformation": "GetGovCloudAccountInformationRequest",
+    "GetMpaConfiguration": "GetMpaConfigurationRequest",
     "GetPrimaryEmail": "GetPrimaryEmailRequest",
     "GetPrimaryEmailUpdateStatus": "GetPrimaryEmailUpdateStatusRequest",
     "GetRegionOptStatus": "GetRegionOptStatusRequest",
@@ -19,6 +21,7 @@
     "PutAccountName": "PutAccountNameRequest",
     "PutAlternateContact": "PutAlternateContactRequest",
     "PutContactInformation": "PutContactInformationRequest",
+    "PutMpaConfiguration": "PutMpaConfigurationRequest",
     "SendPhoneNumberVerification": "SendPhoneNumberVerificationRequest",
     "StartPrimaryEmailUpdate": "StartPrimaryEmailUpdateRequest",
     "VerifyPhoneNumber": "VerifyPhoneNumberRequest"
@@ -116,6 +119,13 @@
         "AccountId": "AccountId"
       }
     },
+    "DeleteMpaConfigurationRequest": {
+      "type": "structure",
+      "members": {
+        "ClientToken": "String",
+        "RequesterComment": "RequesterComment"
+      }
+    },
     "DisableRegionRequest": {
       "type": "structure",
       "required": [
@@ -180,6 +190,10 @@
         "StandardAccountId": "AccountId"
       }
     },
+    "GetMpaConfigurationRequest": {
+      "type": "structure",
+      "members": {}
+    },
     "GetPrimaryEmailRequest": {
       "type": "structure",
       "members": {
@@ -221,6 +235,12 @@
       "min": 0,
       "max": 1000
     },
+    "MpaApprovalTeamArn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+"
+    },
     "Name": {
       "type": "string",
       "min": 1,
@@ -245,6 +265,12 @@
       "type": "string",
       "min": 5,
       "max": 64
+    },
+    "ProtectedActionsVersion": {
+      "type": "string",
+      "enum": [
+        "V1"
+      ]
     },
     "PutAccountNameRequest": {
       "type": "structure",
@@ -282,6 +308,19 @@
       "members": {
         "ContactInformation": "ContactInformation",
         "AccountId": "AccountId"
+      }
+    },
+    "PutMpaConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "MpaApprovalTeamArn",
+        "ProtectedActionsVersion"
+      ],
+      "members": {
+        "MpaApprovalTeamArn": "MpaApprovalTeamArn",
+        "ProtectedActionsVersion": "ProtectedActionsVersion",
+        "ClientToken": "String",
+        "RequesterComment": "RequesterComment"
       }
     },
     "RegionName": {
@@ -328,6 +367,9 @@
       "type": "string",
       "min": 1,
       "max": 50
+    },
+    "String": {
+      "type": "string"
     },
     "Title": {
       "type": "string",
