@@ -2,6 +2,7 @@ package io.floci.aws.services.redshift.proxy;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -264,6 +265,76 @@ class RedshiftQualifySqlRewriterTest {
         String multiOut = RedshiftQualifySqlRewriter.rewrite(multiAndQuoted);
         assertTrue(multiOut.contains("GROUP BY (date_trunc('day', ts)), region"), multiOut);
         assertTrue(multiOut.contains("__floci_q_1.__floci_qcol_1_1 AS \"Day\""), multiOut);
+    }
+
+    @Test
+    void aliasNamedLikeTheColumnItsExpressionUsesIsNotExpanded() {
+        String groupBy = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT date_trunc('day', ts) AS ts, count(*) FROM t GROUP BY date_trunc('day', ts) "
+                        + "QUALIFY ROW_NUMBER() OVER (ORDER BY date_trunc('day', ts)) = 1");
+        assertTrue(groupBy.contains("(ROW_NUMBER() OVER (ORDER BY date_trunc('day', ts)) = 1) AS __floci_qpred_1"),
+                groupBy);
+        assertTrue(groupBy.contains("GROUP BY date_trunc('day', ts))"), groupBy);
+
+        String aggregate = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT grp, SUM(amt) AS amt FROM t GROUP BY grp QUALIFY RANK() OVER (ORDER BY SUM(amt) DESC) = 1");
+        assertTrue(aggregate.contains("(RANK() OVER (ORDER BY SUM(amt) DESC) = 1) AS __floci_qpred_1"), aggregate);
+
+        String qualified = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT upper(e.name) AS name FROM t e QUALIFY RANK() OVER (ORDER BY name) = 1");
+        assertTrue(qualified.contains("(RANK() OVER (ORDER BY name) = 1) AS __floci_qpred_1"), qualified);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "ts::date                  | date",
+            "CAST(ts AS date)          | date",
+            "count(*)                  | count",
+            "EXTRACT(year FROM ts)     | year",
+            "date_part(year, ts)       | year",
+            "datediff(day, a, b)       | day",
+            "a - INTERVAL '1' day      | day",
+            "DATE '2025-01-01'         | date",
+            "(SELECT max(v) FROM x)    | v"
+    })
+    void aliasNamedLikeATypeFunctionOrDatepartOfItsExpressionIsStillExpanded(String expression, String alias) {
+        String out = RedshiftQualifySqlRewriter.rewrite("SELECT " + expression + " AS " + alias
+                + " FROM t GROUP BY " + alias + " QUALIFY RANK() OVER (ORDER BY " + alias + ") = 1");
+        assertTrue(out.contains("(RANK() OVER (ORDER BY (" + expression + ")) = 1) AS __floci_qpred_1"), out);
+        assertTrue(out.contains("GROUP BY (" + expression + "))"), out);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "d, region                         | (f(ts)), region",
+            "(d)                               | ((f(ts)))",
+            "ROLLUP (d, region)                | ROLLUP ((f(ts)), region)",
+            "CUBE(d)                           | CUBE((f(ts)))",
+            "GROUPING SETS ((d, region), d, ()) | GROUPING SETS (((f(ts)), region), (f(ts)), ())",
+            "upper(d)                          | upper(d)",
+            "d + 1, d                          | d + 1, (f(ts))",
+            "(d) + 1                           | (d) + 1"
+    })
+    void groupByExpandsOnlyABareAlias(String groupBy, String expected) {
+        String out = RedshiftQualifySqlRewriter.rewrite("SELECT f(ts) AS d, region FROM t GROUP BY " + groupBy
+                + " QUALIFY RANK() OVER (ORDER BY region) = 1");
+        assertTrue(out.contains("GROUP BY " + expected + ") AS __floci_q_1"), out);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "CASE WHEN a > 0 THEN 1 END                                     | \"case\"",
+            "CASE WHEN a > 0 THEN b ELSE 0 END                              | \"case\"",
+            "(CASE a WHEN 1 THEN 'x' ELSE 'y' END)                          | \"case\"",
+            "CASE WHEN a > 0 THEN 1 ELSE b END                              | b",
+            "CASE WHEN a > 0 THEN 1 ELSE CASE WHEN b > 0 THEN 2 ELSE 3 END END | \"case\"",
+            "CASE WHEN CASE WHEN a > 0 THEN 1 ELSE b END > 0 THEN 1 END     | \"case\"",
+            "CASE WHEN a > 0 THEN 1 END + CASE WHEN b > 0 THEN 1 END        | \"?column?\""
+    })
+    void namesAnUnaliasedCaseAsPostgresDoes(String expression, String name) {
+        String out = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT " + expression + " FROM t QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(out.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS " + name + " FROM "), out);
     }
 
     @Test

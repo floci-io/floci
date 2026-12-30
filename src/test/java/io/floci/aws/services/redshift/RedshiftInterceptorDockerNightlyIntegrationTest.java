@@ -1099,6 +1099,28 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertEquals(2, rs.getInt(1));
             }
 
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT date_trunc('day', DATE '2025-01-01' + ts) AS ts, count(*) FROM " + src
+                            + " GROUP BY date_trunc('day', DATE '2025-01-01' + ts)"
+                            + " QUALIFY ROW_NUMBER() OVER (ORDER BY date_trunc('day', DATE '2025-01-01' + ts)) = 1")) {
+                assertEquals("ts", rs.getMetaData().getColumnLabel(1));
+                assertTrue(rs.next());
+                assertTrue(rs.getString(1).startsWith("2025-01-02"), rs.getString(1));
+                assertEquals(2, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+
+            try (ResultSet rs = s.executeQuery(
+                    "SELECT id, SUM(amt) AS amt, CASE WHEN id > 0 THEN 1 END, CASE WHEN id < 0 THEN 1 ELSE id END FROM "
+                            + src + " GROUP BY id QUALIFY RANK() OVER (ORDER BY SUM(amt) DESC) = 1")) {
+                assertEquals("case", rs.getMetaData().getColumnLabel(3));
+                assertEquals("id", rs.getMetaData().getColumnLabel(4));
+                assertTrue(rs.next());
+                assertEquals(3, rs.getInt(1));
+                assertEquals(70, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+
             s.execute("CREATE TEMP TABLE " + ctas + " AS SELECT id, amt FROM " + src
                     + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
             try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + ctas)) {

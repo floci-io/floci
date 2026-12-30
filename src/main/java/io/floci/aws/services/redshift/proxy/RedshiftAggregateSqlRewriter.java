@@ -219,7 +219,7 @@ final class RedshiftAggregateSqlRewriter {
         if (!isWordAt(tokens, over, "over") || over + 1 >= tokens.size()) {
             return null;
         }
-        int last = isSymbolAt(tokens, over + 1, "(") ? closingParen(tokens, over + 1) : over + 1;
+        int last = isSymbolAt(tokens, over + 1, "(") ? closingParen(tokens, over + 1, tokens.size()) : over + 1;
         if (last < 0) {
             return null;
         }
@@ -244,10 +244,10 @@ final class RedshiftAggregateSqlRewriter {
         return false;
     }
 
-    /** The index of the parenthesis closing the one at {@code open}, or -1 when the statement ends before it. */
-    private static int closingParen(List<Token> tokens, int open) {
+    /** The index of the parenthesis closing the one at {@code open}, or -1 when the statement, or {@code end}, comes before it. */
+    static int closingParen(List<Token> tokens, int open, int end) {
         int depth = 0;
-        for (int i = open; i < tokens.size(); i++) {
+        for (int i = open; i < end; i++) {
             Token token = tokens.get(i);
             if (token.kind() == Kind.INVALID || RedshiftDateSqlRewriter.isSymbol(token, ";")) {
                 return -1;
