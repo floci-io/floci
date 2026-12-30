@@ -3549,6 +3549,8 @@ public class CloudFormationService implements ResourceProvider {
             if (includeMerged || hasSamTransform) {
                 templateBody = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(template);
             }
+            Map<String, Set<String>> removedMetadataUses = removedMetadataUses(stack, template.path("Resources"),
+                    region);
             stack.setTemplateBody(templateBody);
             if (!isCreate) {
                 changedResourceIds.addAll(pendingResourceIds);
@@ -4093,6 +4095,12 @@ public class CloudFormationService implements ResourceProvider {
                 stack.setUpdateRollbackResourceIds(null);
                 stack.setPendingUpdateResourceIds(null);
                 refreshTemplateUses(stack, resources, conditions, physicalIds);
+                removedMetadataUses.forEach((id, uses) -> {
+                    StackResource removed = stack.getResources().get(id);
+                    if (removed != null) {
+                        addTemplateUses(removed, uses, physicalIds);
+                    }
+                });
                 if (hasReplacementUpdates(stack) || hasRemovedOrConditionFalseResources(stack, resources, conditions)) {
                     stack.setStatus("UPDATE_COMPLETE_CLEANUP_IN_PROGRESS");
                     stack.setLastUpdatedTime(now());
@@ -5758,30 +5766,7 @@ public class CloudFormationService implements ResourceProvider {
             if (!resources.isObject()) {
                 return ordered;
             }
-            // Ordered without conditions: only the resources the stack holds are walked, and each
-            // was provisioned, so its dependencies count whatever its condition reads now. A
-            // ContinueUpdateRollback retry reads the failed update's template with the parameters
-            // the first pass already restored, and a held resource may depend on a condition-false
-            // one an earlier cleanup deleted, which would otherwise fail the whole ordering.
-            ObjectNode unconditional = (ObjectNode) resources.deepCopy();
-            for (Map.Entry<String, JsonNode> entry : unconditional.properties()) {
-                if (entry.getValue() instanceof ObjectNode definition) {
-                    definition.remove("Condition");
-                }
-            }
-            ObjectNode everyBranch = unconditional.deepCopy();
-            for (Map.Entry<String, JsonNode> entry : everyBranch.properties()) {
-                if (entry.getValue() instanceof ObjectNode definition && definition.has("Properties")) {
-                    definition.set("Properties", everyIfBranch(definition.get("Properties")));
-                }
-            }
-            // A stack saved before circular templates were rejected may still have one; order it
-            // by its dependencies anyway rather than giving up.
-            CreationOrder order = creationOrder(everyBranch, Map.of());
-            if (!order.circular().isEmpty()) {
-                order = withoutBranchCycles(order, stack, template, unconditional, everyBranch, region);
-            }
-            List<String> creationOrder = order.sorted();
+            List<String> creationOrder = cleanupOrder(stack, template, region).sorted();
             Map<String, Integer> rank = new HashMap<>();
             for (int i = 0; i < creationOrder.size(); i++) {
                 rank.put(creationOrder.get(i), i);
@@ -5817,46 +5802,95 @@ public class CloudFormationService implements ResourceProvider {
         return ordered;
     }
 
-    /**
-     * The order the branches chosen now give, with every dependency another {@code Fn::If} branch
-     * names added to it unless that dependency would close a cycle. Counting every branch can close
-     * a cycle no choice of branches has, such as two resources that each use the other under
-     * opposite conditions; dropping only the edges that close it keeps every other branch's
-     * dependencies. {@code everyBranch}, the order counting every branch, is kept when the
-     * conditions cannot be read.
-     */
-    private CreationOrder withoutBranchCycles(CreationOrder everyBranch, Stack stack, JsonNode template,
-                                              ObjectNode unconditional, ObjectNode everyBranchResources,
-                                              String region) {
-        try {
-            Map<String, String> resolvedParameters = stack.resolvedParametersSnapshot();
-            Map<String, Boolean> conditions = resolveConditions(template,
-                    resolvedParameters.isEmpty() ? stack.parametersSnapshot() : resolvedParameters,
-                    stack, region, regionResolver.getAccountId());
-            Set<String> ids = new LinkedHashSet<>();
-            unconditional.propertyNames().iterator().forEachRemaining(ids::add);
-            Map<String, Set<String>> dependencies = new HashMap<>();
-            for (String id : ids) {
-                Set<String> chosen = collectResourceDependencies(unconditional.get(id), ids, conditions);
-                chosen.retainAll(ids);
-                dependencies.put(id, chosen);
-            }
-            ObjectNode merged = unconditional.deepCopy();
-            for (String id : ids) {
-                for (String dependency : collectResourceDependencies(everyBranchResources.get(id), ids, Map.of())) {
-                    if (ids.contains(dependency) && !dependency.equals(id)
-                            && !dependencies.get(id).contains(dependency)
-                            && !dependsOn(dependencies, dependency, id)) {
-                        dependencies.get(id).add(dependency);
-                        addDependsOn(merged.get(id), dependency);
-                    }
+    /** Keeps metadata links available to cleanup when an update removes their definitions from the template. */
+    private Map<String, Set<String>> removedMetadataUses(Stack stack, JsonNode newResources, String region) {
+        Set<String> held = stack.resourcesSnapshot().keySet();
+        if (held.stream().allMatch(newResources::has)) {
+            return Map.of();
+        }
+        JsonNode priorTemplate = parsePreviousTemplate(stack, stack.getTemplateBody());
+        JsonNode priorResources = priorTemplate.path("Resources");
+        Map<String, Set<String>> uses = new LinkedHashMap<>();
+        for (String id : held) {
+            JsonNode metadata = priorResources.path(id).path("Metadata");
+            if (!newResources.has(id) && !metadata.isMissingNode()) {
+                Set<String> targets = new LinkedHashSet<>();
+                collectDependencies(everyIfBranch(metadata), held, targets, Map.of());
+                if (!targets.isEmpty()) {
+                    uses.put(id, targets);
                 }
             }
-            return creationOrder(merged, conditions);
+        }
+        if (!uses.isEmpty()) {
+            Map<String, Set<String>> ordered = cleanupOrder(stack, priorTemplate, region).dependencies();
+            uses.forEach((id, targets) -> targets.retainAll(ordered.get(id)));
+        }
+        return uses;
+    }
+
+    private CreationOrder cleanupOrder(Stack stack, JsonNode template, String region) {
+        ObjectNode unconditional = (ObjectNode) template.path("Resources").deepCopy();
+        for (JsonNode resource : unconditional) {
+            if (resource instanceof ObjectNode definition) {
+                definition.remove("Condition");
+            }
+        }
+        JsonNode everyBranch = everyIfBranch(unconditional);
+        CreationOrder order = creationOrder(everyBranch, Map.of());
+        if (order.circular().isEmpty()) {
+            return order;
+        }
+        return cleanupOrderDespiteCycles(order, stack, template, unconditional, everyBranch, region);
+    }
+
+    /**
+     * A saved stack may contain a metadata cycle, or two mutually exclusive branches may depend
+     * on each other. Preserve the chosen property and explicit dependencies first, then accept
+     * chosen metadata reads and finally other-branch reads wherever they do not close a cycle.
+     */
+    private CreationOrder cleanupOrderDespiteCycles(CreationOrder everyBranch, Stack stack, JsonNode template,
+                                                   JsonNode unconditional, JsonNode everyBranchResources,
+                                                   String region) {
+        JsonNode chosenResources = unconditional;
+        Map<String, Boolean> conditions;
+        try {
+            Map<String, String> resolvedParameters = stack.resolvedParametersSnapshot();
+            conditions = resolveConditions(template,
+                    resolvedParameters.isEmpty() ? stack.parametersSnapshot() : resolvedParameters,
+                    stack, region, regionResolver.getAccountId());
         } catch (RuntimeException e) {
             LOG.debugv("Ordering stack {0} by every Fn::If branch, its conditions could not be read: {1}",
                     stack.getStackName(), e.getMessage());
-            return everyBranch;
+            chosenResources = everyBranchResources;
+            conditions = Map.of();
+        }
+
+        Set<String> ids = new LinkedHashSet<>(unconditional.propertyNames());
+        Map<String, Set<String>> dependencies = new HashMap<>();
+        for (String id : ids) {
+            Set<String> chosen = collectResourceDependencies(chosenResources.get(id), ids, conditions);
+            chosen.retainAll(ids);
+            dependencies.put(id, chosen);
+        }
+        for (String id : ids) {
+            Set<String> metadata = new LinkedHashSet<>();
+            collectDependencies(chosenResources.get(id).path("Metadata"), ids, metadata, conditions);
+            addAcyclicDependencies(dependencies, id, metadata);
+        }
+        for (String id : ids) {
+            addAcyclicDependencies(dependencies, id, everyBranch.dependencies().get(id));
+        }
+        return orderByDependencies(unconditional, ids, dependencies);
+    }
+
+    private static void addAcyclicDependencies(Map<String, Set<String>> dependencies, String id,
+                                              Set<String> candidates) {
+        Set<String> existing = dependencies.get(id);
+        for (String candidate : candidates) {
+            if (dependencies.containsKey(candidate) && !existing.contains(candidate)
+                    && !dependsOn(dependencies, candidate, id)) {
+                existing.add(candidate);
+            }
         }
     }
 
@@ -5874,22 +5908,6 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         return false;
-    }
-
-    /** Adds a resource to a definition's {@code DependsOn}, keeping what it already names. */
-    private static void addDependsOn(JsonNode definition, String dependency) {
-        if (!(definition instanceof ObjectNode object)) {
-            return;
-        }
-        JsonNode existing = object.path("DependsOn");
-        ArrayNode dependsOn = JsonNodeFactory.instance.arrayNode();
-        if (existing.isString()) {
-            dependsOn.add(JsonNodes.asText(existing));
-        } else if (existing.isArray()) {
-            dependsOn.addAll((ArrayNode) existing);
-        }
-        dependsOn.add(dependency);
-        object.set("DependsOn", dependsOn);
     }
 
     /**
@@ -6893,6 +6911,11 @@ public class CloudFormationService implements ResourceProvider {
     private static void recordTemplateUses(StackResource resource, Set<String> dependencies,
                                            Map<String, String> physicalIds) {
         resource.getAttributes().keySet().removeIf(key -> key.startsWith(TEMPLATE_USES_PREFIX));
+        addTemplateUses(resource, dependencies, physicalIds);
+    }
+
+    private static void addTemplateUses(StackResource resource, Set<String> dependencies,
+                                        Map<String, String> physicalIds) {
         for (String dependency : dependencies) {
             String physicalId = physicalIds.get(dependency);
             if (physicalId != null && !dependency.equals(resource.getLogicalId())) {
@@ -6922,10 +6945,15 @@ public class CloudFormationService implements ResourceProvider {
                 String type = JsonNodes.asText(definition.path("Type"));
                 String condition = JsonNodes.asText(definition.path("Condition"), null);
                 StackResource resource = stack.getResources().get(logicalId);
-                if (resource != null && (condition == null || conditions.getOrDefault(condition, false))
-                        && (STACK_TYPE.equals(type) || dispatcher.isCustomResourceType(type))) {
+                if (resource == null || (condition != null && !conditions.getOrDefault(condition, false))) {
+                    continue;
+                }
+                if (STACK_TYPE.equals(type) || dispatcher.isCustomResourceType(type)) {
                     recordTemplateUses(resource, collectResourceDependencies(definition, templateIds, conditions),
                             physicalIds);
+                } else {
+                    // A failed removal may have kept a metadata link from an older definition.
+                    resource.getAttributes().keySet().removeIf(key -> key.startsWith(TEMPLATE_USES_PREFIX));
                 }
             }
         } catch (RuntimeException e) {
@@ -7549,6 +7577,16 @@ public class CloudFormationService implements ResourceProvider {
         }
         dependencies.keySet().retainAll(activeIds);
 
+        // Metadata orders the resources participating in this operation. A reference to an
+        // inactive resource does not introduce another provisioning prerequisite.
+        for (String id : activeIds) {
+            collectDependencies(resources.path(id).path("Metadata"), activeIds, dependencies.get(id), conditions);
+        }
+        return orderByDependencies(resources, activeIds, dependencies);
+    }
+
+    private static CreationOrder orderByDependencies(JsonNode resources, Set<String> activeIds,
+                                                    Map<String, Set<String>> dependencies) {
         Map<String, Integer> inDegree = new HashMap<>();
         for (String id : activeIds) {
             inDegree.put(id, 0);
