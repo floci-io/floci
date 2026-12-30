@@ -1862,7 +1862,7 @@ class KmsIntegrationTest {
                 .then()
                 .statusCode(400)
                 .body("__type", equalTo("InvalidGrantTokenException"))
-                .body("message", equalTo(""));
+                .body("$", not(hasKey("message")));
     }
 
     @Test

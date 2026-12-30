@@ -765,11 +765,11 @@ public class KmsService implements ResourceProvider {
         }
 
         // Token-based retirement: scan all grants in the region for matching token. A token no grant of the region
-        // has is not one KMS gave, which AWS refuses as InvalidGrantTokenException with no message, a dry run
-        // included (measured).
+        // has is not one KMS gave, which AWS refuses as InvalidGrantTokenException with no message member, a dry
+        // run included (measured).
         if (hasToken) {
             KmsGrant found = findGrantByToken(grantToken, region)
-                    .orElseThrow(() -> new AwsException("InvalidGrantTokenException", "", 400));
+                    .orElseThrow(() -> new AwsException("InvalidGrantTokenException", null, 400));
 
             // Cross-verify GrantId if provided
             if (grantId != null && !grantId.isBlank() && !grantId.equals(found.getGrantId())) {
@@ -3242,8 +3242,9 @@ public class KmsService implements ResourceProvider {
      * grant its {@code GrantToken} names when the request carries one, and otherwise the grant
      * its {@code GrantId} names, or empty when the account holds no such grant in the region.
      * The enforcement filter reads this rather than {@link #retireGrant} and
-     * {@link #revokeGrant}: a request naming no grant the account holds answers its own
-     * {@code NotFoundException} whether a policy allows it or not, so the check keeps its
+     * {@link #revokeGrant}: a request naming no grant the account holds answers its own error
+     * ({@code InvalidGrantTokenException} for a token, {@code NotFoundException} for an id) whether a
+     * policy allows it or not, so the check keeps its
      * permissive fallback instead of refusing the request before the handler can. The token wins
      * over the id exactly as {@link #retireGrant} resolves the grant it deletes.
      */
