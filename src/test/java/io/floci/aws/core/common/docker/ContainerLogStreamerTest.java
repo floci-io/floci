@@ -160,6 +160,25 @@ class ContainerLogStreamerTest {
                 eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
     }
 
+    @Test
+    void observedExecCallbackHandsOverEachLineAndThenTheEnd() {
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
+        List<String> observed = new ArrayList<>();
+        ResultCallback.Adapter<Frame> callback = streamer.execLineCallbackForAccount(
+                "555555555555", "/aws/lambda/example", "stream", "us-east-1", "lambda:example:extension",
+                observed::add, () -> observed.add("<ended>"));
+
+        callback.onNext(new Frame(StreamType.STDOUT, utf8("first\nsec")));
+        callback.onNext(new Frame(StreamType.STDOUT, utf8("ond\n\nunfinished")));
+        assertEquals(List.of("first", "second"), observed);
+        callback.onComplete();
+
+        assertEquals(List.of("first", "second", "unfinished", "<ended>"), observed);
+        verify(logSink, times(3)).putEvents(
+                eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
+    }
+
     private static DockerClient dockerWithLogTag(String containerId, String token, String gelfAddress) {
         DockerClient docker = mock(DockerClient.class);
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);

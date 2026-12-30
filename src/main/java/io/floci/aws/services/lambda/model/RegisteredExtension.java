@@ -23,6 +23,7 @@ public class RegisteredExtension {
     private final ArrayDeque<ExtensionEvent> pendingEvents = new ArrayDeque<>();
     private RoutingContext waitingContext;
     private boolean firstNextReceived;
+    private boolean exited;
 
     public RegisteredExtension(String identifier, String name, List<String> subscribedEvents) {
         this.identifier = identifier;
@@ -77,5 +78,15 @@ public class RegisteredExtension {
         }
         firstNextReceived = true;
         return true;
+    }
+
+    /** Records that the extension's process ended, so no invocation waits for it any more. */
+    public void markExited() {
+        exited = true;
+    }
+
+    /** Whether an invocation ends only once this extension is done with it: AWS waits for INVOKE subscribers. */
+    public boolean holdsInvocations() {
+        return firstNextReceived && !exited && isSubscribedTo(ExtensionEvent.Type.INVOKE);
     }
 }
