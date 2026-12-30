@@ -6119,12 +6119,13 @@ public class CloudFormationService implements ResourceProvider {
      * depending on them: a custom resource's are its handler's response Data, and a nested stack's
      * {@code Outputs.*} are its child's outputs. Those do not count. A custom resource gives only
      * Floci's own {@code __Floci} values, such as its ServiceToken, with the name of any Lambda
-     * function one gives by ARN, a function's physical id being its name. What the definition of
-     * either kind named, kept by {@link #recordTemplateUses}, is {@code declared}: the resources
-     * {@code held} under those logical ids now, as a later update may have replaced one without
-     * touching a resource that only {@code DependsOn} it. A nested stack that kept none, because it
-     * was saved before they were kept or its definition names no resource, counts its outputs, as
-     * Floci did before.
+     * function one gives by ARN, a function's physical id being its name.
+     *
+     * <p>Any removed resource can retain dependencies from its previous template. Its
+     * {@code declared} references resolve those logical ids against the resources currently
+     * {@code held}, since a later update may have replaced a dependency without changing the
+     * resource that declared it. A nested stack falls back to its outputs when its definition
+     * names no resources or when it was saved before Floci recorded these references.
      */
     private LeftoverReferences leftoverReferences(StackResource resource, Map<String, StackResource> held) {
         List<String> values = new ArrayList<>();
@@ -6899,9 +6900,11 @@ public class CloudFormationService implements ResourceProvider {
     /**
      * Keeps, under {@link CfnRollback#USES_ATTR_PREFIX} keys, one key per resource a definition
      * names through {@code Ref}, {@code Fn::GetAtt}, {@code Fn::Sub} or {@code DependsOn}, in place of
-     * what an earlier operation kept. A custom resource's or nested stack's attributes are outputs, so
-     * these are what orders it before the resources it uses once the template no longer names it; a
-     * literal value it was given names nothing, even if another resource has that name. The key's
+     * what an earlier operation kept. Custom resources and nested stacks record these keys during
+     * provisioning. When an update removes a resource of any type, cleanup adds dependencies from
+     * its previous definition with {@link #addTemplateUses}. For custom resources and nested stacks,
+     * whose attributes can be outputs, the keys order deletion before the resources they use.
+     * A literal property matching another resource's name does not establish a dependency. The key's
      * logical id decides, and its value, that resource's physical id then, is kept as a record. One
      * provisioned before these keys were kept has none until it changes or an update of its stack
      * commits ({@link #refreshTemplateUses}), so as a leftover before then a custom resource orders
