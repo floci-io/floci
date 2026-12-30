@@ -291,13 +291,19 @@ public final class RedshiftRoleAccess {
      * concurrent transfers from overwriting each other's scratch prefix.
      */
     static RoleSession mintStagingSession(IamService iamService, String accountId, String partition) {
+        return mintStagingSession(iamService, accountId, partition, ROLE_SESSION_TTL);
+    }
+
+    /** As above, with a session lasting {@code sessionTtl}. */
+    public static RoleSession mintStagingSession(IamService iamService, String accountId, String partition,
+                                                 Duration sessionTtl) {
         String accessKeyId = "ASIA" + randomString(UPPER_ALPHANUMERIC, 16);
         String sessionToken = randomString(SECRET_CHARACTERS, 200);
         String secretAccessKey = randomString(SECRET_CHARACTERS, 40);
         String stagingRoleArn = AwsArnUtils.Arn.global(
                 partition, "iam", accountId, "role/floci-internal-redshift-staging").toString();
         iamService.registerSessionForAccount(accountId, accessKeyId, secretAccessKey, sessionToken,
-                stagingRoleArn, Instant.now().plus(ROLE_SESSION_TTL), null);
+                stagingRoleArn, Instant.now().plus(sessionTtl), null);
         return new RoleSession(accessKeyId, secretAccessKey, sessionToken);
     }
 
