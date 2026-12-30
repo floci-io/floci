@@ -41,6 +41,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -120,22 +121,15 @@ public class RedshiftQueryHandler {
                 // Refused before the cluster is created, as Redshift refuses a CreateCluster naming no group.
                 service.describeClusterParameterGroups(parameterGroupName);
             }
-            Cluster cluster;
-            if (manageMasterPassword) {
-                cluster = automatedRetention == null
-                        ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
-                        : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn, automatedRetention);
-            } else {
-                cluster = automatedRetention == null
-                        ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn)
-                        : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention);
-            }
+            Map<String, String> tags = parseTags(params);
+            Cluster cluster = manageMasterPassword
+                    ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
+                            params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                            automatedRetention, tags)
+                    : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
+                            automatedRetention, tags);
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null) {
                 try {
@@ -2203,20 +2197,13 @@ public class RedshiftQueryHandler {
 
     private static Map<String, String> parseTags(MultivaluedMap<String, String> params) {
         Map<String, String> tags = new LinkedHashMap<>();
-        readTags(params, "Tags.member", tags);
-        readTags(params, "Tags.Tag", tags);
-        return tags;
-    }
-
-    private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
-        for (int i = 1; ; i++) {
-            String key = params.getFirst(prefix + "." + i + ".Key");
-            if (key == null) {
-                break;
+        for (AwsQueryLists.IndexedMember tag : AwsQueryLists.members(params, "Tags", "Tag")) {
+            String key = params.getFirst(tag.prefix() + ".Key");
+            if (key != null) {
+                tags.put(key, Objects.requireNonNullElse(params.getFirst(tag.prefix() + ".Value"), ""));
             }
-            String value = params.getFirst(prefix + "." + i + ".Value");
-            tags.put(key, value == null ? "" : value);
         }
+        return tags;
     }
 
     private static Integer parseOptionalInteger(MultivaluedMap<String, String> params, String parameterName) {
