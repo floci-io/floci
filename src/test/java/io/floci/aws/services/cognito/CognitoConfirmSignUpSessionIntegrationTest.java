@@ -36,11 +36,12 @@ class CognitoConfirmSignUpSessionIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    private record Signup(String pool, String client, String username, String sub, String code) {
+    /** {@code hash} is the request member that proves the client's secret, empty for a client without one. */
+    private record Signup(String pool, String client, String username, String sub, String code, String hash) {
         JsonNode confirm() throws Exception {
             return cognitoJson("ConfirmSignUp", """
-                    {"ClientId":"%s","Username":"%s","ConfirmationCode":"%s"}
-                    """.formatted(client, username, code));
+                    {"ClientId":"%s","Username":"%s","ConfirmationCode":"%s"%s}
+                    """.formatted(client, username, code, hash));
         }
 
         String session() throws Exception {
@@ -91,7 +92,7 @@ class CognitoConfirmSignUpSessionIntegrationTest {
     @Test
     void sessionIsBoundToClientAndExpiresWithAuthSessionValidity() throws Exception {
         Signup first = signup("EMAIL_OTP", "EMAIL_OTP");
-        reject(client(first.pool(), false), first.session());
+        reject(client(first.pool(), false).path("ClientId").asString(), first.session());
         Signup other = signup("EMAIL_OTP", "EMAIL_OTP");
         reject(first.client(), other.session());
         Signup expiring = signup("EMAIL_OTP", "EMAIL_OTP");
@@ -162,11 +163,11 @@ class CognitoConfirmSignUpSessionIntegrationTest {
                 .body("__type", containsString("NotAuthorizedException"));
     }
 
-    private static String client(String pool, boolean secret) throws Exception {
+    private static JsonNode client(String pool, boolean secret) throws Exception {
         return cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"auto-sign-in","GenerateSecret":%s,
                  "ExplicitAuthFlows":["ALLOW_USER_AUTH"]}
-                """.formatted(pool, secret)).path("UserPoolClient").path("ClientId").asString();
+                """.formatted(pool, secret)).path("UserPoolClient");
     }
 
     private static Signup signup(String delivery, String allowed) throws Exception {
@@ -183,13 +184,17 @@ class CognitoConfirmSignUpSessionIntegrationTest {
                 {"PoolName":"%s","AutoVerifiedAttributes":["%s"],
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["%s"]}}}
                 """.formatted(username, attribute, allowed)).path("UserPool").path("Id").asString();
-        String client = client(pool, secret);
+        JsonNode created = client(pool, secret);
+        String client = created.path("ClientId").asString();
+        String hash = secret ? ",\"SecretHash\":\"" + CognitoSecretHashTestHelper.secretHash(client,
+                created.path("ClientSecret").asString(), username) + "\"" : "";
         JsonNode user = cognitoJson("SignUp", """
                 {"ClientId":"%s","Username":"%s","Password":"Perm1234!",
-                 "UserAttributes":[{"Name":"%s","Value":"%s"}]}
-                """.formatted(client, username, attribute, destination));
+                 "UserAttributes":[{"Name":"%s","Value":"%s"}]%s}
+                """.formatted(client, username, attribute, destination, hash));
         String text = sms ? latestSms(destination)
                 : SesMailbox.messagesTo(destination).get(0).path("Body").path("text_part").asString();
-        return new Signup(pool, client, username, user.path("UserSub").asString(), CognitoCodes.sixDigitCode(text));
+        return new Signup(pool, client, username, user.path("UserSub").asString(), CognitoCodes.sixDigitCode(text),
+                hash);
     }
 }

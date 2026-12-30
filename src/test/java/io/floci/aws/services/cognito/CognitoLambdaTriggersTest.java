@@ -2519,7 +2519,8 @@ class CognitoLambdaTriggersTest {
 
         // Round 1: sign in with the email alias.
         Map<String, Object> init = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
-                Map.of("USERNAME", "custom@example.com"));
+                Map.of("USERNAME", "custom@example.com",
+                        "SECRET_HASH", secretHash(client.getClientId(), secret, "custom@example.com")));
         Map<String, String> challengeParams = (Map<String, String>) init.get("ChallengeParameters");
         // ChallengeParameters.USERNAME must echo the canonical UUID (as real AWS does), not the email.
         assertEquals(uuid, challengeParams.get("USERNAME"));
@@ -2573,7 +2574,8 @@ class CognitoLambdaTriggersTest {
                 .thenReturn(ok(Map.of("answerCorrect", true)));
 
         Map<String, Object> init = service.initiateAuth(client.getClientId(), "CUSTOM_AUTH",
-                Map.of("USERNAME", "victim@example.com"));
+                Map.of("USERNAME", "victim@example.com",
+                        "SECRET_HASH", secretHash(client.getClientId(), secret, "victim@example.com")));
         String session = (String) init.get("Session");
 
         // A SECRET_HASH that is valid for a *different* user must not satisfy the challenge:

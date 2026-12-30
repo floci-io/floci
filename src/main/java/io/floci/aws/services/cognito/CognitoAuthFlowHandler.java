@@ -836,6 +836,7 @@ final class CognitoAuthFlowHandler {
                                                     Map<String, String> params, Map<String, String> clientMetadata) {
         String refreshToken = params.get("REFRESH_TOKEN");
         if (refreshToken == null) throw new AwsException("InvalidParameterException", "REFRESH_TOKEN is required", 400);
+        ClientSecrets.checkHashSent(client, params.get("SECRET_HASH"));
         String[] parts = service.parseRefreshToken(refreshToken);
         if (parts == null) {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
@@ -848,9 +849,11 @@ final class CognitoAuthFlowHandler {
             throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
         }
         CognitoService.requireRefreshTokenOfClient(client, parts);
+        String username = parts[1];
+        // The request names no user: AWS takes the hash of the username in the tokens, not of an alias.
+        validateSecretHash(client, params, username);
         List<String> scopes = CognitoService.refreshTokenScopes(parts);
         CognitoService.requireScopesStillAllowed(client, scopes);
-        String username = parts[1];
         long iat;
         try {
             iat = parts.length > 3 && !parts[3].isEmpty() ? Long.parseLong(parts[3]) : 0L;
@@ -930,18 +933,7 @@ final class CognitoAuthFlowHandler {
     }
 
     private void validateSecretHash(UserPoolClient client, Map<String, String> params, String username) {
-        if (!ClientSecrets.has(client)) {
-            return;
-        }
-        String provided = params.get("SECRET_HASH");
-        if (provided == null || provided.isBlank()) {
-            throw new AwsException("NotAuthorizedException", "Client " + client.getClientId()
-                    + " is configured with secret but SECRET_HASH was not received", 400);
-        }
-        if (!ClientSecrets.matchesHash(client, provided, username)) {
-            throw new AwsException("NotAuthorizedException",
-                    "Unable to verify secret hash for client " + client.getClientId(), 400);
-        }
+        ClientSecrets.requireHash(client, params.get("SECRET_HASH"), username);
     }
 
     private String resolveToCanonicalUsername(UserPool pool, String username) {
@@ -1773,6 +1765,7 @@ final class CognitoAuthFlowHandler {
                                                   Map<String, String> clientMetadata) {
         String username = authParameters.get("USERNAME");
         if (username == null) throw new AwsException("InvalidParameterException", "USERNAME is required", 400);
+        validateSecretHash(client, authParameters, username);
 
         CognitoUser user = service.adminGetUser(pool.getId(), username);
         firePreAuthentication(pool, client, user, null, clientMetadata, false);
@@ -1786,7 +1779,6 @@ final class CognitoAuthFlowHandler {
         state.clientMetadata = clientMetadata == null ? Map.of() : clientMetadata;
         boolean srpAuth = "SRP_A".equals(authParameters.get("CHALLENGE_NAME"));
         if (srpAuth) {
-            validateSecretHash(client, authParameters, username);
             validateSrpPublicValue(authParameters.get("SRP_A"));
             requireSignInEligible(user);
             if (user.getSrpVerifier() == null) {
