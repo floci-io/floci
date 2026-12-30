@@ -9,6 +9,7 @@ import io.floci.aws.services.amplify.AmplifyBuildSpec.Tests;
 import io.floci.aws.services.amplify.BuildContainers.Build;
 import io.floci.aws.services.amplify.BuildContainers.Log;
 import io.floci.aws.services.amplify.RepositoryClone.Commit;
+import io.floci.aws.services.amplify.RoleCredentials.Role;
 import io.floci.aws.services.amplify.model.Job;
 import io.floci.core.docker.RetryingTarCopier;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -85,7 +86,7 @@ public class AmplifyBuilder implements AccountPurgeable {
      * @param variables the environment variables of the app and the branch
      */
     record Request(Job job, String repository, String commitId, Optional<String> buildSpec,
-                   Map<String, String> variables, Duration timeout) {
+                   Map<String, String> variables, Role role, Duration timeout) {
     }
 
     /** Hears how far a build is. */
@@ -134,7 +135,8 @@ public class AmplifyBuilder implements AccountPurgeable {
         try (Log output = new Log(work.resolve(LOG_FILE))) {
             Job job = request.job();
             containers.start(build, config.services().amplify().defaultBuildImage(),
-                    job.appId() + "/" + job.branchName() + "/" + job.number(), job.region(), request.timeout());
+                    job.appId() + "/" + job.branchName() + "/" + job.number(), job.region(), request.role(),
+                    request.timeout());
             output.line("Cloning " + request.repository());
             Commit commit = RepositoryClone.run(containers, build, cloneVariables(request), output);
             progress.cloned(commit);

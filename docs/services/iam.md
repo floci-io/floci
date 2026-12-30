@@ -2662,6 +2662,11 @@ Setting `enforcement-enabled: true` activates the policy evaluator as a JAX-RS r
 
 The startup banner reports the effective state (`IAM: policy enforcement enabled` / `disabled`). If requests you expect to be denied keep succeeding, check that line first: the flag is only read under the name below, and any other spelling (for example `FLOCI_IAM_STRICT_VALIDATION`, which does not exist) is silently ignored, leaving the permissive default in place.
 
+With enforcement on, or with `FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than 1,024 query parameters is
+refused with status 414 and the code `InvalidRequest`, except by endpoints that Floci serves outside its REST routes,
+such as CodeArtifact's npm registry. An HTTP/1.1 request line of more than 4,096 characters is refused before that,
+with a 414 that has no body.
+
 Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
 context, including calls made with service-role credentials or directly by service principals: the IAM User Guide
 says of each that "The request context key also returns false when the principal makes the call directly", and the
@@ -5925,6 +5930,24 @@ floci populates:
   guide's section is vendored by `tools/aws/fetch_ec2_attribute_key.py` to
   `tools/aws/sources/ec2-attribute-condition-key.json`; the actions, members and protocol come from the same
   `request-condition-keys.json`.
+  The Service Reference also lists `ec2:Attribute` on actions whose request has no `Attribute` property
+  (`ModifyVpcAttribute` among them), and no page says what it holds there. Policies AWS gives show it on three: the
+  guide's example denies `ec2:ModifyImageAttribute` where `ec2:Attribute` is `Description` ("The condition key denies
+  all requests that attempt to modify an image's description"), the managed policy
+  `AWS-SSM-RemediationAutomation-ExecutionRolePolicy` allows `ec2:ModifyVpcAttribute` where it is `EnableDnsSupport` or
+  `EnableDnsHostnames`, and `AmazonRDSCustomServiceRolePolicy` `ec2:ModifyInstanceAttribute` where it is `InstanceType`,
+  each the name of a property the request sets, an `AttributeValue` object holding only a `Value`. On an action such a
+  policy compares the key to such names alone, it holds the name of each property of that kind the request carries an
+  `ec2:Attribute/<name>` key for (`propertyNames`, read from the guide's example policies, which
+  `fetch_ec2_attribute_key.py` vendors with its sentences, and from the vendored managed policy documents), after the
+  attribute its `Attribute` property names where it has one. A primitive property is not of that kind: a
+  `ModifyInstanceAttribute` sending `Attribute` and `Value` holds `instanceType` alone, as `Value` sets the attribute
+  `Attribute` names. The key is a `String`, which holds one value, and AWS takes "only one attribute at a time":
+  `ModifyInstanceAttribute` refuses a request naming two (`InvalidParameterCombination`), and `ModifyVpcAttribute` one
+  setting both DNS properties, so no request changes an attribute beside the one its check compared. On the other
+  actions the reference lists the key on, 58 of them, it stays unread, and a policy conditioned on it refuses them: no
+  source says what it holds there. The `Attribute` property is held as the request sends it (`description`), so the
+  guide's example, which names the property `Description`, does not deny a request naming the attribute that way.
 - `ec2:Region`: the Region the request is made in, the value `aws:RequestedRegion` holds, on every EC2 action, each
   of which the Service Reference lists the key on ("Filters access by the name of the AWS Region"). The [EC2 User
   Guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html) says which Region:

@@ -6,8 +6,8 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.services.amplify.AmplifyDeployManifest.Compute;
+import io.floci.aws.services.amplify.RoleCredentials.Access;
 import io.floci.aws.services.amplify.model.Job;
-import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -33,9 +33,11 @@ class AmplifyComputeTest {
 
     private final ContainerLifecycleManager containers = mock(ContainerLifecycleManager.class);
     private final ContainerBuilder builder = mock(ContainerBuilder.class);
+    private final RoleCredentials credentials = mock(RoleCredentials.class,
+            call -> call.getMethod().getReturnType() == Access.class ? new Access(List.of(), null) : null);
     private final AmplifyCompute compute = new AmplifyCompute(new SiteServers(builder, containers,
-            mock(ContainerLogStreamer.class), mock(AmplifySiteFiles.class),
-            mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)), mock(LaunchedContainerAwsEnv.class));
+            mock(ContainerLogStreamer.class), mock(AmplifySiteFiles.class), credentials,
+            mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)));
 
     @ParameterizedTest
     @CsvSource({"nodejs20.x, node:20", "nodejs24.x, node:24"})
@@ -45,7 +47,7 @@ class AmplifyComputeTest {
 
     @Test
     void jobThatIsGoneGetsNoServer() {
-        IOException refused = assertThrows(IOException.class, () -> compute.serverOf(job(1), NODE, () -> false));
+        IOException refused = assertThrows(IOException.class, () -> compute.serverOf(job(1), NODE, null, () -> false));
 
         assertEquals("arn is no longer deployed.", refused.getMessage());
         verify(containers, never()).create(any());
@@ -60,7 +62,7 @@ class AmplifyComputeTest {
             return "c1";
         });
 
-        assertThrows(IOException.class, () -> compute.serverOf(job(1), NODE, () -> true));
+        assertThrows(IOException.class, () -> compute.serverOf(job(1), NODE, null, () -> true));
 
         verify(containers, never()).startCreated(any(), any());
         verify(containers, timeout(5000)).stopAndRemove("c1", null, 1);
@@ -77,7 +79,7 @@ class AmplifyComputeTest {
         });
 
         assertEquals("arn is no longer deployed.", assertThrows(IOException.class,
-                () -> compute.serverOf(job(1), NODE, () -> true)).getMessage());
+                () -> compute.serverOf(job(1), NODE, null, () -> true)).getMessage());
         verify(containers, timeout(5000)).stopAndRemove("c1", null, 1);
     }
 
@@ -87,7 +89,7 @@ class AmplifyComputeTest {
 
         for (int visitor = 0; visitor < 2; visitor++) {
             assertEquals("no Docker", assertThrows(IOException.class,
-                    () -> compute.serverOf(job(1), NODE, () -> true)).getMessage());
+                    () -> compute.serverOf(job(1), NODE, null, () -> true)).getMessage());
         }
         verify(builder, times(2)).newContainer("node:22");
     }

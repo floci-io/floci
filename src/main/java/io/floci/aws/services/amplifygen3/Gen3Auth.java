@@ -53,9 +53,10 @@ public class Gen3Auth {
     static final String SET_SESSION = "X-AmplifyGen3-Set-Session";
     private static final String TRUSTED = "x-trusted-origins";
     private static final String SIGNED = "x-signed";
+    private static final String KEY = "x-floci-key";
     /** The sidecar's, on an answer to a request that ran nothing. */
     private static final String INSTANCE = "x-instance";
-    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED, SIGNED);
+    private static final Set<String> KEPT_BACK = Set.of("apikey", "authorization", SESSION, TRUSTED, SIGNED, KEY);
     // The first installs Better Auth.
     private static final Duration SET_UP_TIMEOUT = Duration.ofMinutes(3);
     private static final Duration VERIFY_TIMEOUT = Duration.ofSeconds(30);
@@ -272,8 +273,10 @@ public class Gen3Auth {
             known = locate();
             endpoint = known;
         }
+        List<Map.Entry<String, String>> headers = new ArrayList<>(call.headers());
+        headers.add(Map.entry(KEY, sidecar.key()));
         try {
-            return proxy.send(known, new Call(call.method(), call.host(), call.uri(), call.headers(),
+            return proxy.send(known, new Call(call.method(), call.host(), call.uri(), headers,
                     body == null ? null : new ByteArrayInputStream(body), body == null ? -1 : body.length,
                     call.timeout()));
         } catch (Unreachable e) {

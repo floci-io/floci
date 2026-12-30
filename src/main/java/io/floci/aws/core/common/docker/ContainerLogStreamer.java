@@ -230,7 +230,7 @@ public class ContainerLogStreamer {
             return null;
         } catch (RuntimeException e) {
             LOG.warnv("Could not read the log tag of container {0}; reading its log on a timer instead, which "
-                    + "needs the daemon's local copy of a pushed log: {1}", containerId, e.getMessage());
+                    + "needs the daemon''s local copy of a pushed log: {1}", containerId, e.getMessage());
             return null;
         }
         Map<String, String> labels = inspect.getConfig() == null ? null : inspect.getConfig().getLabels();
@@ -730,7 +730,7 @@ public class ContainerLogStreamer {
                 try {
                     drained.run();
                 } catch (RuntimeException e) {
-                    LOG.debugv("Could not send on a container's log lines: {0}", e.getMessage());
+                    LOG.debugv("Could not send on a container''s log lines: {0}", e.getMessage());
                 }
                 synchronized (emissionLock) {
                     synchronized (buffers) {

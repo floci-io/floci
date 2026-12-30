@@ -137,9 +137,17 @@ public class RamService implements StoredResourceArns {
     public ResourceShare createResourceShare(String name, List<String> principals,
                                              List<String> resourceArns, boolean allowExternalPrincipals,
                                              String region, String owningAccountId) {
+        return createResourceShare(name, principals, resourceArns, allowExternalPrincipals, region, owningAccountId,
+                Map.of());
+    }
+
+    /** Creates the share with the tags the request carries, as AWS stores them with the share. */
+    public ResourceShare createResourceShare(String name, List<String> principals,
+                                             List<String> resourceArns, boolean allowExternalPrincipals,
+                                             String region, String owningAccountId, Map<String, String> tags) {
         String arn = AwsArnUtils.Arn.of("ram", region, owningAccountId, "resource-share/" + UUID.randomUUID()).toString();
         ResourceShare share = new ResourceShare(
-                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals);
+                arn, name, owningAccountId, principals, resourceArns, allowExternalPrincipals).withTags(tags);
         ResourceShare stored = putForOwner(share);
         inviteAccountPrincipals(stored, principals);
         return stored;

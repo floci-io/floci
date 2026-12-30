@@ -63,7 +63,7 @@ public class NativeDynamoDbStreamsJsonHandler {
         String tableNameFilter = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
         if (tableNameFilter != null && !DynamoDbTableNames.isValidName(tableNameFilter)) {
             throw new AwsException("ValidationException",
-                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         }
 
         List<StreamDescription> streams =

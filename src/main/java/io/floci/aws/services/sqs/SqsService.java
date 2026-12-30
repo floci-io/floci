@@ -832,11 +832,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     if (readOnlyAttrs.contains(entry.getKey())) {
                         continue;
                     }
-                    // Compare against what GetQueueAttributes reports, not the raw stored map:
-                    // SqsManagedSseEnabled is derived on read and never stored, so the stored map
-                    // alone would let a differing value through.
                     String storedValue = effective.get(entry.getKey());
                     String requested = entry.getValue();
+                    if (existing.isFifo()) {
+                        storedValue = effectiveFifoSetting(entry.getKey(), storedValue);
+                        requested = effectiveFifoSetting(entry.getKey(), requested);
+                    }
                     // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
                     // already-validated request too so "01024" is not a conflict with itself,
                     // and an empty value maps to the same default the effective map reports.
@@ -855,6 +856,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
         Queue queue = new Queue(queueName, queueUrl);
+        validateFifoThroughput(queue, attributes);
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
             queue.getAttributes().putAll(attributes);
@@ -2273,6 +2275,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         redrivePolicyCache.remove(storageKey);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
+    }
+
+    private static String effectiveFifoSetting(String name, String value) {
+        if (value != null && !value.isEmpty()) {
+            return value;
+        }
+        return switch (name) {
+            case "DeduplicationScope" -> "queue";
+            case "FifoThroughputLimit" -> "perQueue";
+            default -> value;
+        };
     }
 
     private static void validateFifoThroughput(Queue queue, Map<String, String> updates) {

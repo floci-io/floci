@@ -22,6 +22,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.Executor;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
@@ -459,6 +460,31 @@ class DynamoDbBulkOperationIntegrationTest {
         String root = "refused-out/AWSDynamoDB/BulkOperation/" + ACCOUNT + ":" + operationId(arn);
         List<String> manifest = lines(getObject(root + "/manifest-files.json"));
         assertTrue(manifest.get(1).contains("\"fileProcessingStatus\":\"PARTIALLY_PROCESSED\""), manifest.get(1));
+    }
+
+    @Test
+    void aRecordWithANullValueGetsTheErrorOfPutItem() throws IOException {
+        createTable("BulkNulls");
+        List<String> members = List.of(
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":null}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"M\":{\"c\":null}}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"L\":[null]}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"},\"b\":{\"NS\":[\"1\",null]}}",
+                "\"Item\":{\"pk\":{\"S\":null}}",
+                "\"Item\":{\"pk\":{\"S\":\"a\"}},\"ConditionExpression\":\"a = :v\",\"ExpressionAttributeValues\":{\":v\":null}");
+        putObject("nulls/data.json", members.stream().map(record -> "{" + record + "}").collect(Collectors.joining("\n")));
+
+        String arn = start(startRequest("BulkNulls", "nulls/", "NONE", "[\"ERROR\"]", "nulls-out"));
+        assertEquals("COMPLETED_WITH_ERRORS", pollUntilDone(arn));
+
+        List<String> errors = gzippedLines("nulls-out/AWSDynamoDB/BulkOperation/" + ACCOUNT + ":" + operationId(arn)
+                + "-0/output/errors/output-00000.json.gz");
+        assertEquals(members.size(), errors.size());
+        for (int i = 0; i < members.size(); i++) {
+            String refusal = ddb("PutItem", "{\"TableName\":\"BulkNulls\"," + members.get(i) + "}")
+                    .statusCode(400).body("__type", endsWith("ValidationException")).extract().path("message");
+            assertTrue(errors.get(i).contains("\"" + refusal + "\""), refusal + " in " + errors.get(i));
+        }
     }
 
     @Test

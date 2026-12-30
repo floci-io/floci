@@ -22,7 +22,9 @@ statement, or a non-command block naming a service principal that is not JSON, i
 drop a check. Every page the table of contents of a guide of `GUIDES` lists is read too, its statements taken where it
 gives any, and each guide must give one somewhere: the SES developer guide gives them on many pages, for receipt
 rules, event destinations, imports and Mail Manager, and the Amazon Managed Service for Prometheus user guide for the
-roles a scraper assumes beside its scripts and command outputs.
+roles a scraper assumes beside its scripts and command outputs. The AWS Amplify and Amplify Hosting user guides give
+them for the bucket a site is deployed from and for the roles of an app, an environment and a network connector, and
+the CloudWatch Logs user guide for the bucket, stream or log group a service's logs are delivered to.
 
 A page that lets a service assume a role (a statement allowing the service principal sts:AssumeRole) gives that role's
 policy beside it, its statements naming no principal:
@@ -168,7 +170,10 @@ PAGES = (
     "https://docs.aws.amazon.com/prometheus/latest/userguide/AMP-alertmanager-receiver-AMPpermission.html",
 )
 GUIDES = ("https://docs.aws.amazon.com/ses/latest/dg/", "https://docs.aws.amazon.com/prometheus/latest/userguide/",
-          "https://docs.aws.amazon.com/redshift/latest/mgmt/")
+          "https://docs.aws.amazon.com/redshift/latest/mgmt/",
+          "https://docs.aws.amazon.com/amplify/latest/userguide/",
+          "https://docs.aws.amazon.com/amplify/hosting/userguide/",
+          "https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/")
 # The source of a guide, pinned, where its live pages announce a policy they no longer show (`operationGrants`): the SES
 # developer guide's, which AWS archived on GitHub.
 ARCHIVES = {"https://docs.aws.amazon.com/ses/latest/dg/":
@@ -186,7 +191,10 @@ DELEGATION_PAGE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_polic
 DELEGATION = ("IAM roles and resource-based policies delegate access across accounts only within a single partition.")
 # The guide giving the policies of the roles a service uses, by the service, with the name the guide calls it by
 # (`guideRolePolicies`).
-ROLE_GUIDES = {"redshift": ("https://docs.aws.amazon.com/redshift/latest/dg/", "Amazon Redshift")}
+ROLE_GUIDES = {"redshift": ("https://docs.aws.amazon.com/redshift/latest/dg/", "Amazon Redshift"),
+               "amplifygen3": ("https://docs.aws.amazon.com/amplify/latest/userguide/", "Amplify")}
+# The services of `ROLE_GUIDES` that take a chain of roles (`roleChains`).
+CHAINING = ("redshift",)
 TOPIC_KEYS_PAGE = "https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html"
 TOPIC_KEYS_SECTION = "compatibility-with-aws-services"
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -358,13 +366,15 @@ def _sentence(url: str, sentence: str, fetch) -> str:
 
 
 def role_chains(urls: list[str], fetch) -> list[dict]:
-    """What the guides of each service of `ROLE_GUIDES` say of a chain of roles, from every page the tables of contents
+    """What the guides of each service of `CHAINING` say of a chain of roles, from every page the tables of contents
     of its guides list, `urls` holding those of `GUIDES`: the policies of a hop, from the one page the title says is on
     them (`read_role_chain`), how many roles each page saying so lets one take ("You can chain a maximum of 10 roles"), but the guide's changelog, which keeps the numbers of before,
     and the sentence on whose role can be attached to its cluster, which the first of a chain has to be. A service's
     guides missing any of them fail the fetch."""
     found = []
     for service, own in role_guide_urls(fetch).items():
+        if service not in CHAINING:
+            continue
         guide, name = ROLE_GUIDES[service]
         documentation = guide.split("/latest/")[0] + "/"
         pages = {url: fetch(url) for url in dict.fromkeys(own + [url for url in urls if url.startswith(documentation)])}
@@ -703,7 +713,8 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, fetch_all, FIELDS, fetch, build,
-                                "the IAM, SES, SNS, S3, Lambda and Redshift guides", "iam-authorized-actions-sync",
+                                "the IAM, SES, SNS, S3, Lambda, Redshift, Amplify and "
+                                "CloudWatch Logs guides", "iam-authorized-actions-sync",
                                 lambda built: f"{len(built['grants'])} statements, {len(built['rolePolicies'])} role "
                                               f"statements, {len(built['topicKeys']['sources'])} event sources")
 
