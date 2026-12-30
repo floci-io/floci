@@ -210,17 +210,14 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
-        JsonNode interfaces = props == null ? null : engine.omitNoValue(props.get("NetworkInterfaces"));
+        JsonNode interfaces = props == null ? null : engine.resolvePropertyShape(props.get("NetworkInterfaces"));
         boolean suppliedInterfaces = interfaces != null && interfaces.isArray() && !interfaces.isEmpty();
         JsonNode primary = suppliedInterfaces ? primaryNetworkInterface(interfaces, ctx) : null;
+        // As in RunInstances, supplying interfaces replaces the template's placement.
+        LaunchTemplateData.NetworkInterface templatePrimary = suppliedInterfaces || ltData == null
+                ? null : ltData.primaryNetworkInterface();
         if (subnetId == null) {
-            // As in RunInstances, supplying interfaces replaces the template's placement.
-            if (suppliedInterfaces) {
-                subnetId = ctx.resolveOptional(primary, "SubnetId");
-            } else if (ltData != null) {
-                LaunchTemplateData.NetworkInterface templatePrimary = ltData.primaryNetworkInterface();
-                subnetId = templatePrimary == null ? null : templatePrimary.getSubnetId();
-            }
+            subnetId = templatePrimary == null ? ctx.resolveOptional(primary, "SubnetId") : templatePrimary.getSubnetId();
         }
         if (props != null && !props.has("SecurityGroupIds")) {
             securityGroupIds = ctx.resolveStringList(primary, "GroupSet");
@@ -229,7 +226,10 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             }
         }
         String assocRaw = ctx.resolveOptional(primary, "AssociatePublicIpAddress");
-        Boolean associatePublicIp = assocRaw == null || assocRaw.isBlank() ? null : Boolean.parseBoolean(assocRaw);
+        Boolean associatePublicIp = templatePrimary == null ? null : templatePrimary.getAssociatePublicIpAddress();
+        if (assocRaw != null && !assocRaw.isBlank()) {
+            associatePublicIp = Boolean.parseBoolean(assocRaw);
+        }
 
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
         if (ctx.isUpdate()) {
@@ -323,7 +323,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static JsonNode primaryNetworkInterface(JsonNode interfaces, ProvisionContext ctx) {
-        for (JsonNode networkInterface : interfaces) {
+        for (JsonNode entry : interfaces) {
+            JsonNode networkInterface = ctx.engine().resolvePropertyShape(entry);
             Integer index = ctx.resolveOptionalInt(networkInterface, "DeviceIndex");
             if (Integer.valueOf(0).equals(index) || (index == null && interfaces.size() == 1)) {
                 return networkInterface;

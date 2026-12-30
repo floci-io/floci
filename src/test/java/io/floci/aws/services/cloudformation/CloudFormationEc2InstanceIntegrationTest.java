@@ -525,8 +525,8 @@ class CloudFormationEc2InstanceIntegrationTest {
             String groupId = client.createSecurityGroup(r -> r.groupName(name).description(name)).groupId();
             try {
                 assertInterfaceLaunch(cfn, client, name, List.of(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest
-                        .builder().deviceIndex(0).groups(groupId).build()), "",
-                        Ec2Service.defaultSubnetId(REGION, "a", "000000000000"), groupId);
+                        .builder().deviceIndex(0).groups(groupId).associatePublicIpAddress(false).build()), "",
+                        Ec2Service.defaultSubnetId(REGION, "a", "000000000000"), groupId, false);
             } finally {
                 client.deleteSecurityGroup(r -> r.groupId(groupId));
             }
@@ -534,8 +534,8 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void instanceUsesPrimaryNetworkInterfacePlacementAndGroups(boolean override) {
+    @ValueSource(strings = {"inherit", "public", "override", "selected"})
+    void instanceUsesPrimaryNetworkInterfacePlacementAndGroups(String scenario) {
         String name = "cfn-ec2-placement-" + Long.toString(System.nanoTime(), 36);
         String network = """
                 {"Resources":{
@@ -564,26 +564,36 @@ class CloudFormationEc2InstanceIntegrationTest {
                 String second = CfnStackWaits.output(stack, "Second");
                 String templateGroup = CfnStackWaits.output(stack, "TemplateGroup");
                 String instanceGroup = CfnStackWaits.output(stack, "InstanceGroup");
-                List<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest> interfaces = List.of(
-                        LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
-                                .deviceIndex(1).subnetId(second).build(),
-                        LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
-                                .deviceIndex(0).subnetId(first).groups(templateGroup).build());
-                String properties = override ? """
-                        ,"NetworkInterfaces":[{"DeviceIndex":"1","SubnetId":"%s","GroupSet":["%s"]},
+                boolean publicIp = scenario.equals("public");
+                List<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest> interfaces = new ArrayList<>();
+                if (!publicIp) {
+                    interfaces.add(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
+                            .deviceIndex(1).subnetId(second).build());
+                }
+                interfaces.add(LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
+                        .deviceIndex(0).subnetId(first).groups(templateGroup)
+                        .associatePublicIpAddress(publicIp ? true : null).build());
+                String override = """
+                        [{"DeviceIndex":"1","SubnetId":"%s","GroupSet":["%s"]},
                           {"DeviceIndex":"0","SubnetId":"%s","GroupSet":["%s"]}]
-                        """.formatted(first, templateGroup, second, instanceGroup) : "";
+                        """.formatted(first, templateGroup, second, instanceGroup);
+                String properties = switch (scenario) {
+                    case "selected" -> ",\"NetworkInterfaces\":[{\"Fn::Select\":[1," + override + "]}]";
+                    case "override" -> ",\"NetworkInterfaces\":" + override;
+                    default -> "";
+                };
                 assertInterfaceLaunch(cfn, client, name, interfaces, properties,
-                        override ? second : first, override ? instanceGroup : templateGroup);
+                        properties.isEmpty() ? first : second, properties.isEmpty() ? templateGroup : instanceGroup,
+                        publicIp);
             } finally {
                 CfnStackWaits.deleteStack(cfn, networkName);
             }
         }
     }
 
-    private static void assertInterfaceLaunch(CloudFormationClient cfn, Ec2Client client, String name,
+    private void assertInterfaceLaunch(CloudFormationClient cfn, Ec2Client client, String name,
             List<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest> interfaces, String properties,
-            String expectedSubnet, String expectedGroup) {
+            String expectedSubnet, String expectedGroup, boolean expectPublicIp) {
         String template = """
                 {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
                   "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"}%s
@@ -596,6 +606,10 @@ class CloudFormationEc2InstanceIntegrationTest {
             try {
                 Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
                 assertInstanceNetwork(client, stack, expectedSubnet, List.of(expectedGroup));
+                // Mock mode can suppress addresses even when the launch requested one.
+                String id = CfnStackWaits.output(stack, "InstanceId");
+                Instance launched = ec2.describeInstances(REGION, List.of(id), null).getFirst().getInstances().getFirst();
+                assertEquals(expectPublicIp, launched.isAssociatePublicIp());
             } finally {
                 CfnStackWaits.deleteStack(cfn, name);
             }
