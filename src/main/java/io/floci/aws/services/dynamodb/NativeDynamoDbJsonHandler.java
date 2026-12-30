@@ -210,10 +210,8 @@ public class NativeDynamoDbJsonHandler {
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
             case "DescribeGlobalTableSettings" -> handleDescribeGlobalTableSettings(request, region);
             case "UpdateGlobalTableSettings" -> handleUpdateGlobalTableSettings(request, region);
-            case "DescribeTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.describe(request, region)).build();
-            case "UpdateTableReplicaAutoScaling" ->
-                    Response.ok(replicaAutoScaling.update(request, region)).build();
+            case "DescribeTableReplicaAutoScaling" -> handleDescribeTableReplicaAutoScaling(request, region);
+            case "UpdateTableReplicaAutoScaling" -> handleUpdateTableReplicaAutoScaling(request, region);
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region);
@@ -3320,6 +3318,16 @@ public class NativeDynamoDbJsonHandler {
                     parseOnDemandThroughput(node.path("OnDemandThroughput"))));
         }
         return overrides;
+    }
+
+    private Response handleDescribeTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.describe(request, region)).build();
+    }
+
+    private Response handleUpdateTableReplicaAutoScaling(JsonNode request, String region) {
+        requireTableNameParameter(request, "TableName");
+        return Response.ok(replicaAutoScaling.update(request, region)).build();
     }
 
     /** AWS names the member 'TableName' in this message even when the request calls it something else. */

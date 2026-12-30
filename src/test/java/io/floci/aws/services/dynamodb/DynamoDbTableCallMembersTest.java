@@ -28,7 +28,12 @@ class DynamoDbTableCallMembersTest {
     private static final String TABLE_ARN = "arn:aws:dynamodb:us-east-1:000000000000:table/";
     private static final String CONSTRAINT = "' at 'tableName' failed to satisfy constraint: ";
     private static final String TOO_SHORT = "Member must have length greater than or equal to 3";
+    private static final String TOO_LONG = "Member must have length less than or equal to ";
     private static final String PATTERN = "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+    /** Every table call that takes other members finds a bad one here. */
+    private static final String BAD_MEMBERS = """
+            "BillingMode": "X", "Limit": 0, "MaxResults": 1000, "IndexName": "a!", "ContributorInsightsAction": "X",
+            "StreamArn": "x", "ReplicaUpdates": []""";
 
     private final InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
     private final RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
@@ -53,17 +58,19 @@ class DynamoDbTableCallMembersTest {
         }
         refusals.put("ab", one("ab", TOO_SHORT));
         refusals.put("a!bc", one("a!bc", PATTERN));
-        refusals.put("a".repeat(256), one("a".repeat(256), "Member must have length less than or equal to 255"));
-        for (String input : new String[] {"!".repeat(1025), TABLE_ARN + "a".repeat(1000)}) {
-            refusals.put(input, one(input, "Member must have length less than or equal to 1024"));
+        refusals.put("a".repeat(256), one("a".repeat(256), TOO_LONG + 255));
+        // An emoji counts twice.
+        String emoji = "😀".repeat(512);
+        refusals.put(emoji, "2 validation errors detected: Value '" + emoji + CONSTRAINT + TOO_LONG + 255
+                + "; Value '" + emoji + CONSTRAINT + PATTERN);
+        for (String input : new String[] {"!".repeat(1025), "😀".repeat(513), TABLE_ARN + "a".repeat(1000)}) {
+            refusals.put(input, one(input, TOO_LONG + 1024));
         }
         refusals.put(TABLE_ARN + "a!",
                 one(TABLE_ARN + "a!", "Table name of ARN must have length greater than or equal to 3"));
 
-        refusals.forEach((name, message) -> {
-            ObjectNode request = MAPPER.createObjectNode().put("TableName", name).put("Limit", 0);
-            assertRefused(operation, request.toString(), message);
-        });
+        refusals.forEach((name, message) ->
+                assertRefused(operation, "{\"TableName\":\"" + name + "\"," + BAD_MEMBERS + "}", message));
     }
 
     @ParameterizedTest
@@ -71,14 +78,21 @@ class DynamoDbTableCallMembersTest {
             DescribeTable                       | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
             DeleteTable                         | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
             UpdateTable                         | 1 validation error detected: Value null at 'tableName' failed to satisfy constraint: Member must not be null
+            UpdateTimeToLive                    | The parameter 'TableName' is required but was not present in the request
+            UpdateContinuousBackups             | The parameter 'TableName' is required but was not present in the request
+            CreateBackup                        | The parameter 'TableName' is required but was not present in the request
+            DescribeContributorInsights         | The parameter 'TableName' is required but was not present in the request
+            UpdateContributorInsights           | The parameter 'TableName' is required but was not present in the request
+            DescribeTableReplicaAutoScaling     | The parameter 'TableName' is required but was not present in the request
+            UpdateTableReplicaAutoScaling       | The parameter 'TableName' is required but was not present in the request
             DescribeKinesisStreamingDestination | The parameter 'TableName' is required but was not present in the request
             EnableKinesisStreamingDestination   | The parameter 'TableName' is required but was not present in the request
             DisableKinesisStreamingDestination  | The parameter 'TableName' is required but was not present in the request
             UpdateKinesisStreamingDestination   | The parameter 'TableName' is required but was not present in the request
             """)
     void aTableCallNeedsATableName(String operation, String message) {
-        assertRefused(operation, "{}", message);
-        assertRefused(operation, "{\"TableName\":null}", message);
+        assertRefused(operation, "{" + BAD_MEMBERS + "}", message);
+        assertRefused(operation, "{\"TableName\":null," + BAD_MEMBERS + "}", message);
     }
 
     @ParameterizedTest
