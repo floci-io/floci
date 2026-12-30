@@ -155,6 +155,7 @@ public class AutoScalingQueryHandler {
                 case "DescribeAdjustmentTypes"              -> handleDescribeAdjustmentTypes();
                 case "DescribeAccountLimits"                -> handleDescribeAccountLimits();
                 case "DescribeAccountSettings"              -> handleDescribeAccountSettings(p, region);
+                case "PutAccountSetting"                    -> handlePutAccountSetting(p, region);
                 case "DescribeScalingProcessTypes"          -> handleDescribeScalingProcessTypes();
                 case "DescribeLifecycleHookTypes"           -> handleDescribeLifecycleHookTypes();
                 case "DescribeMetricCollectionTypes"        -> handleDescribeMetricCollectionTypes();
@@ -481,7 +482,7 @@ public class AutoScalingQueryHandler {
     private Response handleSetDesiredCapacity(MultivaluedMap<String, String> p, String region) {
         service.setDesiredCapacity(region,
                 p.getFirst("AutoScalingGroupName"),
-                intParam(p, "DesiredCapacity", 0));
+                intParam(p, "DesiredCapacity", 0), Boolean.TRUE.equals(nullableBoolParam(p, "HonorCooldown")));
         return ok(new XmlBuilder()
                 .start("SetDesiredCapacityResponse", NS)
                   .raw(AwsQueryResponse.responseMetadata())
@@ -1755,9 +1756,19 @@ public class AutoScalingQueryHandler {
                 .end("DescribeScalingProcessTypesResponse").build());
     }
 
+    private Response handlePutAccountSetting(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("PutAccountSetting", p);
+        service.putAccountSetting(region, p.getFirst("Name"), p.getFirst("Value"));
+        return ok(new XmlBuilder()
+                .start("PutAccountSettingResponse", NS)
+                  .start("PutAccountSettingResult").end("PutAccountSettingResult")
+                  .raw(AwsQueryResponse.responseMetadata())
+                .end("PutAccountSettingResponse").build());
+    }
+
     private Response handleDescribeAccountSettings(MultivaluedMap<String, String> p, String region) {
         AutoScalingRequestShapes.check("DescribeAccountSettings", p);
-        PaginatedResult<AutoScalingService.AccountSetting> page = AutoScalingService.describeAccountSettings(region,
+        PaginatedResult<AutoScalingService.AccountSetting> page = service.describeAccountSettings(region,
                 p.getFirst("Name"), nullableIntParam(p, "MaxRecords"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAccountSettingsResponse", NS)

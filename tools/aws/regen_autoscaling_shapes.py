@@ -28,6 +28,7 @@ OPERATIONS = (
     "ExecutePolicy",
     "GetPredictiveScalingForecast",
     "LaunchInstances",
+    "PutAccountSetting",
     "PutNotificationConfiguration",
     "PutScalingPolicy",
     "RollbackInstanceRefresh",
