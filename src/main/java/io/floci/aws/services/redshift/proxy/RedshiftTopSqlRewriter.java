@@ -64,6 +64,7 @@ final class RedshiftTopSqlRewriter {
         List<Replacement> replacements = new ArrayList<>();
         Deque<TopBlock> open = new ArrayDeque<>();
         int depth = 0;
+        boolean inForLoopQuery = false;
         RoutineContext routineContext = routineContext(tokens, 0);
 
         for (int i = 0; i < tokens.size(); i++) {
@@ -74,6 +75,7 @@ final class RedshiftTopSqlRewriter {
                 closeBlock(sql, tokens, open, depth, i, false, replacements);
                 open.clear();
                 depth = 0;
+                inForLoopQuery = false;
                 routineContext = routineContext(tokens, i + 1);
             } else if (RedshiftDateSqlRewriter.isSymbol(tok, "(")) {
                 depth++;
@@ -83,14 +85,23 @@ final class RedshiftTopSqlRewriter {
             } else if (tok.kind() == Kind.STRING && depth == 0) {
                 RedshiftDateSqlRewriter.maybeRewriteRoutineBody(tok, prev, routineContext, bodyDepth,
                         inner -> rewrite(inner, bodyDepth + 1), replacements);
+            } else if (bodyDepth > 0 && depth == 0 && RedshiftDateSqlRewriter.isWord(tok, "for")
+                    && isForLoopHeader(tokens, i)) {
+                inForLoopQuery = true;
             } else if (RedshiftDateSqlRewriter.isWord(tok, "select")) {
                 if (isOpenAt(open, depth)) {
                     open.pop();
                 }
                 if (hasTopCount(tokens, i + 1)) {
-                    boolean inForLoop = bodyDepth > 0 && i > 0 && RedshiftDateSqlRewriter.isWord(tokens.get(i - 1), "in");
-                    open.push(new TopBlock(i, depth, followsSetOperator(tokens, i), inForLoop));
+                    open.push(new TopBlock(i, depth,
+                            RedshiftQualifySqlRewriter.isAfterSetOperator(tokens, i),
+                            inForLoopQuery && depth == 0));
                 }
+            } else if (inForLoopQuery && depth == 0 && isForLoopEnd(tokens, i)) {
+                if (isOpenAt(open, depth) && endsBlock(tokens, i, open.peek())) {
+                    closeBlock(sql, tokens, open, depth, i, false, replacements);
+                }
+                inForLoopQuery = false;
             } else if (isOpenAt(open, depth) && endsBlock(tokens, i, open.peek())) {
                 closeBlock(sql, tokens, open, depth, i, isKeyword(tok, SET_OPERATORS), replacements);
             }
@@ -129,12 +140,20 @@ final class RedshiftTopSqlRewriter {
                 && !RedshiftDateSqlRewriter.isSymbol(next, ";");
     }
 
-    private static boolean followsSetOperator(List<Token> tokens, int selectIndex) {
-        int cursor = selectIndex - 1;
-        if (cursor > 0 && isKeyword(tokens.get(cursor), Set.of("all", "distinct"))) {
-            cursor--;
+    private static boolean isForLoopHeader(List<Token> tokens, int forIdx) {
+        for (int j = forIdx + 1; j < tokens.size(); j++) {
+            Token t = tokens.get(j);
+            if (RedshiftDateSqlRewriter.isSymbol(t, ";")
+                    || RedshiftDateSqlRewriter.isSymbol(t, "(")
+                    || RedshiftDateSqlRewriter.isSymbol(t, ")")
+                    || isKeyword(t, Set.of("select", "with", "loop"))) {
+                return false;
+            }
+            if (RedshiftDateSqlRewriter.isWord(t, "in")) {
+                return j > forIdx + 1;
+            }
         }
-        return cursor >= 0 && isKeyword(tokens.get(cursor), SET_OPERATORS);
+        return false;
     }
 
     private static boolean endsBlock(List<Token> tokens, int i, TopBlock block) {

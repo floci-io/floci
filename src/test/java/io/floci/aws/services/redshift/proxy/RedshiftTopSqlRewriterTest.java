@@ -142,6 +142,60 @@ class RedshiftTopSqlRewriterTest {
                   END LOOP;
                 END;
                 $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN WITH c AS (SELECT a FROM t) SELECT a FROM c LIMIT 2 LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN WITH c AS (SELECT a FROM t) SELECT TOP 2 a FROM c LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t UNION ALL (SELECT a FROM u LIMIT 2) LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t UNION ALL SELECT TOP 2 a FROM u LOOP
+                    INSERT INTO x VALUES (r.a);
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
+
+        assertEquals("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t LOOP
+                    INSERT INTO dst SELECT loop FROM u LIMIT 1;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql""", RedshiftTopSqlRewriter.rewrite("""
+                CREATE PROCEDURE p() AS $$
+                DECLARE r RECORD;
+                BEGIN
+                  FOR r IN SELECT a FROM t LOOP
+                    INSERT INTO dst SELECT TOP 1 loop FROM u;
+                  END LOOP;
+                END;
+                $$ LANGUAGE plpgsql"""));
     }
 
     @ParameterizedTest
