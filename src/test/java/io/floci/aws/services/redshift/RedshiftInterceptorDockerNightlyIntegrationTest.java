@@ -1141,6 +1141,64 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertEquals(4, groups);
             }
 
+            try (ResultSet rs = s.executeQuery("SELECT zone, count(*) FROM (SELECT grp AS zone FROM " + src
+                    + ") e GROUP BY zone QUALIFY ROW_NUMBER() OVER (ORDER BY zone) = 1")) {
+                assertTrue(rs.next());
+                assertEquals("a", rs.getString(1));
+                assertEquals(3, rs.getInt(2));
+                assertFalse(rs.next());
+            }
+            try (ResultSet rs = s.executeQuery("SELECT id FROM " + src + " WHERE TIMESTAMP '2025-01-01' + ts * INTERVAL"
+                    + " '1 day' > '2025-01-03 12:00:00'::timestamp with time zone"
+                    + " QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1")) {
+                assertTrue(rs.next());
+                assertEquals(2, rs.getInt(1));
+                assertFalse(rs.next());
+            }
+
+            // The column id hides the alias, which would order by amt and give 40.
+            try (ResultSet rs = s.executeQuery("SELECT amt AS id, ts AS seq FROM " + src
+                    + " QUALIFY ROW_NUMBER() OVER (ORDER BY id DESC, seq) = 1")) {
+                assertTrue(rs.next());
+                assertEquals(15, rs.getInt(1));
+                assertFalse(rs.next());
+            }
+            // Groups by the column grp, so PostgreSQL rejects the ungrouped amt as it does without QUALIFY.
+            SQLException ungrouped = assertThrows(SQLException.class, () -> s.executeQuery("SELECT amt + 1 AS grp FROM "
+                    + src + " GROUP BY grp QUALIFY COUNT(*) OVER () > 0"));
+            assertEquals("42803", ungrouped.getSQLState());
+
+            // A plain query and one with QUALIFY must label the same expressions alike.
+            String unaliased = "SELECT 1::text, CAST(id AS bigint), (id + 1)::bigint, now()::timestamp(3) without time zone,"
+                    + " DATE '2025-01-01', TRUE, trim(grp), (SELECT max(ts) FROM " + src + "), 'a'::varchar(3) FROM " + src;
+            try (Statement plain = c.createStatement();
+                    ResultSet expected = plain.executeQuery(unaliased);
+                    ResultSet rs = s.executeQuery(unaliased + " QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1")) {
+                assertEquals(9, rs.getMetaData().getColumnCount());
+                for (int i = 1; i <= 9; i++) {
+                    assertEquals(expected.getMetaData().getColumnLabel(i), rs.getMetaData().getColumnLabel(i));
+                }
+            }
+
+            String into = "q_into_" + suffix;
+            s.execute("SELECT id, 1::text, 'a'::varchar INTO TEMP TABLE " + into + " FROM " + src
+                    + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
+            String procedure = "q_proc_" + suffix;
+            s.execute("CREATE PROCEDURE " + procedure + "() AS $$ DECLARE r RECORD; top INT; BEGIN "
+                    + "SELECT id INTO top FROM " + src + " QUALIFY RANK() OVER (ORDER BY amt DESC) = 1; "
+                    + "INSERT INTO " + into + " (id) VALUES (top * 100); "
+                    + "FOR r IN SELECT id FROM " + src + " QUALIFY ROW_NUMBER() OVER (PARTITION BY grp ORDER BY ts) = 1 "
+                    + "LOOP INSERT INTO " + into + " (id) VALUES (r.id * 10); END LOOP; END; $$ LANGUAGE plpgsql");
+            try {
+                s.execute("CALL " + procedure + "()");
+                try (ResultSet rs = s.executeQuery("SELECT string_agg(id::text, ',' ORDER BY id) FROM " + into)) {
+                    assertTrue(rs.next());
+                    assertEquals("1,2,3,4,10,30,300", rs.getString(1));
+                }
+            } finally {
+                s.execute("DROP PROCEDURE " + procedure + "()");
+            }
+
             s.execute("CREATE TEMP TABLE " + ctas + " AS SELECT id, amt FROM " + src
                     + " QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts DESC) = 1");
             try (ResultSet rs = s.executeQuery("SELECT count(*) FROM " + ctas)) {
