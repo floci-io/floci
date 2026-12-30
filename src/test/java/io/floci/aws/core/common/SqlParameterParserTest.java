@@ -354,4 +354,63 @@ class SqlParameterParserTest {
                 p.sql());
         assertEquals(List.of("3", "4"), p.parameterOrder());
     }
+
+    @Test
+    void splitStatementsIgnoresSemicolonsInCommentsIdentifiersAndLiterals() {
+        String sql = "CREATE TABLE \"a;b\" (/* id; */ id INT, note TEXT DEFAULT 'x;y', "
+                + "esc TEXT DEFAULT E'a\\';b', raw TEXT DEFAULT $$c;d$$, "
+                + "tag TEXT DEFAULT $t$e;f$t$, \"q\"\";z\" TEXT) -- end;\n;"
+                + " SELECT 1 -- trailing;";
+
+        List<String> parts = SqlParameterParser.splitStatements(sql, Options.REDSHIFT);
+
+        assertEquals(2, parts.size());
+        assertEquals("CREATE TABLE \"a;b\" (/* id; */ id INT, note TEXT DEFAULT 'x;y', "
+                + "esc TEXT DEFAULT E'a\\';b', raw TEXT DEFAULT $$c;d$$, "
+                + "tag TEXT DEFAULT $t$e;f$t$, \"q\"\";z\" TEXT) -- end;\n", parts.get(0));
+        assertEquals(" SELECT 1 -- trailing;", parts.get(1));
+        assertEquals(sql, String.join(";", parts));
+    }
+
+    @Test
+    void splitStatementsHandlesNestedBlockCommentsByDialect() {
+        String sql = "select 1 /* outer /* inner; */ still; */ + 2; select 3";
+
+        List<String> redshift = SqlParameterParser.splitStatements(sql, Options.REDSHIFT);
+        List<String> mysql = SqlParameterParser.splitStatements(sql, Options.RDS_MYSQL);
+
+        assertEquals(List.of("select 1 /* outer /* inner; */ still; */ + 2", " select 3"), redshift);
+        assertEquals(List.of("select 1 /* outer /* inner; */ still", " */ + 2", " select 3"), mysql);
+        assertEquals(sql, String.join(";", redshift));
+        assertEquals(sql, String.join(";", mysql));
+    }
+
+    @Test
+    void splitStatementsRespectsBackticksAndPreservesEmptySegments() {
+        String backtickSql = "select `a;b`; select 2";
+        assertEquals(List.of("select `a", "b`", " select 2"),
+                SqlParameterParser.splitStatements(backtickSql, Options.REDSHIFT));
+        assertEquals(List.of("select `a;b`", " select 2"),
+                SqlParameterParser.splitStatements(backtickSql, Options.RDS_MYSQL));
+
+        assertEquals(List.of(""), SqlParameterParser.splitStatements("", Options.REDSHIFT));
+        assertEquals(List.of("select 1", ""), SqlParameterParser.splitStatements("select 1;", Options.REDSHIFT));
+        assertEquals(List.of("select 1", "", "select 2", ""),
+                SqlParameterParser.splitStatements("select 1;;select 2;", Options.REDSHIFT));
+    }
+
+    @Test
+    void doesNotTreatDollarInsideIdentifierOrDigitTagAsDollarQuote() {
+        assertEquals(List.of("SELECT foo$bar$", " SELECT 2"),
+                SqlParameterParser.splitStatements("SELECT foo$bar$; SELECT 2", Options.REDSHIFT));
+        assertEquals(List.of("SELECT foo$$bar$", " SELECT 2"),
+                SqlParameterParser.splitStatements("SELECT foo$$bar$; SELECT 2", Options.REDSHIFT));
+        assertEquals(List.of("SELECT $1$", " SELECT 2"),
+                SqlParameterParser.splitStatements("SELECT $1$; SELECT 2", Options.REDSHIFT));
+        assertTrue(SqlParameterParser.isMultiStatement("SELECT foo$bar$; SELECT 2", Options.REDSHIFT));
+
+        ParsedSql parsed = SqlParameterParser.parse("SELECT foo$bar$ WHERE id = :id", Options.REDSHIFT);
+        assertEquals("SELECT foo$bar$ WHERE id = ?", parsed.sql());
+        assertEquals(List.of("id"), parsed.parameterOrder());
+    }
 }

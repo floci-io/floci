@@ -203,32 +203,13 @@ public final class SqlParameterParser {
         int i = 0;
         boolean sawSemicolon = false;
         while (i < len) {
+            int next = skipNonCode(sql, i, options);
+            if (next >= 0) {
+                i = next;
+                continue;
+            }
+
             char c = sql.charAt(i);
-
-            if (startsLineComment(sql, i, options)) {
-                int end = sql.indexOf('\n', i);
-                i = end < 0 ? len : end;
-                continue;
-            }
-
-            if (c == '/' && i + 1 < len && sql.charAt(i + 1) == '*') {
-                i = skipBlockComment(sql, i, !options.mysqlComments());
-                continue;
-            }
-
-            if (c == '\'' || c == '"' || (options.allowBackticks() && c == '`')) {
-                i = skipQuoted(sql, i, c, options);
-                continue;
-            }
-
-            if (c == '$') {
-                int consumed = skipDollarQuoted(sql, i);
-                if (consumed > i) {
-                    i = consumed;
-                    continue;
-                }
-            }
-
             if (c == ';') {
                 sawSemicolon = true;
             } else if (sawSemicolon && !Character.isWhitespace(c)) {
@@ -238,6 +219,57 @@ public final class SqlParameterParser {
             i++;
         }
         return false;
+    }
+
+    /**
+     * Splits {@code sql} on top-level semicolons, applying the same literal,
+     * identifier, comment, and dollar-quote skipping as {@link #parse} so a
+     * {@code ;} inside any of those does not split a statement. Empty segments
+     * (including a trailing one after a final {@code ;}) are preserved, matching
+     * {@code String.split(";", -1)}.
+     */
+    public static List<String> splitStatements(String sql, Options options) {
+        List<String> statements = new ArrayList<>();
+        int len = sql.length();
+        int start = 0;
+        int i = 0;
+        while (i < len) {
+            int next = skipNonCode(sql, i, options);
+            if (next >= 0) {
+                i = next;
+                continue;
+            }
+
+            if (sql.charAt(i) == ';') {
+                statements.add(sql.substring(start, i));
+                start = i + 1;
+            }
+
+            i++;
+        }
+        statements.add(sql.substring(start));
+        return statements;
+    }
+
+    private static int skipNonCode(String sql, int i, Options options) {
+        char c = sql.charAt(i);
+        if (startsLineComment(sql, i, options)) {
+            int end = sql.indexOf('\n', i);
+            return end < 0 ? sql.length() : end;
+        }
+        if (c == '/' && i + 1 < sql.length() && sql.charAt(i + 1) == '*') {
+            return skipBlockComment(sql, i, !options.mysqlComments());
+        }
+        if (c == '\'' || c == '"' || (options.allowBackticks() && c == '`')) {
+            return skipQuoted(sql, i, c, options);
+        }
+        if (c == '$') {
+            int consumed = skipDollarQuoted(sql, i);
+            if (consumed > i) {
+                return consumed;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -392,8 +424,14 @@ public final class SqlParameterParser {
     }
 
     private static int skipDollarQuoted(String sql, int start) {
+        if (start > 0 && (isNamePart(sql.charAt(start - 1)) || sql.charAt(start - 1) == '$')) {
+            return start;
+        }
         int len = sql.length();
         int tagEnd = start + 1;
+        if (tagEnd < len && Character.isDigit(sql.charAt(tagEnd))) {
+            return start;
+        }
         while (tagEnd < len && isNamePart(sql.charAt(tagEnd))) {
             tagEnd++;
         }
