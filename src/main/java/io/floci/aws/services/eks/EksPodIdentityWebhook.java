@@ -484,7 +484,7 @@ public class EksPodIdentityWebhook {
             return null;
         } catch (RuntimeException e) {
             // The credentials still go in: without them the pod has no identity at all.
-            LOG.warnv("EKS pod-identity-webhook: Floci's endpoint for cluster {0} failed: {1}; this pod gets no "
+            LOG.warnv("EKS pod-identity-webhook: Floci''s endpoint for cluster {0} failed: {1}; this pod gets no "
                     + "endpoint", cluster.getName(), e.getMessage());
             return null;
         }

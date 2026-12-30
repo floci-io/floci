@@ -4541,7 +4541,7 @@ public class EksClusterManager
             String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
             return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
         } catch (Exception e) {
-            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci's hostname "
+            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci''s hostname "
                     + "as their endpoint: {1}", containerId, e.getMessage());
             return false;
         }
