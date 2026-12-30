@@ -758,16 +758,26 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     /** The replica in the stack's own region, or null when the template declares none. */
     private static JsonNode localReplica(JsonNode props, CloudFormationTemplateEngine engine, String region) {
         JsonNode local = null;
+        for (JsonNode replica : declaredReplicas(props, engine)) {
+            if (region.equals(engine.resolve(replica.path("Region")))) {
+                local = replica;
+            }
+        }
+        return local;
+    }
+
+    private static List<JsonNode> declaredReplicas(JsonNode props, CloudFormationTemplateEngine engine) {
+        List<JsonNode> declared = new ArrayList<>();
         JsonNode replicas = props != null ? engine.resolvePropertyShape(props.get("Replicas")) : null;
         if (replicas != null && replicas.isArray()) {
             for (JsonNode entry : replicas) {
                 JsonNode replica = engine.resolvePropertyShape(entry);
-                if (replica != null && region.equals(engine.resolve(replica.path("Region")))) {
-                    local = replica;
+                if (replica != null) {
+                    declared.add(replica);
                 }
             }
         }
-        return local;
+        return declared;
     }
 
     private static String declaredTableType(JsonNode props, ProvisionContext ctx) {
@@ -1196,15 +1206,17 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
      * than only ever growing. The deployment region is served by the table itself and the service
      * rejects a replica there (as the UpdateTable ReplicaUpdates API does), so it is filtered out of
      * the reconcile. A table that declares no other replica is a regional table, as on AWS.
-     * {@code TableType} Regional disassociates the table instead, which its protection can refuse.
+     * {@code TableType} Regional disassociates the table instead, which its protection can refuse. The declared
+     * protection is not applied then, as the table is no replica any more.
      */
     private void reconcileGlobalTableReplicas(StackResource r, String tableName, String tableType, JsonNode props,
                                               ProvisionContext ctx) {
         Scope scope = new Scope(ctx.accountId(), ctx.region());
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
         if (REGIONAL.equals(tableType) && table.getGlobalTableHomeRegion() != null) {
-            table = dynamoDb.tables().disassociateReplica(scope, tableName);
+            dynamoDb.tables().disassociateReplica(scope, tableName);
             recordDisassociation(r);
+            return;
         }
         reconcileReplicaRegions(scope, tableName, table.getReplicaRegions(), otherReplicaRegions(props, ctx));
         reconcileDisassociationProtection(scope, tableName, props, ctx);
@@ -1251,14 +1263,11 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         CloudFormationTemplateEngine engine = ctx.engine();
         String localRegion = ctx.region();
         List<String> declared = new ArrayList<>();
-        JsonNode replicas = props != null ? engine.resolveNode(props.get("Replicas")) : null;
-        if (replicas != null && replicas.isArray()) {
-            for (JsonNode replica : replicas) {
-                String replicaRegion = engine.resolve(replica.path("Region"));
-                if (replicaRegion != null && !replicaRegion.isBlank()
-                        && !replicaRegion.equals(localRegion) && !declared.contains(replicaRegion)) {
-                    declared.add(replicaRegion);
-                }
+        for (JsonNode replica : declaredReplicas(props, engine)) {
+            String replicaRegion = engine.resolve(replica.path("Region"));
+            if (replicaRegion != null && !replicaRegion.isBlank()
+                    && !replicaRegion.equals(localRegion) && !declared.contains(replicaRegion)) {
+                declared.add(replicaRegion);
             }
         }
         return declared;

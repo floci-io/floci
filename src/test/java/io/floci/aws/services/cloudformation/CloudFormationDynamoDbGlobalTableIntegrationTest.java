@@ -60,6 +60,10 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/dynamodb/aws4_request";
     private static final Duration STACK_DELETE_TIMEOUT = Duration.ofSeconds(30);
     private static final Duration STACK_DELETE_POLL_INTERVAL = Duration.ofMillis(50);
+    private static final String UNPROTECTED_REGIONAL = """
+            "TableType": "Regional",
+            "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}]
+            """;
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-gt-rollback");
@@ -266,22 +270,31 @@ class CloudFormationDynamoDbGlobalTableIntegrationTest {
     }
 
     @Test
+    void aProtectionDeclaredWithRegionalDoesNotFailTheDisassociation() {
+        String tableName = stack.name();
+        DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
+        stack.create(globalTableTemplate(tableName, """
+                "Replicas": [{"Region": "us-east-1"}, {"Region": "us-west-2"}]
+                """, ""));
+        ddb.updateTable(r -> r.tableName(tableName).disassociationProtectionEnabled(false));
+
+        stack.update(globalTableTemplate(tableName, UNPROTECTED_REGIONAL, ""), "UPDATE_COMPLETE");
+        assertRegional(ddb, tableName);
+    }
+
+    @Test
     void aRollbackCannotUndoTheDisassociation() {
         String tableName = stack.name();
-        String regional = """
-                "TableType": "Regional",
-                "Replicas": [{"Region": "us-east-1", "DisassociationProtectionEnabled": false}]
-                """;
         DynamoDbClient ddb = stack.client(DynamoDbClient.builder());
         stack.create(globalTableTemplate(tableName, twoReplicas("false"), ""));
 
-        stack.update(globalTableTemplate(tableName, regional, CfnStackWaits.failingResourceAfter("Orders")),
+        stack.update(globalTableTemplate(tableName, UNPROTECTED_REGIONAL, CfnStackWaits.failingResourceAfter("Orders")),
                 "UPDATE_ROLLBACK_FAILED");
         assertRegional(ddb, tableName);
 
         CfnStackWaits.continueUpdateRollback(tableName, null, "Orders");
         CfnStackWaits.awaitStatus(tableName, "UPDATE_ROLLBACK_COMPLETE");
-        stack.update(globalTableTemplate(tableName, regional, ""), "UPDATE_COMPLETE");
+        stack.update(globalTableTemplate(tableName, UNPROTECTED_REGIONAL, ""), "UPDATE_COMPLETE");
         assertRegional(ddb, tableName);
     }
 
