@@ -252,6 +252,68 @@ class RedshiftQualifySqlRewriterTest {
     }
 
     @Test
+    void expandsSelectListAliasesInGroupBy() {
+        String sql = "SELECT date_trunc('day', ts) AS d, count(*) FROM t "
+                + "GROUP BY d QUALIFY ROW_NUMBER() OVER (ORDER BY count(*) DESC) = 1";
+        String out = RedshiftQualifySqlRewriter.rewrite(sql);
+        assertTrue(out.contains("GROUP BY (date_trunc('day', ts))"), out);
+        assertTrue(out.contains("__floci_q_1.__floci_qcol_1_1 AS d"), out);
+
+        String multiAndQuoted = "SELECT date_trunc('day', ts) AS \"Day\", region FROM t "
+                + "GROUP BY \"Day\", region QUALIFY ROW_NUMBER() OVER (ORDER BY region) = 1";
+        String multiOut = RedshiftQualifySqlRewriter.rewrite(multiAndQuoted);
+        assertTrue(multiOut.contains("GROUP BY (date_trunc('day', ts)), region"), multiOut);
+        assertTrue(multiOut.contains("__floci_q_1.__floci_qcol_1_1 AS \"Day\""), multiOut);
+    }
+
+    @Test
+    void handlesPartialColumnAliasListsSafely() {
+        String sub = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT * FROM (SELECT id, amt FROM t) AS s(x) QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(sub.contains("s.x AS __floci_qcol_1_1, s.amt AS __floci_qcol_1_2"), sub);
+        assertTrue(sub.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS x, __floci_q_1.__floci_qcol_1_2 AS amt"),
+                sub);
+
+        String cte = RedshiftQualifySqlRewriter.rewrite(
+                "WITH c(x) AS (SELECT id, amt FROM t) SELECT * FROM c QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(cte.contains("c.x AS __floci_qcol_1_1, c.amt AS __floci_qcol_1_2"), cte);
+        assertTrue(cte.contains("SELECT __floci_q_1.__floci_qcol_1_1 AS x, __floci_q_1.__floci_qcol_1_2 AS amt"), cte);
+    }
+
+    @Test
+    void preservesUnaliasedCastOutputColumnNames() {
+        String doubleColon = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT id::text FROM t QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(doubleColon.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS id FROM "), doubleColon);
+
+        String castAs = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT CAST(id AS text) FROM t QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(castAs.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS id FROM "), castAs);
+
+        String combined = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT t.id::integer, CAST(t.name AS character varying(50)), id::text::varchar, (id)::text "
+                        + "FROM t QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(combined.startsWith(
+                "SELECT __floci_q_1.__floci_qcol_1_1 AS id, "
+                        + "__floci_q_1.__floci_qcol_1_2 AS name, "
+                        + "__floci_q_1.__floci_qcol_1_3 AS id, "
+                        + "__floci_q_1.__floci_qcol_1_4 AS id FROM "), combined);
+
+        String exprCasts = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT (a + b)::text, id::text + 'x' FROM t QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(exprCasts.startsWith(
+                "SELECT __floci_q_1.__floci_qcol_1_1 AS \"?column?\", "
+                        + "__floci_q_1.__floci_qcol_1_2 AS \"?column?\" FROM "), exprCasts);
+
+        String ctas = RedshiftQualifySqlRewriter.rewrite(
+                "CREATE TABLE out_t AS SELECT id::text, CAST(name AS varchar(20)) FROM t "
+                        + "QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(ctas.startsWith(
+                "CREATE TABLE out_t AS SELECT __floci_q_1.__floci_qcol_1_1 AS id, "
+                        + "__floci_q_1.__floci_qcol_1_2 AS name FROM "), ctas);
+    }
+
+    @Test
     void doesNotExpandQualifierOrFunctionNameMatchingAlias() {
         String sql = "SELECT id, 1 AS amt FROM t QUALIFY t.amt = 2 AND amt(id) > 0";
         String out = RedshiftQualifySqlRewriter.rewrite(sql);
@@ -275,6 +337,10 @@ class RedshiftQualifySqlRewriterTest {
             "SELECT id FROM t qualify WHERE id = 1",
             "SELECT * FROM a NATURAL JOIN b QUALIFY ROW_NUMBER() OVER () = 1",
             "SELECT * FROM a JOIN b USING (id) QUALIFY ROW_NUMBER() OVER () = 1",
+            "SELECT * FROM t AS a(x) QUALIFY ROW_NUMBER() OVER () = 1",
+            "SELECT a.* FROM t AS a(x) QUALIFY ROW_NUMBER() OVER () = 1",
+            "CREATE TABLE out_t AS SELECT * FROM t AS a(x) QUALIFY ROW_NUMBER() OVER () = 1",
+            "SELECT * FROM (SELECT * FROM t) AS s(x) QUALIFY ROW_NUMBER() OVER () = 1",
             "SELECT * FROM generate_series(1, 5) g QUALIFY ROW_NUMBER() OVER () = 1",
             "SELECT * FROM (SELECT * FROM t) s QUALIFY ROW_NUMBER() OVER () = 1",
             "SELECT * FROM unnest(ARRAY[1, 2]) WITH ORDINALITY AS t QUALIFY ROW_NUMBER() OVER () = 1",

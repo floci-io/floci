@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.proxy;
 import io.floci.aws.services.redshift.RedshiftAuditSql;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Kind;
 import io.floci.aws.services.redshift.RedshiftAuditSql.Token;
+import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.Replacement;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -12,6 +13,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+
+import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.applyReplacements;
+import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
 
 /**
  * Rewrites Redshift's {@code QUALIFY} clause into a derived table that PostgreSQL can execute.
@@ -31,6 +35,17 @@ public final class RedshiftQualifySqlRewriter {
     private static final Pattern QUALIFY_PROBE = Pattern.compile("(?i)\\bqualify\\b");
 
     private static final Set<String> SET_OPERATORS = Set.of("UNION", "INTERSECT", "EXCEPT", "MINUS");
+
+    private static final Set<String> TRAILING_CLAUSE_KEYWORDS = Set.of("LIMIT", "OFFSET", "FETCH", "FOR");
+
+    private static final Set<String> SELECT_TERMINATING_CLAUSES = Set.of(
+            "FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "QUALIFY", "ORDER",
+            "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT", "EXCEPT", "MINUS");
+
+    private static final Set<String> CAST_DISALLOWED_TYPE_KEYWORDS = Set.of(
+            "AND", "OR", "NOT", "IS", "IN", "LIKE", "ILIKE", "SIMILAR", "BETWEEN",
+            "CASE", "WHEN", "THEN", "ELSE", "END", "OVER", "FILTER", "COLLATE",
+            "AS", "FROM", "WHERE");
 
     private static final Set<String> JOIN_KEYWORDS = Set.of(
             "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL", "OUTER");
@@ -59,7 +74,8 @@ public final class RedshiftQualifySqlRewriter {
             "LIMIT", "OFFSET", "FETCH", "FOR", "UNION", "INTERSECT", "EXCEPT", "MINUS",
             "SYSDATE", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME",
             "LOCALTIMESTAMP", "CURRENT_USER", "SESSION_USER", "USER", "CURRENT_CATALOG",
-            "CURRENT_SCHEMA", "CURRENT_ROLE", "RESPECT", "IGNORE", "DEFAULT");
+            "CURRENT_SCHEMA", "CURRENT_ROLE", "RESPECT", "IGNORE", "DEFAULT",
+            "ROLLUP", "CUBE", "GROUPING", "SETS");
 
     private static final Set<String> QUALIFY_PREV_BLOCK_KEYWORDS = Set.of(
             "WHERE", "HAVING", "ON", "AND", "OR", "NOT", "IS", "IN", "BETWEEN", "LIKE",
@@ -128,9 +144,6 @@ public final class RedshiftQualifySqlRewriter {
     }
 
     private record FromRelation(String alias, List<String> knownColumns, boolean wholeRowSafe) {
-    }
-
-    private record Replacement(int start, int end, String text) {
     }
 
     private RedshiftQualifySqlRewriter() {
@@ -257,7 +270,7 @@ public final class RedshiftQualifySqlRewriter {
         for (int i = 0; i < tokens.size(); i++) {
             Token t = tokens.get(i);
             if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
+                depth--;
             }
             depths[i] = depth;
             if (isSymbol(t, "(")) {
@@ -273,22 +286,13 @@ public final class RedshiftQualifySqlRewriter {
         boolean afterSetOp = isAfterSetOperator(tokens, depths, selectIdx, baseDepth);
 
         int blockEndIdx = tokens.size();
-        int relDepth = 0;
         for (int i = selectIdx + 1; i < tokens.size(); i++) {
             Token t = tokens.get(i);
-            if (isSymbol(t, "(")) {
-                relDepth++;
-                continue;
+            if (depths[i] < baseDepth) {
+                blockEndIdx = i;
+                break;
             }
-            if (isSymbol(t, ")")) {
-                if (relDepth == 0) {
-                    blockEndIdx = i;
-                    break;
-                }
-                relDepth--;
-                continue;
-            }
-            if (relDepth != 0) {
+            if (depths[i] != baseDepth) {
                 continue;
             }
             if (isSymbol(t, ";")) {
@@ -357,6 +361,9 @@ public final class RedshiftQualifySqlRewriter {
                 continue;
             }
             String upper = upper(t.text());
+            if (!SELECT_TERMINATING_CLAUSES.contains(upper)) {
+                continue;
+            }
             if ("FROM".equals(upper) && fromIdx < 0 && whereIdx < 0 && groupIdx < 0
                     && havingIdx < 0 && windowIdx < 0 && qualifyIdx < 0 && orderIdx < 0 && trailingIdx < 0
                     && !(i > cursor && tokens.get(i - 1).keyword("DISTINCT"))) {
@@ -381,8 +388,7 @@ public final class RedshiftQualifySqlRewriter {
             } else if ("ORDER".equals(upper) && i + 1 < blockEndIdx && tokens.get(i + 1).keyword("BY")
                     && orderIdx < 0 && trailingIdx < 0) {
                 orderIdx = i;
-            } else if (("LIMIT".equals(upper) || "OFFSET".equals(upper)
-                    || "FETCH".equals(upper) || "FOR".equals(upper)) && trailingIdx < 0) {
+            } else if (TRAILING_CLAUSE_KEYWORDS.contains(upper) && trailingIdx < 0) {
                 trailingIdx = i;
             }
         }
@@ -564,11 +570,12 @@ public final class RedshiftQualifySqlRewriter {
             if (closeBody < 0) {
                 break;
             }
+            String bodySql = sql.substring(tokens.get(i).end(), tokens.get(closeBody).start());
+            List<String> bodyCols = extractStaticSelectColumns(bodySql);
             if (explicitCols != null && !explicitCols.isEmpty()) {
-                cteColumns.put(cteName, explicitCols);
+                cteColumns.put(cteName, applyColumnAliases(bodyCols, explicitCols));
             } else {
-                String bodySql = sql.substring(tokens.get(i).end(), tokens.get(closeBody).start());
-                cteColumns.put(cteName, extractStaticSelectColumns(bodySql));
+                cteColumns.put(cteName, bodyCols);
             }
             i = closeBody + 1;
             if (i < selectIdx && isSymbol(tokens.get(i), ",")) {
@@ -582,7 +589,13 @@ public final class RedshiftQualifySqlRewriter {
 
     private static List<String> extractStaticSelectColumns(String querySql) {
         List<Token> tokens = RedshiftAuditSql.tokens(querySql);
-        if (tokens.isEmpty() || !tokens.getFirst().keyword("SELECT")) {
+        if (tokens.isEmpty()) {
+            return null;
+        }
+        if (tokens.getFirst().keyword("VALUES")) {
+            return extractValuesColumns(tokens);
+        }
+        if (!tokens.getFirst().keyword("SELECT")) {
             return null;
         }
         int cursor = 1;
@@ -600,20 +613,14 @@ public final class RedshiftQualifySqlRewriter {
             cursor++;
         }
 
-        int depth = 0;
+        int[] depths = computeDepths(tokens);
         int endIdx = tokens.size();
         for (int i = cursor; i < tokens.size(); i++) {
             Token t = tokens.get(i);
-            if (isSymbol(t, "(")) {
-                depth++;
-            } else if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
-            } else if (depth == 0 && t.kind() == Kind.WORD) {
+            if (depths[i] == 0 && t.kind() == Kind.WORD) {
                 String u = upper(t.text());
-                if ("FROM".equals(u) || "WHERE".equals(u) || "GROUP".equals(u) || "HAVING".equals(u)
-                        || "WINDOW".equals(u) || "QUALIFY".equals(u) || "ORDER".equals(u)
-                        || "LIMIT".equals(u) || "OFFSET".equals(u) || "FETCH".equals(u)
-                        || SET_OPERATORS.contains(u)) {
+                if (SELECT_TERMINATING_CLAUSES.contains(u)
+                        && !("FROM".equals(u) && i > cursor && tokens.get(i - 1).keyword("DISTINCT"))) {
                     endIdx = i;
                     break;
                 }
@@ -641,6 +648,54 @@ public final class RedshiftQualifySqlRewriter {
             cols.add(parsed.outputName());
         }
         return cols.isEmpty() ? null : cols;
+    }
+
+    private static List<String> extractValuesColumns(List<Token> tokens) {
+        int[] depths = computeDepths(tokens);
+        int openIdx = -1;
+        for (int i = 1; i < tokens.size(); i++) {
+            if (depths[i] == 0 && isSymbol(tokens.get(i), "(")) {
+                openIdx = i;
+                break;
+            }
+        }
+        if (openIdx < 0) {
+            return null;
+        }
+        int closeIdx = findMatchingParen(tokens, openIdx, tokens.size());
+        if (closeIdx <= openIdx + 1) {
+            return null;
+        }
+        List<List<Token>> items = splitTopLevelCommas(tokens.subList(openIdx + 1, closeIdx));
+        if (items.isEmpty()) {
+            return null;
+        }
+        List<String> cols = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).isEmpty()) {
+                return null;
+            }
+            cols.add("column" + (i + 1));
+        }
+        return cols;
+    }
+
+    private static List<String> applyColumnAliases(List<String> baseCols, List<String> explicitAliases) {
+        if (baseCols == null || explicitAliases == null || explicitAliases.isEmpty()
+                || explicitAliases.size() > baseCols.size()) {
+            return null;
+        }
+        List<String> merged = new ArrayList<>(baseCols.size());
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < baseCols.size(); i++) {
+            String col = i < explicitAliases.size() ? explicitAliases.get(i) : baseCols.get(i);
+            String norm = normalizeOutputName(col);
+            if (norm == null || !seen.add(norm)) {
+                return null;
+            }
+            merged.add(col);
+        }
+        return merged;
     }
 
     private static List<String> parseIdentifierList(List<Token> tokens) {
@@ -789,7 +844,7 @@ public final class RedshiftQualifySqlRewriter {
             inner.append(" WHERE ").append(sliceTrimmed(sql, block.whereSpan()));
         }
         if (block.groupBySpan() != null) {
-            inner.append(" GROUP BY ").append(sliceTrimmed(sql, block.groupBySpan()));
+            inner.append(" GROUP BY ").append(expandAliases(sliceTrimmed(sql, block.groupBySpan()), aliasExprs));
         }
         if (block.havingSpan() != null) {
             inner.append(" HAVING ").append(sliceTrimmed(sql, block.havingSpan()));
@@ -964,7 +1019,23 @@ public final class RedshiftQualifySqlRewriter {
     }
 
     private static String inferOutputName(List<Token> tokens) {
+        if (tokens.isEmpty()) {
+            return "\"?column?\"";
+        }
         int n = tokens.size();
+        if (n >= 2 && isSymbol(tokens.getFirst(), "(") && findMatchingParen(tokens, 0, n) == n - 1) {
+            return inferOutputName(tokens.subList(1, n - 1));
+        }
+        int[] depths = computeDepths(tokens);
+        for (int i = n - 2; i >= 1; i--) {
+            if (depths[i] == 0 && depths[i + 1] == 0
+                    && isSymbol(tokens.get(i), ":") && isSymbol(tokens.get(i + 1), ":")) {
+                if (isCastTypeSuffix(tokens, i + 2, n)) {
+                    return inferOutputName(tokens.subList(0, i));
+                }
+                break;
+            }
+        }
         Token last = tokens.getLast();
         if (n == 1 && isIdentifierLike(last)) {
             return last.text();
@@ -977,6 +1048,14 @@ public final class RedshiftQualifySqlRewriter {
             int openIdx = findMatchingOpenParen(tokens, n - 1);
             if (openIdx >= 1 && isIdentifierLike(tokens.get(openIdx - 1))) {
                 int fnStart = openIdx - 1;
+                if (fnStart == 0 && tokens.getFirst().keyword("CAST")) {
+                    List<Token> inner = tokens.subList(openIdx + 1, n - 1);
+                    int asIdx = findTopLevelKeyword(inner, "AS");
+                    if (asIdx > 0) {
+                        return inferOutputName(inner.subList(0, asIdx));
+                    }
+                    return "\"?column?\"";
+                }
                 if (fnStart == 0 || (fnStart == 2 && isSymbol(tokens.get(1), "."))) {
                     return tokens.get(fnStart).text();
                 }
@@ -1004,15 +1083,43 @@ public final class RedshiftQualifySqlRewriter {
         return "\"?column?\"";
     }
 
+    private static boolean isCastTypeSuffix(List<Token> tokens, int start, int end) {
+        if (start >= end) {
+            return false;
+        }
+        List<Token> slice = tokens.subList(start, end);
+        int[] depths = computeDepths(slice);
+        boolean sawIdentifier = false;
+        for (int k = 0; k < slice.size(); k++) {
+            if (depths[k] != 0) {
+                continue;
+            }
+            Token t = slice.get(k);
+            if (t.kind() == Kind.STRING) {
+                return false;
+            }
+            if (t.kind() == Kind.SYMBOL) {
+                String sym = t.text();
+                if (!".".equals(sym) && !"(".equals(sym) && !")".equals(sym)
+                        && !"[".equals(sym) && !"]".equals(sym)) {
+                    return false;
+                }
+                continue;
+            }
+            if (t.kind() == Kind.WORD && CAST_DISALLOWED_TYPE_KEYWORDS.contains(upper(t.text()))) {
+                return false;
+            }
+            if (isIdentifierLike(t)) {
+                sawIdentifier = true;
+            }
+        }
+        return sawIdentifier;
+    }
+
     private static int findTopLevelKeyword(List<Token> tokens, String keyword) {
-        int depth = 0;
+        int[] depths = computeDepths(tokens);
         for (int i = 0; i < tokens.size(); i++) {
-            Token t = tokens.get(i);
-            if (isSymbol(t, "(")) {
-                depth++;
-            } else if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
-            } else if (depth == 0 && t.keyword(keyword)) {
+            if (depths[i] == 0 && tokens.get(i).keyword(keyword)) {
                 return i;
             }
         }
@@ -1020,22 +1127,20 @@ public final class RedshiftQualifySqlRewriter {
     }
 
     private static boolean containsTopLevelOperators(List<Token> tokens, boolean allowDots) {
-        int depth = 0;
-        for (Token t : tokens) {
-            if (isSymbol(t, "(")) {
-                depth++;
-            } else if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
-            } else if (depth == 0) {
-                if (t.kind() == Kind.SYMBOL) {
-                    if (allowDots && ".".equals(t.text())) {
-                        continue;
-                    }
-                    return true;
+        int[] depths = computeDepths(tokens);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (depths[i] != 0) {
+                continue;
+            }
+            Token t = tokens.get(i);
+            if (t.kind() == Kind.SYMBOL) {
+                if (isSymbol(t, "(") || isSymbol(t, ")") || (allowDots && ".".equals(t.text()))) {
+                    continue;
                 }
-                if (t.kind() == Kind.STRING) {
-                    return true;
-                }
+                return true;
+            }
+            if (t.kind() == Kind.STRING) {
+                return true;
             }
         }
         return false;
@@ -1198,16 +1303,21 @@ public final class RedshiftQualifySqlRewriter {
                 return null;
             }
 
-            if (isSubqueryOrValues || isSrf) {
-                List<String> cols = explicitColAliases != null ? explicitColAliases : derivedCols;
-                relations.add(new FromRelation(effective, cols, false));
-            } else if (!hasSchema && cteColumns.containsKey(normalizeOutputName(refName))) {
+            if (isSubqueryOrValues) {
                 List<String> cols = explicitColAliases != null
-                        ? explicitColAliases
-                        : cteColumns.get(normalizeOutputName(refName));
+                        ? applyColumnAliases(derivedCols, explicitColAliases)
+                        : derivedCols;
+                relations.add(new FromRelation(effective, cols, false));
+            } else if (isSrf) {
+                relations.add(new FromRelation(effective, explicitColAliases, false));
+            } else if (!hasSchema && cteColumns.containsKey(normalizeOutputName(refName))) {
+                List<String> baseCols = cteColumns.get(normalizeOutputName(refName));
+                List<String> cols = explicitColAliases != null
+                        ? applyColumnAliases(baseCols, explicitColAliases)
+                        : baseCols;
                 relations.add(new FromRelation(effective, cols, false));
             } else {
-                relations.add(new FromRelation(effective, explicitColAliases, explicitColAliases == null));
+                relations.add(new FromRelation(effective, null, explicitColAliases == null));
             }
         }
         return relations;
@@ -1257,6 +1367,9 @@ public final class RedshiftQualifySqlRewriter {
                 replacements.add(new Replacement(t.start(), t.end(), "(" + replacement + ")"));
             }
             i++;
+        }
+        if (replacements.isEmpty()) {
+            return exprSql;
         }
         return applyReplacements(exprSql, replacements);
     }
@@ -1337,14 +1450,10 @@ public final class RedshiftQualifySqlRewriter {
     }
 
     private static int findOrderByExprEnd(List<Token> itemTokens) {
-        int depth = 0;
+        int[] depths = computeDepths(itemTokens);
         for (int i = 0; i < itemTokens.size(); i++) {
             Token t = itemTokens.get(i);
-            if (isSymbol(t, "(")) {
-                depth++;
-            } else if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
-            } else if (depth == 0 && t.kind() == Kind.WORD && ORDINAL_EXPRESSION_STOP.contains(upper(t.text()))) {
+            if (depths[i] == 0 && t.kind() == Kind.WORD && ORDINAL_EXPRESSION_STOP.contains(upper(t.text()))) {
                 return i;
             }
         }
@@ -1388,15 +1497,10 @@ public final class RedshiftQualifySqlRewriter {
     private static List<List<Token>> splitTopLevelCommas(List<Token> tokens) {
         List<List<Token>> items = new ArrayList<>();
         List<Token> current = new ArrayList<>();
-        int depth = 0;
-        for (Token t : tokens) {
-            if (isSymbol(t, "(")) {
-                depth++;
-                current.add(t);
-            } else if (isSymbol(t, ")")) {
-                depth = Math.max(0, depth - 1);
-                current.add(t);
-            } else if (depth == 0 && isSymbol(t, ",")) {
+        int[] depths = computeDepths(tokens);
+        for (int i = 0; i < tokens.size(); i++) {
+            Token t = tokens.get(i);
+            if (depths[i] == 0 && isSymbol(t, ",")) {
                 items.add(current);
                 current = new ArrayList<>();
             } else {
@@ -1469,20 +1573,6 @@ public final class RedshiftQualifySqlRewriter {
         return best;
     }
 
-    private static String applyReplacements(String sql, List<Replacement> replacements) {
-        if (replacements.isEmpty()) {
-            return sql;
-        }
-        StringBuilder sb = new StringBuilder(sql.length() + 32);
-        int cursor = 0;
-        for (Replacement r : replacements) {
-            sb.append(sql, cursor, r.start()).append(r.text());
-            cursor = r.end();
-        }
-        sb.append(sql, cursor, sql.length());
-        return sb.toString();
-    }
-
     private static String sliceTrimmed(String sql, Span span) {
         return sql.substring(span.start(), span.end()).trim();
     }
@@ -1497,10 +1587,6 @@ public final class RedshiftQualifySqlRewriter {
         }
         char first = token.text().charAt(0);
         return Character.isLetter(first) || first == '_';
-    }
-
-    private static boolean isSymbol(Token token, String symbol) {
-        return token.kind() == Kind.SYMBOL && symbol.equals(token.text());
     }
 
     private static String upper(String text) {
