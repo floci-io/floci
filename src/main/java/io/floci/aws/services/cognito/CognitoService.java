@@ -1619,7 +1619,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
-            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, hasSecret(stored));
+            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, ClientSecrets.has(stored));
             UserPoolClient settings = requestedClientSettings(
                     clientName != null ? clientName : stored.getClientName(),
                     Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
@@ -1755,10 +1755,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("InvalidParameterException",
                     "Client Secret is required to set EnablePropagateAdditionalUserContextData as true", 400);
         }
-    }
-
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null || !client.getUserPoolClientSecrets().isEmpty();
     }
 
     /** The name and every field {@link #updateUserPoolClient} sets. */
@@ -6064,8 +6060,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         // Authenticate the caller before disclosing configuration state: a confidential client must
         // present a valid secret first, matching AWS which validates identity ahead of feature checks.
-        String secret = client.getClientSecret();
-        if (secret != null && !secret.isBlank() && !secret.equals(clientSecret)) {
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
             throw new AwsException("UnauthorizedException", "Invalid client secret", 403);
         }
 
@@ -6518,16 +6513,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (clientSecret == null || clientSecret.isBlank()) {
             throw new AwsException("InvalidClientException", "Client secret is required", 400);
         }
-        for (UserPoolClientSecret userPoolClientSecret : client.getUserPoolClientSecrets()) {
-            if (clientSecret.equals(userPoolClientSecret.getClientSecretValue())) {
-                return;
-            }
+        if (!ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
         }
-        // for "legacy" clients
-        if (expectedSecret != null && expectedSecret.equals(clientSecret)) {
-            return;
-        }
-        throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
     }
 
     private void validateClientAllowsClientCredentials(UserPoolClient client) {
