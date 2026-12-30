@@ -10743,13 +10743,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .sorted()
                 .forEach(az -> entries.add(new VpcEndpointDnsEntry(name + "-" + az + "." + domain, hostedZoneId)));
         if (endpoint.isPrivateDnsEnabled() && !serviceToken.startsWith("vpce-svc-")) {
-            String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-            if (!privateName.isEmpty()) {
-                entries.add(new VpcEndpointDnsEntry(privateName + "." + region + "." + dnsSuffix,
-                        privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
+            String privateName = awsServicePrivateDnsName(endpoint.getServiceName(), region);
+            if (privateName != null) {
+                entries.add(new VpcEndpointDnsEntry(privateName, privateDnsHostedZoneId(endpoint.getVpcEndpointId())));
             }
         }
         return entries;
+    }
+
+    /**
+     * The private DNS name of the interface endpoints of an AWS service, such as
+     * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for
+     * the services AWS serves no private name for. DescribeVpcEndpoints reports it as the private
+     * DnsEntry and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
+     */
+    static String awsServicePrivateDnsName(String serviceName, String region) {
+        String serviceToken = endpointServiceToken(serviceName, region);
+        String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
+        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {
