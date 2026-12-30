@@ -320,6 +320,30 @@ public final class Pagination {
     }
 
     /**
+     * Reads an optional page size from the raw query, rejecting a present but blank value.
+     * The query name and parse field may differ where a service's existing error uses a different spelling.
+     */
+    public static Integer parseQueryMaxResults(UriInfo uriInfo, String queryName, String field, String errorCode) {
+        String value = rawQueryToken(uriInfo, queryName);
+        if (value != null && value.isBlank()) {
+            throw new AwsException(errorCode, queryName + " must be an integer.", 400);
+        }
+        return parseMaxResults(value, field, errorCode);
+    }
+
+    /**
+     * Encodes nullable scope parts without collisions between null, empty or delimiter-containing values.
+     * The prefix and separator let callers preserve their existing opaque cursor format.
+     */
+    public static String lengthPrefixedScope(String prefix, String separator, String... parts) {
+        StringBuilder scope = new StringBuilder(prefix);
+        for (String part : parts) {
+            scope.append(separator).append(part == null ? "-1:" : part.length() + ":" + part);
+        }
+        return scope.toString();
+    }
+
+    /**
      * True when {@code token} decodes to a cursor that starts with {@code prefix}, for callers that
      * need to tell a token they issued under another scope from one that is not theirs at all.
      */

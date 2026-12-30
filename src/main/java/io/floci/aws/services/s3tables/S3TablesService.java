@@ -275,12 +275,8 @@ public class S3TablesService {
 
     /** Length-prefixed scope parts distinguish absent filters from a prefix with the same spelling. */
     private String listingScope(String operation, String region, String tableBucketArn, String prefix) {
-        StringBuilder scope = new StringBuilder("s3tables:").append(operation);
-        String[] parts = {regionResolver.getAccountId(), region, tableBucketArn, prefix};
-        for (String part : parts) {
-            scope.append(':').append(part == null ? "-1:" : part.length() + ":" + part);
-        }
-        return scope.toString();
+        return Pagination.lengthPrefixedScope("s3tables:" + operation, ":",
+                regionResolver.getAccountId(), region, tableBucketArn, prefix);
     }
 
     public synchronized void deleteNamespace(String tableBucketArn, String namespaceName, String region) {

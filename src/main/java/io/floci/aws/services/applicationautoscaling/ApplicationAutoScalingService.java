@@ -1193,16 +1193,9 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     private static String pageNamespace(List<String> filters, String... fields) {
-        StringBuilder namespace = new StringBuilder();
-        for (String field : fields) {
-            namespace.append(field == null ? "-1:" : field.length() + ":" + field);
-        }
         List<String> normalized = filters == null ? List.of() : filters.stream().distinct().sorted().toList();
-        namespace.append(normalized.size()).append(':');
-        for (String filter : normalized) {
-            namespace.append(filter.length()).append(':').append(filter);
-        }
-        return namespace.toString();
+        String namespace = Pagination.lengthPrefixedScope("", "", fields) + normalized.size() + ":";
+        return Pagination.lengthPrefixedScope(namespace, "", normalized.toArray(String[]::new));
     }
 
     private static String targetKey(String region, String serviceNamespace, String resourceId,

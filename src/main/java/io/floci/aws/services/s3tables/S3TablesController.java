@@ -58,7 +58,8 @@ public class S3TablesController {
     public Response listTableBuckets(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                      @QueryParam("prefix") String prefix) {
         PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
-                listingPageSize(uriInfo, "maxBuckets"), Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                Pagination.parseQueryMaxResults(uriInfo, "maxBuckets", "maxBuckets", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         List<Map<String, Object>> buckets = page.items().stream().map(this::bucketRepresentation).toList();
         Map<String, Object> response = new LinkedHashMap<>();
@@ -192,7 +193,8 @@ public class S3TablesController {
                                    @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
         PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
-                listingPageSize(uriInfo, "maxNamespaces"), Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                Pagination.parseQueryMaxResults(uriInfo, "maxNamespaces", "maxNamespaces", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
                 region(headers));
         List<Map<String, Object>> namespaces = page.items().stream()
                 .map(namespace -> namespaceSummary(arn, namespace)).toList();
@@ -438,14 +440,6 @@ public class S3TablesController {
     }
 
     /** Unlike an absent parameter, an explicitly blank page size is not an integer. */
-    private static Integer listingPageSize(UriInfo uriInfo, String field) {
-        String value = Pagination.rawQueryToken(uriInfo, field);
-        if (value != null && value.isBlank()) {
-            throw new AwsException("BadRequestException", field + " must be an integer.", 400);
-        }
-        return Pagination.parseMaxResults(value, field, "BadRequestException");
-    }
-
     private String region(HttpHeaders headers) { return regionResolver.resolveRegion(headers); }
     private String decode(String value) { return value == null ? null : URLDecoder.decode(value, StandardCharsets.UTF_8); }
     private String string(Map<String, Object> value, String key) { return value == null ? null : (String) value.get(key); }
