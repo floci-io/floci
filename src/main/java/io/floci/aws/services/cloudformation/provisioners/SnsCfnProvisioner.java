@@ -388,7 +388,6 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         return true;
     }
 
-    /** Subscribes the endpoints of the inline subscriptions the update removed again, each under a new ARN. */
     private void restoreSubscriptionAttribute(String subscriptionArn, String name, String value, String region) {
         if ("FilterPolicy".equals(name)) {
             snsService.restoreSubscriptionFilterPolicy(subscriptionArn, value, region);
@@ -397,6 +396,7 @@ public class SnsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /** Subscribes the endpoints of the inline subscriptions the update removed again, each under a new ARN. */
     private void resubscribe(StackResource resource, JsonNode snapshot) {
         for (JsonNode removed : snapshot.path("removedSubscriptions")) {
             SnsService.SubscriptionCreation creation = snsService.subscribeWithStatus(

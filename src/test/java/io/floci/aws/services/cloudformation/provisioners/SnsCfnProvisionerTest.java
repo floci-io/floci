@@ -1,13 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -31,6 +34,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -1092,6 +1096,37 @@ class SnsCfnProvisionerTest {
         verify(sns).restoreSubscriptionFilterPolicy("arn:prior", "", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
         assertEquals(Map.of("Arn", "arn:prior"), resource.getAttributes());
+    }
+
+    @Test
+    void subscriptionRollbackRestoresLegacyFilterFromBeforeValidation() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.effectiveBaseUrl()).thenReturn("http://localhost:4566");
+        SnsService liveService = new SnsService(new InMemoryStorageFactory("000000000000"), config,
+                new RegionResolver(REGION, "000000000000"), null, null, null, MAPPER, null, null);
+        SnsCfnProvisioner liveProvisioner = new SnsCfnProvisioner(liveService);
+        String topic = liveService.createTopic("legacy-filter", null, null, REGION).getTopicArn();
+        String endpoint = "arn:aws:sqs:us-east-1:000000000000:legacy-filter";
+        Subscription stored = liveService.subscribe(topic, "sqs", endpoint, REGION, Map.of());
+        String arn = stored.getSubscriptionArn();
+        // Simulate a persisted policy from a release before match-type validation was introduced.
+        String legacy = "{\"color\":[{\"unknown\":\"blue\"}]}";
+        stored.getAttributes().put("FilterPolicy", legacy);
+        assertEquals(legacy, liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Sub");
+        resource.setResourceType("AWS::SNS::Subscription");
+        resource.setPhysicalId(arn);
+        resource.setAttributes(new HashMap<>(Map.of("Arn", arn)));
+        ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000", "my-stack", arn,
+                event -> { }, null);
+        liveProvisioner.provision(resource, props("""
+                {"TopicArn":"%s","Protocol":"sqs","Endpoint":"%s","FilterPolicy":{"color":["red"]}}
+                """.formatted(topic, endpoint)), update);
+        assertEquals("{\"color\":[\"red\"]}", liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        assertTrue(liveProvisioner.rollbackUpdate(resource));
+        assertEquals(legacy, liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
+        assertThrows(AwsException.class, () -> liveService.setSubscriptionAttribute(arn, "FilterPolicy", legacy, REGION));
     }
 
     private static StackResource existingSubscription() {

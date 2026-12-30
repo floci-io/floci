@@ -19,6 +19,7 @@ import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.StarWildcard;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -2289,7 +2290,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
                             if (exclusion != null && exclusion.isObject()) {
                                 for (String name : exclusion.propertyNames()) {
                                     if (!NESTED_EXCLUSION_MATCH_TYPES.contains(name)) {
-                                        throw invalidFilterPolicy(parameter, "Unrecognized match type " + name);
+                                        throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
                                     }
                                 }
                             }
@@ -2302,7 +2303,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static void requireKnownMatchType(String name, String parameter) {
         if (!RESERVED_POLICY_KEYWORDS.contains(name) || "$or".equals(name)) {
-            throw invalidFilterPolicy(parameter, "Unrecognized match type " + name);
+            throw invalidFilterPolicy(parameter, "Unrecognized match type " + XmlBuilder.cleaned(name));
         }
     }
 
