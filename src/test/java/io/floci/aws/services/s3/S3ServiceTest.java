@@ -21,6 +21,7 @@ import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.aws.services.s3.model.WebsiteRoutingRule;
 import io.floci.core.storage.HybridStorage;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Assumptions;
@@ -1753,7 +1754,7 @@ class S3ServiceTest {
         s3Service.createBucket("plain", "us-east-1");
 
         assertInstanceOf(S3Service.WebsiteResolution.NotAWebsite.class,
-                s3Service.resolveWebsiteError("plain", UNSIGNED, 404));
+                s3Service.resolveWebsiteError("plain", "missing", UNSIGNED, 404));
     }
 
     @Test
@@ -1764,10 +1765,25 @@ class S3ServiceTest {
         // 403 keeps its status; everything else collapses to 404, matching S3.
         assertEquals(403,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", UNSIGNED, 403)).status());
+                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 403)).status());
         assertEquals(404,
                 assertInstanceOf(S3Service.WebsiteResolution.ErrorDocument.class,
-                        s3Service.resolveWebsiteError("site", UNSIGNED, 500)).status());
+                        s3Service.resolveWebsiteError("site", "missing", UNSIGNED, 500)).status());
+    }
+
+    @Test
+    void routingRuleWinsOverTheRedirectLocationOfTheObject() {
+        s3Service.createBucket("site", "us-east-1");
+        s3Service.putObject("site", "old/page.html", "x".getBytes(), "text/html", null,
+                new PutObjectOptions().withWebsiteRedirectLocation("/elsewhere.html"));
+        WebsiteRoutingRule rule = new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("old/", null),
+                new WebsiteRoutingRule.Redirect(null, null, "new/", null, null));
+        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
+        configuration.setRoutingRules(List.of(rule));
+        s3Service.putBucketWebsite("site", configuration);
+
+        assertEquals(new S3Service.WebsiteResolution.RedirectByRule(rule),
+                s3Service.resolveWebsiteRequest("site", "old/page.html", false, UNSIGNED));
     }
 
     @Test
@@ -1879,6 +1895,24 @@ class S3ServiceTest {
         Bucket reloaded = mapper.readValue(mapper.writeValueAsString(bucket), Bucket.class);
         assertEquals("<Id>a</Id>", reloaded.getAnalyticsConfigurations().get("a"));
         assertEquals("<Id>i</Id>", reloaded.getInventoryConfigurations().get("i"));
+    }
+
+    @Test
+    void websiteRoutingRulesSurviveAJacksonRoundTrip() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
+        WebsiteConfiguration configuration = new WebsiteConfiguration("index.html", null);
+        configuration.setRoutingRules(List.of(
+                new WebsiteRoutingRule(new WebsiteRoutingRule.Condition("docs/", "404"),
+                        new WebsiteRoutingRule.Redirect("https", "example.com", "documents/", null, "302")),
+                new WebsiteRoutingRule(null, new WebsiteRoutingRule.Redirect(null, null, null, "a.html", null))));
+        Bucket bucket = new Bucket("persisted-website");
+        bucket.setWebsiteConfiguration(configuration);
+
+        Bucket reloaded = mapper.readValue(mapper.writeValueAsString(bucket), Bucket.class);
+
+        assertEquals(configuration.getRoutingRules(), reloaded.getWebsiteConfiguration().getRoutingRules());
     }
 
     @Test
