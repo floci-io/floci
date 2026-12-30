@@ -616,6 +616,35 @@ class RedshiftServerlessJsonHandlerTest {
     }
 
     @Test
+    void indefiniteSnapshotRetentionIsReturnedOnCreateGetAndList() {
+        create("retention-handler-ns");
+        for (String name : List.of("default-retention", "explicit-retention", "finite-retention")) {
+            ObjectNode createRequest = request("snapshotName", name);
+            createRequest.put("namespaceName", "retention-handler-ns");
+            if ("explicit-retention".equals(name)) {
+                createRequest.put("retentionPeriod", -1);
+            } else if ("finite-retention".equals(name)) {
+                createRequest.put("retentionPeriod", 30);
+            }
+            int expected = "finite-retention".equals(name) ? 30 : -1;
+            JsonNode created = body(handler.handle("CreateSnapshot", createRequest, REGION)).get("snapshot");
+            assertEquals(expected, created.path("snapshotRetentionPeriod").asInt());
+            JsonNode fetched = body(handler.handle("GetSnapshot", request("snapshotName", name), REGION))
+                    .get("snapshot");
+            assertEquals(expected, fetched.path("snapshotRetentionPeriod").asInt());
+            assertEquals(expected == -1, fetched.path("snapshotRemainingDays").isMissingNode());
+        }
+
+        JsonNode listed = body(handler.handle("ListSnapshots", request("namespaceName", "retention-handler-ns"),
+                REGION)).get("snapshots");
+        assertEquals(3, listed.size());
+        for (JsonNode snapshot : listed) {
+            int expected = "finite-retention".equals(snapshot.path("snapshotName").asString()) ? 30 : -1;
+            assertEquals(expected, snapshot.path("snapshotRetentionPeriod").asInt());
+        }
+    }
+
+    @Test
     void updateSnapshotReturnsTheUpdatedSnapshotAndRejectsABadRetention() {
         create("upd-handler-ns");
         body(handler.handle("CreateSnapshot",
@@ -630,7 +659,8 @@ class RedshiftServerlessJsonHandlerTest {
 
         JsonNode indefinite = body(handler.handle("UpdateSnapshot",
                 parse("{\"snapshotName\":\"upd-handler\",\"retentionPeriod\":-1}"), REGION)).get("snapshot");
-        assertTrue(indefinite.path("snapshotRetentionPeriod").isMissingNode());
+        assertEquals(-1, indefinite.path("snapshotRetentionPeriod").asInt());
+        assertTrue(indefinite.path("snapshotRemainingDays").isMissingNode());
 
         assertEquals(400, handler.handle("UpdateSnapshot",
                 parse("{\"snapshotName\":\"upd-handler\",\"retentionPeriod\":0}"), REGION).getStatus());
