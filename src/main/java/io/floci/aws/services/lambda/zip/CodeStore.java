@@ -3,7 +3,6 @@ package io.floci.aws.services.lambda.zip;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.storage.MemoryRunDirectory;
-import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -50,8 +49,7 @@ public class CodeStore {
 
     /** Whether the records of functions and layers are in memory. */
     public static boolean inMemory(EmulatorConfig config) {
-        return StorageSettings.MEMORY.equals(config.storage().services().lambda().mode()
-                .orElseGet(() -> config.storage().mode()));
+        return MemoryRunDirectory.inMemory(config, config.storage().services().lambda().mode());
     }
 
     public CodeStore(Path codePath) {

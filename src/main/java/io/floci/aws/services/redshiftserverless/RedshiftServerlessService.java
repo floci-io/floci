@@ -24,7 +24,6 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.Priority;
@@ -664,9 +663,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
      */
     private Path readDumpDir(String accountId, String region, String stored) {
-        Path own = dumpDir(accountId, region);
-        return Paths.get(stored).toAbsolutePath().normalize().startsWith(own) ? own
-                : dumpRoot(false).resolve(accountId).resolve(region).normalize();
+        Path kept = dumpRoot(false).resolve(accountId).resolve(region).normalize();
+        return MemoryRunDirectory.readFrom(dumpDir(accountId, region), kept,
+                Paths.get(stored).toAbsolutePath().normalize()::startsWith);
     }
 
     private Path dumpRoot(boolean inMemory) {
@@ -675,7 +674,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
     }
 
     private boolean inMemory() {
-        return StorageSettings.MEMORY.equals(config.storage().mode());
+        return MemoryRunDirectory.inMemory(config, Optional.empty());
     }
 
     private Path dumpFileOf(String snapshotName, String region) {

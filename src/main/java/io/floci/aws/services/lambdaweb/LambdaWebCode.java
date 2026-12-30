@@ -157,12 +157,8 @@ public class LambdaWebCode {
 
     /** Where the code of the revision is: for one of a seeded record in memory mode, where another run kept it. */
     Path file(String accountId, String region, String functionName, String revisionId) {
-        Path own = ownFile(accountId, region, functionName, revisionId);
-        if (!inMemory || Files.exists(own)) {
-            return own;
-        }
-        Path seed = functionDir(codePath.resolve(ROOT), accountId, region, functionName).resolve(zipName(revisionId));
-        return Files.exists(seed) ? seed : own;
+        Path kept = functionDir(codePath.resolve(ROOT), accountId, region, functionName).resolve(zipName(revisionId));
+        return MemoryRunDirectory.readFrom(ownFile(accountId, region, functionName, revisionId), kept, Files::exists);
     }
 
     private Path ownFile(String accountId, String region, String functionName, String revisionId) {

@@ -175,8 +175,9 @@ of them can have the same directory. What a [seeded record](shared-core.md) name
 | Redshift, Redshift Serverless | `FLOCI_STORAGE_PERSISTENT_PATH` | Dumps of snapshots |
 | Timestream for InfluxDB | `FLOCI_STORAGE_PERSISTENT_PATH` | Backups |
 
-The next run in `memory` mode uses the directory again, but does not clean up all the files in it. You can delete
-`@memory` while no Floci in `memory` mode runs.
+The next run in `memory` mode uses the directory again, but does not clean up all the files in it. Where Floci cannot
+lock a numbered directory, for example on a filesystem without file locks, it logs a warning and uses one with a random
+name, which no later run uses again. You can delete `@memory` while no Floci in `memory` mode runs.
 
 ## Recommended Profiles
 

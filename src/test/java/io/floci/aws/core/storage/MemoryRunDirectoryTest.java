@@ -14,6 +14,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 class MemoryRunDirectoryTest {
@@ -62,10 +63,26 @@ class MemoryRunDirectoryTest {
         }
     }
 
+    // Catches: two runs that can lock nothing, as on a filesystem without locks, writing to one directory.
+    @Test
+    void aRunThatCanLockNothingHasADirectoryNoOtherRunHas(@TempDir Path directory) throws IOException {
+        Path all = directory.resolve("@memory");
+        Files.createDirectories(all.resolve("1.lock"));
+
+        Path own = MemoryRunDirectory.of(directory, true);
+        assertEquals(own, MemoryRunDirectory.of(directory, true));
+        new MemoryRunDirectory().release(new ShutdownEvent());
+        Path next = MemoryRunDirectory.of(directory, true);
+
+        assertEquals(all, own.getParent());
+        assertNotEquals(all.resolve("1"), own);
+        assertNotEquals(own, next);
+    }
+
     @Test
     void aPathThatHoldsNoDirectoryIsNoReasonToFail(@TempDir Path directory) throws IOException {
         Path file = Files.createFile(directory.resolve("file"));
 
-        assertEquals(file.resolve("@memory/1"), MemoryRunDirectory.of(file, true));
+        assertEquals(file.resolve("@memory"), MemoryRunDirectory.of(file, true).getParent());
     }
 }

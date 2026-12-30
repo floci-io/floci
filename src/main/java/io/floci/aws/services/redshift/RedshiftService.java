@@ -47,7 +47,6 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.StorageJson;
-import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -2135,14 +2134,13 @@ public class RedshiftService implements ManagedSecretRotator {
      * run keeps in {@code <persistentPath>/redshift-dumps/<accountId>}.
      */
     private Path readDumpDir(String accountId, String storedPath) {
-        Path own = accountDumpDir(accountId);
-        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(own) ? own
-                : accountDumpDir(false, accountId);
+        Path stored = Paths.get(storedPath).toAbsolutePath().normalize();
+        return MemoryRunDirectory.readFrom(accountDumpDir(accountId), accountDumpDir(false, accountId),
+                stored::startsWith);
     }
 
     private boolean inMemory() {
-        return StorageSettings.MEMORY.equals(config.storage().services().redshift().mode()
-                .orElseGet(() -> config.storage().mode()));
+        return MemoryRunDirectory.inMemory(config, config.storage().services().redshift().mode());
     }
 
     private Path accountDumpDir(boolean inMemory, String accountId) {

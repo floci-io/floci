@@ -13,7 +13,6 @@ import io.floci.core.docker.ContainerDetector;
 import io.floci.core.docker.ContainerExec;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.docker.RetryingTarCopier;
-import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -31,6 +30,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
@@ -338,8 +338,8 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
 
     /** Where to read the backup from: in memory mode a seeded record names files that another run keeps. */
     private Path readDirectory(String backupId) {
-        Path own = backupDirectory(inMemory());
-        return Files.exists(own.resolve(backupId + ".tar")) ? own : backupDirectory(false);
+        return MemoryRunDirectory.readFrom(backupDirectory(inMemory()), backupDirectory(false),
+                own -> Files.exists(own.resolve(backupId + ".tar")));
     }
 
     private static Path backups(Path directory) {
@@ -347,7 +347,7 @@ public class TimestreamInfluxDbContainerManager implements ContainerTeardown {
     }
 
     private boolean inMemory() {
-        return StorageSettings.MEMORY.equals(config.storage().mode());
+        return MemoryRunDirectory.inMemory(config, Optional.empty());
     }
 
     private void copyFromContainer(String containerId, String containerPath, Path target) throws IOException {
