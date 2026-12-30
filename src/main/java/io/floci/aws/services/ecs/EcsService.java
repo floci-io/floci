@@ -193,6 +193,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private Map<String, Integer> latestRevisions = new ConcurrentHashMap<>();
     // taskArn → EcsTask
     private final Map<String, EcsTask> tasks = new ConcurrentHashMap<>();
+    // Reset hides the task from ECS, but a retained handle can still hold its network.
+    private final Map<String, EcsTask> resetNetworkCleanupTasks = new ConcurrentHashMap<>();
     // taskArn → EcsTaskHandle (running containers or pending resource cleanup)
     private final Map<String, EcsTaskHandle> taskHandles = new ConcurrentHashMap<>();
     // taskArn → the Docker stop the task stopper is running for that task, until the stop has landed.
@@ -548,21 +550,38 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             } catch (Exception e) {
                 LOG.warnv("Failed to stop ECS task {0} on shutdown: {1}", taskArn, e.getMessage());
             } finally {
-                if (claimed.hasTaskVolumes()) {
+                EcsTask task = taskForCleanup(taskArn);
+                boolean networkPending = task != null && task.getNetworkInterfaceId() != null
+                        && (!claimed.allContainersRemoved() || claimed.isNamespaceHelperPending());
+                if (claimed.hasTaskVolumes() || networkPending) {
                     taskHandles.put(taskArn, claimed);
                     shutdownCleanupTasks.add(taskArn);
+                } else {
+                    shutdownCleanupTasks.remove(taskArn);
                 }
             }
         }
         // Task state is memory-only, so an ENI left behind here would outlive every task that
         // could claim it and reload from EC2's store as an orphan on the next start.
         for (EcsTask task : tasks.values()) {
-            try {
-                containerManager.releaseTaskNetwork(task, taskRegion(task));
-            } catch (Exception e) {
-                LOG.warnv("Failed to release the ENI of ECS task {0} on shutdown: {1}",
-                        task.getTaskArn(), e.getMessage());
+            releaseTaskNetworkOnShutdown(task);
+        }
+        // A second reset may finish cleanup of tasks hidden by the first reset.
+        for (EcsTask task : resetNetworkCleanupTasks.values()) {
+            String taskArn = task.getTaskArn();
+            RequestScopes.runAs(taskAccountId(taskArn), () -> releaseTaskNetworkOnShutdown(task));
+            if (!taskHandles.containsKey(taskArn) && !taskStops.containsKey(taskArn)) {
+                resetNetworkCleanupTasks.remove(taskArn, task);
             }
+        }
+    }
+
+    private void releaseTaskNetworkOnShutdown(EcsTask task) {
+        try {
+            containerManager.releaseTaskNetwork(task, taskRegion(task));
+        } catch (Exception e) {
+            LOG.warnv("Failed to release the ENI of ECS task {0} on shutdown: {1}",
+                    task.getTaskArn(), e.getMessage());
         }
     }
 
@@ -589,6 +608,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // wipes CloudWatch, so the Container Insights samples it held must be written again.
         launchFailures.clear();
         publishedInsights.clear();
+        // Pending handles can still have DNS ownership that prevents releasing the task's ENI.
+        // Keep their network metadata out of the API-visible task map until cleanup succeeds.
+        tasks.forEach((taskArn, task) -> {
+            if (task.getNetworkInterfaceId() != null && taskHandles.containsKey(taskArn)) {
+                resetNetworkCleanupTasks.put(taskArn, task);
+            }
+        });
+        tasks.clear();
+        containerInstances.clear();
         taskSets.clear();
         scheduledTaskSetIds.clear();
         serviceDeployments.clear();
@@ -6437,7 +6465,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return regionResolver != null ? regionResolver.getDefaultRegion() : "us-east-1"; // partition-literal: reached only when constructed without a resolver (test constructors)
     }
 
+    private EcsTask taskForCleanup(String taskArn) {
+        EcsTask task = tasks.get(taskArn);
+        return task != null ? task : resetNetworkCleanupTasks.get(taskArn);
+    }
+
     private void reconcileStoppedTask(String taskArn) {
+        if (taskStops.containsKey(taskArn)) {
+            return; // an interrupted teardown may still have a stop landing for this task
+        }
         EcsTaskHandle claimed = taskHandles.remove(taskArn);
         if (claimed == null) {
             return;
@@ -6445,7 +6481,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
         try {
             containerManager.stopTaskAndCollectExitCodes(claimed);
-            EcsTask task = tasks.get(taskArn);
+            EcsTask task = taskForCleanup(taskArn);
             if (task != null) {
                 containerManager.releaseTaskNetwork(task, taskRegion(task));
             }
@@ -6462,6 +6498,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             taskHandles.put(taskArn, handle);
         } else {
             shutdownCleanupTasks.remove(taskArn);
+            resetNetworkCleanupTasks.remove(taskArn);
         }
     }
 
