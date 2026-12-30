@@ -2959,8 +2959,8 @@ public class DynamoDbService implements AccountPurgeable {
 
     private void requireTransactionsSupported(List<JsonNode> transactItems, String region) {
         for (JsonNode transactItem : transactItems) {
-            JsonNode action = transactItem.has("Get") ? transactItem.get("Get") : transactTarget(transactItem);
-            if (action != null && findTableForItemCall(JsonNodes.asText(action.path("TableName")), region)
+            JsonNode target = transactTarget(transactItem);
+            if (target != null && findTableForItemCall(JsonNodes.asText(target.path("TableName")), region)
                     .filter(TableDefinition::isStronglyConsistent).isPresent()) {
                 throw DynamoDbUpdateTableChecks.unsupportedWithStrongConsistency("transactions");
             }
@@ -2968,29 +2968,13 @@ public class DynamoDbService implements AccountPurgeable {
     }
 
     private TransactParticipant resolveParticipant(JsonNode transactItem, String region) {
-        JsonNode target;
-        boolean isPut = false;
-        if (transactItem.has("Put")) {
-            target = transactItem.get("Put");
-            isPut = true;
-        } else if (transactItem.has("Delete")) {
-            target = transactItem.get("Delete");
-        } else if (transactItem.has("Update")) {
-            target = transactItem.get("Update");
-        } else if (transactItem.has("ConditionCheck")) {
-            target = transactItem.get("ConditionCheck");
-        } else if (transactItem.has("Get")) {
-            target = transactItem.get("Get");
-        } else {
-            return null;
-        }
-
-        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
-        JsonNode keyOrItem = isPut ? target.get("Item") : target.get("Key");
+        JsonNode target = transactTarget(transactItem);
+        JsonNode keyOrItem = target == null ? null : target.get(transactItem.has("Put") ? "Item" : "Key");
         if (keyOrItem == null) {
             return null;
         }
 
+        String tableName = canonicalTableName(region, JsonNodes.asText(target.path("TableName")));
         String storageKey = regionKey(region, tableName);
         TableDefinition table = requireActiveTable(storageKey);
         String itemKey = buildItemKey(table, keyOrItem);
@@ -3040,7 +3024,8 @@ public class DynamoDbService implements AccountPurgeable {
         return transactItem.has("Put") ? transactItem.get("Put")
                 : transactItem.has("Update") ? transactItem.get("Update")
                 : transactItem.has("Delete") ? transactItem.get("Delete")
-                : transactItem.get("ConditionCheck");
+                : transactItem.has("ConditionCheck") ? transactItem.get("ConditionCheck")
+                : transactItem.get("Get");
     }
 
     private void validateTransactMember(JsonNode transactItem, String region) {
