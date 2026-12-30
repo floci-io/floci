@@ -67,7 +67,8 @@ class RequestHostTest {
         assertNull(RequestHost.of(Mockito.mock(HttpServerRequest.class)));
     }
 
-    // host [ ":" port ], RFC 3986, section 3.2. The RFC allows a port without digits, which stays on the host here.
+    // host [ ":" port ], RFC 3986, section 3.2. The RFC allows a port without digits and an empty host, which are
+    // left as they are here.
     @ParameterizedTest
     @CsvSource({
             "a.test, a.test",
@@ -76,6 +77,7 @@ class RequestHostTest {
             "[::1], [::1]",
             "[::1]:4566, [::1]",
             "a.test:, a.test:",
+            ":80, :80",
             "a.test:x, a.test:x",
             "a.test:45x6, a.test:45x6"
     })

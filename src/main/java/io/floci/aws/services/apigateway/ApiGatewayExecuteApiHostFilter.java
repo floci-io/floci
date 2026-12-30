@@ -363,7 +363,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
             return null;
         }
 
-        Matcher matcher = EXECUTE_API_PREFIX.matcher(stripPort(host));
+        Matcher matcher = EXECUTE_API_PREFIX.matcher(RequestHost.withoutPort(host));
         if (!matcher.matches()) {
             return null;
         }
@@ -403,17 +403,6 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
      */
     private static boolean isConnectionsManagementPath(String path) {
         return path != null && (path.contains("/@connections") || path.contains("/%40connections"));
-    }
-
-    private static String stripPort(String host) {
-        int colonIndex = host.lastIndexOf(':');
-        if (colonIndex > 0) {
-            String port = host.substring(colonIndex + 1);
-            if (!port.isEmpty() && port.chars().allMatch(Character::isDigit)) {
-                return host.substring(0, colonIndex);
-            }
-        }
-        return host;
     }
 
     private static String stripLeadingSlash(String path) {

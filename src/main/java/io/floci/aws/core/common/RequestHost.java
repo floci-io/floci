@@ -43,10 +43,10 @@ public final class RequestHost {
         return authority != null ? authority.toString() : null;
     }
 
-    /** {@code host} without a {@code :<digits>} at its end, and unchanged when it has none. */
+    /** {@code host} without a {@code :<digits>} at its end, and unchanged when it has none or nothing before it. */
     public static String withoutPort(String host) {
         int colon = host.lastIndexOf(':');
-        if (colon < 0 || colon == host.length() - 1) {
+        if (colon <= 0 || colon == host.length() - 1) {
             return host;
         }
         for (int i = colon + 1; i < host.length(); i++) {
