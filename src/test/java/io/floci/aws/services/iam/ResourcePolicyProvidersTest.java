@@ -22,6 +22,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class ResourcePolicyProvidersTest {
@@ -152,8 +153,11 @@ class ResourcePolicyProvidersTest {
 
         assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
                 ResourcePolicyDecision.NEUTRAL, SESSION, "kms:Decrypt", KEY, context, null));
+        verify(providers).iterator();
+
         assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, ResourcePolicyProviders.withGrants(providers, evaluator,
                 ResourcePolicyDecision.NEUTRAL, SESSION, "kms:Decrypt", KEY, context, null));
+        verify(providers, times(2)).iterator();
 
         InOrder order = inOrder(kms, second);
         order.verify(kms).refuses(KEY, "kms:Decrypt", ACCOUNT);
@@ -164,8 +168,7 @@ class ResourcePolicyProvidersTest {
         order.verify(second).decidedByGrants(KEY, "kms:Decrypt", ACCOUNT);
         order.verify(kms).refuses(KEY, "kms:Decrypt", ACCOUNT);
         order.verify(second).refuses(KEY, "kms:Decrypt", ACCOUNT);
-        order.verifyNoMoreInteractions();
-        verify(providers, times(2)).iterator();
+        verifyNoMoreInteractions(kms, second);
     }
 
     @Test
