@@ -2,8 +2,8 @@
   "_source": {
     "page": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html#attribute-key",
     "fetcher": "tools/aws/fetch_ec2_attribute_key.py",
-    "retrieved": "2026-12-19",
-    "note": "The section's sentences on the ec2:Attribute key, copied as they stand, with what each names: the property an object the key supports holds its value in, the object it cannot be used with, and each example's key and the property it reads."
+    "retrieved": "2026-12-29",
+    "note": "The section's sentences on the ec2:Attribute key, copied as they stand, with what each names: the property an object the key supports holds its value in, the object it cannot be used with, and each example's key, the property it reads and its policy, as the page gives it."
   },
   "key": "ec2:Attribute",
   "definition": "The ec2:Attribute condition key can be used for conditions that filter access by an attribute of a resource.",
@@ -23,14 +23,47 @@
       "property": "Description",
       "action": "ModifyImageAttribute",
       "kind": "object",
-      "sentence": "the following policy uses the ec2:Attribute/Description condition key to filter access by the complex Description object of the ModifyImageAttribute API action."
+      "sentence": "the following policy uses the ec2:Attribute/Description condition key to filter access by the complex Description object of the ModifyImageAttribute API action.",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": "ec2:ModifyImageAttribute",
+            "Resource": "arn:aws:ec2:us-east-1::image/ami-*",
+            "Condition": {
+              "StringEquals": {
+                "ec2:Attribute/Description": [
+                  "Production",
+                  "Development"
+                ]
+              }
+            }
+          }
+        ]
+      }
     },
     {
       "key": "ec2:Attribute",
       "property": "Attribute",
       "action": "ModifyImageAttribute",
       "kind": "primitive",
-      "sentence": "The following example policy uses the ec2:Attribute condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action."
+      "sentence": "The following example policy uses the ec2:Attribute condition key to filter access by the primitive Attribute property of the ModifyImageAttribute API action.",
+      "policy": {
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Deny",
+            "Action": "ec2:ModifyImageAttribute",
+            "Resource": "arn:aws:ec2:us-east-1::image/ami-*",
+            "Condition": {
+              "StringEquals": {
+                "ec2:Attribute": "Description"
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }
