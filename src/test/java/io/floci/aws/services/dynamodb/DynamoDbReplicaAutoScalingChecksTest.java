@@ -8,6 +8,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -96,9 +97,23 @@ class DynamoDbReplicaAutoScalingChecksTest {
                 refusal("{W:{\"AutoScalingRoleArn\":\"\\u0001\"}}"));
     }
 
+    @Test
+    void aTargetHasToBeANumber() {
+        JsonNode request = json("{W:OK}");
+        ((ObjectNode) request.at("/ProvisionedWriteCapacityAutoScalingUpdate/ScalingPolicyUpdate"
+                + "/TargetTrackingScalingPolicyConfiguration")).put("TargetValue", Double.NaN);
+
+        assertEquals("Failed to update settings for global table with name: ‘Orders’: Parameter 'TargetValue' must be "
+                + "between 10.0 and 90.0.", refusal(request));
+    }
+
     private static String refusal(String request) {
+        return refusal(json(request));
+    }
+
+    private static String refusal(JsonNode request) {
         AwsException refused = assertThrows(AwsException.class,
-                () -> DynamoDbReplicaAutoScalingChecks.requireValid("Orders", json(request)));
+                () -> DynamoDbReplicaAutoScalingChecks.requireValid("Orders", request));
         assertEquals("ValidationException", refused.getErrorCode());
         return refused.getMessage();
     }

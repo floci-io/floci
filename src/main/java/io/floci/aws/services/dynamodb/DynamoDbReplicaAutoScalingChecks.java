@@ -214,7 +214,8 @@ final class DynamoDbReplicaAutoScalingChecks {
         if (target <= 0) {
             throw failure(": Parameter 'TargetValue' must be greater than 0.");
         }
-        if (target < 10 || 90 < target) {
+        // False for NaN too, which a CBOR request can hold.
+        if (!(10 <= target && target <= 90)) {
             throw failure(": Parameter 'TargetValue' must be between 10.0 and 90.0.");
         }
     }
