@@ -17,6 +17,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.StripedLocks;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlCharacters;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -844,7 +845,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                         requested = String.valueOf(parseMaxMessageSize(requested));
                     }
                     if (storedValue != null && !storedValue.equals(requested)) {
-                        throw queueExistsWithOther("attribute " + entry.getKey());
+                        throw queueExistsWithOther("attribute " + XmlBuilder.cleaned(entry.getKey()));
                     }
                 }
             }

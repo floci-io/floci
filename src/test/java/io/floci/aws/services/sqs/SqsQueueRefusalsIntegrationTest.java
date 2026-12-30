@@ -1,7 +1,9 @@
 package io.floci.aws.services.sqs;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -85,6 +87,31 @@ class SqsQueueRefusalsIntegrationTest {
     }
 
     @Test
+    void aRefusedTagKeyWithAControlCharacterLeavesTheXmlReadable() {
+        url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
+
+        query("TagQueue", "QueueUrl", url, "Tag.1.Key", "Aws:te\u0001am", "Tag.1.Value", "x")
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+            .body("ErrorResponse.Error.Message",
+                    equalTo("Invalid System Tag: Aws:te\uFFFDam must be prefixed with \"aws:\" in lowercase."));
+
+        assertEquals(Map.of(), tags());
+    }
+
+    @Test
+    void aDifferingAttributeNameWithAControlCharacterLeavesTheXmlReadable() {
+        url = query("CreateQueue", "QueueName", name, "Attribute.1.Name", "te\u0001am", "Attribute.1.Value", "a")
+            .statusCode(200)
+            .extract().path("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        query("CreateQueue", "QueueName", name, "Attribute.1.Name", "te\u0001am", "Attribute.1.Value", "b")
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("QueueAlreadyExists"))
+            .body("ErrorResponse.Error.Message", equalTo(EXISTS + "attribute te\uFFFDam"));
+    }
+
+    @Test
     void anUntagWithAKeyNoTagCanHaveRemovesNothing() {
         Map<String, String> tags = Map.of("team", "a");
         url = sqs.createQueue(r -> r.queueName(name).tags(tags)).queueUrl();
@@ -146,6 +173,10 @@ class SqsQueueRefusalsIntegrationTest {
         sqs.setQueueAttributes(r -> r.queueUrl(url).attributes(high));
         assertEquals(high, attributes(QueueAttributeName.DEDUPLICATION_SCOPE,
                 QueueAttributeName.FIFO_THROUGHPUT_LIMIT));
+    }
+
+    private static ValidatableResponse query(String action, String... params) {
+        return QueryRequests.request("000000000000", "sqs", action, params).when().post("/").then();
     }
 
     private Map<String, String> tags() {

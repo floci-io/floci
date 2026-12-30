@@ -1,5 +1,6 @@
 package io.floci.aws.services.sqs;
 
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sqs.SqsService.InvalidParameterValueException;
 
 import java.util.HashSet;
@@ -60,7 +61,7 @@ final class SqsQueueTags {
             throw new InvalidParameterValueException("Caller is an end user and not allowed to mutate system tags");
         }
         if (key.regionMatches(true, 0, SYSTEM_PREFIX, 0, SYSTEM_PREFIX.length())) {
-            throw new InvalidParameterValueException("Invalid System Tag: " + key
+            throw new InvalidParameterValueException("Invalid System Tag: " + XmlBuilder.cleaned(key)
                     + " must be prefixed with \"aws:\" in lowercase.");
         }
     }
