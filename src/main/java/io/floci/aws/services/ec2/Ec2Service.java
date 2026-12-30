@@ -13053,31 +13053,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                 int iops, Integer throughput, boolean encrypted, String kmsKeyId,
                                 boolean deleteOnTermination) {}
 
-    /**
-     * The EBS volumes a launch creates, one per device: the AMI's block device mappings with the
-     * launch's own over them. A launch's entries "overwrite or merge with the block device mapping
-     * of the AMI" field by field, so an entry resizing a device the AMI maps keeps its snapshot,
-     * and the AMI itself is not changed. {@code NoDevice} keeps a device the AMI maps from being
-     * created, and an entry naming an instance store volume ({@code VirtualName}) takes its device
-     * over, but neither applies to the root device, which every launch has: such an entry for the
-     * root leaves the AMI's root as it maps it. An entry without an {@code Ebs} block creates
-     * nothing.
-     *
-     * <p>A volume takes its snapshot's size unless its entry names one, which may not be smaller.
-     * The root takes the AMI root's type, else {@code gp3}, and DeleteOnTermination defaults to
-     * true for every device the launch creates. Each device is the launch's merged one: an entry
-     * changing a template device's type keeps the template's IOPS and throughput, so a type taking
-     * them gets them (gp3 with IOPS changed to io1 launches io1 with those IOPS). RunInstances has
-     * held each device to {@link #requireLaunchableIopsAndThroughput} already; CreateFleet, Auto
-     * Scaling and CloudFormation launches have not, so IOPS are kept only for the types that take
-     * them and throughput only for gp3 and gp3a, for the root's type when its entry names none.
-     *
-     * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html">Add block device mappings to Amazon EC2 instance</a>
-     * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html">Preserve data when an instance is terminated</a>
-     */
-    private List<LaunchVolume> planLaunchVolumes(Image image, String rootDeviceName,
-                                                 List<LaunchTemplateData.BlockDeviceMapping> launchMappings,
-                                                 Function<String, Optional<Snapshot>> snapshot) {
+    /** The launch inputs over the AMI, including its implicit root, for CloudFormation update comparisons. */
+    public List<LaunchTemplateData.BlockDeviceMapping> instanceMappings(
+            String region, Instance instance, List<LaunchTemplateData.BlockDeviceMapping> mappings) {
+        Image image = findImageForCapture(region, instance.getImageId());
+        return mergedMappings(image, instance.getRootDeviceName(), mappings == null ? List.of() : mappings);
+    }
+
+    private static List<LaunchTemplateData.BlockDeviceMapping> mergedMappings(
+            Image image, String rootDeviceName, List<LaunchTemplateData.BlockDeviceMapping> launchMappings) {
         requireValidLaunchDevices(launchMappings);
         List<LaunchTemplateData.BlockDeviceMapping> amiMappings = new ArrayList<>();
         if (image != null && image.getBlockDeviceMappings() != null) {
@@ -13112,9 +13096,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             overrides.add(mapping);
         }
+        return LaunchTemplateData.BlockDeviceMapping.merge(amiMappings, overrides);
+    }
+
+    /**
+     * The EBS volumes a launch creates, one per device: the AMI's block device mappings with the
+     * launch's own over them. A launch's entries "overwrite or merge with the block device mapping
+     * of the AMI" field by field, so an entry resizing a device the AMI maps keeps its snapshot,
+     * and the AMI itself is not changed. {@code NoDevice} keeps a device the AMI maps from being
+     * created, and an entry naming an instance store volume ({@code VirtualName}) takes its device
+     * over, but neither applies to the root device, which every launch has: such an entry for the
+     * root leaves the AMI's root as it maps it. An entry without an {@code Ebs} block creates
+     * nothing.
+     *
+     * <p>A volume takes its snapshot's size unless its entry names one, which may not be smaller.
+     * The root takes the AMI root's type, else {@code gp3}, and DeleteOnTermination defaults to
+     * true for every device the launch creates. Each device is the launch's merged one: an entry
+     * changing a template device's type keeps the template's IOPS and throughput, so a type taking
+     * them gets them (gp3 with IOPS changed to io1 launches io1 with those IOPS). RunInstances has
+     * held each device to {@link #requireLaunchableIopsAndThroughput} already; CreateFleet, Auto
+     * Scaling and CloudFormation launches have not, so IOPS are kept only for the types that take
+     * them and throughput only for gp3 and gp3a, for the root's type when its entry names none.
+     *
+     * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html">Add block device mappings to Amazon EC2 instance</a>
+     * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html">Preserve data when an instance is terminated</a>
+     */
+    private List<LaunchVolume> planLaunchVolumes(Image image, String rootDeviceName,
+                                                 List<LaunchTemplateData.BlockDeviceMapping> launchMappings,
+                                                 Function<String, Optional<Snapshot>> snapshot) {
         List<LaunchVolume> planned = new ArrayList<>();
-        for (LaunchTemplateData.BlockDeviceMapping mapping
-                : LaunchTemplateData.BlockDeviceMapping.merge(amiMappings, overrides)) {
+        for (LaunchTemplateData.BlockDeviceMapping mapping : mergedMappings(image, rootDeviceName, launchMappings)) {
             boolean root = rootDeviceName.equals(mapping.getDeviceName());
             LaunchTemplateData.Ebs ebs = mapping.getEbs();
             if (!root && (mapping.getNoDevice() != null || mapping.namesInstanceStore() || ebs == null)) {
@@ -13184,7 +13195,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * a base's "/dev/xvdf", so that merging them over the base folds each entry into the device it
      * names. A renamed entry is a copy; the entries given are never changed.
      */
-    static List<LaunchTemplateData.BlockDeviceMapping> spelledAs(List<LaunchTemplateData.BlockDeviceMapping> base,
+    public static List<LaunchTemplateData.BlockDeviceMapping> spelledAs(List<LaunchTemplateData.BlockDeviceMapping> base,
                                                                  List<LaunchTemplateData.BlockDeviceMapping> entries) {
         Map<String, String> spellings = new HashMap<>();
         for (LaunchTemplateData.BlockDeviceMapping mapping : base) {

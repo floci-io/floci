@@ -114,14 +114,14 @@ class CloudFormationEc2InstanceIntegrationTest {
             String retained = null;
             try {
                 String id = CfnStackWaits.output(created, "InstanceId");
-                Volume original = dataVolume(client, id);
+                Volume original = dataVolume(attachedVolumes(client, id));
                 assertEquals(8, original.size());
                 assertTrue(original.attachments().getFirst().deleteOnTermination());
 
                 Stack updated = CfnStackWaits.updateStack(cfn, stackName, volumeStack(size, delete, false),
                         "UPDATE_COMPLETE");
                 String current = CfnStackWaits.output(updated, "InstanceId");
-                Volume volume = dataVolume(client, current);
+                Volume volume = dataVolume(attachedVolumes(client, current));
                 if (size != original.size()) {
                     assertNotEquals(id, current);
                     assertNotEquals(original.volumeId(), volume.volumeId());
@@ -138,7 +138,7 @@ class CloudFormationEc2InstanceIntegrationTest {
                 Stack rollback = CfnStackWaits.updateStack(cfn, stackName, volumeStack(8, true, true),
                         "UPDATE_ROLLBACK_COMPLETE");
                 assertEquals(current, CfnStackWaits.output(rollback, "InstanceId"));
-                Volume restored = dataVolume(client, current);
+                Volume restored = dataVolume(attachedVolumes(client, current));
                 assertEquals(volume.volumeId(), restored.volumeId());
                 assertEquals(delete, restored.attachments().getFirst().deleteOnTermination());
             } finally {
@@ -151,9 +151,44 @@ class CloudFormationEc2InstanceIntegrationTest {
         }
     }
 
-    private static Volume dataVolume(Ec2Client client, String id) {
-        return client.describeVolumes(r -> r.filters(f -> f.name("attachment.instance-id").values(id)))
-                .volumes().stream().filter(v -> "/dev/sdf".equals(v.attachments().getFirst().device()))
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", """
+            [{"DeviceName":"xvda","Ebs":{"DeleteOnTermination":false}}]"""})
+    void updateStackKeepsTheImplicitRootVolume(String mappings) {
+        String name = "cfn-ec2-root-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "ImageId":"ami-12345678","InstanceType":"t3.micro"%s
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            Stack created = CfnStackWaits.createStack(cfn, name, template.formatted(""), "CREATE_COMPLETE");
+            try {
+                String id = CfnStackWaits.output(created, "InstanceId");
+                Volume root = attachedVolumes(client, id).getFirst();
+                Stack changed = CfnStackWaits.updateStack(cfn, name,
+                        template.formatted(",\"BlockDeviceMappings\":" + mappings), "UPDATE_COMPLETE");
+                assertEquals(id, CfnStackWaits.output(changed, "InstanceId"));
+                Volume updated = attachedVolumes(client, id).getFirst();
+                assertEquals(root.volumeId(), updated.volumeId());
+                assertEquals("[]".equals(mappings), updated.attachments().getFirst().deleteOnTermination());
+
+                Stack cleared = CfnStackWaits.updateStack(cfn, name, template.formatted(""), "UPDATE_COMPLETE");
+                assertEquals(id, CfnStackWaits.output(cleared, "InstanceId"));
+                assertTrue(attachedVolumes(client, id).getFirst().attachments().getFirst().deleteOnTermination());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
+        }
+    }
+
+    private static List<Volume> attachedVolumes(Ec2Client client, String id) {
+        return client.describeVolumes(r -> r.filters(f -> f.name("attachment.instance-id").values(id))).volumes();
+    }
+
+    private static Volume dataVolume(List<Volume> volumes) {
+        return volumes.stream().filter(v -> "/dev/sdf".equals(v.attachments().getFirst().device()))
                 .findFirst().orElseThrow();
     }
 
@@ -172,12 +207,14 @@ class CloudFormationEc2InstanceIntegrationTest {
         String name = "cfn-ec2-devices-" + Long.toString(System.nanoTime(), 36);
         String template = """
                 {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
-                  "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"}%s,
+                  %s,
                   "BlockDeviceMappings":[
                     {"DeviceName":"/dev/sdf","Ebs":{"VolumeSize":45}},
                     {"DeviceName":"/dev/sdg","NoDevice":{}}]
                 }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
                 """;
+        String launch = """
+                "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"}""".formatted(name);
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
              Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
             client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(t -> t
@@ -187,24 +224,33 @@ class CloudFormationEc2InstanceIntegrationTest {
                             LaunchTemplateBlockDeviceMappingRequest.builder().deviceName("/dev/sdg")
                                     .ebs(e -> e.volumeSize(31).deleteOnTermination(true)).build())));
             try {
-                cfn.createStack(r -> r.stackName(name).templateBody(template.formatted(name, "")));
+                cfn.createStack(r -> r.stackName(name).templateBody(template.formatted(launch)));
                 try {
                     Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
                     String id = CfnStackWaits.output(stack, "InstanceId");
-                    List<Volume> volumes = client.describeVolumes(r -> r.filters(f -> f
-                            .name("attachment.instance-id").values(id))).volumes();
+                    List<Volume> volumes = attachedVolumes(client, id);
                     assertEquals(List.of("/dev/sdf", "/dev/xvda"), volumes.stream()
                             .map(v -> v.attachments().getFirst().device()).sorted().toList());
-                    Volume data = volumes.stream().filter(v -> "/dev/sdf".equals(v.attachments().getFirst().device()))
-                            .findFirst().orElseThrow();
+                    Volume data = dataVolume(volumes);
                     assertEquals(45, data.size());
                     assertEquals(VolumeType.GP2, data.volumeType());
 
                     Stack updated = CfnStackWaits.updateStack(cfn, name,
-                            template.formatted(name, ",\"InstanceType\":\"t3.small\""),
+                            template.formatted(launch + ",\"InstanceType\":\"t3.small\""),
                             "UPDATE_COMPLETE");
                     assertEquals(id, CfnStackWaits.output(updated, "InstanceId"));
-                    assertEquals(data.volumeId(), dataVolume(client, id).volumeId());
+                    assertEquals(data.volumeId(), dataVolume(attachedVolumes(client, id)).volumeId());
+
+                    String withoutTemplate = template.formatted("""
+                            "ImageId":"ami-12345678","InstanceType":"t3.small" """);
+                    Stack removed = CfnStackWaits.updateStack(cfn, name, withoutTemplate, "UPDATE_COMPLETE");
+                    String replacement = CfnStackWaits.output(removed, "InstanceId");
+                    assertNotEquals(id, replacement);
+                    assertEquals(45, dataVolume(attachedVolumes(client, replacement)).size());
+                    Stack added = CfnStackWaits.updateStack(cfn, name, template.formatted(launch), "UPDATE_COMPLETE");
+                    String restored = CfnStackWaits.output(added, "InstanceId");
+                    assertNotEquals(replacement, restored);
+                    assertEquals(VolumeType.GP2, dataVolume(attachedVolumes(client, restored)).volumeType());
                 } finally {
                     CfnStackWaits.deleteStack(cfn, name);
                 }

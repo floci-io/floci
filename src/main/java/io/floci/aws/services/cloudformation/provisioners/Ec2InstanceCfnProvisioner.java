@@ -59,6 +59,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // The MetadataOptions members declared last time, the instance's own or its launch template's, so
     // an update can return the ones it no longer declares to their launch defaults.
     private static final String DECLARED_METADATA_OPTIONS_ATTR = "__FlociDeclaredMetadataOptions";
+    // A launch template version can disappear or move ($Latest) before the next stack update.
+    private static final String DECLARED_MAPPINGS_ATTR = "__FlociDeclaredBlockDeviceMappings";
     // The tag keys the last deployment wrote, as Ec2Tags.recordKeys records them, so an update
     // removes only those and keeps a tag added outside the stack.
     static final String DECLARED_TAG_KEYS_ATTR = "__FlociDeclaredTagKeys";
@@ -109,18 +111,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
 
         // An instance may reference a LaunchTemplate for its config; fields the
         // properties don't set resolve from the template's data, as on AWS.
-        JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
-        String ltId = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateId"), null) : null;
-        String ltName = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateName"), null) : null;
-        // Only look one up when the property actually names a template. An Fn::If that selects
-        // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
-        // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
-        LaunchTemplateData ltData = null;
-        if (ltRef != null && ltRef.isObject() && (ltId != null || ltName != null)) {
-            // A LaunchTemplate the stack references but that does not resolve is a real error, as on
-            // AWS: let it fail the resource rather than silently launching with default config.
-            ltData = ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
-                    JsonNodes.asText(ltRef.path("Version"), null), false);
+        LaunchTemplateData ltData = launchTemplate(props, engine, region);
+        if (ltData != null) {
             if (imageId == null || imageId.isBlank()) {
                 imageId = ltData.getImageId();
             }
@@ -166,13 +158,12 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // like) reuses it. Launching unconditionally would leak the prior instance every update. A
         // changed LaunchTemplate reuses it too, where AWS replaces the instance: the change-set
         // preview and the template's own versioning would have to agree on that property first.
-        // What the template declares is reconciled in place instead, unless the ImageId or KeyName
-        // it supplies changed, which replaces the instance as above.
+        // Changes to the image, key or mappings it supplies follow the same rules as direct inputs.
         Instance prior = ctx.isUpdate() ? findInstance(region, ctx.priorPhysicalId()) : null;
         List<InstanceBlockDeviceMappingChange> mappingChanges = new ArrayList<>();
         if (prior != null && !createOnlyChanged(prior, imageId, subnetId, keyName)
                 && !declaredCreateOnlyChanged(attributesBefore, privateIpAddress, availabilityZone)
-                && canUpdateMappings(ctx, ltData, mappings, mappingChanges)) {
+                && canUpdateMappings(ctx, prior, attributesBefore.get(DECLARED_MAPPINGS_ATTR), mappings, mappingChanges)) {
             // A reused instance still has its mutable properties reconciled to the template rather
             // than left at their prior values; re-read it so the published attributes reflect them.
             LaunchTemplateData.MetadataOptions metadataOptionsToApply = Ec2CfnMetadataOptions.toApply(
@@ -185,13 +176,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                     userData, ctx.changes(INSTANCE, props).dropped().contains("UserData"));
             boolean tagsChanged = Ec2Tags.reconcileOwned(ec2Service, region, prior.getInstanceId(),
                     Ec2Tags.ownedKeys(r, DECLARED_TAG_KEYS_ATTR, ctx), desiredTags);
-            // A failed provision loses its rollback record. Undo attachment changes here if
-            // the profile fails. The metadata options were validated before any changes.
-            Map<String, Boolean> flagsBefore = mappingChanges.isEmpty() ? Map.of()
-                    : ec2Service.modifyInstanceBlockDeviceMappings(region, prior.getInstanceId(), mappingChanges);
+            Map<String, Boolean> flagsBefore = new HashMap<>();
             String profileBefore = prior.getIamInstanceProfileArn();
             boolean profileChange;
             try {
+                // A failed provision loses its rollback record. Keep each previous flag as we
+                // go in case a later volume has been detached or the profile change fails.
+                for (InstanceBlockDeviceMappingChange change : mappingChanges) {
+                    flagsBefore.putAll(ec2Service.modifyInstanceBlockDeviceMappings(
+                            region, prior.getInstanceId(), List.of(change)));
+                }
                 profileChange = reconcileIamInstanceProfile(region, prior, iamInstanceProfileArn,
                         attributesBefore.get(DECLARED_IAM_PROFILE_ATTR));
             } catch (RuntimeException failure) {
@@ -214,6 +208,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             r.setPhysicalId(current.getInstanceId());
             publishInstanceAttributes(r, current);
             storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+            putOrRemove(r, DECLARED_MAPPINGS_ATTR, ltData == null ? null : MAPPER.writeValueAsString(mappings));
             putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
             putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
             Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
@@ -260,9 +255,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         Instance launched = findInstance(region, instance.getInstanceId());
         publishInstanceAttributes(r, launched != null ? launched : instance);
         storeDeclaredCreateOnly(r, privateIpAddress, availabilityZone);
+        putOrRemove(r, DECLARED_MAPPINGS_ATTR, ltData == null ? null : MAPPER.writeValueAsString(mappings));
         putOrRemove(r, DECLARED_IAM_PROFILE_ATTR, iamInstanceProfileArn);
         putOrRemove(r, DECLARED_METADATA_OPTIONS_ATTR, Ec2CfnMetadataOptions.declaredMembers(metadataOptions));
         Ec2Tags.recordKeys(r, DECLARED_TAG_KEYS_ATTR, desiredTags);
+    }
+
+    private LaunchTemplateData launchTemplate(JsonNode props, CloudFormationTemplateEngine engine, String region) {
+        JsonNode ltRef = props != null ? engine.resolveNode(props.get("LaunchTemplate")) : null;
+        String ltId = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateId"), null) : null;
+        String ltName = ltRef != null ? JsonNodes.asText(ltRef.path("LaunchTemplateName"), null) : null;
+        // Only look one up when the property actually names a template. An Fn::If that selects
+        // AWS::NoValue resolves to an empty node here, which on AWS means the property is absent
+        // (launch without a template), so it must not turn into an InvalidLaunchTemplateId.NotFound.
+        if (ltRef != null && ltRef.isObject() && (ltId != null || ltName != null)) {
+            // A LaunchTemplate the stack references but that does not resolve is a real error, as on
+            // AWS: let it fail the resource rather than silently launching with default config.
+            return ec2Service.resolveLaunchTemplateData(region, ltId, ltName,
+                    JsonNodes.asText(ltRef.path("Version"), null), false);
+        }
+        return null;
     }
 
     private static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(
@@ -287,21 +299,23 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         return Ec2LaunchTemplateInputs.launchMappings(template, devices);
     }
 
-    private static boolean canUpdateMappings(ProvisionContext ctx, LaunchTemplateData template,
-                                             List<LaunchTemplateData.BlockDeviceMapping> mappings,
-                                             List<InstanceBlockDeviceMappingChange> changes) {
-        List<LaunchTemplateData.BlockDeviceMapping> before =
-                blockDeviceMappings(ctx.priorProperties(), ctx.priorEngine(), template);
-        if (before == null || mappings == null) {
-            return before == mappings;
+    private boolean canUpdateMappings(ProvisionContext ctx, Instance instance, String saved,
+                                      List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                                      List<InstanceBlockDeviceMappingChange> changes) {
+        List<LaunchTemplateData.BlockDeviceMapping> before = saved == null
+                ? blockDeviceMappings(ctx.priorProperties(), ctx.priorEngine(), ctx.previouslyDeclared("LaunchTemplate")
+                        ? launchTemplate(ctx.priorProperties(), ctx.priorEngine(), ctx.region()) : null)
+                : List.of(MAPPER.readValue(saved, LaunchTemplateData.BlockDeviceMapping[].class));
+        if ((before == null || before.isEmpty()) && (mappings == null || mappings.isEmpty())) {
+            return true;
         }
-        // DeviceName identifies the attachment, independent of list order. Compare the resolved
-        // launch inputs so inherited fields and EC2 defaults do not cause a replacement.
+        List<LaunchTemplateData.BlockDeviceMapping> prior = ec2Service.instanceMappings(ctx.region(), instance, before);
+        List<LaunchTemplateData.BlockDeviceMapping> desired = ec2Service.instanceMappings(ctx.region(), instance, mappings);
         Map<String, JsonNode> previous = new HashMap<>();
-        for (LaunchTemplateData.BlockDeviceMapping mapping : before) {
+        for (LaunchTemplateData.BlockDeviceMapping mapping : prior) {
             previous.put(mapping.getDeviceName(), MAPPER.valueToTree(mapping));
         }
-        for (LaunchTemplateData.BlockDeviceMapping mapping : mappings) {
+        for (LaunchTemplateData.BlockDeviceMapping mapping : Ec2Service.spelledAs(prior, desired)) {
             String device = mapping.getDeviceName();
             JsonNode old = previous.remove(device);
             if (old == null) {
