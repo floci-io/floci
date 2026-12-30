@@ -24,6 +24,8 @@ public final class DynamoDbTableNames {
 
     static final int MIN_NAME_LENGTH = 3;
     static final int MAX_NAME_LENGTH = 255;
+    static final String NAME_LENGTH_REFUSAL = "TableName must be at least " + MIN_NAME_LENGTH
+            + " characters long and at most " + MAX_NAME_LENGTH + " characters long";
 
     private DynamoDbTableNames() {}
 

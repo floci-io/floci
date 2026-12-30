@@ -2866,7 +2866,7 @@ public class NativeDynamoDbJsonHandler {
         } else if (sourceTableName.length() < DynamoDbTableNames.MIN_NAME_LENGTH
                 || DynamoDbTableNames.MAX_NAME_LENGTH < sourceTableName.length()) {
             throw new AwsException("ValidationException",
-                    "TableName must be at least 3 characters long and at most 255 characters long", 400);
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
         } else {
             source = new DynamoDbTableNames.ResolvedTableRef(sourceTableName, region);
         }
