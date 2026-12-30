@@ -816,6 +816,16 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
+     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
+     * the update did not create, so an update refuses a name {@code lookup} finds on the API.
+     */
+    static void requireStageNameFree(String description, String stageName, Supplier<?> lookup) {
+        if (stageName != null && findPrior(description, stageName, lookup) != null) {
+            throw new AwsException("ConflictException", "Stage already exists", 409);
+        }
+    }
+
+    /**
      * RestApiId is the one create-only property: a change to it replaces the authorizer, and any
      * other change patches the authorizer in place, which keeps its id for the methods that name it.
      */
@@ -1303,7 +1313,8 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
         }
         Location prior = ctx.isUpdate() ? locations(r).get(ctx.priorPhysicalId()) : null;
         if (ctx.isUpdate()) {
-            requireStageNameFree(region, apiId, stageName);
+            requireStageNameFree("API stage", stageName,
+                    () -> apiGatewayService.getStage(region, apiId, stageName));
         }
         Map<String, Object> req = new HashMap<>();
         req.put("stageName", stageName);
@@ -1481,17 +1492,6 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
                     value.isArray() ? "JSONArray" : "JSONObject");
         }
         return JsonNodes.asText(value);
-    }
-
-    /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one
-     * the update did not create, so an update refuses a name already on the API.
-     */
-    private void requireStageNameFree(String region, String apiId, String stageName) {
-        if (stageName != null && findPrior("API stage", stageName,
-                () -> apiGatewayService.getStage(region, apiId, stageName)) != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
-        }
     }
 
     /**

@@ -1261,23 +1261,13 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         } else {
             CfnPropertyTypes.requireText("StageName", stageName);
             if (replaces) {
-                requireStageNameFree(region, apiId, stageName);
+                ApiGatewayRestApiCfnProvisioner.requireStageNameFree("API Gateway V2 stage", stageName,
+                        () -> apiGatewayV2Service.getStage(region, apiId, stageName));
             }
             apiGatewayV2Service.createStage(region, apiId, req);
             r.setPhysicalId(stageName);
         }
         recordStageApi(r, ctx, apiId, replaces);
-    }
-
-    /**
-     * CreateStage here overwrites a stage of the same name, which would make a rollback delete one the update did
-     * not create, so an update refuses a name already on the API.
-     */
-    private void requireStageNameFree(String region, String apiId, String stageName) {
-        if (ApiGatewayRestApiCfnProvisioner.findPrior("API Gateway V2 stage", stageName,
-                () -> apiGatewayV2Service.getStage(region, apiId, stageName)) != null) {
-            throw new AwsException("ConflictException", "Stage already exists", 409);
-        }
     }
 
     private void recordStageApi(StackResource r, ProvisionContext ctx, String apiId, boolean replaces) {
