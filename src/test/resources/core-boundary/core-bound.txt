@@ -30,7 +30,6 @@ io.floci.aws.core.storage.*
 io.floci.aws.core.common.docker.*
 # Replaced by the floci-core deployment module's native registration rather than moved.
 !io.floci.aws.core.common.docker.DockerJavaNativeSupport
-io.floci.aws.core.common.ContainerTeardowns
 
 # DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer). AWS endpoint spoofing is
 # an AWS DnsSuffixSource (io.floci.aws.config.AwsEndpointSpoofingDnsSuffixSource) and stays here.
