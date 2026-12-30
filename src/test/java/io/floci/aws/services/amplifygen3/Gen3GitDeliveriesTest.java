@@ -9,6 +9,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.amplify.AmplifyJobStore;
 import io.floci.aws.services.amplify.AmplifySiteFiles;
 import io.floci.aws.services.amplify.BuildContainers;
+import io.floci.aws.services.amplify.RoleCredentials;
 import io.floci.aws.services.amplifygen3.Gen3GitProvider.GitProviderException;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias;
 import io.floci.aws.services.amplifygen3.model.Gen3Alias.Preview;
@@ -74,8 +75,8 @@ class Gen3GitDeliveriesTest {
     private final Gen3Deployments deployments = new Gen3Deployments(gen3, store, aliases,
             mock(Gen3Branches.class), mock(Gen3ApiKeys.class), mock(Gen3Migrations.class), site,
             mock(TlsCertificateManager.class), mock(Gen3SourceUploads.class), mock(Gen3Builder.class),
-            mock(BuildContainers.class), mock(Gen3Servers.class), mock(AmplifyJobStore.class), files, regions, clock,
-            workers::add);
+            mock(BuildContainers.class), mock(Gen3Servers.class), mock(Gen3SessionPolicies.class),
+            mock(RoleCredentials.class), mock(AmplifyJobStore.class), files, regions, clock, workers::add);
     private final Gen3GitDeliveries deliveries = new Gen3GitDeliveries(gen3, connections, store, deployments);
     private final Gen3GitWebhookController webhook = new Gen3GitWebhookController(connections, deliveries, MAPPER);
 

@@ -140,6 +140,36 @@ def _answers(*outcomes):
 URL = "https://pages.test/page"
 
 
+def test_a_page_is_asked_for_once_by_the_checks_that_share_a_directory(monkeypatch, tmp_path):
+    monkeypatch.setenv(vendored_sources.PAGES_VARIABLE, str(tmp_path / "pages"))
+    opener, asked = _answers(b"the page", b"as JSON", b"another")
+
+    assert [vendored_sources.fetch_bytes(URL, opener=opener) for _ in range(2)] == [b"the page"] * 2
+    # Another request for it may be answered otherwise.
+    assert vendored_sources.fetch_bytes(URL, headers={"Accept": "application/json"}, opener=opener) == b"as JSON"
+    assert vendored_sources.fetch_bytes(URL + "2", opener=opener) == b"another"
+    assert asked == [URL, URL, URL + "2"]
+    assert len(list((tmp_path / "pages").iterdir())) == 3
+
+
+def test_a_page_that_cannot_be_read_is_not_kept(monkeypatch, tmp_path):
+    monkeypatch.setenv(vendored_sources.PAGES_VARIABLE, str(tmp_path))
+    opener, asked = _answers(_refused(404), b"the page")
+
+    with pytest.raises(urllib.error.HTTPError):
+        vendored_sources.fetch_bytes(URL, opener=opener)
+    assert vendored_sources.fetch_bytes(URL, opener=opener) == b"the page"
+    assert asked == [URL, URL]
+
+
+def test_each_page_is_asked_for_when_no_directory_is_named(monkeypatch):
+    monkeypatch.delenv(vendored_sources.PAGES_VARIABLE, raising=False)
+    opener, asked = _answers(b"before", b"after")
+
+    assert [vendored_sources.fetch_bytes(URL, opener=opener) for _ in range(2)] == [b"before", b"after"]
+    assert asked == [URL, URL]
+
+
 def test_a_429_is_asked_again_after_the_seconds_its_retry_after_names():
     opener, asked = _answers(_refused(429, "3"), b"the page")
     slept: list[float] = []

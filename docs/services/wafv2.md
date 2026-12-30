@@ -64,6 +64,15 @@ they give, of either scope the request's Region reaches. A request naming a reso
 `aws:ResourceTag` condition reads the tags Floci keeps on the web ACL, IP set, regex pattern set or
 rule group.
 
+`AssociateWebACL`, `DisassociateWebACL`, `GetWebACLForResource` and `ListResourcesForWebACL` also need the
+action of the resource's own service that the AWS WAF Developer Guide lists for them, such as
+`cognito-idp:AssociateWebACL` on the user pool. Where the guide has an old and a new permission setting,
+either will do: `elasticloadbalancing:SetWebACL` or `elasticloadbalancing:CreateWebACLAssociation`. A web
+ACL for an [Amplify app](amplify.md) needs `wafv2:PutPermissionPolicy` and `wafv2:GetPermissionPolicy` on
+the web ACL too. Not checked, as the request does not name the resource: `wafv2:GetWebACL` for
+`GetWebACLForResource`, and what `ListResourcesForWebACL` needs on user pools, App Runner services and
+Verified Access instances.
+
 ## Scope
 
 WAF v2 resources are partitioned by `Scope`: `REGIONAL` (ALB, API Gateway, AppSync) or `CLOUDFRONT`. For `aws wafv2 get-web-acl` and `aws wafv2 get-rule-group`, use either `--arn` alone or `--name`, `--scope` and `--id` together. Commands such as `aws wafv2 get-permission-policy` take `--resource-arn` and do not accept `--scope`.

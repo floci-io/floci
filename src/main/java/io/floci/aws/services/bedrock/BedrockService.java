@@ -541,7 +541,7 @@ public class BedrockService implements ResourceProvider {
     }
 
     /** The inference profile Floci holds of an identifier, or empty for one naming none. */
-    Optional<InferenceProfileView> heldProfile(String identifier, String region) {
+    public Optional<InferenceProfileView> heldProfile(String identifier, String region) {
         try {
             return Optional.of(getInferenceProfile(identifier, region));
         } catch (AwsException expected) {

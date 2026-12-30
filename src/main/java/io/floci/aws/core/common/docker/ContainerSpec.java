@@ -17,6 +17,9 @@ import java.util.regex.Pattern;
  * Immutable specification for a Docker container to be created.
  * Use {@link ContainerBuilder} to construct instances of this record.
  *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
+ *
  * @param image Docker image name (required)
  * @param name Container name (optional, Docker generates one if null)
  * @param env Environment variables as "KEY=value" strings

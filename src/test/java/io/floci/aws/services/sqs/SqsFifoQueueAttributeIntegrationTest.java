@@ -2,6 +2,7 @@ package io.floci.aws.services.sqs;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,11 +10,13 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.THROUGHPUT_PAIR;
 import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.TYPE_CHANGE;
 import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
@@ -75,18 +78,72 @@ class SqsFifoQueueAttributeIntegrationTest {
     }
 
     @Test
+    void createQueueRefusesPerGroupThroughputWithQueueScope() {
+        String name = unique + ".fifo";
+        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> createQueue(name, Map.of(
+                QueueAttributeName.FIFO_QUEUE, "true",
+                QueueAttributeName.DEDUPLICATION_SCOPE, "queue",
+                QueueAttributeName.FIFO_THROUGHPUT_LIMIT, "perMessageGroupId")));
+        assertQueueAbsent(name);
+    }
+
+    @Test
+    void setQueueAttributesChecksTheResultingFifoThroughputSettings() {
+        String url = createFifoQueue();
+        QueueAttributeName scope = QueueAttributeName.DEDUPLICATION_SCOPE;
+        QueueAttributeName limit = QueueAttributeName.FIFO_THROUGHPUT_LIMIT;
+        sqs.setQueueAttributes(r -> r.queueUrl(url).attributes(Map.of(scope, "messageGroup")));
+        sqs.setQueueAttributes(r -> r.queueUrl(url).attributes(Map.of(limit, "perMessageGroupId")));
+
+        assertAwsError("InvalidAttributeValue", 400, THROUGHPUT_PAIR, () -> sqs.setQueueAttributes(r ->
+                r.queueUrl(url).attributes(Map.of(scope, "queue", QueueAttributeName.VISIBILITY_TIMEOUT, "7"))));
+        assertEquals(Map.of(scope, "messageGroup", limit, "perMessageGroupId", QueueAttributeName.VISIBILITY_TIMEOUT, "30"),
+                sqs.getQueueAttributes(r -> r.queueUrl(url).attributeNames(scope, limit, QueueAttributeName.VISIBILITY_TIMEOUT))
+                        .attributes());
+
+        Map<QueueAttributeName, String> normal = Map.of(scope, "queue", limit, "perQueue");
+        sqs.setQueueAttributes(r -> r.queueUrl(url).attributes(normal));
+        assertEquals(normal, sqs.getQueueAttributes(r -> r.queueUrl(url).attributeNames(scope, limit)).attributes());
+    }
+
+    @Test
+    void theJsonProtocolReportsTheSqsErrorTypeForInvalidThroughput() {
+        String body = """
+                {"QueueUrl":"%s","Attributes":{"FifoThroughputLimit":"perMessageGroupId"}}
+                """.formatted(createFifoQueue());
+        Response response = given()
+                .contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "AmazonSQS.SetQueueAttributes")
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .post("/");
+        assertEquals(400, response.statusCode());
+        assertEquals("InvalidAttributeValue;Sender", response.header("x-amzn-query-error"));
+        assertEquals("com.amazonaws.sqs#InvalidAttributeValue", response.jsonPath().getString("__type"));
+        assertEquals(THROUGHPUT_PAIR, response.jsonPath().getString("message"));
+    }
+
+    @Test
     void theQueryProtocolRefusesToMakeAFifoQueueStandard() {
+        assertQueryRefusal("FifoQueue", "false", TYPE_CHANGE);
+    }
+
+    @Test
+    void theQueryProtocolRefusesPerGroupThroughputWithDefaultScope() {
+        assertQueryRefusal("FifoThroughputLimit", "perMessageGroupId", THROUGHPUT_PAIR);
+    }
+
+    private void assertQueryRefusal(String name, String value, String message) {
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "SetQueueAttributes")
             .formParam("QueueUrl", createFifoQueue())
-            .formParam("Attribute.1.Name", "FifoQueue")
-            .formParam("Attribute.1.Value", "false")
+            .formParam("Attribute.1.Name", name)
+            .formParam("Attribute.1.Value", value)
         .when().post("/")
         .then()
             .statusCode(400)
             .body("ErrorResponse.Error.Code", equalTo("InvalidAttributeValue"))
-            .body("ErrorResponse.Error.Message", equalTo(TYPE_CHANGE));
+            .body("ErrorResponse.Error.Message", equalTo(message));
     }
 
     private String createFifoQueue() {

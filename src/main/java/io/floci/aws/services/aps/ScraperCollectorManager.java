@@ -1200,7 +1200,7 @@ public class ScraperCollectorManager implements ScraperCollectors, ContainerTear
         return () -> RequestScopes.callAs(accountId, region, () -> {
             Optional<String> refused = roleRefusal(accountId, region, scraper, sourceRoleArn, targetRoleArn);
             // Asked again at each refresh while refused, so not logged at info.
-            refused.ifPresent(reason -> LOG.debugv("AMP scraper {0} is not issued its roles' next sessions: {1}",
+            refused.ifPresent(reason -> LOG.debugv("AMP scraper {0} is not issued its roles'' next sessions: {1}",
                     scraper.getScraperId(), reason));
             return refused.isEmpty();
         });

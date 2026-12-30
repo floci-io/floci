@@ -2,9 +2,14 @@ package io.floci.aws.services.amplify;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.amplify.model.Job;
+import io.floci.aws.services.iam.IamAuthorizedActions;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.aws.services.s3.S3ConditionKeys;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.core.docker.RetryingTarCopier;
@@ -21,9 +26,11 @@ import java.io.UncheckedIOException;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLConnection;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -63,16 +70,19 @@ public class AmplifySiteFiles {
             "woff", "font/woff", "woff2", "font/woff2", "ttf", "font/ttf", "otf", "font/otf");
 
     private final S3Service s3Service;
+    private final ServiceCallAuthorizer authorizer;
     private final ZipExtractor zipExtractor;
     private final long maxBytes;
 
     @Inject
-    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor) {
-        this(s3Service, zipExtractor, MAX_BYTES);
+    AmplifySiteFiles(S3Service s3Service, ServiceCallAuthorizer authorizer, ZipExtractor zipExtractor) {
+        this(s3Service, authorizer, zipExtractor, MAX_BYTES);
     }
 
-    AmplifySiteFiles(S3Service s3Service, ZipExtractor zipExtractor, long maxBytes) {
+    AmplifySiteFiles(S3Service s3Service, ServiceCallAuthorizer authorizer, ZipExtractor zipExtractor,
+                     long maxBytes) {
         this.s3Service = s3Service;
+        this.authorizer = authorizer;
         this.zipExtractor = zipExtractor;
         this.maxBytes = maxBytes;
     }
@@ -133,6 +143,37 @@ public class AmplifySiteFiles {
     /** As {@link #exists}, and false for a bucket of another account, whose files are not the caller's to deploy. */
     boolean sourceExists(String bucket, String key) {
         return s3Service.ownsBucket(bucket) && exists(bucket, key);
+    }
+
+    /**
+     * Whether the policy of the bucket lets Amplify deploy a branch from {@code source}, a prefix when it ends in a
+     * slash: read its objects, and list a prefix. The guide's example policy (Amplify Hosting User Guide, "Creating a
+     * bucket policy to deploy a static website from S3 using the AWS SDKs") allows the listing on the objects of the
+     * prefix, with an empty {@code s3:prefix}, and names the branch by its URL-encoded ARN. A bucket that is not the
+     * caller's is not a source at all, whatever its policy says.
+     */
+    boolean mayRead(S3Location source, String branchArn, String accountId) {
+        if (!s3Service.ownsBucket(source.bucket())) {
+            return true;
+        }
+        String partition = s3Service.bucketPartition(source.bucket());
+        boolean prefix = source.key().isEmpty() || source.key().endsWith("/");
+        String object = S3ResourceArns.object(partition, source.bucket(),
+                prefix ? source.key() + AmplifyDeploymentService.INDEX : source.key());
+        String bucket = S3ResourceArns.bucket(partition, source.bucket());
+        String branch = URLEncoder.encode(branchArn, StandardCharsets.UTF_8);
+        return IamAuthorizedActions.grantedTo(AmplifyService.SERVICE, "s3").stream()
+                .filter(action -> prefix || S3ResourceArns.isOnObject(action))
+                .allMatch(action -> S3ResourceArns.isOnObject(action)
+                        ? allows(action, object, branch, accountId, Map.of())
+                        : allows(action, object, branch, accountId, S3ConditionKeys.listing(null))
+                        || allows(action, bucket, branch, accountId, S3ConditionKeys.listing(null)));
+    }
+
+    private boolean allows(String action, String resource, String branch, String accountId,
+                           Map<String, List<String>> keys) {
+        return authorizer.authorize(AmplifyService.SERVICE, action, resource, branch, accountId, keys)
+                == Decision.ALLOW;
     }
 
     private S3Location ownSource(Job job) throws IOException {

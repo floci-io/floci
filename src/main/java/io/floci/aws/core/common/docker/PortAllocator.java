@@ -24,6 +24,9 @@ import java.util.function.IntFunction;
  * the container starts, or that hand it out themselves (ECR, EC2, MSK and other range-based
  * managers). A binding that only needs some free port uses a dynamic port instead
  * ({@code ContainerBuilder.Builder#withDynamicPort}), which leaves the choice to the daemon.
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 @ApplicationScoped
 public class PortAllocator {
