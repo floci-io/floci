@@ -193,7 +193,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         JsonNode offer = find(region, id(request,"offerId"), "Offer");
         ObjectNode details = details(offer);
         JsonNode terms = details.has("OfferTerms") ? details.get("OfferTerms") : details.get("Terms");
-        return page("offerTerms", nodes(terms), request, 25, 25);
+        return page("offerTerms", nodes(terms), request, 10, 25);
     }
     public ObjectNode listFulfillmentOptions(JsonNode request,String region){
         validateRegion(region); JsonNode e=find(region,id(request,"productId"),"Product"); ObjectNode d=details(e);
@@ -212,7 +212,7 @@ public class MarketplaceDiscoveryService implements Resettable {
             }
             options.add(saas);
         }
-        return page("fulfillmentOptions", options, request, 50, 50);
+        return page("fulfillmentOptions", options, request, 25, 50);
     }
 
     public ObjectNode listPurchaseOptions(JsonNode request,String region){
@@ -229,7 +229,7 @@ public class MarketplaceDiscoveryService implements Resettable {
         }else if(type.contains("OfferSet")&&matchesPurchase(e,filters,region)){
             out.add(purchaseSummary(e,region));
         }}
-        return page("purchaseOptions",out,request,50,100);
+        return page("purchaseOptions",out,request,25,100);
     }
 
     public ObjectNode searchListings(JsonNode request,String region){
@@ -242,7 +242,7 @@ public class MarketplaceDiscoveryService implements Resettable {
             publicListing.remove(List.of("_deployedOnAws", "_numberOfProducts"));
             publicListings.add(publicListing);
         }
-        ObjectNode response = page("listingSummaries", publicListings, request, 20, 100);
+        ObjectNode response = page("listingSummaries", publicListings, request, 25, 100);
         response.put("totalResults", list.size());
         return response;
     }
