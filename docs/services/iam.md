@@ -5183,7 +5183,7 @@ floci populates:
   for Apache Flink for its applications, S3 Vectors for its vector buckets and indexes, Timestream for InfluxDB for its
   DB instances, DB clusters, parameter groups and backups, CloudTrail for its trails, Budgets for its budgets and budget
   actions, AWS FIS for its experiment templates, experiments and actions, CodePipeline for its pipelines, webhooks and
-  custom action types, DataSync for its agents, locations and tasks, Global Accelerator for its accelerators, listeners
+  custom action types, DataSync for its agents, locations, tasks and task executions, Global Accelerator for its accelerators, listeners
   and endpoint groups, EMR Serverless for its applications, job runs and sessions, EMR on EKS for its virtual clusters,
   job runs, managed endpoints, job templates and security configurations, Cost Explorer for its anomaly monitors and
   subscriptions, Security Hub for its hubs and configuration policies, Control Tower for its landing zones and enabled
