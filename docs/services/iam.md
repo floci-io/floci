@@ -5395,7 +5395,13 @@ floci populates:
   ("The ID of the environment to terminate") is checked on `environment/<application>/<name>` of the environment of
   that id, and so are the other requests taking an `EnvironmentId` beside an `EnvironmentName`. A name given names the
   environment, the id beside it read no more. Kinesis's `StreamId`, "Not Implemented. Reserved for future use", names
-  nothing.
+  nothing. So does a member whose documentation calls it an ID of what the name's own documentation says the name is
+  of, word for word, however the two are named: RDS's `RestoreDBInstanceToPointInTime` naming its source by
+  `SourceDbiResourceId` ("The resource ID of the source DB instance from which to restore") beside
+  `SourceDBInstanceIdentifier` ("The identifier of the source DB instance from which to restore") is checked on
+  `db:<identifier>` of the instance RDS holds of that resource ID, live or kept by its retained automated backup, and
+  on `db:*` where RDS holds none. A blank `SourceDBInstanceIdentifier` is not left out: the restore reads it as naming
+  a source, and refuses it beside a `SourceDbiResourceId`.
 - A member taking one type by its name or its ARN and another by its ARN alone: botocore documents
   `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` so ("You can use either the name or the Amazon Resource Name
   (ARN) to specify a DB cluster snapshot. However, you can use only the ARN to specify a DB snapshot."), so the restore
@@ -6376,9 +6382,10 @@ floci populates:
   instance."). A source the request names by its ARN in another Region is the one at that ARN, which the handler
   reads, and a snapshot kept before Floci kept a snapshot's IOPS, on a storage type carrying them, gives no
   `rds:Piops`, what it held not being known. A blank member is left out, as the handler reads it. A point-in-time
-  restore naming its source by `SourceDbiResourceId` carries none of them: no generated table yet ties a DB
-  instance's resource ID to the `db` it names. An instance restore from a Multi-AZ DB cluster snapshot carries none
-  either: Floci keeps no instance class, storage type or IOPS of a Multi-AZ DB cluster.
+  restore naming its source by `SourceDbiResourceId` takes them from the live instance RDS holds of that resource ID;
+  one whose instance is deleted, kept by its retained automated backup alone, carries none, Floci answering no record
+  of a deleted instance's ARN. An instance restore from a Multi-AZ DB cluster snapshot carries none either: Floci keeps
+  no instance class, storage type or IOPS of a Multi-AZ DB cluster.
   `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
   botocore's `DBInstance` they name, and botocore's sentences on what a restore or a read replica takes with the

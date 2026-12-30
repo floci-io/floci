@@ -112,6 +112,7 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.Strings.blankToNull;
 
@@ -2192,24 +2193,27 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String byId = request.sourceDbInstanceIdentifier();
         String byResourceId = request.sourceDbiResourceId();
         String byBackupsArn = request.sourceDbInstanceAutomatedBackupsArn();
-        int named = (isBlank(byId) ? 0 : 1) + (isBlank(byResourceId) ? 0 : 1) + (isBlank(byBackupsArn) ? 0 : 1);
+        // A member the request carries names a source even when blank, as IAM reads the request: a blank identifier
+        // names no instance, rather than leaving the source to the resource ID beside it.
+        int named = (isEmpty(byId) ? 0 : 1) + (isEmpty(byResourceId) ? 0 : 1) + (isEmpty(byBackupsArn) ? 0 : 1);
         if (named != 1) {
             throw new AwsException("InvalidParameterCombination",
                     "Specify exactly one of SourceDBInstanceIdentifier, SourceDbiResourceId and "
                     + "SourceDBInstanceAutomatedBackupsArn.", 400);
         }
-        if (!isBlank(byId)) {
+        if (!isEmpty(byId)) {
             return livePointInTimeSource(getDbInstance(byId, region), now);
         }
         DbInstanceAutomatedBackup backup = instanceBackupsIn(region).stream()
-                .filter(b -> isBlank(byResourceId)
+                .filter(b -> isEmpty(byResourceId)
                         ? byBackupsArn.equals(b.getDbInstanceAutomatedBackupsArn())
-                        : byResourceId.equalsIgnoreCase(b.getInstance().getDbiResourceId()))
+                        : holdsResourceId(b.getInstance(), byResourceId))
                 .findFirst()
                 .orElse(null);
-        if (backup == null && !isBlank(byResourceId)) {
+        if (backup == null && !isEmpty(byResourceId)) {
             // An instance without backups has no automated backup, but is still named by its ID.
-            DbInstance live = listDbInstancesByDbiResourceIds(List.of(byResourceId), region).stream()
+            DbInstance live = listDbInstances(null, region).stream()
+                    .filter(instance -> holdsResourceId(instance, byResourceId))
                     .findFirst()
                     .orElseThrow(() -> new AwsException("DBInstanceNotFound",
                             "DB instance with resource ID " + byResourceId + " not found.", 404));
@@ -2260,6 +2264,10 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     private static boolean isBlank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static boolean isEmpty(String value) {
+        return value == null || value.isEmpty();
     }
 
     // ── Automated backups ─────────────────────────────────────────────────────
@@ -3815,6 +3823,36 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return storedInRegion(instanceAutomatedBackups, arn.accountId(), arn.region()).stream()
                 .filter(backup -> backupsArn.equals(backup.getDbInstanceAutomatedBackupsArn()))
                 .map(DbInstanceAutomatedBackup::getInstance).filter(Objects::nonNull).findFirst();
+    }
+
+    /**
+     * The ARN of the caller's DB instance whose DbiResourceId is {@code resourceId}, as a point-in-time restore reads
+     * the source it names so ({@link #resolvePointInTimeSource}): a live instance of the Region, or the instance an
+     * automated backup kept there holds, retained after its deletion or replicated from another Region. Read as
+     * stored, without creating, migrating or changing a record. Empty where no instance holds it, or where more than
+     * one does.
+     */
+    public Optional<String> storedInstanceArnByResourceId(String resourceId, String region) {
+        if (isBlank(resourceId)) {
+            return Optional.empty();
+        }
+        String account = currentAccountId();
+        String effectiveRegion = effectiveRegion(region);
+        List<String> held = Stream.concat(storedInRegion(instances, account, effectiveRegion).stream(),
+                        storedInRegion(instanceAutomatedBackups, account, effectiveRegion).stream()
+                                .map(DbInstanceAutomatedBackup::getInstance))
+                .filter(instance -> holdsResourceId(instance, resourceId))
+                .map(DbInstance::getDbInstanceArn).filter(Objects::nonNull).distinct().toList();
+        return held.size() == 1 ? Optional.of(held.getFirst()) : Optional.empty();
+    }
+
+    /**
+     * Whether {@code instance} holds {@code resourceId} as its DbiResourceId, compared as a point-in-time restore
+     * compares the resource ID naming its source, whatever its case, both where the restore reads its source
+     * ({@link #resolvePointInTimeSource}) and where IAM finds it ({@link #storedInstanceArnByResourceId}).
+     */
+    private static boolean holdsResourceId(DbInstance instance, String resourceId) {
+        return instance != null && resourceId.equalsIgnoreCase(instance.getDbiResourceId());
     }
 
     /** Finds generated identities by the names supplied in the generated request-resource table. */
