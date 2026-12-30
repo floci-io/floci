@@ -1,6 +1,7 @@
 package io.floci.aws.services.ssoadmin;
 
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
@@ -388,7 +389,7 @@ class SsoPermissionSetRoleIntegrationTest {
         Role role = provisionedRole(target, name);
         IamRole stored = iamService.findRole(TARGET, role.roleName()).orElseThrow();
         stored.setIdentityCenterRole(false);
-        var provisionings = storageFactory.create("ssoadmin", "ssoadmin-permission-set-provisionings.json",
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin", "ssoadmin-permission-set-provisionings.json",
                 new TypeReference<Map<String, PermissionSetProvisioning>>() {});
         String key = permissionSet + "::" + TARGET;
         PermissionSetProvisioning current = provisionings.get(key).orElseThrow();
