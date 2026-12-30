@@ -4315,6 +4315,12 @@ public class DynamoDbService implements AccountPurgeable {
                 + tableName + "'", 400);
     }
 
+    private static AwsException invalidExportTime(boolean incrementalExport) {
+        return new AwsException("InvalidExportTimeException", incrementalExport
+                ? "Export period from time cannot be earlier than the Point in Time Recovery window"
+                : "Point in Time Recovery is not available for specified export time", 400);
+    }
+
     /**
      * The table a SourceTableArn names. AWS restores across regions only with an
      * SSESpecificationOverride, and treats an unknown region as another region.
@@ -5737,9 +5743,7 @@ public class DynamoDbService implements AccountPurgeable {
         if (readFrom != null
                 && readFrom.isBefore(pointInTimeRecovery.window(regionResolver.getAccountId(), storageKey,
                         withPointInTimeStart(storageKey, table)).earliest())) {
-            throw new AwsException("InvalidExportTimeException", incrementalExport
-                    ? "Export period from time cannot be earlier than the Point in Time Recovery window"
-                    : "Point in Time Recovery is not available for specified export time", 400);
+            throw invalidExportTime(incrementalExport);
         }
         Instant time = exportTime != null ? exportTime : startTime;
 
@@ -5779,9 +5783,7 @@ public class DynamoDbService implements AccountPurgeable {
                     : pointInTimeRecovery.itemsAt(regionResolver.getAccountId(), storageKey, liveItems, time,
                             (itemKey, read) -> withItemLock(storageKey, itemKey, read));
         } catch (DynamoDbPointInTimeRecovery.HistoryUnavailableException e) {
-            throw new AwsException("InvalidExportTimeException", incrementalExport
-                    ? "Export period from time cannot be earlier than the Point in Time Recovery window"
-                    : "Point in Time Recovery is not available for specified export time", 400);
+            throw invalidExportTime(incrementalExport);
         }
         if (exportStore != null) {
             exportStore.put(exportArn, desc);
