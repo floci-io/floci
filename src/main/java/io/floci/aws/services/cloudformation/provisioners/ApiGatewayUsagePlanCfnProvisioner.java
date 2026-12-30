@@ -174,12 +174,12 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     private static Map<String, Object> limitsRequest(JsonNode props, ProvisionContext ctx) {
         Map<String, Object> request = new HashMap<>();
         request.put("apiStages", apiStages(props, ctx));
-        JsonNode throttle = resolved(props, "Throttle", ctx);
+        JsonNode throttle = ctx.resolvedProperty(props, "Throttle");
         if (throttle != null) {
             CfnPropertyTypes.requireType("Throttle", throttle, JsonNodeType.OBJECT);
             request.put("throttle", throttle(throttle, ctx));
         }
-        JsonNode quota = resolved(props, "Quota", ctx);
+        JsonNode quota = ctx.resolvedProperty(props, "Quota");
         if (quota != null) {
             CfnPropertyTypes.requireType("Quota", quota, JsonNodeType.OBJECT);
             Map<String, Object> settings = new HashMap<>();
@@ -194,7 +194,7 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
     /** The template's ApiStages in template order, each with its per-method Throttle. */
     private static List<Map<String, Object>> apiStages(JsonNode props, ProvisionContext ctx) {
         List<Map<String, Object>> stages = new ArrayList<>();
-        JsonNode resolved = resolved(props, "ApiStages", ctx);
+        JsonNode resolved = ctx.resolvedProperty(props, "ApiStages");
         if (resolved == null) {
             return stages;
         }
@@ -232,18 +232,6 @@ public class ApiGatewayUsagePlanCfnProvisioner implements CfnResourceProvisioner
         putResolved(throttle, "burstLimit", settings.path("BurstLimit"), ctx);
         putResolved(throttle, "rateLimit", settings.path("RateLimit"), ctx);
         return throttle;
-    }
-
-    /**
-     * {@code props[name]} with its intrinsics resolved, or null when the template leaves it out,
-     * including through {@code AWS::NoValue}.
-     */
-    private static JsonNode resolved(JsonNode props, String name, ProvisionContext ctx) {
-        if (props == null || !props.has(name)) {
-            return null;
-        }
-        JsonNode node = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        return node == null || node.isNull() || node.isMissingNode() ? null : node;
     }
 
     /**

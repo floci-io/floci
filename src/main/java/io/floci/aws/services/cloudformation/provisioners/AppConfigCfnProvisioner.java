@@ -145,7 +145,7 @@ public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
         String applicationId = requiredText(ENVIRONMENT, props, "ApplicationId", 0, ctx);
         String name = requiredText(ENVIRONMENT, props, "Name", NAME_MAX_LENGTH, ctx);
         String description = optionalText(ENVIRONMENT, props, "Description", DESCRIPTION_MAX_LENGTH, ctx);
-        Object monitors = jsonValue(resolved(props, "Monitors", ctx));
+        Object monitors = jsonValue(ctx.resolvedProperty(props, "Monitors"));
         allowed(ENVIRONMENT, "DeletionProtectionCheck", text(props, "DeletionProtectionCheck", ctx),
                 DELETION_PROTECTION_CHECKS);
         ObjectNode createOnly = MAPPER.createObjectNode().put("ApplicationId", applicationId);
@@ -210,7 +210,7 @@ public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
     }
 
     private static Object validators(JsonNode props, ProvisionContext ctx) {
-        JsonNode validators = resolved(props, "Validators", ctx);
+        JsonNode validators = ctx.resolvedProperty(props, "Validators");
         if (validators == null) {
             return null;
         }
@@ -292,22 +292,11 @@ public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
     }
 
     /**
-     * The resolved property, or null when it is absent or {@code AWS::NoValue}, directly or as the
-     * {@code Fn::If} branch its condition chooses. Every other value is kept as resolved, so a blank
-     * string a parameter supplies is a value, as the same string written literally is. The stack
-     * engine already leaves such properties out before provisioning; omitting them here as well keeps
-     * the same answer for callers that hand over properties directly.
+     * The resolved property as text, or null when the template leaves it out. A blank string a parameter
+     * supplies is a value, as the same string written literally is.
      */
-    private static JsonNode resolved(JsonNode props, String name, ProvisionContext ctx) {
-        if (props == null || !props.has(name)) {
-            return null;
-        }
-        JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
-        return resolved == null || resolved.isNull() || resolved.isMissingNode() ? null : resolved;
-    }
-
     private static String text(JsonNode props, String name, ProvisionContext ctx) {
-        JsonNode value = resolved(props, name, ctx);
+        JsonNode value = ctx.resolvedProperty(props, name);
         return value == null ? null : JsonNodes.asText(value);
     }
 
@@ -352,7 +341,7 @@ public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
      * schema types it as a number, and a parameter supplies it as a string.
      */
     private static Integer minutes(JsonNode props, String name, ProvisionContext ctx) {
-        JsonNode value = resolved(props, name, ctx);
+        JsonNode value = ctx.resolvedProperty(props, name);
         if (value == null) {
             return null;
         }
@@ -367,7 +356,7 @@ public class AppConfigCfnProvisioner implements CfnSnapshotUndo {
 
     /** The percentage of targets per interval, from 1 to 100, as AppConfig takes it. */
     private static float growthFactor(JsonNode props, ProvisionContext ctx) {
-        JsonNode value = resolved(props, "GrowthFactor", ctx);
+        JsonNode value = ctx.resolvedProperty(props, "GrowthFactor");
         if (value == null) {
             throw new AwsException("ValidationError", STRATEGY + " requires GrowthFactor", 400);
         }
