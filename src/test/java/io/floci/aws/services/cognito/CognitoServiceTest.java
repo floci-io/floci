@@ -5045,8 +5045,9 @@ class CognitoServiceTest {
 
         AwsException ex = assertThrows(AwsException.class, () -> service.initiateAuth(
                 client.getClientId(), "USER_AUTH", Map.of("USERNAME", "alice")));
-        assertEquals("InvalidParameterException", ex.getErrorCode());
-        assertTrue(ex.getMessage().contains("SECRET_HASH"));
+        assertEquals("NotAuthorizedException", ex.getErrorCode());
+        assertEquals("Client " + client.getClientId() + " is configured with secret but SECRET_HASH was not received",
+                ex.getMessage());
     }
 
     @Test
@@ -6319,8 +6320,9 @@ class CognitoServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                         Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!")));
-        assertEquals("InvalidParameterException", ex.getErrorCode());
-        assertTrue(ex.getMessage().contains("SECRET_HASH"));
+        assertEquals("NotAuthorizedException", ex.getErrorCode());
+        assertEquals("Client " + client.getClientId() + " is configured with secret but SECRET_HASH was not received",
+                ex.getMessage());
     }
 
     @Test
@@ -6334,6 +6336,7 @@ class CognitoServiceTest {
                                 "PASSWORD", "Perm1234!",
                                 "SECRET_HASH", "wrong-hash")));
         assertEquals("NotAuthorizedException", ex.getErrorCode());
+        assertEquals("Unable to verify secret hash for client " + client.getClientId(), ex.getMessage());
     }
 
     @Test
