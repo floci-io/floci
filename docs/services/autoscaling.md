@@ -255,10 +255,21 @@ imply an atomic transaction spanning Auto Scaling and EC2 after a process crash.
 
 | Operation | Notes |
 |---|---|
-| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields, `StepScaling` with its step adjustments, or `TargetTrackingScaling` with predefined metric, target value, and estimated warmup; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
-| `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking configuration |
+| `PutScalingPolicy` | Creates or updates a policy: `SimpleScaling` fields, `StepScaling` with its step adjustments, `TargetTrackingScaling` with predefined metric, target value, and estimated warmup, or `PredictiveScaling` with its configuration; answers `PolicyARN` and an empty `Alarms` list, since Floci creates no CloudWatch alarm for a policy |
+| `DescribePolicies` | Lists policies filtered by group or policy name, including stored target tracking and predictive scaling configuration |
+| `GetPredictiveScalingForecast` | Returns the hourly load and capacity forecast of a predictive scaling policy, `NaN` for an hour with no forecast |
 | `ExecutePolicy` | Applies a simple or step policy to the group's desired capacity, within `MinSize` and `MaxSize`. `HonorCooldown` refuses a simple policy with `ScalingActivityInProgress` during the cooldown of the policy that last changed the capacity, or the group's default when it has none or something else did. A disabled policy is refused |
 | `DeletePolicy` | Removes the scaling policy named by ARN, or by name on the group `AutoScalingGroupName` names, in the request's region |
+
+Predictive scaling policies forecast but don't scale: `ForecastAndScale` changes no capacity. The forecast is made
+from the load metric's CloudWatch data at each request, as
+[Application Auto Scaling](applicationautoscaling.md) makes it, and its values are Floci's own because AWS does not
+publish how it forecasts. It needs 24 hours of data and reaches 48 hours ahead. Floci publishes no
+`AWS/EC2` metric for a group, so that data has to be put, with the dimension `AutoScalingGroupName`. A
+load metric given as a math expression has no values. `UpdateTime` is left out while every value is `NaN`. The rules the
+API reference only describes (one metric specification, a metric pair or a load and a scaling metric,
+`MaxCapacityBuffer` only with `IncreaseMaxCapacity`, the configuration only and always with the
+`PredictiveScaling` type) are refused in Floci's own words.
 
 ### Scheduled Actions
 

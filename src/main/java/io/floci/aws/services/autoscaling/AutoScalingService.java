@@ -6,6 +6,7 @@ import com.cronutils.parser.CronParser;
 import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +15,8 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.applicationautoscaling.PredictiveScalingValidator;
+import io.floci.aws.services.applicationautoscaling.model.PredictiveScalingConfiguration;
 import io.floci.aws.services.autoscaling.model.AsgInstance;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -48,7 +51,10 @@ import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -2352,6 +2358,7 @@ public class AutoScalingService implements PassedRoleLookup {
     // ── Scaling policies ───────────────────────────────────────────────────────
 
     private static final String SIMPLE_SCALING = "SimpleScaling";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> ADJUSTMENT_TYPES = List.of(ScalingAdjustments.PERCENT_CHANGE_IN_CAPACITY,
             ScalingAdjustments.CHANGE_IN_CAPACITY, ScalingAdjustments.EXACT_CAPACITY);
 
@@ -2361,7 +2368,7 @@ public class AutoScalingService implements PassedRoleLookup {
                                            Integer estimatedInstanceWarmup,
                                            ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration) {
         return putScalingPolicy(region, asgName, policyName, policyType, adjustmentType, scalingAdjustment, cooldown,
-                estimatedInstanceWarmup, targetTrackingConfiguration, ScalingPolicy.Steps.NONE);
+                estimatedInstanceWarmup, targetTrackingConfiguration, ScalingPolicy.Steps.NONE, null);
     }
 
     public ScalingPolicy putScalingPolicy(String region, String asgName, String policyName,
@@ -2369,9 +2376,12 @@ public class AutoScalingService implements PassedRoleLookup {
                                            Integer scalingAdjustment, Integer cooldown,
                                            Integer estimatedInstanceWarmup,
                                            ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration,
-                                           ScalingPolicy.Steps steps) {
+                                           ScalingPolicy.Steps steps,
+                                           PredictiveScalingConfiguration predictiveScaling) {
         requireGroup(region, asgName);
         requireKnownAdjustmentType(adjustmentType);
+        PredictiveScalingValidator.validate("PredictiveScaling".equals(policyType), predictiveScaling,
+                PredictiveScalingValidator.Api.EC2_AUTO_SCALING);
         for (int index = 0; index < steps.adjustments().size(); index++) {
             if (steps.adjustments().get(index).scalingAdjustment() == null) {
                 throw SmithyValidationErrors.validationError(SmithyValidationErrors.notNull(
@@ -2393,6 +2403,11 @@ public class AutoScalingService implements PassedRoleLookup {
             policy.setCooldown(cooldown);
             policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
             policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
+            if (predictiveScaling != null) {
+                policy.setPredictiveScalingConfiguration(withDefaults(predictiveScaling));
+                policy.setPredictiveSince(earlier != null && earlier.getPredictiveSince() != null
+                        ? earlier.getPredictiveSince() : Instant.now());
+            }
             policy.setStepAdjustments(new ArrayList<>(steps.adjustments()));
             policy.setMinAdjustmentMagnitude(steps.minAdjustmentMagnitude());
             policy.setMetricAggregationType(steps.metricAggregationType());
@@ -2446,6 +2461,41 @@ public class AutoScalingService implements PassedRoleLookup {
                     "At " + now + " a user request executed policy " + policy.getPolicyName()
                             + " changing the desired capacity from " + current + " to " + capacity + ".", "Successful");
         }
+    }
+
+    /** The two members whose defaults AWS reports. That of SchedulingBufferTime it leaves out. */
+    private static PredictiveScalingConfiguration withDefaults(PredictiveScalingConfiguration given) {
+        return new PredictiveScalingConfiguration(given.metricSpecifications(),
+                Objects.requireNonNullElse(given.mode(), "ForecastOnly"), given.schedulingBufferTime(),
+                Objects.requireNonNullElse(given.maxCapacityBreachBehavior(), "HonorMaxCapacity"),
+                given.maxCapacityBuffer());
+    }
+
+    /** Reads a {@code PredictiveScalingConfiguration} under the member names of the API, or null when there is none. */
+    public static PredictiveScalingConfiguration predictiveScalingConfiguration(JsonNode node) {
+        if (node == null || node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        try {
+            return MAPPER.convertValue(node, PredictiveScalingConfiguration.class);
+        } catch (IllegalArgumentException | JacksonException e) {
+            LOG.debugv(e, "Unreadable predictive scaling configuration");
+            throw new AwsException("ValidationError",
+                    "PredictiveScalingConfiguration has a value of the wrong type.", 400);
+        }
+    }
+
+    ScalingPolicy requirePredictivePolicy(String region, String asgName, String policyName) {
+        requireNamedGroup(region, asgName);
+        ScalingPolicy policy = policies.get(policyKey(region, asgName, policyName));
+        if (policy == null) {
+            throw new AwsException("ValidationError", "Policy " + policyName + " not found.", 400);
+        }
+        if (policy.getPredictiveScalingConfiguration() == null) {
+            throw new AwsException("ValidationError",
+                    "Policy " + policyName + " is not a predictive scaling policy.", 400);
+        }
+        return policy;
     }
 
     private static void requireKnownAdjustmentType(String adjustmentType) {
