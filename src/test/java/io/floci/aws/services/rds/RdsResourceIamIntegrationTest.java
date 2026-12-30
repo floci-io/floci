@@ -555,7 +555,7 @@ class RdsResourceIamIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void clusterSnapshotRestoresFindTheStoredSnapshotByNameOrArn(boolean useArn) {
+    void clusterSnapshotRestoresAreCheckedOnTheClusterSnapshotTheyNameByNameOrArn(boolean useArn) {
         String name = "iam-restore-" + UUID.randomUUID().toString().substring(0, 8);
         String restored = name + "-restored";
         String user = "restore-user-" + UUID.randomUUID();

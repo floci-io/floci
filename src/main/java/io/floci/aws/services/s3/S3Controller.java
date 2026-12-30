@@ -4521,9 +4521,9 @@ public class S3Controller {
                 || !s3Service.bucketExists(bucket)) {
             return;
         }
-        throw new AwsException("InvalidArgument",
+        throw S3ArgumentRefusals.invalidArgument(
                 versionId.isEmpty() ? "Version id cannot be the empty string" : "Invalid version id specified",
-                400, Map.of("ArgumentName", "versionId", "ArgumentValue", versionId));
+                "versionId", versionId);
     }
 
     /** A GET or HEAD that names a delete marker by its version id is refused instead of answered as a missing key. */
@@ -5319,23 +5319,21 @@ public class S3Controller {
         String mode = httpHeaders.getHeaderString("x-amz-object-lock-mode");
         String retainUntil = httpHeaders.getHeaderString("x-amz-object-lock-retain-until-date");
         if ((mode == null) != (retainUntil == null)) {
-            throw new AwsException("InvalidArgument",
-                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied", 400,
-                    Map.of("ArgumentName",
-                            mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date"));
+            throw S3ArgumentRefusals.invalidArgument(
+                    "x-amz-object-lock-retain-until-date and x-amz-object-lock-mode must both be supplied",
+                    mode == null ? "x-amz-object-lock-mode" : "x-amz-object-lock-retain-until-date", null);
         }
         if (mode != null && !"GOVERNANCE".equals(mode) && !"COMPLIANCE".equals(mode)) {
-            throw new AwsException("InvalidArgument", "Unknown wormMode directive.", 400,
-                    Map.of("ArgumentName", "x-amz-object-lock-mode", "ArgumentValue", mode));
+            throw S3ArgumentRefusals.invalidArgument("Unknown wormMode directive.", "x-amz-object-lock-mode", mode);
         }
         Instant retainUntilDate = null;
         if (retainUntil != null) {
             try {
                 retainUntilDate = Instant.parse(retainUntil);
             } catch (DateTimeParseException e) {
-                throw new AwsException("InvalidArgument",
-                        "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.", 400,
-                        Map.of("ArgumentName", "x-amz-object-lock-retain-until-date", "ArgumentValue", retainUntil));
+                throw S3ArgumentRefusals.invalidArgument(
+                        "The x-amz-object-lock-retain-until-date header must be an ISO 8601 timestamp.",
+                        "x-amz-object-lock-retain-until-date", retainUntil);
             }
         }
         return new ObjectLockHeaders(mode, retainUntilDate,

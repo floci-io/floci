@@ -1070,6 +1070,9 @@ class RdsServiceTest {
                 service.findStoredArn("target-group", List.of("one", "default"), "us-east-1"));
         assertEquals(Optional.of(two.getTargetGroupArn()),
                 service.findStoredArn("target-group", List.of("two", "default"), "us-east-1"));
+        assertEquals(Optional.of(one.getTargetGroupArn()),
+                service.findStoredArn("target-group", List.of("one"), "us-east-1"));
+        assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("one", "other"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("default"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("proxy", List.of("one"), "us-west-2"));
         assertEquals(Map.of("Owner", "team-a"), service.storedTags(proxy.getDbProxyArn()));

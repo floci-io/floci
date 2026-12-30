@@ -3789,8 +3789,161 @@ class LambdaServiceTest {
                 LambdaService.loggingSettings(fn));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"Role", "DeadLetterConfig"})
+    void weightedAliasRejectsIncompatiblePublishedVersions(String changedMember) {
+        String fn = "weighted-incompatible";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String matching = service.publishVersion(REGION, fn, "matching").getVersion();
+        Object changedValue = "Role".equals(changedMember)
+                ? "arn:aws:iam::000000000000:role/different-role"
+                : Map.of("TargetArn", "arn:aws:sqs:us-east-1:000000000000:dead-letters");
+        service.updateFunctionConfiguration(REGION, fn, Map.of(changedMember, changedValue));
+        String different = service.publishVersion(REGION, fn, "different").getVersion();
+
+        AwsException create = assertThrows(AwsException.class, () -> service.createAlias(
+                REGION, fn, "bad", first, null, Map.of(different, 0.5)));
+        assertEquals(400, create.getHttpStatus());
+        assertEquals("InvalidParameterValueException", create.getErrorCode());
+        assertTrue(service.listAliases(REGION, fn).isEmpty());
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, "original", Map.of(matching, 0.1));
+        String revision = alias.getRevisionId();
+        AwsException updateWeights = assertThrows(AwsException.class, () -> service.updateAlias(
+                REGION, fn, "live", null, "should not be saved", Map.of(different, 0.5)));
+        assertEquals(400, updateWeights.getHttpStatus());
+        AwsException updatePrimary = assertThrows(AwsException.class, () -> service.updateAlias(
+                REGION, fn, "live", different, "should not be saved", null));
+        assertEquals(400, updatePrimary.getHttpStatus());
+        LambdaAlias stored = service.getAlias(REGION, fn, "live");
+        assertEquals(first, stored.getFunctionVersion());
+        assertEquals(Map.of(matching, 0.1), stored.getRoutingConfig());
+        assertEquals("original", stored.getDescription());
+        assertEquals(revision, stored.getRevisionId());
+
+        // Clearing weighted routing permits a normal alias promotion even across role/DLQ changes.
+        LambdaAlias promoted = service.updateAlias(REGION, fn, "live", different, null, Map.of());
+        assertEquals(different, promoted.getFunctionVersion());
+        assertNull(promoted.getRoutingConfig());
+    }
+
+    @Test
+    void weightedAliasAcceptsMatchingConfiguredDeadLetterQueue() {
+        String fn = "weighted-same-dlq";
+        Map<String, Object> request = baseRequest(fn);
+        request.put("DeadLetterConfig", Map.of("TargetArn", "arn:aws:sqs:us-east-1:000000000000:dead-letters"));
+        service.createFunction(REGION, request);
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(first, alias.getFunctionVersion());
+        assertEquals(Map.of(second, 0.1), alias.getRoutingConfig());
+    }
+
+    @Test
+    void weightedAliasRequiresTwoDistinctPublishedVersions() {
+        String fn = "weighted-published";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+        for (String primary : List.of("$LATEST", "$LATEST.PUBLISHED")) {
+            AwsException err = assertThrows(AwsException.class, () -> service.createAlias(
+                    REGION, fn, "bad", primary, null, Map.of(second, 0.1)));
+            assertEquals(400, err.getHttpStatus());
+        }
+        for (String invalid : List.of("$LATEST", "$LATEST.PUBLISHED", "99", first)) {
+            assertThrows(AwsException.class, () -> service.createAlias(
+                    REGION, fn, "bad", first, null, Map.of(invalid, 0.1)));
+        }
+        assertThrows(AwsException.class, () -> service.createAlias(
+                REGION, fn, "bad", first, null, Map.of(second, 0.1, "99", 0.1)));
+        assertTrue(service.listAliases(REGION, fn).isEmpty());
+
+        LambdaAlias valid = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(Map.of(second, 0.1), valid.getRoutingConfig());
+        assertThrows(AwsException.class, () -> service.updateAlias(REGION, fn, "live", "$LATEST", null, null));
+        assertEquals(first, service.getAlias(REGION, fn, "live").getFunctionVersion());
+        assertEquals("$LATEST", service.updateAlias(REGION, fn, "live", "$LATEST", null, Map.of())
+                .getFunctionVersion());
+    }
+
+    @Test
+    void weightedAliasResolvesLegacyVersionsInTheCallersAccount() {
+        String account = "222222222222";
+        String name = "legacy-weighted";
+        LambdaFunctionStore store = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(account));
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any()))
+                .thenAnswer(inv -> AccountAwareStorageBackend.inMemory(account));
+        LambdaService scoped = new LambdaService(store, new WarmPool(),
+                new CodeStore(Path.of("target/test-data/lambda-code")), new ZipExtractor(), null,
+                new RegionResolver(REGION, account), storageFactory);
+        for (String version : List.of("$LATEST", "1", "2")) {
+            LambdaFunction record = new LambdaFunction();
+            record.setFunctionName(name);
+            record.setFunctionArn("arn:aws:lambda:" + REGION + ":" + account + ":function:" + name);
+            record.setVersion(version);
+            record.setRole("arn:aws:iam::" + account + ":role/test-role");
+            store.save(REGION, record);
+        }
+        assertTrue(store.getForAccount("000000000000", REGION, name, "1").isEmpty());
+        assertEquals(Map.of("2", 0.1), scoped.createAlias(REGION, name, "live", "1", null,
+                Map.of("2", 0.1)).getRoutingConfig());
+    }
+
+    @Test
+    void deleteVersionRechecksAliasReferencesAfterWaitingForLock() throws Exception {
+        String name = "weighted-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        String first = service.publishVersion(REGION, name, "first").getVersion();
+        String second = service.publishVersion(REGION, name, "second").getVersion();
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> deletion;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                deletion = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.deleteFunction(REGION, name, second));
+                });
+                awaitBlockedOrDone(requester, deletion);
+                assertFalse(deletion.isDone());
+                service.createAlias(REGION, name, "live", first, null, Map.of(second, 0.1));
+            }
+            assertEquals("ResourceConflictException", deletion.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertEquals(second, service.getFunction(REGION, name, second).getVersion());
+    }
+
+    @Test
+    void createAliasRechecksFunctionAfterWaitingForConcurrentDeletion() throws Exception {
+        String name = "alias-function-delete-race";
+        LambdaFunction fn = service.createFunction(REGION, baseRequest(name));
+        AtomicReference<Thread> requester = new AtomicReference<>();
+        try (ExecutorService tasks = Executors.newSingleThreadExecutor()) {
+            Future<AwsException> creation;
+            synchronized (service.lockForConcurrencyOp(fn.getFunctionArn())) {
+                creation = tasks.submit(() -> {
+                    requester.set(Thread.currentThread());
+                    return assertThrows(AwsException.class,
+                            () -> service.createAlias(REGION, name, "live", "$LATEST", null, null));
+                });
+                awaitBlockedOrDone(requester, creation);
+                assertFalse(creation.isDone());
+                service.deleteFunction(REGION, name);
+            }
+            assertEquals("ResourceNotFoundException", creation.get(5, TimeUnit.SECONDS).getErrorCode());
+        }
+        assertThrows(AwsException.class, () -> service.getAlias(REGION, name, "live"));
+    }
+
     private LambdaAlias aliasWithDescription(String functionName, String description) {
         service.createFunction(REGION, baseRequest(functionName));
+        service.publishVersion(REGION, functionName, "first");
+        service.publishVersion(REGION, functionName, "second");
+        service.publishVersion(REGION, functionName, "third");
         return service.createAlias(REGION, functionName, "live", "1", description, Map.of("2", 0.1));
     }
 

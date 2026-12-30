@@ -538,4 +538,51 @@ class RedshiftSqlInterceptorTest {
         assertTrue(!rewritten.toUpperCase(Locale.ROOT).contains("QUALIFY"), rewritten);
         assertTrue(rewritten.contains("dateadd('day', 1, dt)"), rewritten);
     }
+
+    @Test
+    void shouldIgnoreSemicolonsInsideCommentsInTableDdl() {
+        assertEquals("CREATE TABLE t_semi_cmt (/* id; */ id INT, b varbyte);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t_semi_cmt (/* id; */ id INT DISTKEY, b VARBYTE(16));"));
+        assertEquals("CREATE TABLE t (-- id;\n id INT, b varbyte);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t (-- id;\n id INT DISTKEY, b VARBYTE(16));"));
+        assertEquals("/* outer /* inner; */ end */ CREATE TABLE t (/* a /* b; */ c */ id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "/* outer /* inner; */ end */ CREATE TABLE t (/* a /* b; */ c */ id INT DISTKEY);"));
+        assertEquals("CREATE TABLE t (/* can't; fail */ id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE t (/* can't; fail */ id INT DISTKEY);"));
+    }
+
+    @Test
+    void shouldIgnoreSemicolonsInsideDoubleQuotedIdentifiersInTableDdl() {
+        assertEquals("CREATE TABLE \"a;b\" (id INT);",
+                RedshiftSqlInterceptor.rewrite("CREATE TABLE \"a;b\" (id INT DISTKEY);"));
+        assertEquals("CREATE TABLE \"it's\"\";b\" (\"c;d\" varbyte, id INT);",
+                RedshiftSqlInterceptor.rewrite(
+                        "CREATE TABLE \"it's\"\";b\" (\"c;d\" VARBYTE(16), id INT DISTKEY);"));
+    }
+
+    @Test
+    void shouldSplitOnlyOnTopLevelSemicolonsInMultiStatementBatch() {
+        String sql = "CREATE TABLE \"a;b\" (/* id; */ id INT DISTKEY, b VARBYTE(16)); SELECT distkey FROM \"a;b\";";
+        assertEquals("CREATE TABLE \"a;b\" (/* id; */ id INT, b varbyte); SELECT distkey FROM \"a;b\";",
+                RedshiftSqlInterceptor.rewrite(sql));
+    }
+
+    @Test
+    void shouldRewritePgAttrdefAdsrcWhenCommentContainsSemicolon() {
+        assertEquals("SELECT pg_catalog.pg_get_expr(adbin, adrelid) AS adsrc /* ; */ FROM pg_attrdef;",
+                RedshiftSqlInterceptor.rewrite("SELECT adsrc /* ; */ FROM pg_attrdef;"));
+        String commentOnly = "SELECT 1 /* pg_attrdef */";
+        assertSame(commentOnly, RedshiftSqlInterceptor.rewrite(commentOnly));
+    }
+
+    @Test
+    void shouldSplitStatementsAfterUnquotedIdentifierContainingDollarSigns() {
+        String sql = "CREATE TABLE foo$bar$ (id INT DISTKEY); SELECT distkey FROM foo$bar$;";
+        assertEquals("CREATE TABLE foo$bar$ (id INT); SELECT distkey FROM foo$bar$;",
+                RedshiftSqlInterceptor.rewrite(sql));
+    }
 }

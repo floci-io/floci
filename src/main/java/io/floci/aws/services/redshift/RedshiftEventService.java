@@ -42,6 +42,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Records the events Floci raises for Redshift resources, serves DescribeEvents and the event
  * subscription operations, and publishes matching events to the subscription's SNS topic.
@@ -497,10 +499,6 @@ public class RedshiftEventService {
             throw new AwsException("SubscriptionSeverityNotFound",
                     "Severity " + severity + " must be ERROR or INFO.", 404);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private String key(String name) {

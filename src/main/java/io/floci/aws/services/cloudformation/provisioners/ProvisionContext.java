@@ -318,6 +318,15 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
         return value;
     }
 
+    /** The property resolved through the template, or null when it is absent, null or {@code AWS::NoValue}. */
+    public JsonNode resolvedProperty(JsonNode props, String name) {
+        if (props == null || !props.hasNonNull(name)) {
+            return null;
+        }
+        JsonNode resolved = engine.resolveNodeOmittingNoValue(props.get(name));
+        return resolved == null || resolved.isMissingNode() || resolved.isNull() ? null : resolved;
+    }
+
     /**
      * Resolves a map-of-strings property in template order, or null when it is absent or resolves to
      * {@code AWS::NoValue}. A member that resolves to {@code AWS::NoValue} is left out, as

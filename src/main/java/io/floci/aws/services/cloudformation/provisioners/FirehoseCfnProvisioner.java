@@ -18,6 +18,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /** Provisions {@code AWS::KinesisFirehose::DeliveryStream}. */
 @ApplicationScoped
 public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
@@ -175,10 +177,6 @@ public class FirehoseCfnProvisioner implements CfnResourceProvisioner {
     private static String clearableText(JsonNode destination, String name, ProvisionContext ctx) {
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(destination.get(name));
         return resolved == null || resolved.isMissingNode() ? null : JsonNodes.asText(resolved);
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private int parseIntProp(JsonNode props, String name, ProvisionContext ctx, int fallback) {

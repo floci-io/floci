@@ -20,6 +20,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Provisions {@code AWS::VerifiedPermissions::PolicyStore}, {@code AWS::VerifiedPermissions::PolicyTemplate}
  * and {@code AWS::VerifiedPermissions::Policy} over {@link VerifiedPermissionsService}.
@@ -486,10 +488,6 @@ public class VerifiedPermissionsCfnProvisioner implements CfnSnapshotUndo {
             return null;
         }
         return new EntityIdentifier(JsonNodes.asText(node.path("entityType")), JsonNodes.asText(node.path("entityId")));
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     private static String storeOf(String templatePhysicalId) {

@@ -14,7 +14,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** The refusals are the ones recorded from S3 in aws-emulator-evaluation-suite, {@code wire/s3/website-*.json}. */
+/**
+ * The refusals are the ones recorded from S3 in aws-emulator-evaluation-suite, {@code wire/s3/website-*.json}, except
+ * the {@code 4xx} error code, the {@code Unknown} elements inside a {@code Redirect} and the deeply nested body, which
+ * were not recorded.
+ */
 class S3WebsiteConfigurationXmlTest {
 
     private static final String INDEX = "<IndexDocument><Suffix>index.html</Suffix></IndexDocument>";

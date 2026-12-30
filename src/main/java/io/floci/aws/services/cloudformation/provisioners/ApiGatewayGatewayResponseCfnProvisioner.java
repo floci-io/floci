@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * CloudFormation provisioning for {@code AWS::ApiGateway::GatewayResponse}, backed by
  * {@link ApiGatewayService}.
@@ -118,10 +120,6 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
             throw new AwsException("ValidationError",
                     "Updating " + property + " requires resource replacement, which is not supported.", 400);
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** Without this the customisation outlives the stack and keeps shaping the API's errors. */
