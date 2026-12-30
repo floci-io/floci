@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -46,6 +47,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.docker.DockerHostResolver;
 import io.floci.core.storage.StorageJson;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -2123,13 +2125,28 @@ public class RedshiftService implements ManagedSecretRotator {
         }
     }
 
-    /** Absolute, normalised {@code <persistentPath>/redshift-dumps/<accountId>} for this request's account. */
-    private Path accountDumpDir() {
-        return accountDumpDir(clusters.accountId());
+    /** Absolute, normalised directory of the account for the dumps this run writes and deletes. */
+    private Path accountDumpDir(String accountId) {
+        return accountDumpDir(inMemory(), accountId);
     }
 
-    private Path accountDumpDir(String accountId) {
-        return Paths.get(config.storage().persistentPath())
+    /**
+     * The account's directory to read {@code storedPath} from. In memory mode a seeded record names a dump that another
+     * run keeps in {@code <persistentPath>/redshift-dumps/<accountId>}.
+     */
+    private Path readDumpDir(String accountId, String storedPath) {
+        Path own = accountDumpDir(accountId);
+        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(own) ? own
+                : accountDumpDir(false, accountId);
+    }
+
+    private boolean inMemory() {
+        return StorageSettings.MEMORY.equals(config.storage().services().redshift().mode()
+                .orElseGet(() -> config.storage().mode()));
+    }
+
+    private Path accountDumpDir(boolean inMemory, String accountId) {
+        return MemoryRunDirectory.of(Paths.get(config.storage().persistentPath()), inMemory)
                 .resolve("redshift-dumps")
                 .resolve(accountId)
                 .toAbsolutePath()
@@ -2138,7 +2155,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     /**
      * A stored {@code sqlDump} path is trusted only if it still resolves inside this account's
-     * dump directory. Guards restore/delete against a path persisted by an older, unvalidated
+     * dump directory. Guards restore against a path persisted by an older, unvalidated
      * createSnapshot (or by a different account).
      */
     private boolean isTrustedDumpPath(String storedPath) {
@@ -2149,8 +2166,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (storedPath == null || storedPath.isBlank()) {
             return false;
         }
-        Path dir = accountDumpDir(ownerAccount);
-        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(dir);
+        return Paths.get(storedPath).toAbsolutePath().normalize().startsWith(readDumpDir(ownerAccount, storedPath));
     }
 
     public Snapshot createSnapshot(String snapshotIdentifier, String clusterIdentifier) {
@@ -2695,9 +2711,9 @@ public class RedshiftService implements ManagedSecretRotator {
 
             Path copiedDump = null;
             if (source.getSqlDump() != null && !source.getSqlDump().isBlank()) {
-                Path dumpDir = accountDumpDir(accountId);
                 try {
-                    copiedDump = SnapshotDumpCopier.copy(Paths.get(source.getSqlDump()), dumpDir, dumpDir);
+                    copiedDump = SnapshotDumpCopier.copy(Paths.get(source.getSqlDump()),
+                            readDumpDir(accountId, source.getSqlDump()), accountDumpDir(accountId));
                 } catch (IOException e) {
                     LOG.warnv(e, "Could not copy the dump of snapshot {0}", sourceSnapshotIdentifier);
                     throw new AwsException("InternalFailure", "Failed to copy snapshot dump", 500);
@@ -2762,13 +2778,7 @@ public class RedshiftService implements ManagedSecretRotator {
             snapshots.delete(snapshotIdentifier);
             snapshots.flush();
         }
-        if (isTrustedDumpPath(snapshot.getSqlDump())) {
-            try {
-                Files.deleteIfExists(Paths.get(snapshot.getSqlDump()));
-            } catch (IOException e) {
-                LOG.warnv(e, "Could not delete the dump file of snapshot {0}", snapshotIdentifier);
-            }
-        }
+        deleteSnapshotDump(clusters.accountId(), snapshot.getSqlDump());
         snapshot.setStatus("deleted");
         emitEvent(RedshiftEventCatalog.SNAPSHOT_DELETED, snapshotIdentifier, "The cluster snapshot '"
                 + snapshotIdentifier + "' for Amazon Redshift cluster '" + snapshot.getClusterIdentifier()
@@ -4007,7 +4017,7 @@ public class RedshiftService implements ManagedSecretRotator {
         if (!destinationDir.startsWith(accountDir)) {
             throw new IOException("Invalid destination Region: " + destination);
         }
-        return SnapshotDumpCopier.copy(Paths.get(stored), accountDir, destinationDir);
+        return SnapshotDumpCopier.copy(Paths.get(stored), readDumpDir(accountId, stored), destinationDir);
     }
 
     /** Records that the snapshot has been carried to the Region, so a deleted or expired copy stays gone. */

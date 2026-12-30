@@ -8,6 +8,7 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.redshift.RedshiftAuditLogPublisher;
 import io.floci.aws.services.redshift.RedshiftAuditTarget;
@@ -23,6 +24,7 @@ import io.floci.aws.services.redshiftserverless.model.Workgroup;
 import io.floci.aws.services.secretsmanager.ManagedSecretRotator;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageSettings;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.Priority;
@@ -63,6 +65,7 @@ import static io.floci.aws.core.common.Strings.blankToNull;
 @ApplicationScoped
 public class RedshiftServerlessService implements Resettable, StoredResourceArns, ManagedSecretRotator {
     private static final Logger LOG = Logger.getLogger(RedshiftServerlessService.class);
+    private static final String DUMPS = "redshift-serverless-dumps";
 
     public static final String DEFAULT_DB_NAME = "dev";
     public static final String AWS_OWNED_KMS_KEY = "AWS_OWNED_KMS_KEY";
@@ -647,18 +650,32 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         return workgroup.getRuntimeHost() != null && workgroup.getRuntimePort() > 0;
     }
 
-    /** Absolute, normalised {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>} directory. */
+    /** Absolute, normalised directory for the dumps this run writes and deletes in the Region. */
     private Path dumpDir(String region) {
         return dumpDir(workgroups.accountId(), region);
     }
 
     private Path dumpDir(String accountId, String region) {
-        return Paths.get(config.storage().persistentPath())
-                .resolve("redshift-serverless-dumps")
-                .resolve(accountId)
-                .resolve(region)
-                .toAbsolutePath()
-                .normalize();
+        return dumpRoot(inMemory()).resolve(accountId).resolve(region).normalize();
+    }
+
+    /**
+     * The account's directory in the Region to read {@code stored} from. In memory mode a seeded record names a dump
+     * that another run keeps in {@code <persistentPath>/redshift-serverless-dumps/<accountId>/<region>}.
+     */
+    private Path readDumpDir(String accountId, String region, String stored) {
+        Path own = dumpDir(accountId, region);
+        return Paths.get(stored).toAbsolutePath().normalize().startsWith(own) ? own
+                : dumpRoot(false).resolve(accountId).resolve(region).normalize();
+    }
+
+    private Path dumpRoot(boolean inMemory) {
+        return MemoryRunDirectory.of(Paths.get(config.storage().persistentPath()), inMemory)
+                .resolve(DUMPS).toAbsolutePath().normalize();
+    }
+
+    private boolean inMemory() {
+        return StorageSettings.MEMORY.equals(config.storage().mode());
     }
 
     private Path dumpFileOf(String snapshotName, String region) {
@@ -682,7 +699,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             return Optional.empty();
         }
         Path file = Paths.get(stored).toAbsolutePath().normalize();
-        return file.startsWith(dumpDir(accountId, region)) ? Optional.of(file) : Optional.empty();
+        return file.startsWith(readDumpDir(accountId, region, stored)) ? Optional.of(file) : Optional.empty();
     }
 
     private static void deleteDumpQuietly(Path dumpFile) {
@@ -766,7 +783,8 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         RedshiftServerlessSnapshot deleted = getSnapshot(snapshotName, region);
         requireAvailableSnapshot(deleted);
         snapshots.delete(storageKey(region, snapshotName));
-        trustedDump(deleted, region).ifPresent(RedshiftServerlessService::deleteDumpQuietly);
+        trustedDump(deleted, region).filter(dump -> dump.startsWith(dumpDir(region)))
+                .ifPresent(RedshiftServerlessService::deleteDumpQuietly);
         return deleted;
     }
 
@@ -906,7 +924,7 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
         if (stored == null || stored.isBlank()) {
             return null;
         }
-        return SnapshotDumpCopier.copy(Paths.get(stored), dumpDir(rule.accountId(), rule.sourceRegion()),
+        return SnapshotDumpCopier.copy(Paths.get(stored), readDumpDir(rule.accountId(), rule.sourceRegion(), stored),
                 dumpDir(rule.accountId(), rule.destinationRegion()));
     }
 
@@ -939,11 +957,14 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
             return;
         }
         Path dump = Paths.get(stored).toAbsolutePath().normalize();
-        Path directory = dumpDir(accountId, region);
+        Path directory = readDumpDir(accountId, region, stored);
         if (!dump.startsWith(directory) || dump.equals(directory)) {
             throw new IOException("Snapshot dump is outside its account and Region directory: " + dump);
         }
-        Files.deleteIfExists(dump);
+        // What another run keeps goes with that one's record.
+        if (directory.equals(dumpDir(accountId, region))) {
+            Files.deleteIfExists(dump);
+        }
     }
 
     private static void requireAvailableSnapshot(RedshiftServerlessSnapshot snapshot) {
@@ -1758,9 +1779,9 @@ public class RedshiftServerlessService implements Resettable, StoredResourceArns
      * dump. Every dump lives under this one directory, copies included.
      */
     private void deleteDumpTree() {
-        Path root = Paths.get(config.storage().persistentPath()).resolve("redshift-serverless-dumps")
-                .toAbsolutePath().normalize();
-        if (!Files.isDirectory(root)) {
+        Path root = MemoryRunDirectory.existing(Paths.get(config.storage().persistentPath()), inMemory())
+                .map(directory -> directory.resolve(DUMPS)).orElse(null);
+        if (root == null || !Files.isDirectory(root)) {
             return;
         }
         try (Stream<Path> paths = Files.walk(root)) {

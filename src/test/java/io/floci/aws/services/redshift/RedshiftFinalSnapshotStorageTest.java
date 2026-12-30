@@ -57,6 +57,30 @@ class RedshiftFinalSnapshotStorageTest {
         verify(restarted.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", Path.of(snapshot.getSqlDump()));
     }
 
+    // Catches: a run in memory that writes over or deletes the dump another run kept, or that no longer reads a seed's.
+    @Test
+    void aRunInMemoryReadsTheDumpAnotherRunKeptAndLeavesIt() throws Exception {
+        Fixture first = fixture();
+        seedCluster(first);
+        delete(first);
+        Path kept = Path.of(first.service().describeSnapshots("final-backup").getFirst().getSqlDump());
+        Files.writeString(kept, "kept contents");
+
+        Fixture memory = fixture("memory");
+        memory.service().restoreFromClusterSnapshot("restored", "final-backup");
+        verify(memory.manager()).restoreSnapshot(ACCOUNT, "restored", "admin", kept);
+        memory.service().deleteSnapshot("final-backup");
+        assertEquals("kept contents", Files.readString(kept));
+        seedCluster(memory);
+        delete(memory);
+        Path own = Path.of(memory.service().describeSnapshots("final-backup").getFirst().getSqlDump());
+        assertEquals("backup contents", Files.readString(own));
+        memory.service().deleteSnapshot("final-backup");
+
+        assertFalse(Files.exists(own));
+        assertEquals("kept contents", Files.readString(kept));
+    }
+
     @Test
     void actualPersistentCommitFailurePreservesClusterAndRejectsSnapshot() throws Exception {
         Fixture fixture = fixture();
@@ -155,13 +179,19 @@ class RedshiftFinalSnapshotStorageTest {
     }
 
     private Fixture fixture() {
+        return fixture("persistent");
+    }
+
+    private Fixture fixture(String mode) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.storage().persistentPath()).thenReturn(directory.toString());
+        when(config.storage().mode()).thenReturn(mode);
+        when(config.storage().memory().loadOnStart()).thenReturn(true);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().redshift().proxyBasePort()).thenReturn(7100);
         when(config.services().redshift().proxyMaxPort()).thenReturn(7199);
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
-        when(access.storageMode("redshift")).thenReturn("persistent");
+        when(access.storageMode("redshift")).thenReturn(mode);
         if (running != null) {
             running.shutdownAll();
         }

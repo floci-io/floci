@@ -2,6 +2,8 @@ package io.floci.aws.services.lambda.zip;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.storage.MemoryRunDirectory;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -37,19 +39,36 @@ public class CodeStore {
     /** Namespace marker keeps the new layout disjoint from the preceding account/name layout. */
     private static final String REGIONS_DIR = "@regions";
 
-    private final Path baseDir;
+    private final Path codePath;
+    /** Whether the functions' records are in memory, so that their code does not go to what another run kept. */
+    private final boolean inMemory;
 
     @Inject
     public CodeStore(EmulatorConfig config) {
-        this.baseDir = Path.of(config.services().lambda().codePath());
+        this(Path.of(config.services().lambda().codePath()), inMemory(config));
     }
 
-    public CodeStore(Path baseDir) {
-        this.baseDir = baseDir;
+    /** Whether the records of functions and layers are in memory. */
+    public static boolean inMemory(EmulatorConfig config) {
+        return StorageSettings.MEMORY.equals(config.storage().services().lambda().mode()
+                .orElseGet(() -> config.storage().mode()));
+    }
+
+    public CodeStore(Path codePath) {
+        this(codePath, false);
+    }
+
+    CodeStore(Path codePath, boolean inMemory) {
+        this.codePath = codePath;
+        this.inMemory = inMemory;
+    }
+
+    private Path baseDir() {
+        return MemoryRunDirectory.of(codePath, inMemory);
     }
 
     public Path getCodePath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName));
@@ -61,7 +80,7 @@ public class CodeStore {
      * directory left behind by a function created before that migration.
      */
     public Path getLegacyCodePath(String functionName) {
-        return baseDir.resolve(sanitizeName(functionName));
+        return baseDir().resolve(sanitizeName(functionName));
     }
 
     /**
@@ -82,7 +101,7 @@ public class CodeStore {
      * silently corrupts the other.
      */
     public Path getVersionsPath(String accountId, String region, String functionName) {
-        return baseDir.resolve(sanitizeName(accountId))
+        return baseDir().resolve(sanitizeName(accountId))
                 .resolve(REGIONS_DIR)
                 .resolve(sanitizeName(region))
                 .resolve(sanitizeName(functionName) + VERSIONS_DIR_SUFFIX);
@@ -189,7 +208,7 @@ public class CodeStore {
      * Replaces disallowed characters, then collapses any segment that consists entirely of dots
      * ({@code "."}, {@code ".."}, ...) to a safe placeholder: dots alone survive the character
      * replacement above but are special path segments that {@link Path#resolve} would otherwise
-     * follow outside {@link #baseDir}.
+     * follow outside {@link #baseDir()}.
      */
     private String sanitizeName(String name) {
         String sanitized = name.replaceAll("[^a-zA-Z0-9_\\-.]", "_");

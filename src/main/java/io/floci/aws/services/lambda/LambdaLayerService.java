@@ -8,7 +8,9 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.MemoryRunDirectory;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
+import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.DeploymentPackage;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
 import io.floci.aws.services.s3.S3Service;
@@ -351,8 +353,11 @@ public class LambdaLayerService {
         synchronized (versionLock(lv.getLayerVersionArn())) {
             // Delete the extracted code from disk
             if (lv.getCodeLocalPath() != null) {
-                Path codePath = Path.of(lv.getCodeLocalPath());
-                deleteDirectory(codePath);
+                Path codePath = Path.of(lv.getCodeLocalPath()).toAbsolutePath().normalize();
+                // In memory mode a seeded record names what another run kept.
+                if (!CodeStore.inMemory(config) || codePath.startsWith(layersRoot().toAbsolutePath().normalize())) {
+                    deleteDirectory(codePath);
+                }
             }
 
             layerStore.delete(layerRegion, lv.getLayerName(), versionNumber);
@@ -559,12 +564,12 @@ public class LambdaLayerService {
     }
 
     private Path layersRoot() {
-        return Path.of(config.services().lambda().codePath()).resolve("layers");
+        return MemoryRunDirectory.of(Path.of(config.services().lambda().codePath()), CodeStore.inMemory(config))
+                .resolve("layers");
     }
 
     private Path getLayerCodePath(String accountId, String region, String layerName, long version) {
-        return Path.of(config.services().lambda().codePath())
-                .resolve("layers")
+        return layersRoot()
                 .resolve(pathSegment(accountId))
                 .resolve(pathSegment(region))
                 .resolve(pathSegment(layerName))
