@@ -23,6 +23,9 @@ public final class DynamoDbTableNames {
             + "Resource name must have length greater than or equal to 3, "
             + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
 
+    static final int MIN_NAME_LENGTH = 3;
+    static final int MAX_NAME_LENGTH = 255;
+
     private DynamoDbTableNames() {}
 
     public record ResolvedTableRef(String name, String region) {}
@@ -38,18 +41,6 @@ public final class DynamoDbTableNames {
     /** Whether the input is a non-empty name rather than a table ARN. */
     static boolean isShortName(String input) {
         return input != null && !input.isEmpty() && !AwsArnUtils.looksLikeArn(input);
-    }
-
-    /** Checks the short name of an item call, which reports only its first problem. */
-    public static void requireItemCallName(String input) {
-        if (isShortName(input)) {
-            String violation = nameViolation(input);
-            if (violation != null) {
-                throw SmithyValidationErrors.validationException(violation);
-            }
-        } else if (input == null || input.isEmpty()) {
-            resolve(input);
-        }
     }
 
     /**
@@ -357,7 +348,8 @@ public final class DynamoDbTableNames {
         if (!TABLE_NAME_CHARS.matcher(name).matches()) {
             violations.add(SmithyValidationErrors.pattern(memberPath, name, "[a-zA-Z0-9_.-]+"));
         }
-        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, 3, 255);
+        String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, MIN_NAME_LENGTH,
+                MAX_NAME_LENGTH);
         if (lengthViolation != null) {
             violations.add(lengthViolation);
         }
