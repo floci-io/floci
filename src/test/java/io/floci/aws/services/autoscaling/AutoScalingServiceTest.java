@@ -1242,13 +1242,15 @@ class AutoScalingServiceTest {
     void forceDeleteAutoScalingGroupCanRetryAfterPartialTermination() {
         Ec2Service ec2 = mock(Ec2Service.class);
         service.ec2Service = ec2;
+        AutoScalingGroup initial = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
+        initial.setMinSize(2);
+        initial.setDesiredCapacity(2);
+        service.suspendProcesses(REGION, "test-asg", List.of("Terminate"));
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-first", "InService", "lt-original", "1");
         AutoScalingGroupFixture.addInstance(service, REGION, "test-asg", "i-second", "InService", "lt-original", "1");
         service.putLifecycleHook(REGION, "test-asg", "hook", "autoscaling:EC2_INSTANCE_LAUNCHING",
                 null, null, null, null, null);
         AwsException failure = new AwsException("InternalError", "Termination failed", 500);
-        when(ec2.terminateInstances(REGION, List.of("i-first"))).thenReturn(List.of())
-                .thenThrow(new AwsException("InvalidInstanceID.NotFound", "Already removed", 400));
         when(ec2.terminateInstances(REGION, List.of("i-second"))).thenThrow(failure).thenReturn(List.of());
 
         assertSame(failure, assertThrows(AwsException.class,
@@ -1257,6 +1259,14 @@ class AutoScalingServiceTest {
         AutoScalingGroup group = service.describeAutoScalingGroups(REGION, List.of("test-asg")).getFirst();
         assertTrue(group.getInstances().stream().anyMatch(instance -> "i-second".equals(instance.getInstanceId())));
         assertEquals(1, service.describeLifecycleHooks(REGION, "test-asg", List.of("hook")).size());
+        assertEquals(0, group.getMinSize());
+        assertEquals(0, group.getMaxSize());
+        assertEquals(0, group.getDesiredCapacity());
+
+        AutoScalingGroupFixtures.reportRunningExcept(ec2, Set.of("i-first"));
+        AutoScalingReconcilers.create(service, ec2, null).reconcile(group);
+        assertEquals(List.of("i-second"), group.getInstances().stream().map(AsgInstance::getInstanceId).toList());
+        verify(ec2, never()).describeLaunchTemplates(eq(REGION), anyList(), anyList(), eq(Map.of()));
 
         service.deleteAutoScalingGroup(REGION, "test-asg", true);
 

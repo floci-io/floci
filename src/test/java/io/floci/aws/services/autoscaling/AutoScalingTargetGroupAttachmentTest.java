@@ -42,7 +42,8 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 class AutoScalingTargetGroupAttachmentTest {
 
     private final ElbV2Service targets = mock(ElbV2Service.class);
-    private final AutoScalingService service = AutoScalingGroupFixtures.service(targets, mock(ElbClassicService.class));
+    private final ElbClassicService classic = mock(ElbClassicService.class);
+    private final AutoScalingService service = AutoScalingGroupFixtures.service(targets, classic);
     private final AutoScalingGroup group = ordinaryGroup(service);
 
     AutoScalingTargetGroupAttachmentTest() {
@@ -85,8 +86,32 @@ class AutoScalingTargetGroupAttachmentTest {
         service.deleteAutoScalingGroup(REGION, GROUP, true);
 
         InOrder order = inOrder(targets, service.ec2Service);
-        order.verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), exactlyTargets(IN_SERVICE, STANDBY));
+        order.verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), onlyTarget(IN_SERVICE));
         order.verify(service.ec2Service).terminateInstances(REGION, List.of(IN_SERVICE));
+        order.verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), onlyTarget(STANDBY));
+        order.verify(service.ec2Service).terminateInstances(REGION, List.of(STANDBY));
+    }
+
+    @Test
+    void rejectedTerminationRestoresTrafficAndLeavesLaterMembersRegistered() {
+        group.setLoadBalancerNames(List.of("classic"));
+        group.getInstances().clear();
+        for (String id : List.of("i-ended", "i-refused", "i-next")) {
+            group.getInstances().add(AutoScalingGroupFixtures.member(id, "InService"));
+        }
+        AwsException failure = new AwsException("InternalError", "Termination failed", 500);
+        doThrow(failure).when(service.ec2Service).terminateInstances(REGION, List.of("i-refused"));
+
+        assertSame(failure, assertThrows(AwsException.class, () -> service.deleteAutoScalingGroup(REGION, GROUP, true)));
+
+        for (String id : List.of("i-ended", "i-refused")) {
+            verify(targets).deregisterTargets(eq(REGION), eq("tg-attached"), onlyTarget(id));
+            verify(classic).deregisterInstances(REGION, "classic", List.of(id));
+            verify(service.ec2Service).terminateInstances(REGION, List.of(id));
+        }
+        verify(targets).registerTargets(eq(REGION), eq("tg-attached"), onlyTarget("i-refused"));
+        verify(classic).registerInstances(REGION, "classic", List.of("i-refused"));
+        verifyNoMoreInteractions(targets, classic, service.ec2Service);
     }
 
     @Test
