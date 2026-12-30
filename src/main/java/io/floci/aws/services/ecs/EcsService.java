@@ -589,6 +589,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         // wipes CloudWatch, so the Container Insights samples it held must be written again.
         launchFailures.clear();
         publishedInsights.clear();
+        // Reset forgets the task records, but pending container cleanup handles must survive.
+        tasks.clear();
+        containerInstances.clear();
         taskSets.clear();
         scheduledTaskSetIds.clear();
         serviceDeployments.clear();
