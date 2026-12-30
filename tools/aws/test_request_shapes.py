@@ -615,7 +615,7 @@ def test_build_constraints_output_is_stable():
      {"prepare": r.widen_partition_and_region}),
     (regen_ce_shapes, "ce/2017-10-25", "ce-request-shapes.json", {}),
     (regen_cloudcontrol_shapes, "cloudcontrol/2021-09-30", "cloudcontrol-request-shapes.json",
-     {"prepare": regen_cloudcontrol_shapes.prepare}),
+     {"prepare": regen_cloudcontrol_shapes.prepare, "sensitive": True}),
     (regen_codebuild_constraint_shapes, "codebuild/2016-10-06", "codebuild-request-constraints.json",
      {"prepare": regen_codebuild_constraint_shapes.prepare}),
     (regen_tagging_shapes, "resourcegroupstaggingapi/2017-01-26", "tagging-request-shapes.json", {}),

@@ -19,11 +19,14 @@ import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.iam.model.Role;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.JSON;
+import static io.floci.aws.services.cloudcontrol.CloudControlRequests.cloudControl;
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.HttpClientConfig.httpClientConfig;
@@ -399,6 +402,50 @@ class CloudControlIntegrationTest {
                 .extract().asString();
 
         assertThat(body, containsString(identifier));
+    }
+
+    @Test
+    void updateResourcePatchesTheResourceInItsService() {
+        String queue = "cc-update-" + UUID.randomUUID();
+        ObjectNode request = MAPPER.createObjectNode().put("TypeName", "AWS::SQS::Queue");
+        String token = cloudControl("CreateResource", request.deepCopy().put("DesiredState",
+                MAPPER.createObjectNode().put("QueueName", queue).put("DelaySeconds", 5).toString()), null)
+                .statusCode(200).extract().path("ProgressEvent.RequestToken");
+        String identifier = awaitIdentifier(token, JSON);
+        request.put("Identifier", identifier);
+
+        try {
+            cloudControl("UpdateResource", request.deepCopy().put("PatchDocument", """
+                    [{"op":"replace","path":"/QueueName","value":"other"}]"""), null)
+                    .statusCode(400).body("__type", equalTo("NotUpdatableException"));
+            cloudControl("UpdateResource", request.deepCopy(), null)
+                    .statusCode(400).body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value at 'patchDocument' failed to satisfy "
+                            + "constraint: Member must not be null"));
+            String update = cloudControl("UpdateResource", request.deepCopy().put("PatchDocument", """
+                    [{"op":"test","path":"/DelaySeconds","value":5},{"op":"replace","path":"/DelaySeconds","value":7},
+                     {"op":"add","path":"/VisibilityTimeout","value":45}]"""), null)
+                    .statusCode(200)
+                    .body("ProgressEvent.Operation", equalTo("UPDATE"))
+                    .body("ProgressEvent.OperationStatus", equalTo("IN_PROGRESS"))
+                    .body("ProgressEvent.Identifier", equalTo(identifier))
+                    .extract().path("ProgressEvent.RequestToken");
+            JsonNode ended = CloudControlWaits.awaitCreateProgress(update, JSON, null, CREATE_TIMEOUT);
+            assertEquals("SUCCESS", ended.path("OperationStatus").asString(), ended::toString);
+
+            given()
+                    .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(JSON, TEXT)))
+                    .contentType(JSON)
+                    .header("X-Amz-Target", "AmazonSQS.GetQueueAttributes")
+                    .body(MAPPER.createObjectNode().put("QueueUrl", identifier)
+                            .set("AttributeNames", MAPPER.createArrayNode().add("All")).toString())
+                    .when().post("/")
+                    .then().statusCode(200)
+                    .body("Attributes.DelaySeconds", equalTo("7"))
+                    .body("Attributes.VisibilityTimeout", equalTo("45"));
+        } finally {
+            cloudControl("DeleteResource", request, null).statusCode(200);
+        }
     }
 
     /**
