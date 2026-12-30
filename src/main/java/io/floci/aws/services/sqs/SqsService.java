@@ -832,11 +832,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                     if (readOnlyAttrs.contains(entry.getKey())) {
                         continue;
                     }
-                    // Compare against what GetQueueAttributes reports, not the raw stored map:
-                    // SqsManagedSseEnabled is derived on read and never stored, so the stored map
-                    // alone would let a differing value through.
                     String storedValue = effective.get(entry.getKey());
                     String requested = entry.getValue();
+                    if (existing.isFifo()) {
+                        storedValue = effectiveFifoSetting(entry.getKey(), storedValue);
+                        requested = effectiveFifoSetting(entry.getKey(), requested);
+                    }
                     // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
                     // already-validated request too so "01024" is not a conflict with itself,
                     // and an empty value maps to the same default the effective map reports.
@@ -861,6 +862,12 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
             queue.getAttributes().putAll(attributes);
         }
         if (tags != null) {
+            if (tags.keySet().stream().anyMatch(key -> key.startsWith("aws:"))) {
+                throw new InvalidParameterValueException("Caller is an end user and not allowed to mutate system tags");
+            }
+            if (tags.size() > 50) {
+                throw new InvalidParameterValueException("Too many tags added for queue " + queueName + ".");
+            }
             queue.getTags().putAll(tags);
         }
         // Set default attributes
@@ -1705,7 +1712,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         if (ids.deduplicationId() != null) {
             checkFifoId("MessageDeduplicationId", ids.deduplicationId(), inBatch);
         } else if (!"true".equalsIgnoreCase(queue.getAttributes().get("ContentBasedDeduplication"))) {
-            throw new InvalidSendParameterException("The queue should either have ContentBasedDeduplication enabled or "
+            throw new InvalidParameterValueException("The queue should either have ContentBasedDeduplication enabled or "
                     + "MessageDeduplicationId provided explicitly");
         }
     }
@@ -1755,8 +1762,8 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static class InvalidSendParameterException extends AwsException {
-        private InvalidSendParameterException(String message) {
+    private static class InvalidParameterValueException extends AwsException {
+        private InvalidParameterValueException(String message) {
             super("InvalidParameterValue", message, 400);
         }
 
@@ -1766,7 +1773,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         }
     }
 
-    private static final class StandardQueueDeduplicationIdException extends InvalidSendParameterException {
+    private static final class StandardQueueDeduplicationIdException extends InvalidParameterValueException {
         private StandardQueueDeduplicationIdException(String id) {
             super(invalidSendParameter("MessageDeduplicationId", id, WRONG_QUEUE_TYPE));
         }
@@ -1774,7 +1781,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
     private static AwsException invalidFifoSendParameter(String message, boolean inBatch) {
         return inBatch ? new AwsException("InvalidParameterValue", message, 400)
-                : new InvalidSendParameterException(message);
+                : new InvalidParameterValueException(message);
     }
 
     static String batchFailureMessage(AwsException failure) {
@@ -2274,6 +2281,17 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
         redrivePolicyCache.remove(storageKey);
         queue.setLastModifiedTimestamp(Instant.now());
         queueStore.put(storageKey, queue);
+    }
+
+    private static String effectiveFifoSetting(String name, String value) {
+        if (value != null && !value.isEmpty()) {
+            return value;
+        }
+        return switch (name) {
+            case "DeduplicationScope" -> "queue";
+            case "FifoThroughputLimit" -> "perQueue";
+            default -> value;
+        };
     }
 
     private static void validateFifoThroughput(Queue queue, Map<String, String> updates) {

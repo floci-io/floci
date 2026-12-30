@@ -137,10 +137,9 @@ def render(document: dict) -> str:
     types = list(document["types"].items())
     for index, (resource_type, found) in enumerate(types):
         lines.append(f"    {json.dumps(resource_type)}: {{")
-        handlers = [f"        {json.dumps(handler)}: {json.dumps(listed)}"
-                    for handler, listed in found["handlers"].items()]
+        handlers = vendored_sources.member_lines(found["handlers"], "        ")
         comma = "," if "tagging" in found else ""
-        lines += ['      "handlers": {', ",\n".join(handlers), f"      }}{comma}"] if handlers \
+        lines += ['      "handlers": {', *handlers, f"      }}{comma}"] if handlers \
             else [f'      "handlers": {{}}{comma}']
         if "tagging" in found:
             lines.append(f'      "tagging": {json.dumps(found["tagging"])}')

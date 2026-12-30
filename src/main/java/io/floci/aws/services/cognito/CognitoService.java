@@ -1619,7 +1619,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         validateAuthSessionValidity(authSessionValidity);
         synchronized (poolLock(userPoolId)) {
             UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
-            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, hasSecret(stored));
+            requireSecretToPropagateContext(enablePropagateAdditionalUserContextData, ClientSecrets.has(stored));
             UserPoolClient settings = requestedClientSettings(
                     clientName != null ? clientName : stored.getClientName(),
                     Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
@@ -1757,10 +1757,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
     }
 
-    private static boolean hasSecret(UserPoolClient client) {
-        return client.getClientSecret() != null || !client.getUserPoolClientSecrets().isEmpty();
-    }
-
     /** The name and every field {@link #updateUserPoolClient} sets. */
     private static void copyUserPoolClientSettings(UserPoolClient from, UserPoolClient to) {
         to.setClientName(from.getClientName());
@@ -1803,51 +1799,54 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public UserPoolClientSecret addUserPoolClientSecret(String clientId, String clientSecret, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        return changeUserPoolClient(userPoolId, clientId, client -> {
+            if (client.getUserPoolClientSecrets().size() >= 2) {
+                throw new AwsException("LimitExceededException",
+                        "Client secrets cannot exceed limit of 2 secrets.", 400);
+            }
 
-        if (client.getUserPoolClientSecrets().size() >= 2) {
-            throw new AwsException("LimitExceededException", "Client secrets cannot exceed limit of 2 secrets.", 400);
-        }
+            if (clientSecret != null && !clientSecret.matches("\\w{24,64}")) {
+                throw new AwsException("InvalidParameterException",
+                        "Client secret format is invalid.", 400);
+            }
+            long epochMillis = System.currentTimeMillis();
+            UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
+                    clientId + "--" + epochMillis,
+                    epochMillis / 1000,
+                    clientSecret == null ? generateSecretValue() : clientSecret
+            );
 
-        if (clientSecret == null) {
-            clientSecret = generateSecretValue();
-        } else if (!clientSecret.matches("\\w{24,64}")) {
-            throw new AwsException("InvalidParameterException",
-                    "Client secret format is invalid.", 400);
-        }
-        long epochMillis = System.currentTimeMillis();
-        UserPoolClientSecret userPoolClientSecret = new UserPoolClientSecret(
-                clientId + "--" + epochMillis,
-                epochMillis / 1000,
-                clientSecret
-        );
+            client.getUserPoolClientSecrets().add(userPoolClientSecret);
 
-        client.getUserPoolClientSecrets().add(userPoolClientSecret);
-
-        return userPoolClientSecret;
+            return userPoolClientSecret;
+        });
     }
 
     public void deleteUserPoolClientSecret(String clientId, String clientSecretId, String userPoolId) {
-        UserPoolClient client = clientInPool(userPoolId, clientId);
+        // First, since a miss names the client, also for a pool that does not exist.
+        clientInPool(userPoolId, clientId);
+        changeUserPoolClient(userPoolId, clientId, client -> {
+            UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
+                    .filter(s -> s.getClientSecretId().equals(clientSecretId))
+                    .findFirst()
+                    .orElseThrow(() -> new AwsException(
+                            "ResourceNotFoundException", "Client secret does not exist", 400));
 
-        UserPoolClientSecret userPoolClientSecret = client.getUserPoolClientSecrets().stream()
-                .filter(s -> s.getClientSecretId().equals(clientSecretId))
-                .findFirst()
-                .orElseThrow(() -> new AwsException(
-                        "ResourceNotFoundException", "Client secret does not exist", 400));
+            if (client.getUserPoolClientSecrets().size() <= 1) {
+                throw new AwsException(
+                        "InvalidParameterException", "Cannot delete the only " +
+                        "client secret.", 400
+                );
+            }
 
-        if (client.getUserPoolClientSecrets().size() <= 1) {
-            throw new AwsException(
-                    "InvalidParameterException", "Cannot delete the only " +
-                    "client secret.", 400
-            );
-        }
+            if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
+                client.setClientSecret(null);
+            }
 
-        if (userPoolClientSecret.getClientSecretValue().equals(client.getClientSecret())) {
-            client.setClientSecret(null);
-        }
-
-        client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+            return client.getUserPoolClientSecrets().remove(userPoolClientSecret);
+        });
     }
 
     // ──────────────────────────── Resource Servers ────────────────────────────
@@ -6061,8 +6060,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         // Authenticate the caller before disclosing configuration state: a confidential client must
         // present a valid secret first, matching AWS which validates identity ahead of feature checks.
-        String secret = client.getClientSecret();
-        if (secret != null && !secret.isBlank() && !secret.equals(clientSecret)) {
+        if (ClientSecrets.has(client) && !ClientSecrets.matches(client, clientSecret)) {
             throw new AwsException("UnauthorizedException", "Invalid client secret", 403);
         }
 
@@ -6515,16 +6513,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (clientSecret == null || clientSecret.isBlank()) {
             throw new AwsException("InvalidClientException", "Client secret is required", 400);
         }
-        for (UserPoolClientSecret userPoolClientSecret : client.getUserPoolClientSecrets()) {
-            if (clientSecret.equals(userPoolClientSecret.getClientSecretValue())) {
-                return;
-            }
+        if (!ClientSecrets.matches(client, clientSecret)) {
+            throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
         }
-        // for "legacy" clients
-        if (expectedSecret != null && expectedSecret.equals(clientSecret)) {
-            return;
-        }
-        throw new AwsException("InvalidClientException", "Client secret is invalid", 400);
     }
 
     private void validateClientAllowsClientCredentials(UserPoolClient client) {

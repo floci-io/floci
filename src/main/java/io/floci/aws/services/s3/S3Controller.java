@@ -267,7 +267,7 @@ public class S3Controller {
             String authHeader = null;
             String userAgent = null;
             String sourceIp = null;
-            Map<String, List<String>> queryParameters = new HashMap<>();
+            Map<String, List<String>> queryParameters = Map.of();
             ObjectNode requestHeaders = null;
             try {
                 var ctx = currentVertxRequest.getCurrent();
@@ -277,9 +277,7 @@ public class S3Controller {
                         authHeader = req.getHeader("Authorization");
                         userAgent = req.getHeader("User-Agent");
                         sourceIp = RequestSourceAddress.of(req);
-                        for (String name : req.params().names()) {
-                            queryParameters.put(name, req.params().getAll(name));
-                        }
+                        queryParameters = sentParameters(req);
                         requestHeaders = S3CloudTrailEvents.recordedRequestHeaders(eventName, req::getHeader);
                     }
                 }
@@ -328,8 +326,16 @@ public class S3Controller {
             return true;
         }
         S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(request.method().name(), bucket, key,
-                request.params().names(), request.getHeader("x-amz-copy-source"));
+                sentParameters(request).keySet(), request.getHeader("x-amz-copy-source"));
         return event == null || eventName.equals(event.name());
+    }
+
+    /** The query parameters by the exact names S3 finds a sub-resource by; Vert.x's own names ignore their case. */
+    private static Map<String, List<String>> sentParameters(HttpServerRequest request) {
+        Map<String, List<String>> sent = new HashMap<>();
+        request.params().forEach(parameter ->
+                sent.computeIfAbsent(parameter.getKey(), name -> new ArrayList<>()).add(parameter.getValue()));
+        return sent;
     }
 
     // --- Bucket operations ---

@@ -2843,18 +2843,23 @@ class CognitoIntegrationTest {
 
     // ── Client Secrets ────────────────────────────────────────────────
 
+    /** Not the client of the sign-ins above: a client that was given a secret has to prove it. */
+    private static String secretsClientId;
     private static String clientSecretId1;
     private static String clientSecretId2;
 
     @Test
     @Order(80)
     void listUserPoolClientSecretsInitiallyEmpty() throws Exception {
+        secretsClientId = cognitoJson("CreateUserPoolClient", """
+                { "UserPoolId": "%s", "ClientName": "client-secrets" }
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         JsonNode resp = cognitoJson("ListUserPoolClientSecrets", """
                 {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(0, resp.path("ClientSecrets").size());
     }
 
@@ -2868,7 +2873,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientSecret": "%s"
                 }
-                """.formatted(clientId, poolId, clientSecret))
+                """.formatted(secretsClientId, poolId, clientSecret))
                 .then()
                 .statusCode(400);
     }
@@ -2889,11 +2894,11 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         JsonNode clientSecretDescriptor = resp.path("ClientSecretDescriptor");
         clientSecretId1 = clientSecretDescriptor.path("ClientSecretId").asString();
         assertNotNull(clientSecretId1);
-        assertTrue(clientSecretId1.startsWith(clientId + "--"),
+        assertTrue(clientSecretId1.startsWith(secretsClientId + "--"),
                 "ClientSecretId should be prefixed with the ClientId");
         assertNotNull(clientSecretDescriptor.path("ClientSecretValue").asString(null),
                 "Auto-generated secret should include ClientSecretValue in response");
@@ -2910,7 +2915,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "ClientSecret": "%s"
                 }
-                """.formatted(clientId, poolId, clientSecretValue));
+                """.formatted(secretsClientId, poolId, clientSecretValue));
         clientSecretId2 = resp.path("ClientSecretDescriptor").path("ClientSecretId").asString();
         assertNotNull(clientSecretId2);
         assertTrue(resp.path("ClientSecretDescriptor").path("ClientSecretValue").isMissingNode(),
@@ -2925,7 +2930,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(2, resp.path("ClientSecrets").size());
     }
 
@@ -2937,7 +2942,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId))
+                """.formatted(secretsClientId, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2951,7 +2956,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "nonexistent",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId))
+                """.formatted(secretsClientId, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2965,7 +2970,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, clientSecretId1, poolId))
+                """.formatted(secretsClientId, clientSecretId1, poolId))
                 .then()
                 .statusCode(200);
 
@@ -2975,7 +2980,7 @@ class CognitoIntegrationTest {
                   "ClientSecretId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, clientSecretId2, poolId))
+                """.formatted(secretsClientId, clientSecretId2, poolId))
                 .then()
                 .statusCode(400);
     }
@@ -2988,7 +2993,7 @@ class CognitoIntegrationTest {
                   "ClientId": "%s",
                   "UserPoolId": "%s"
                 }
-                """.formatted(clientId, poolId));
+                """.formatted(secretsClientId, poolId));
         assertEquals(1, resp.path("ClientSecrets").size());
         assertEquals(clientSecretId2, resp.path("ClientSecrets").get(0).path("ClientSecretId").asString());
     }
