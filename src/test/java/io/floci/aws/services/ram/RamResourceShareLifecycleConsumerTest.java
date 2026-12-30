@@ -161,6 +161,38 @@ class RamResourceShareLifecycleConsumerTest {
     }
 
     @Test
+    void createResourceShare_keepsTheRequestTags() {
+        String arn = given()
+                .contentType("application/json")
+                .header("Authorization", AUTH_HEADER)
+                .body("""
+                    { "name": "lifecycle-create-tags", "resourceArns": ["%s"],
+                      "tags": [{ "key": "env", "value": "prod" }] }
+                    """.formatted(TGW_ARN))
+            .when()
+                .post("/createresourceshare")
+            .then()
+                .statusCode(200)
+                .body("resourceShare.tags[0].key", equalTo("env"))
+                .body("resourceShare.tags[0].value", equalTo("prod"))
+            .extract().path("resourceShare.resourceShareArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                { "resourceOwner": "SELF" }
+                """)
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.find { it.resourceShareArn == '%s' }.tags.size()".formatted(arn), equalTo(1))
+            .body("resourceShares.find { it.resourceShareArn == '%s' }.tags[0].key".formatted(arn), equalTo("env"))
+            .body("resourceShares.find { it.resourceShareArn == '%s' }.tags[0].value".formatted(arn), equalTo("prod"));
+    }
+
+    @Test
     void tagThenUntagResource_addsAndRemovesTag() {
         String arn = createShare("lifecycle-tags");
 

@@ -99,7 +99,8 @@ public class RamController {
                 stringList(request.path("resourceArns")),
                 allowExternalPrincipals,
                 regionResolver.resolveRegion(headers),
-                regionResolver.getAccountId());
+                regionResolver.getAccountId(),
+                tagMap(request.path("tags")));
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("resourceShare", shareNode(share));
@@ -309,9 +310,7 @@ public class RamController {
     @Consumes(MediaType.WILDCARD)
     public Response tagResource(String body) {
         JsonNode request = readTree(body);
-        Map<String, String> tags = new LinkedHashMap<>();
-        request.path("tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
-        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tags,
+        service.tagResource(JsonNodes.asText(request.path("resourceShareArn")), tagMap(request.path("tags")),
                 regionResolver.getAccountId(), regionResolver.getRegion());
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -483,6 +482,13 @@ public class RamController {
             throw new AwsException("SerializationException",
                     "The request could not be parsed as valid JSON.", 400);
         }
+    }
+
+    /** The {@code [{"key": ..., "value": ...}]} tag list of a RAM request. */
+    private static Map<String, String> tagMap(JsonNode node) {
+        Map<String, String> tags = new LinkedHashMap<>();
+        node.forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
+        return tags;
     }
 
     private static List<String> stringList(JsonNode node) {
