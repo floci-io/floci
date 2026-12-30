@@ -16,7 +16,6 @@ import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -27,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -51,7 +51,7 @@ class DynamoDbPointInTimeRecoveryTest {
     private final MutableClock clock = new MutableClock();
     private final StorageBackend<String, PointInTimeChange> store = new InMemoryStorage<>();
     private final DynamoDbPointInTimeRecovery recovery =
-            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), clock);
+            new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), false, clock);
     private final TableDefinition table = new TableDefinition("Items",
             List.of(new KeySchemaElement("pk", "HASH")), List.of(new AttributeDefinition("pk", "S")));
     private final Map<String, JsonNode> live = new ConcurrentHashMap<>();
@@ -542,7 +542,7 @@ class DynamoDbPointInTimeRecoveryTest {
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         long cap = 20 * oneChangeBytes();
         DynamoDbPointInTimeRecovery capped =
-                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), cap, clock);
+                new DynamoDbPointInTimeRecovery(store, ACCOUNT, Duration.ofMinutes(5), cap, false, clock);
         JsonNode medium = item("x".repeat(3_000));
         for (int i = 0; i < 5_000; i++) {
             JsonNode oldItem = switch (i % 3) {
@@ -621,7 +621,7 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void onlyATrimOfMoreThanSixteenChangesGoesAsOneBatch() {
+    void inThePersistentModeOnlyATrimOfMoreThanOneChangeGoesAsOneBatch() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         RecordingStorage recording = new RecordingStorage();
@@ -630,7 +630,7 @@ class DynamoDbPointInTimeRecoveryTest {
         }
         int seeded = recording.writes;
 
-        DynamoDbPointInTimeRecovery reloaded = cappedRecovery(recording, 2);
+        DynamoDbPointInTimeRecovery reloaded = cappedRecovery(recording, 2, true);
         int afterStartup = recording.writes;
         reloaded.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
         int afterOneDropped = recording.writes;
@@ -644,26 +644,42 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"16, 0, 17", "17, 1, 1"})
-    void aWriteSendsABatchOnlyWhenItsTrimDropsMoreThanSixteenChanges(int dropped, int batches, int writes) {
+    @ValueSource(strings = {"memory", "persistent", "hybrid", "wal"})
+    void aWriteTrimOfMoreThanOneChangeGoesAsOneBatchOnlyInThePersistentMode(String mode, @TempDir Path directory) {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
-        RecordingStorage recording = new RecordingStorage();
-        int atTheCap = 20;
-        DynamoDbPointInTimeRecovery capped = cappedRecovery(recording, atTheCap);
-        for (int i = 0; i < atTheCap; i++) {
-            capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
+        boolean persistentStore;
+        try {
+            persistentStore = DynamoDbService.persistentPointInTimeStore(factory);
+        } finally {
+            factory.shutdownAll();
         }
-        Instant lastDropped = recording.get(TABLE_KEY + "#" + (dropped - 1)).orElseThrow().getTime();
-        int seeded = recording.writes;
+        List<Integer> batches = new ArrayList<>();
+        List<Integer> writes = new ArrayList<>();
+        for (int dropped : List.of(2, 16, 17, 250)) {
+            RecordingStorage recording = new RecordingStorage();
+            int atTheCap = dropped + 4;
+            DynamoDbPointInTimeRecovery capped = cappedRecovery(recording, atTheCap, persistentStore);
+            for (int i = 0; i < atTheCap; i++) {
+                capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+            }
+            int seeded = recording.writes;
 
-        JsonNode asLargeAsTheDroppedChanges = item("A" + "A".repeat((dropped - 1) * (int) oneChangeBytes()));
-        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", asLargeAsTheDroppedChanges);
+            JsonNode asLargeAsTheDroppedChanges = item("A" + "A".repeat((dropped - 1) * (int) oneChangeBytes()));
+            capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", asLargeAsTheDroppedChanges);
 
-        assertEquals(atTheCap - dropped + 1, recording.keys().size(), "changes kept");
-        assertEquals(batches, recording.batches, "batches");
-        assertEquals(writes, recording.writes - seeded, "writes of the trim");
-        assertEquals(lastDropped.plusMillis(1), recording.newestSavedByFirstDelete.getHistoryStartDateTime());
+            assertEquals(5, recording.keys().size(), "changes kept after a trim of " + dropped);
+            batches.add(recording.batches);
+            writes.add(recording.writes - seeded);
+        }
+
+        boolean persistentMode = "persistent".equals(mode);
+        assertEquals(persistentMode, persistentStore, "the flag DynamoDbService passes in the " + mode + " mode");
+        assertEquals(persistentMode ? List.of(1, 1, 1, 1) : List.of(0, 0, 0, 0), batches,
+                "batches of the write trims of 2, 16, 17 and 250 changes");
+        assertEquals(persistentMode ? List.of(1, 1, 1, 1) : List.of(3, 17, 18, 251), writes,
+                "store writes of the write trims of 2, 16, 17 and 250 changes");
     }
 
     @ParameterizedTest
@@ -672,18 +688,19 @@ class DynamoDbPointInTimeRecoveryTest {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         StorageFactory factory = StorageFactories.open(directory, mode, ACCOUNT);
+        boolean persistentStore = DynamoDbService.persistentPointInTimeStore(factory);
         Instant lastDropped;
         try {
             AccountAwareStorageBackend<PointInTimeChange> history = openHistory(factory);
             DynamoDbPointInTimeRecovery uncapped =
-                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5), clock);
+                    new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5), persistentStore, clock);
             for (int i = 0; i < 20; i++) {
                 uncapped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
                 clock.advance(Duration.ofSeconds(1));
             }
             lastDropped = history.getForAccount(ACCOUNT, TABLE_KEY + "#18").orElseThrow().getTime();
 
-            DynamoDbPointInTimeRecovery capped = cappedRecovery(history, 2);
+            DynamoDbPointInTimeRecovery capped = cappedRecovery(history, 2, persistentStore);
             capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
 
             assertTrimmedHistory(history, capped, lastDropped);
@@ -694,7 +711,7 @@ class DynamoDbPointInTimeRecoveryTest {
             StorageFactory reopened = StorageFactories.open(directory, mode, ACCOUNT);
             try {
                 AccountAwareStorageBackend<PointInTimeChange> history = openHistory(reopened);
-                assertTrimmedHistory(history, cappedRecovery(history, 2), lastDropped);
+                assertTrimmedHistory(history, cappedRecovery(history, 2, persistentStore), lastDropped);
             } finally {
                 reopened.shutdownAll();
             }
@@ -702,8 +719,8 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     /**
-     * The history of twenty changes trimmed on load to #18 and #19, a trim of eighteen that goes as one batch, and then
-     * to #19 and #20 by a twenty-first change, with a put and a delete.
+     * The history of twenty changes trimmed on load to #18 and #19, in one batch in the persistent mode and with a put
+     * and deletes in the others, and then to #19 and #20 by a twenty-first change, with a put and a delete.
      */
     private void assertTrimmedHistory(AccountAwareStorageBackend<PointInTimeChange> history,
                                       DynamoDbPointInTimeRecovery recovery, Instant lastDropped) {
@@ -733,8 +750,13 @@ class DynamoDbPointInTimeRecoveryTest {
 
     private DynamoDbPointInTimeRecovery cappedRecovery(StorageBackend<String, PointInTimeChange> storage,
                                                        int retainedChanges) {
+        return cappedRecovery(storage, retainedChanges, false);
+    }
+
+    private DynamoDbPointInTimeRecovery cappedRecovery(StorageBackend<String, PointInTimeChange> storage,
+                                                       int retainedChanges, boolean persistentStore) {
         return new DynamoDbPointInTimeRecovery(storage, ACCOUNT, Duration.ofMinutes(5),
-                oneChangeBytes() * retainedChanges, clock);
+                oneChangeBytes() * retainedChanges, persistentStore, clock);
     }
 
     /**

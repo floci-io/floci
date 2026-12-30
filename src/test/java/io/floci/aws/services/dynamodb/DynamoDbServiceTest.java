@@ -5722,7 +5722,7 @@ class DynamoDbServiceTest {
         setup.updateContinuousBackups("Users", true, null, "us-east-1");
         TableDefinition table = tables.get("us-east-1::Users").orElseThrow();
         DynamoDbPointInTimeRecovery capped = new DynamoDbPointInTimeRecovery(changes, "000000000000",
-                Duration.ofMinutes(5), 1, clock);
+                Duration.ofMinutes(5), 1, false, clock);
         capped.recordItem("000000000000", "us-east-1::Users", table, "k", item("userId", "u1"));
         Instant firstChange = changes.get("us-east-1::Users#0").orElseThrow().getTime();
         clock.advance(Duration.ofSeconds(1));
@@ -6440,7 +6440,7 @@ class DynamoDbServiceTest {
         }
         Instant firstWrite = changes.get("us-east-1::Users#0").orElseThrow().getTime();
         new DynamoDbPointInTimeRecovery(changes, "000000000000", Duration.ofMinutes(5),
-                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, clock);
+                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, false, clock);
         return firstWrite;
     }
 

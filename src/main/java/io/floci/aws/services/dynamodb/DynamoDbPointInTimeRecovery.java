@@ -37,14 +37,6 @@ final class DynamoDbPointInTimeRecovery {
     static final long DEFAULT_MAX_HISTORY_BYTES = 16L * 1024 * 1024;
     static final long CHANGE_OVERHEAD_BYTES = 1024;
 
-    /**
-     * The most changes a trim deletes one by one, after a put that saves the newest change with the new bound. A larger
-     * trim goes as one batch, since in the persistent storage mode each put or delete rewrites the file. A smaller one
-     * stays out of a batch, since a batch copies the whole history store in the memory and hybrid modes and syncs the
-     * disk in the wal mode.
-     */
-    private static final int MAX_CHANGES_TRIMMED_ONE_BY_ONE = 16;
-
     record RestoreWindow(Instant earliest, Instant latest) {}
 
     /** The requested time needs history that the history size cap already dropped. */
@@ -84,17 +76,23 @@ final class DynamoDbPointInTimeRecovery {
     private final StorageBackend<String, PointInTimeChange> store;
     private final Duration latestLag;
     private final long maxHistoryBytes;
+    /**
+     * Whether the store is in the persistent storage mode, the only mode where a trim of more than one change goes as
+     * one batch: there each put or delete rewrites the history file. In the memory and hybrid modes a batch copies the
+     * whole history store and in the wal mode it syncs the disk, so there a put and a delete per change cost less.
+     */
+    private final boolean persistentStore;
     private final Clock clock;
     // Keyed like DynamoDbService.itemsByTable: "<account>/<region>::<table>".
     private final ConcurrentHashMap<String, Changes> changesByTable = new ConcurrentHashMap<>();
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
-                                Duration latestLag, Clock clock) {
-        this(store, defaultAccountId, latestLag, DEFAULT_MAX_HISTORY_BYTES, clock);
+                                Duration latestLag, boolean persistentStore, Clock clock) {
+        this(store, defaultAccountId, latestLag, DEFAULT_MAX_HISTORY_BYTES, persistentStore, clock);
     }
 
     DynamoDbPointInTimeRecovery(StorageBackend<String, PointInTimeChange> store, String defaultAccountId,
-                                Duration latestLag, long maxHistoryBytes, Clock clock) {
+                                Duration latestLag, long maxHistoryBytes, boolean persistentStore, Clock clock) {
         if (maxHistoryBytes < 1) {
             throw new IllegalArgumentException(
                     "Point-in-time recovery keeps at least one byte of history, not " + maxHistoryBytes);
@@ -102,6 +100,7 @@ final class DynamoDbPointInTimeRecovery {
         this.store = store;
         this.latestLag = latestLag;
         this.maxHistoryBytes = maxHistoryBytes;
+        this.persistentStore = persistentStore;
         this.clock = clock;
         Map<String, PointInTimeChange> stored = new HashMap<>();
         if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
@@ -472,8 +471,8 @@ final class DynamoDbPointInTimeRecovery {
 
     /**
      * Saves the newest change with the new bound before the trimmed changes are deleted, so a reload never advertises
-     * missing history. A trim of more than {@link #MAX_CHANGES_TRIMMED_ONE_BY_ONE} changes, such as the startup trim of
-     * a history far over the cap, goes as one batch, so a file store is written once however many it drops.
+     * missing history. In the {@link #persistentStore persistent} storage mode a trim of more than one change, such as
+     * the startup trim of a history over the cap, goes as one batch, so the file is written once however many it drops.
      */
     private void persistTrimmed(String accountId, String storageKey, Changes changes,
                                 List<PointInTimeChange> trimmed) {
@@ -481,7 +480,7 @@ final class DynamoDbPointInTimeRecovery {
         if (changes.historyStart != null) {
             newest.setHistoryStartDateTime(changes.historyStart);
         }
-        if (trimmed.size() <= MAX_CHANGES_TRIMMED_ONE_BY_ONE) {
+        if (!persistentStore || trimmed.size() <= 1) {
             put(accountId, storageKey, newest);
             for (PointInTimeChange dropped : trimmed) {
                 delete(accountId, storageKey, dropped);

@@ -156,7 +156,7 @@ class DynamoDbPointInTimeModelTest {
                 stored("items.json", new TypeReference<Map<String, Map<String, JsonNode>>>() { }),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), changes(),
                 new RegionResolver(REGION, "000000000000"), null, null, null, JacksonConfig.jsonMapper(), 0, 0, 0,
-                clock, Runnable::run, DynamoDbService.TableStateWindows.NONE, 0, engine);
+                clock, Runnable::run, DynamoDbService.TableStateWindows.NONE, 0, engine, true);
     }
 
     private PersistentStorage<String, PointInTimeChange> changes() {
