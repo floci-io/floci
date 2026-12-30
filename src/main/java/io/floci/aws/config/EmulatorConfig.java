@@ -1530,14 +1530,14 @@ public interface EmulatorConfig extends FlociCoreConfig {
         boolean enabled();
 
         /**
-         * Worker threads that run CreateResource provisioning.
+         * Worker threads that run CreateResource and UpdateResource provisioning.
          * Env: FLOCI_SERVICES_CLOUDCONTROL_CREATE_WORKER_THREADS
          */
         @WithDefault("4")
         int createWorkerThreads();
 
         /**
-         * CreateResource requests that may wait for a worker; past that a new create is refused with
+         * Creates and updates that may wait for a worker; past that a new one is refused with
          * ThrottlingException. Env: FLOCI_SERVICES_CLOUDCONTROL_CREATE_QUEUE_CAPACITY
          */
         @WithDefault("64")

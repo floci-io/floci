@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs.container;
 import com.github.dockerjava.api.model.Ulimit;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.LaunchType;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashMap;
@@ -69,7 +70,7 @@ class EcsUlimitsTest {
     void aDefinitionWithoutUlimitsKeepsTheDaemonDefaults() {
         ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
 
-        EcsUlimits.apply(spec, new ContainerDefinition());
+        EcsUlimits.apply(spec, new ContainerDefinition(), LaunchType.EC2);
 
         assertEquals(List.of(), spec.build().linuxOptions().ulimits());
     }
@@ -78,7 +79,7 @@ class EcsUlimitsTest {
         ContainerDefinition def = new ContainerDefinition();
         def.setUnparsed(Map.of("ulimits", ulimits));
         ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
-        EcsUlimits.apply(spec, def);
+        EcsUlimits.apply(spec, def, LaunchType.EC2);
         return spec.build().linuxOptions().ulimits();
     }
 }

@@ -27,6 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class CloudFormationCircularDependencyIntegrationTest {
 
+    private static final String METADATA_DEPENDENCY = "Metadata: {queue: !Ref Provider}";
+
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-metadata-order");
 
@@ -215,16 +217,21 @@ class CloudFormationCircularDependencyIntegrationTest {
 
     @Test
     void deleteStackDeletesTheReaderFirstWhenAnUpdateAddsAMetadataDependency() {
-        String stackId = stackWithMetadataDependencyAddedByUpdate();
+        String stackId = stackWithDependencyAddedByUpdate(METADATA_DEPENDENCY);
         CloudFormationClient cfn = stack.client(CloudFormationClient.builder());
         CfnStackWaits.deleteStack(cfn, stackId);
 
         assertEquals(List.of("Reader", "Provider"), queueEvents(cfn, stackId, ResourceStatus.DELETE_COMPLETE));
     }
 
-    @Test
-    void updateStackDeletesTheReaderFirstWhenItRemovesBothDefinitions() {
-        String stackId = stackWithMetadataDependencyAddedByUpdate();
+    @ParameterizedTest
+    @ValueSource(strings = {
+        METADATA_DEPENDENCY,
+        "DependsOn: Provider",
+        "Properties: {Tags: [{Key: peer, Value: !GetAtt Provider.Arn}]}"
+    })
+    void updateStackDeletesTheReaderFirstWhenItRemovesBothDefinitions(String dependency) {
+        String stackId = stackWithDependencyAddedByUpdate(dependency);
         stack.update("""
                 {"Resources": {"Handle": {"Type": "AWS::CloudFormation::WaitConditionHandle"}}}
                 """, "UPDATE_COMPLETE");
@@ -233,19 +240,19 @@ class CloudFormationCircularDependencyIntegrationTest {
         assertEquals(List.of("Reader", "Provider"), queueEvents(cfn, stackId, ResourceStatus.DELETE_COMPLETE));
     }
 
-    private String stackWithMetadataDependencyAddedByUpdate() {
+    private String stackWithDependencyAddedByUpdate(String dependency) {
         String template = """
-                {"Resources": {
-                  "Reader": {
-                    "Type": "AWS::SQS::Queue",
-                    "Metadata": {"queue": %s},
-                    "Properties": {"VisibilityTimeout": %d}
-                  },
-                  "Provider": {"Type": "AWS::SQS::Queue"}
-                }}
+                Resources:
+                  Reader:
+                    Type: AWS::SQS::Queue
+                    %s
+                  Provider:
+                    Type: AWS::SQS::Queue
+                    Properties:
+                      VisibilityTimeout: %d
                 """;
-        String stackId = stack.create(template.formatted("\"unassigned\"", 30)).stackId();
-        stack.update(template.formatted("{\"Ref\": \"Provider\"}", 60), "UPDATE_COMPLETE");
+        String stackId = stack.create(template.formatted("", 30)).stackId();
+        stack.update(template.formatted(dependency, 60), "UPDATE_COMPLETE");
         return stackId;
     }
 

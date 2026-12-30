@@ -3549,8 +3549,8 @@ public class CloudFormationService implements ResourceProvider {
             if (includeMerged || hasSamTransform) {
                 templateBody = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(template);
             }
-            Map<String, Set<String>> removedMetadataUses = removedMetadataUses(stack, template.path("Resources"),
-                    region);
+            Map<String, Set<String>> removedDependencies =
+                    removedResourceDependencies(stack, template.path("Resources"), region);
             stack.setTemplateBody(templateBody);
             if (!isCreate) {
                 changedResourceIds.addAll(pendingResourceIds);
@@ -4095,7 +4095,7 @@ public class CloudFormationService implements ResourceProvider {
                 stack.setUpdateRollbackResourceIds(null);
                 stack.setPendingUpdateResourceIds(null);
                 refreshTemplateUses(stack, resources, conditions, physicalIds);
-                removedMetadataUses.forEach((id, uses) -> {
+                removedDependencies.forEach((id, uses) -> {
                     StackResource removed = stack.getResources().get(id);
                     if (removed != null) {
                         addTemplateUses(removed, uses, physicalIds);
@@ -5802,28 +5802,27 @@ public class CloudFormationService implements ResourceProvider {
         return ordered;
     }
 
-    /** Keeps metadata links available to cleanup when an update removes their definitions from the template. */
-    private Map<String, Set<String>> removedMetadataUses(Stack stack, JsonNode newResources, String region) {
+    /** Reads dependencies before the new template replaces the definitions needed to order cleanup. */
+    private Map<String, Set<String>> removedResourceDependencies(Stack stack, JsonNode newResources, String region) {
         Set<String> held = stack.resourcesSnapshot().keySet();
-        if (held.stream().allMatch(newResources::has)) {
+        Set<String> removed = new LinkedHashSet<>(held);
+        removed.removeIf(newResources::has);
+        if (removed.isEmpty()) {
             return Map.of();
         }
         JsonNode priorTemplate = parsePreviousTemplate(stack, stack.getTemplateBody());
-        JsonNode priorResources = priorTemplate.path("Resources");
-        Map<String, Set<String>> uses = new LinkedHashMap<>();
-        for (String id : held) {
-            JsonNode metadata = priorResources.path(id).path("Metadata");
-            if (!newResources.has(id) && !metadata.isMissingNode()) {
-                Set<String> targets = new LinkedHashSet<>();
-                collectDependencies(everyIfBranch(metadata), held, targets, Map.of());
-                if (!targets.isEmpty()) {
-                    uses.put(id, targets);
-                }
-            }
+        removed.retainAll(priorTemplate.path("Resources").propertyNames());
+        if (removed.isEmpty()) {
+            return Map.of();
         }
-        if (!uses.isEmpty()) {
-            Map<String, Set<String>> ordered = cleanupOrder(stack, priorTemplate, region).dependencies();
-            uses.forEach((id, targets) -> targets.retainAll(ordered.get(id)));
+        Map<String, Set<String>> dependencies = cleanupOrder(stack, priorTemplate, region).dependencies();
+        Map<String, Set<String>> uses = new LinkedHashMap<>();
+        for (String id : removed) {
+            Set<String> targets = new LinkedHashSet<>(dependencies.get(id));
+            targets.retainAll(held);
+            if (!targets.isEmpty()) {
+                uses.put(id, targets);
+            }
         }
         return uses;
     }
@@ -6952,7 +6951,7 @@ public class CloudFormationService implements ResourceProvider {
                     recordTemplateUses(resource, collectResourceDependencies(definition, templateIds, conditions),
                             physicalIds);
                 } else {
-                    // A failed removal may have kept a metadata link from an older definition.
+                    // A failed removal may have kept dependencies from an older definition.
                     resource.getAttributes().keySet().removeIf(key -> key.startsWith(TEMPLATE_USES_PREFIX));
                 }
             }
