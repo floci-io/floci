@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RedshiftDataResourceResolverTest {
@@ -213,12 +214,14 @@ class RedshiftDataResourceResolverTest {
         when(secrets.getSecretValue(eq(secretArn), any(), any(), eq(REGION))).thenReturn(version);
         ObjectNode req = mapper.createObjectNode();
         req.put("WorkgroupName", "wg-1");
-        req.put("Database", "analytics");
+        req.put("Database", "dev");
         req.put("SecretArn", secretArn);
 
         RedshiftDataResourceResolver.DatabaseTarget target =
                 resolver(mock(RedshiftService.class), secrets).resolve(req, REGION);
 
+        assertEquals("dev", target.database());
+        assertEquals("dev", target.spectrum().databaseName());
         assertEquals("root", target.user());
         assertEquals("Secret123", target.password());
         assertEquals(55433, target.port());
@@ -306,7 +309,7 @@ class RedshiftDataResourceResolverTest {
     }
 
     @Test
-    void aWorkgroupRejectsAClusterIdentifierAndAWrongDatabase() {
+    void aWorkgroupRejectsAClusterIdentifier() {
         when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
         RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
 
@@ -316,12 +319,22 @@ class RedshiftDataResourceResolverTest {
         both.put("Database", "analytics");
         assertEquals("ValidationException", assertThrows(AwsException.class, () -> resolver.resolve(both, REGION))
                 .getErrorCode());
+    }
 
-        ObjectNode wrongDatabase = mapper.createObjectNode();
-        wrongDatabase.put("WorkgroupName", "wg-1");
-        wrongDatabase.put("Database", "dev");
-        assertEquals("ValidationException", assertThrows(AwsException.class,
-                () -> resolver.resolve(wrongDatabase, REGION)).getErrorCode());
+    @Test
+    void aWorkgroupRoutesUserCreatedDatabasesWithoutChangingItsIdentity() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+
+        ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", "dev");
+        RedshiftDataResourceResolver.DatabaseTarget target = resolver.resolve(request, REGION);
+        assertEquals("dev", target.database());
+        assertEquals("dev", target.spectrum().databaseName());
+        assertEquals(workgroupTarget().arn(), target.arn());
+        assertEquals("wg-1", target.workgroupName());
+        assertEquals("root", target.user());
+        assertEquals("IAMR:floci", target.dbIdentity().role());
+        assertEquals(55433, target.port());
     }
 
     @Test
@@ -340,6 +353,16 @@ class RedshiftDataResourceResolverTest {
         absent.put("Database", "dev");
         assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
                 () -> resolver.resolve(absent, REGION)).getErrorCode());
+    }
+
+    @Test
+    void rejectsNullCharacterInDatabaseBeforeLookingUpBackend() {
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1")
+                .put("Database", "analytics\0user");
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> resolver.resolve(request, REGION)).getErrorCode());
+        verifyNoInteractions(serverless);
     }
 
     @Test

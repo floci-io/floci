@@ -91,6 +91,9 @@ class RedshiftDataResourceResolver {
      */
     DatabaseTarget resolve(JsonNode request, String region, String principal) {
         String database = requiredText(request, "Database");
+        if (database.indexOf('\0') >= 0) {
+            throw validation("Database cannot contain a null character.");
+        }
         boolean needsProxy = needsProxy(request);
         if (hasText(request, "WorkgroupName")) {
             return resolveWorkgroup(request, region, database, needsProxy, principal);
@@ -119,10 +122,8 @@ class RedshiftDataResourceResolver {
         SpectrumSession spectrum = new SpectrumSession(accountId,
                 backendKey, database,
                 workgroup.iamRoleArns(), false, workgroup.arn(), null);
-        if (!database.equals(workgroup.database())) {
-            throw validation("Database " + database + " does not exist in workgroup " + workgroup.workgroupName()
-                    + "; the only database is " + workgroup.database() + ".");
-        }
+        // The namespace's configured database is only its initial database. PostgreSQL
+        // validates the requested database when the connection opens.
         int proxyPort = workgroup.endpoint() != null ? workgroup.endpoint().getPort() : 0;
         boolean hasProxy = needsProxy && proxyPort > 0;
         String host = hasProxy ? "127.0.0.1" : workgroup.host();
