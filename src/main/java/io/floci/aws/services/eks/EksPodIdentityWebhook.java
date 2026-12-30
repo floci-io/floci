@@ -1,5 +1,6 @@
 package io.floci.aws.services.eks;
 
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
@@ -490,17 +491,16 @@ public class EksPodIdentityWebhook {
     }
 
     /**
-     * Whether {@code url}'s host is one a pod resolves to itself, before asking any DNS server: {@code localhost} and
-     * names under it, and loopback addresses. A {@code FLOCI_HOSTNAME} of that kind names Floci only to its own host.
+     * Whether {@code url}'s host is one a pod resolves to itself, before asking any DNS server: {@code localhost}, a
+     * {@code .localhost} name or a loopback address, as {@code ContainerBuilder.inLoopbackRegistry} reads a registry
+     * host. A {@code FLOCI_HOSTNAME} of that kind names Floci only to its own host.
      */
     static boolean namesThePodItself(String url) {
         String host = URI.create(url).getHost();
         if (host == null) {
             return false;
         }
-        String lower = host.toLowerCase(Locale.ROOT);
-        return lower.equals("localhost") || lower.endsWith(".localhost") || lower.startsWith("127.")
-                || lower.equals("[::1]");
+        return host.toLowerCase(Locale.ROOT).endsWith(".localhost") || NetworkExposureGuard.isLoopback(host);
     }
 
     /** Whether {@code url}'s host is an IPv4 address; a host {@link URI} can't parse is a name. */

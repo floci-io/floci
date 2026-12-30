@@ -27,7 +27,8 @@ import java.util.Optional;
  *       Lambda PUTs its result to</li>
  *   <li>{@code FlociDuckClient}, for the S3 endpoint the DuckDB sidecar calls</li>
  *   <li>{@code EksPodIdentityWebhook}, for the {@code AWS_ENDPOINT_URL} of EKS pods, through
- *       {@link #baseUrl(boolean)} without the embedded DNS server, which a pod does not always resolve through</li>
+ *       {@link #baseUrl(boolean)}: without the embedded DNS server when the Docker host is an IP address, and with
+ *       it, when it is a name, for a cluster whose pods resolve through that server</li>
  *   <li>{@code EksClusterManager}, for the URL the k3s API server calls the Pod Identity admission webhook
  *       on, through {@link #httpsBaseUrl(boolean)}</li>
  *   <li>{@code ContainerLauncher}, for the https {@code AWS_ENDPOINT_URL} of a Lambda function on a managed

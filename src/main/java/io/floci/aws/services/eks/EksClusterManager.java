@@ -1752,7 +1752,6 @@ public class EksClusterManager
             acquireClusterVpcLease(cluster, resolveClusterAccountId(cluster), clusterRegion(cluster), false);
         }
         recordClusterNodeInstance(cluster, info.containerId());
-        // The manifest written at creation names the address and certificate Floci had then.
         // Before the webhook is registered, which the API server may call at once.
         // Decided again at every adoption, a rolled-back replacement's included.
         if (survivingPodsResolveThroughFloci(info.containerId())) {
@@ -1760,6 +1759,7 @@ public class EksClusterManager
         } else {
             podsResolvingThroughFloci.remove(info.containerId());
         }
+        // The manifest written at creation names the address and certificate Floci had then.
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
         applyBlockStorage(info.containerId(), cluster);

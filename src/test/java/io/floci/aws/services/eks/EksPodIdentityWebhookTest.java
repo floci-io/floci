@@ -475,6 +475,9 @@ class EksPodIdentityWebhookTest {
         }
         assertEquals("http://localhost.floci.io:4566", EksPodIdentityWebhook.podReachableEndpoint(
                 "http://floci.example:4566", () -> "http://localhost.floci.io:4566"));
+        // A name that only starts like a loopback address is a name.
+        assertEquals("http://127.example.com", EksPodIdentityWebhook.podReachableEndpoint(
+                "http://floci.example", () -> "http://127.example.com"));
     }
 
     /** A hostname URI refuses outright costs the pod only the endpoint, not its credentials. */
