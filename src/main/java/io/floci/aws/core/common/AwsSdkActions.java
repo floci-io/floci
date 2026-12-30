@@ -22,7 +22,8 @@ public final class AwsSdkActions {
 
     private record Data(Map<String, Map<String, List<String>>> index, List<String> unsupportedPrefixes,
                         Map<String, String> schedulerUnsupported, Map<String, String> sdkNames,
-                        List<String> extendedRequestIds, Map<String, Denial> denials) {
+                        List<String> extendedRequestIds, List<String> throttlingCodes,
+                        Map<String, Denial> denials) {
     }
 
     private static final Data DATA = VendoredResources.read(
@@ -63,6 +64,11 @@ public final class AwsSdkActions {
     /** Whether the SDK's error text of {@code service} gives an extended request id. */
     static boolean hasExtendedRequestId(String service) {
         return DATA.extendedRequestIds().contains(service);
+    }
+
+    /** Whether the SDK takes an error of {@code errorCode} for a throttled call. */
+    static boolean isThrottling(String errorCode) {
+        return DATA.throttlingCodes().contains(errorCode);
     }
 
     /** {@code message}, an access denied message, writing the action as {@code service} does: {@code SNS:Publish}. */
@@ -107,7 +113,8 @@ public final class AwsSdkActions {
         }
         return new Data(index(document.path("services")), strings(document.path("unsupportedPrefixes")),
                 texts(document.path("schedulerUnsupported")), texts(document.path("sdkNames")),
-                strings(document.path("extendedRequestIds")), Map.copyOf(denials));
+                strings(document.path("extendedRequestIds")), strings(document.path("throttlingCodes")),
+                Map.copyOf(denials));
     }
 
     private static Map<String, String> texts(JsonNode object) {

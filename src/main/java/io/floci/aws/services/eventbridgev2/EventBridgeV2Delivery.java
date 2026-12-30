@@ -76,7 +76,7 @@ public class EventBridgeV2Delivery {
     // Lambda reads the first JSON value of a payload and ignores what follows it.
     private static final ObjectReader PAYLOAD_READER = JsonMapper.builder().build().reader()
             .without(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-    private static final String COMPUTE_EXECUTION_ERROR_MESSAGE = "The delivery failed. Use this record's error code "
+    private static final String GENERIC_MESSAGE = "The delivery failed. Use this record's error code "
             + "and request id when investigating, and contact AWS Support if the failure persists.";
     // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
     private static final int DEAD_LETTER_RETRIES = 5;
@@ -146,6 +146,9 @@ public class EventBridgeV2Delivery {
     }
 
     record Failure(String errorCode, String errorMessage, String targetRequestId) {
+
+        /** A failure inside EventBridge, which AWS retries whatever the retry policy says and never records. */
+        static final Failure INTERNAL = new Failure(null, null, null);
     }
 
     /** A transformation or a parameter that cannot be evaluated, which fails the batch the event is in. */
@@ -478,7 +481,7 @@ public class EventBridgeV2Delivery {
             if (type == InvocationType.RequestResponse && result != null && result.getFunctionError() != null) {
                 LOG.warnv("EventBridge V2 subscriber {0} invoked {1} and the function failed: {2}",
                         subscriber.getArn(), functionArn, result.getFunctionError());
-                return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
+                return new Failure(COMPUTE_EXECUTION_ERROR, GENERIC_MESSAGE, null);
             }
             LOG.debugv("EventBridge V2 subscriber {0} invoked {1} with {2} events", subscriber.getArn(),
                     functionArn, batch.published().size());
@@ -492,7 +495,7 @@ public class EventBridgeV2Delivery {
                         + qualifiedArn(functionArn, qualifier) + " (Service: Lambda, Status Code: 404, Request ID: "
                         + requestId + ") (SDK Attempt Count: 1)", requestId);
             }
-            return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
+            return new Failure(COMPUTE_EXECUTION_ERROR, GENERIC_MESSAGE, null);
         }
     }
 
@@ -540,12 +543,12 @@ public class EventBridgeV2Delivery {
         while (true) {
             if (failure != null) {
                 Duration delay = retryDelay(retries[first] + 1);
-                String condition = exhaustedCondition(subscriber, retries[first], delay, ageStart);
+                String condition = exhaustedCondition(subscriber, failure, retries[first], delay, ageStart);
                 if (condition == null) {
                     if (!waitToRetry(subscriber, delay, scope, "retry")) {
                         return;
                     }
-                    condition = exhaustedCondition(subscriber, retries[first], Duration.ZERO, ageStart);
+                    condition = exhaustedCondition(subscriber, failure, retries[first], Duration.ZERO, ageStart);
                 }
                 if (condition != null) {
                     deadLetter(sent, scope, failure, condition, retries[first]);
@@ -587,7 +590,11 @@ public class EventBridgeV2Delivery {
         return Duration.ofMillis(500L << (2 * Math.min(retry - 1, MAX_BACKOFF_EXPONENT)));
     }
 
-    private String exhaustedCondition(SubscriberV2 subscriber, int retries, Duration nextDelay, Instant ageStart) {
+    private String exhaustedCondition(SubscriberV2 subscriber, Failure failure, int retries, Duration nextDelay,
+                                      Instant ageStart) {
+        if (failure == Failure.INTERNAL) {
+            return null;
+        }
         JsonNode policy = subscriber.getRetryPolicy();
         int maxRetryAttempts = policy == null ? DEFAULT_MAX_RETRY_ATTEMPTS
                 : JsonNodes.asInt(policy.path("MaxRetryAttempts"), DEFAULT_MAX_RETRY_ATTEMPTS);
@@ -762,7 +769,7 @@ public class EventBridgeV2Delivery {
         } catch (RuntimeException e) {
             LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
                     targetArn);
-            failure = new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
+            failure = new Failure(COMPUTE_EXECUTION_ERROR, GENERIC_MESSAGE, null);
         }
         if (failure != null) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to deliver a batch to {1}: error {2}",
@@ -792,7 +799,7 @@ public class EventBridgeV2Delivery {
         } catch (Exception e) {
             LOG.warnv(e, "EventBridge V2 subscriber {0} failed to send a batch to {1}", subscriber.getArn(),
                     targetArn);
-            return new Failure(COMPUTE_EXECUTION_ERROR, COMPUTE_EXECUTION_ERROR_MESSAGE, null);
+            return new Failure("INTERNAL_SERVER_ERROR", GENERIC_MESSAGE, null);
         }
     }
 
@@ -811,8 +818,20 @@ public class EventBridgeV2Delivery {
                     new SdkActionCaller.Caller(roleArn, sessionName()));
             return null;
         } catch (SdkActionCaller.ServiceException e) {
-            return new Failure("CUSTOMER_VALIDATION", abbreviated(e.sdkMessage()), e.requestId());
+            return new Failure(errorCode(e), abbreviated(e.sdkMessage()), e.requestId());
+        } catch (IllegalArgumentException e) {
+            LOG.warnv("EventBridge V2 subscriber {0} cannot write the request of {1}, so the batch is retried without "
+                    + "limit and never dead-lettered: {2}", subscriber.getArn(), targetArn, e.getMessage());
+            throw new DeliveryFailureException(Failure.INTERNAL);
         }
+    }
+
+    // A denied call, a missing resource and a conflict have codes of their own in the user guide, but not on AWS.
+    private static String errorCode(SdkActionCaller.ServiceException e) {
+        if (e.isThrottling()) {
+            return "THROTTLING";
+        }
+        return e.getHttpStatus() >= 500 ? "INVOCATION_DEPENDENCY_INTERNAL" : "CUSTOMER_VALIDATION";
     }
 
     /** The request of a batch: what its {@code Input} gives, evaluated once with the events of the batch. */

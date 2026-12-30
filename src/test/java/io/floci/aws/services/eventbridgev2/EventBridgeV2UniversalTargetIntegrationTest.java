@@ -2,6 +2,7 @@ package io.floci.aws.services.eventbridgev2;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterAll;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.ResponseBytes;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
@@ -19,6 +21,8 @@ import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateSubscriberRequest;
 import software.amazon.awssdk.services.eventbridgev2.model.DescribeSubscriberResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
+import software.amazon.awssdk.services.lambda.LambdaClient;
+import software.amazon.awssdk.services.lambda.model.Runtime;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -243,6 +247,31 @@ class EventBridgeV2UniversalTargetIntegrationTest {
         String message = record.path("errorMessage").asString();
         assertTrue(message.matches("The specified bucket does not exist\\.? \\(Service: S3, Status Code: 404, "
                 + "Request ID: " + requestId + ", Extended Request ID: [^)]+\\) \\(SDK Attempt Count: 1\\)"), message);
+    }
+
+    @Test
+    void aFunctionWithoutConcurrencyLeft_leavesAThrottlingRecord() {
+        Scenario scenario = start();
+        String function = "v2-usi-" + UUID.randomUUID();
+        try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+            lambda.createFunction(r -> r.functionName(function).runtime(Runtime.NODEJS22_X).handler("index.handler")
+                    .role(ROLE).code(code -> code.zipFile(SdkBytes.fromByteArray(
+                            LambdaCodeFixtures.nodeJsZip("exports.handler = async () => ({});")))));
+            try {
+                lambda.putFunctionConcurrency(r -> r.functionName(function).reservedConcurrentExecutions(0));
+                subscribe(scenario, "arn:aws:events:::aws-sdk:lambda:invoke",
+                        "{\"FunctionName\":\"" + function + "\"}", 0);
+
+                put(scenario);
+
+                JsonNode record = record(scenario);
+                assertEquals("THROTTLING", record.path("errorCode").asString());
+                String message = record.path("errorMessage").asString();
+                assertTrue(message.startsWith("Rate Exceeded. (Service: Lambda, Status Code: 429, "), message);
+            } finally {
+                lambda.deleteFunction(r -> r.functionName(function));
+            }
+        }
     }
 
     @Test

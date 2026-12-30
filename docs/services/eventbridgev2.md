@@ -421,9 +421,24 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
 - The request members are named and read as in the AWS SDK for Java. The first member that does not read, or a
   missing required member, fails the batch. The text of a blob member is sent as its bytes. The `Body` of
   `s3:putObject` is stored as the JSON text of its value, so a string keeps its quotes.
-- Every failure is `CUSTOMER_VALIDATION`, as on AWS, and is retried and dead-lettered like any other. An error of
-  the service carries its request id as the `targetRequestId`. With IAM enforcement on, a role that may not make
-  the call is `CUSTOMER_VALIDATION` too.
+- A failure is retried and dead-lettered like any other. An error of the service carries its own message and its
+  request id as the `targetRequestId`, whatever the code. An `Input` that fails is `CUSTOMER_VALIDATION`. AWS
+  differs here from the codes in
+  [its guide](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-retry.html), and Floci does what
+  AWS was measured to do:
+
+    | Failure | `errorCode` on AWS and Floci | `errorCode` in the guide |
+    |---------|------------------------------|--------------------------|
+    | The `Input` expression throws | `CUSTOMER_VALIDATION` | `INPUT_TRANSFORMATION_FAILURE` |
+    | The service answers 403 | `CUSTOMER_VALIDATION` | `ACCESS_DENIED` |
+    | The resource does not exist | `CUSTOMER_VALIDATION` | `RESOURCE_NOT_FOUND` |
+    | The service answers 409 | `CUSTOMER_VALIDATION` | `RESOURCE_CONFLICT` |
+    | The service answers 413 | `CUSTOMER_VALIDATION` | `REQUEST_TOO_LARGE` |
+    | The service answers 429 or a throttling error | `THROTTLING` | `THROTTLING` |
+    | The service answers 5xx | `INVOCATION_DEPENDENCY_INTERNAL` | `INVOCATION_DEPENDENCY_INTERNAL` |
+
+- A request that cannot be written, such as `s3:putObject` with an empty `Key`, is a failure inside EventBridge. AWS
+  and Floci retry it without limit, whatever the `RetryPolicy`, and write no record. Floci logs a warning.
 - Known differences: the access denied message has no console link and no authorization id. The error for an
   unknown member lists the known ones in the order of the API model. A role that EventBridge cannot assume leaves
   an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds` is checked when the subscriber is

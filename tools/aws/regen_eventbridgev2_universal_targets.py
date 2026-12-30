@@ -124,6 +124,16 @@ MEASURED_EXTENDED_REQUEST_IDS = {
     "s3control": _EXTENDED_EVIDENCE.format("s3control:deleteAccessPoint"),
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The error codes the AWS SDK for Java takes for a throttled call whatever their status, THROTTLING_ERROR_CODES of
+# https://github.com/aws/aws-sdk-java-v2/blob/2.59.7/core/aws-core/src/main/java/software/amazon/awssdk/awscore/internal/AwsErrorCode.java
+# EventBridge V2 records such an error as THROTTLING. SdkActionCallerTest compares them with the SDK Floci tests with.
+# ---------------------------------------------------------------------------------------------------------------------
+THROTTLING_CODES = (
+    "Throttling ThrottlingException ThrottledException ProvisionedThroughputExceededException SlowDown "
+    "TooManyRequestsException RequestLimitExceeded BandwidthLimitExceeded RequestThrottled RequestThrottledException "
+    "EC2ThrottledException TransactionInProgressException").split()
+
 
 def bare(name: str) -> str:
     """The name of a service without the vendor in front of it and `service` behind it."""
@@ -407,6 +417,7 @@ def build(models: dict[str, dict], source: dict, provenance: str, scope_namespac
         "services": services,
         "sdkNames": {name: bare(sdk_name(models[name]["metadata"]["serviceId"])) for name in services},
         "extendedRequestIds": extended_request_ids(services, measured_extended),
+        "throttlingCodes": THROTTLING_CODES,
         "namespaces": namespaces,
         "accessDenied": access_denied(models, namespaces, measured_codes, measured_statuses, measured_spellings),
         "templatedTargets": templated,
@@ -431,7 +442,8 @@ def render(doc: dict) -> str:
         lines += member_lines(actions, "   ")
         lines.append("  }" + ("," if index < len(services) - 1 else ""))
     lines.append(" },")
-    lines.append(" " + json.dumps("extendedRequestIds") + ": " + json.dumps(doc["extendedRequestIds"]) + ",")
+    for key in ("extendedRequestIds", "throttlingCodes"):
+        lines.append(" " + json.dumps(key) + ": " + json.dumps(doc[key]) + ",")
     for key in ("sdkNames", "namespaces", "accessDenied", "templatedTargets", "templatedParameters"):
         entries = [f"  {json.dumps(name)}: {json.dumps(value, sort_keys=True)}" for name, value in doc[key].items()]
         lines.append(f" {json.dumps(key)}: {{")

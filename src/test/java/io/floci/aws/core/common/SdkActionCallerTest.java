@@ -1,6 +1,12 @@
 package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.awscore.internal.AwsErrorCode;
+import tools.jackson.databind.JsonNode;
+
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,6 +26,22 @@ class SdkActionCallerTest {
                 + "(SDK Attempt Count: 1)", sdkMessage("kinesis", "ResourceNotFoundException", "No stream"));
         assertEquals("Service returned error code ResourceNotFound (Service: CloudWatch, Status Code: 404, "
                 + "Request ID: r) (SDK Attempt Count: 1)", sdkMessage("cloudwatch", "ResourceNotFound", ""));
+    }
+
+    @Test
+    void theThrottlingCodes_areThoseOfTheSdk() {
+        JsonNode codes = VendoredResources.read("aws/eventbridgev2-universal-targets.json", "universal target index",
+                input -> JacksonConfig.jsonMapper().readTree(input)).path("throttlingCodes");
+
+        assertEquals(AwsErrorCode.THROTTLING_ERROR_CODES,
+                codes.valueStream().map(JsonNode::stringValue).collect(Collectors.toSet()));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"TooManyRequestsException, 429, true", "Anything, 429, true", "ThrottlingException, 400, true",
+            "RequestLimitExceeded, 503, true", "ServiceUnavailable, 503, false", "LimitExceededException, 400, false"})
+    void aThrottledCall_isToldByItsStatusOrItsCode(String code, int status, boolean throttled) {
+        assertEquals(throttled, new SdkActionCaller.ServiceException("ec2", code, "", status, "r", "x").isThrottling());
     }
 
     @Test

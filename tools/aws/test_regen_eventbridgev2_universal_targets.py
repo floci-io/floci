@@ -221,6 +221,12 @@ def test_the_services_that_give_an_extended_request_id_are_measured():
         one(s3, extended={"s3": "by hand"})
 
 
+def test_the_throttling_codes_are_rendered_on_one_line():
+    doc = one({"sqs": model("SQS", {})})
+    assert doc["throttlingCodes"] == r.THROTTLING_CODES
+    assert f' "throttlingCodes": {json.dumps(r.THROTTLING_CODES)},\n' in r.render(doc)
+
+
 def test_the_new_members_are_rendered_one_service_per_line_with_sorted_keys():
     sqs = model("SQS", {}, signing="sqs")
     doc = one({"sqs": sqs}, codes={"sqs": ("AccessDenied", "https://example.test")},

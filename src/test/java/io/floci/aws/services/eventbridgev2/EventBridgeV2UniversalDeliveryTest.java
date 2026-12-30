@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -23,7 +24,10 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -71,6 +75,7 @@ class EventBridgeV2UniversalDeliveryTest {
     private ManualClock clock;
     private String bus;
     private int subscribers;
+    private final Queue<RuntimeException> failures = new ConcurrentLinkedQueue<>();
     private volatile SdkActionCaller.ServiceException serviceError;
 
     @BeforeEach
@@ -85,6 +90,10 @@ class EventBridgeV2UniversalDeliveryTest {
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(sdkActions.call(any(), any(), any(), eq(REGION), any())).thenAnswer(call -> {
+            RuntimeException failure = failures.poll();
+            if (failure != null) {
+                throw failure;
+            }
             if (serviceError != null) {
                 throw serviceError;
             }
@@ -417,6 +426,49 @@ class EventBridgeV2UniversalDeliveryTest {
         assertEquals("The specified queue does not exist. (Service: Sqs, Status Code: 400, Request ID: request-1) "
                 + "(SDK Attempt Count: 1)", record.path("errorMessage").asString());
         assertEquals(TARGET, record.path("targetArn").asString());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"PermanentRedirect, 307, CUSTOMER_VALIDATION", "AccessDeniedException, 403, CUSTOMER_VALIDATION",
+            "ResourceNotFoundException, 404, CUSTOMER_VALIDATION", "ResourceConflictException, 409, CUSTOMER_VALIDATION",
+            "RequestTooLargeException, 413, CUSTOMER_VALIDATION", "TooManyRequestsException, 429, THROTTLING",
+            "ThrottlingException, 400, THROTTLING", "NotImplemented, 501, INVOCATION_DEPENDENCY_INTERNAL"})
+    void theErrorCode_isTheOneAwsRecordsForTheAnswer(String code, int status, String errorCode) {
+        serviceError = new SdkActionCaller.ServiceException("sqs", code, "Refused.", status, "request-1", null);
+        subscribe(send(""));
+
+        put("one");
+
+        JsonNode record = record();
+        assertEquals(errorCode, record.path("errorCode").asString());
+        assertEquals("Refused. (Service: Sqs, Status Code: " + status + ", Request ID: request-1) "
+                + "(SDK Attempt Count: 1)", record.path("errorMessage").asString());
+    }
+
+    @Test
+    void aRequestThatCannotBeWritten_isRetriedWithoutLimitAndLeavesNoRecord() {
+        failures.addAll(Collections.nCopies(7, new IllegalArgumentException("Key cannot be empty.")));
+        subscribe(send(""));
+
+        put("one");
+
+        awaitSent(1);
+        verify(sdkActions, times(8)).call(any(), any(), any(), any(), any());
+        assertTrue(deadLetters.isEmpty());
+    }
+
+    @Test
+    void aFailureInsideFloci_isAnInternalServerErrorAfterTheRetries() {
+        failures.addAll(Collections.nCopies(2, new IllegalStateException("The request could not be signed")));
+        subscribe(null, send(""), 1, 1);
+
+        put("one");
+
+        JsonNode record = record();
+        assertEquals("INTERNAL_SERVER_ERROR", record.path("errorCode").asString());
+        assertEquals("The delivery failed. Use this record's error code and request id when investigating, and contact "
+                + "AWS Support if the failure persists.", record.path("errorMessage").asString());
+        assertTrue(sent.isEmpty());
     }
 
     @Test

@@ -51,6 +51,11 @@ public class SdkActionCaller {
             return requestId;
         }
 
+        /** Whether the AWS SDK for Java takes the error for a throttled call. */
+        public boolean isThrottling() {
+            return getHttpStatus() == 429 || AwsSdkActions.isThrottling(getErrorCode());
+        }
+
         /** The message of the exception the AWS SDK for Java throws for the error. */
         public String sdkMessage() {
             String message = getMessage().isEmpty() ? "Service returned error code " + getErrorCode() : getMessage();

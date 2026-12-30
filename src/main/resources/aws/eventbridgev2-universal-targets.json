@@ -20574,6 +20574,7 @@
   }
  },
  "extendedRequestIds": ["kinesis", "s3", "s3control"],
+ "throttlingCodes": ["Throttling", "ThrottlingException", "ThrottledException", "ProvisionedThroughputExceededException", "SlowDown", "TooManyRequestsException", "RequestLimitExceeded", "BandwidthLimitExceeded", "RequestThrottled", "RequestThrottledException", "EC2ThrottledException", "TransactionInProgressException"],
  "sdkNames": {
   "accessanalyzer": "AccessAnalyzer",
   "account": "Account",
