@@ -7,6 +7,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -75,6 +77,47 @@ class MarketplaceDiscoveryServiceTest {
             assertEquals("ValidationException", invalid.getErrorCode());
             assertEquals("maxResults must be between 1 and 25.", invalid.getMessage());
         }
+    }
+
+    @Test
+    void omittedMaxResultsUsesMarketplaceDiscoveryDocumentedPageSizes() throws Exception {
+        ObjectNode offer = mapper.createObjectNode().put("EntityType", "Offer@1.0").put("EntityId", "offer-1");
+        ArrayNode terms = offer.putObject("DetailsDocument").putArray("OfferTerms");
+        for (int i = 0; i < 11; i++) {
+            terms.addObject().put("id", "term-" + i);
+        }
+        entities.put("offer-1", offer);
+        JsonNode firstTerms = service.getOfferTerms(mapper.readTree("{\"offerId\":\"offer-1\"}"), "us-east-1");
+        assertEquals(10, firstTerms.path("offerTerms").size());
+        assertEquals("10", firstTerms.path("nextToken").asString());
+        JsonNode remainingTerms = service.getOfferTerms(mapper.readTree(
+                "{\"offerId\":\"offer-1\",\"nextToken\":\"10\"}"), "us-east-1");
+        assertEquals(1, remainingTerms.path("offerTerms").size());
+        assertFalse(remainingTerms.has("nextToken"));
+
+        for (int i = 0; i < 26; i++) {
+            entities.put("option-" + i, mapper.readTree("{\"EntityType\":\"Offer@1.0\",\"EntityId\":\"option-"
+                    + i + "\",\"DetailsDocument\":{\"VisibilityScope\":\"PUBLIC\"}}"));
+            entities.put("product-" + i, product("product-" + i, "Product " + i, "4.0", "DEPLOYED", 1));
+        }
+        JsonNode firstOptions = service.listPurchaseOptions(
+                mapper.readTree("{\"filters\":[{\"filterType\":\"VISIBILITY_SCOPE\",\"filterValues\":[\"PUBLIC\"]}]}"),
+                "us-east-1");
+        assertEquals(25, firstOptions.path("purchaseOptions").size());
+        assertEquals("25", firstOptions.path("nextToken").asString());
+        JsonNode remainingOptions = service.listPurchaseOptions(mapper.readTree(
+                "{\"nextToken\":\"25\",\"filters\":[{\"filterType\":\"VISIBILITY_SCOPE\",\"filterValues\":[\"PUBLIC\"]}]}"),
+                "us-east-1");
+        assertEquals(2, remainingOptions.path("purchaseOptions").size());
+        assertFalse(remainingOptions.has("nextToken"));
+
+        JsonNode firstListings = service.searchListings(mapper.createObjectNode(), "us-east-1");
+        assertEquals(25, firstListings.path("listingSummaries").size());
+        assertEquals("25", firstListings.path("nextToken").asString());
+        JsonNode remainingListings = service.searchListings(
+                mapper.readTree("{\"nextToken\":\"25\"}"), "us-east-1");
+        assertEquals(1, remainingListings.path("listingSummaries").size());
+        assertFalse(remainingListings.has("nextToken"));
     }
 
     @Test
