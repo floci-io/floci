@@ -1,6 +1,7 @@
 package io.floci.aws.services.opensearch;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
@@ -9,7 +10,9 @@ import org.junit.jupiter.api.Test;
 import static io.floci.aws.services.opensearch.ElasticsearchRequests.es;
 import static io.floci.aws.services.opensearch.ElasticsearchRequests.get;
 import static io.floci.aws.services.opensearch.ElasticsearchRequests.post;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -18,7 +21,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
-/** The legacy Elasticsearch operations beside the domain ones: versions, instance types, upgrades, VPC endpoints. */
+/**
+ * The legacy Elasticsearch operations beside the domain ones: versions, instance types, upgrades, clones,
+ * the service-linked role, VPC endpoints.
+ */
 @QuarkusTest
 class ElasticsearchOperationsIntegrationTest {
 
@@ -108,6 +114,76 @@ class ElasticsearchOperationsIntegrationTest {
             post(REGION, "/serviceSoftwareUpdate/" + action, "{\"DomainName\":\"" + DOMAIN + "\"}").statusCode(200)
                     .body("ServiceSoftwareOptions.UpdateAvailable", equalTo(false));
         }
+    }
+
+    @Test
+    void aCloneUpdateIsCheckedThenRefused() {
+        createDomain("");
+        String clone = "/domain/" + DOMAIN + "/clone";
+        String cutover = "{\"CutoverOptions\":{\"Target\":\"ClonedCluster\"}}";
+        String trafficSplit = "{\"TrafficSplitOptions\":{\"Strategy\":\"ShiftReadTrafficPercent\","
+                + "\"CloneReadTrafficPercent\":%s}}";
+
+        // Upgrades finish at once, so a domain never has a clone to act on.
+        for (String request : new String[]{cutover, trafficSplit.formatted(0), trafficSplit.formatted(100),
+            "{\"RetentionOptions\":{\"RetentionInHours\":1}}",
+            "{\"RetentionOptions\":{\"RetentionAction\":\"RollbackToPrimaryCluster\"}}"}) {
+            post(REGION, clone, request).statusCode(409)
+                    .body("__type", equalTo("ResourceNotFoundException"))
+                    .body("message", containsString("no cloned blue/green upgrade"));
+        }
+        post(REGION, "/domain/missing-domain/clone", cutover).statusCode(409)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", containsString("Domain not found"));
+
+        for (String request : new String[]{"[]", "{}",
+            "{\"CutoverOptions\":{\"Target\":\"ClonedCluster\"},\"RetentionOptions\":{\"RetentionInHours\":1}}",
+            "{\"CutoverOptions\":{}}",
+            "{\"TrafficSplitOptions\":{\"CloneReadTrafficPercent\":50}}",
+            "{\"TrafficSplitOptions\":{\"Strategy\":\"ShiftReadTrafficPercent\"}}",
+            "{\"RetentionOptions\":{}}",
+            "{\"RetentionOptions\":{\"RetentionInHours\":1,\"RetentionAction\":\"DeletePrimaryCluster\"}}"}) {
+            post(REGION, clone, request).statusCode(400).body("__type", equalTo("ValidationException"));
+        }
+        // The model's enums and bounds answer in AWS's wording.
+        post(REGION, clone, "{\"CutoverOptions\":{\"Target\":\"SecondaryCluster\"}}").statusCode(400)
+                .body("message", containsString("'cutoverOptions.target' failed to satisfy constraint: "
+                        + "Member must satisfy enum value set: [ClonedCluster, PrimaryCluster]"));
+        post(REGION, clone, trafficSplit.formatted(101)).statusCode(400)
+                .body("message", containsString("'trafficSplitOptions.cloneReadTrafficPercent' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 100"));
+        post(REGION, clone, trafficSplit.formatted(-1)).statusCode(400)
+                .body("message", containsString("Member must have value greater than or equal to 0"));
+        post(REGION, clone, "{\"RetentionOptions\":{\"RetentionInHours\":0}}").statusCode(400)
+                .body("message", containsString("'retentionOptions.retentionInHours' failed to satisfy constraint: "
+                        + "Member must have value greater than or equal to 1"));
+    }
+
+    @Test
+    void theServiceRoleIsKeptWhileADomainUsesAVpc() {
+        String role = ServiceLinkedRoles.roleName("es.amazonaws.com").orElseThrow();
+        iam("CreateServiceLinkedRole", "AWSServiceName", "es.amazonaws.com").statusCode(200);
+        createDomain(",\"VPCOptions\":{\"SubnetIds\":[\"" + SUBNET + "\"],\"SecurityGroupIds\":[\"sg-one\"]}");
+
+        es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString(DOMAIN));
+        iam("GetRole", "RoleName", role).statusCode(200);
+
+        es(REGION).when().delete("/2015-01-01/es/domain/" + DOMAIN).then().statusCode(200);
+        es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
+        iam("GetRole", "RoleName", role).statusCode(404);
+
+        // A role the account has deleted already is not an error.
+        createDomain("");
+        es(REGION).when().delete("/2015-01-01/es/role").then().statusCode(200);
+    }
+
+    private static ValidatableResponse iam(String action, String name, String value) {
+        return given().contentType("application/x-www-form-urlencoded")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260101/" + REGION + "/iam/aws4_request")
+                .formParam("Action", action).formParam(name, value)
+                .when().post("/").then();
     }
 
     @Test

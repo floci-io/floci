@@ -6,6 +6,9 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.opensearch.model.ReservedInstance;
 import io.floci.aws.services.opensearch.model.ReservedInstanceOffering;
 import jakarta.inject.Inject;
@@ -56,20 +59,27 @@ public class ElasticsearchController {
     private static final String DEFAULT_VERSION = ES_PREFIX + "7.10";
     private static final int MAX_PAGE = 100;
     private static final int MAX_TOKEN_LENGTH = 8192;
+    private static final List<String> CLONE_OPTIONS =
+            List.of("TrafficSplitOptions", "CutoverOptions", "RetentionOptions");
+    /** The principal the legacy API's service-linked role belongs to. */
+    private static final String SERVICE_PRINCIPAL = "es.amazonaws.com";
 
     private final OpenSearchController delegate;
     private final OpenSearchService service;
     private final OpenSearchReservedInstanceService reservedInstances;
+    private final IamService iamService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
     public ElasticsearchController(OpenSearchService service, OpenSearchVpcEndpointService vpcEndpoints,
                                    OpenSearchReservedInstanceService reservedInstances,
+                                   IamService iamService,
                                    RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.delegate = new OpenSearchController(service, vpcEndpoints, regionResolver, objectMapper);
         this.service = service;
         this.reservedInstances = reservedInstances;
+        this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -312,6 +322,38 @@ public class ElasticsearchController {
         return delegate.cancelServiceSoftwareUpdate(body);
     }
 
+    /**
+     * Acts on the cloned cluster of a blue/green upgrade in progress. An upgrade finishes at once here, so a
+     * domain never has a clone: a valid request about a domain that exists is refused.
+     */
+    @POST
+    @Path("/es/domain/{domainName}/clone")
+    public Response updateClone(@Context HttpHeaders headers, @PathParam("domainName") String domainName,
+                                String body) {
+        ObjectNode request = OpenSearchRequestShapes.read(objectMapper, body);
+        request.put("DomainName", domainName);
+        OpenSearchRequestShapes.checkLegacy("UpdateClone", request);
+        requireOneCloneOption(request);
+        service.describeDomain(domainName, regionResolver.resolveRegion(headers));
+        throw new AwsException("ResourceNotFoundException",
+                "Domain " + domainName + " has no cloned blue/green upgrade in progress.", 409);
+    }
+
+    /**
+     * The service-linked role is the account's: AWS keeps it while a domain of the account uses a VPC, and
+     * deletes it from IAM otherwise.
+     */
+    @DELETE
+    @Path("/es/role")
+    public Response deleteElasticsearchServiceRole() {
+        service.findVpcDomain().ifPresent(domain -> {
+            throw new AwsException("ValidationException", "The service-linked role is in use by the VPC domain "
+                    + domain.getDomainName() + ". Delete the VPC domains before the role.", 400);
+        });
+        ServiceLinkedRoles.roleName(SERVICE_PRINCIPAL).ifPresent(iamService::deleteServiceLinkedRoleIfPresent);
+        return Response.ok().build();
+    }
+
     // ── Reserved Instances ───────────────────────────────────────────────────
 
     @GET
@@ -394,6 +436,30 @@ public class ElasticsearchController {
     }
 
     // ── Member translation ───────────────────────────────────────────────────
+
+    /**
+     * UpdateClone takes exactly one of its three options, and RetentionOptions is a union with a one-hour
+     * minimum. The model has none of these, so the request shapes do not check them.
+     */
+    private static void requireOneCloneOption(ObjectNode request) {
+        if (CLONE_OPTIONS.stream().filter(request::hasNonNull).count() != 1) {
+            throw SmithyValidationErrors.validationException(
+                    "Specify exactly one of TrafficSplitOptions, CutoverOptions or RetentionOptions.");
+        }
+        JsonNode retention = request.path("RetentionOptions");
+        if (retention.isMissingNode() || retention.isNull()) {
+            return;
+        }
+        JsonNode hours = retention.path("RetentionInHours");
+        if (retention.hasNonNull("RetentionInHours") == retention.hasNonNull("RetentionAction")) {
+            throw SmithyValidationErrors.validationException(
+                    "RetentionOptions takes exactly one of RetentionInHours or RetentionAction.");
+        }
+        if (retention.hasNonNull("RetentionInHours") && JsonNodes.intValue(hours) < 1) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.valueTooSmall(
+                    "retentionOptions.retentionInHours", JsonNodes.asText(hours), 1));
+        }
+    }
 
     /** A request can name the domain it is about, which then has to exist. */
     private void requireDomain(HttpHeaders headers, String domainName) {
