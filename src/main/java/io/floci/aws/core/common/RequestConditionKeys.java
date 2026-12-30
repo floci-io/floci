@@ -580,6 +580,47 @@ final class RequestConditionKeys {
         private ArnResources() {}
     }
 
+    /**
+     * What a request for {@code entry} carrying none of a key's members takes the key's value from, by key: the member
+     * of the record of a resource it names the key holds, the value it holds where that record holds none of it, and
+     * the resources the request may name it by. botocore documents a RestoreDBInstanceFromDBSnapshot leaving out its
+     * {@code Engine} as taking "The same as source", the snapshot its {@code DBSnapshotIdentifier} names. Empty when
+     * none.
+     */
+    static Map<String, Source> sources(String entry) {
+        return SourceResources.SOURCES.getOrDefault(entry, Map.of());
+    }
+
+    /**
+     * The member of a named resource's record a key holds, the value it holds where the record holds none of it (null
+     * for none), and the resources a request may name the record by ({@link #sources}).
+     */
+    record Source(String member, String unset, List<RequestResourceMembers.Resource> resources) {}
+
+    private static final class SourceResources {
+
+        private static final Map<String, Map<String, Source>> SOURCES = new LinkedHashMap<>();
+
+        static {
+            TABLE.path("sourceMembers").properties().forEach(action -> action.getValue().properties().forEach(key -> {
+                JsonNode entry = key.getValue();
+                List<RequestResourceMembers.Resource> resources = new ArrayList<>();
+                entry.path("sources").forEach(resource ->
+                        resources.add(RequestResourceMembers.resourceOf(action.getKey(), resource)));
+                if (!takes(action.getKey(), key.getKey()) || resources.isEmpty()
+                        || JsonNodes.asText(entry.path("member"), "").isEmpty()) {
+                    throw new IllegalStateException("The request condition key table gives " + key.getKey() + " of "
+                            + action.getKey() + " a source, no member of a resource the action takes the key from");
+                }
+                SOURCES.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(),
+                        new Source(JsonNodes.asText(entry.path("member")), JsonNodes.asText(entry.path("unset"), null),
+                                List.copyOf(resources)));
+            }));
+        }
+
+        private SourceResources() {}
+    }
+
     /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */
     static boolean takesArns(String key) {
         for (JsonNode type : TABLE.path("keyTypes").path(key)) {

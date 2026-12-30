@@ -482,6 +482,7 @@ public class Ec2QueryHandler {
                 case "DeleteLaunchTemplateVersions" -> handleDeleteLaunchTemplateVersions(params, region);
                 // Network Interfaces
                 case "DescribeNetworkInterfaces" -> handleDescribeNetworkInterfaces(params, region);
+                case "DescribeNetworkInterfaceAttribute" -> handleDescribeNetworkInterfaceAttribute(params, region);
                 case "CreateNetworkInterface" -> handleCreateNetworkInterface(params, region);
                 case "DeleteNetworkInterface" -> handleDeleteNetworkInterface(params, region);
                 case "AttachNetworkInterface" -> handleAttachNetworkInterface(params, region);
@@ -1032,6 +1033,7 @@ public class Ec2QueryHandler {
         // the instance's primary interface (network_interface { network_interface_id = ... }).
         String networkInterfaceId = p.getFirst("NetworkInterface.1.NetworkInterfaceId");
         int networkInterfaceDeviceIndex = parseIntParam(p, "NetworkInterface.1.DeviceIndex", 0);
+        String interfaceDescription = networkInterfaceDeviceIndex == 0 ? p.getFirst("NetworkInterface.1.Description") : null;
         Boolean explicitDeleteOnTermination = parseOptionalBoolean(p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
         String clientToken = p.getFirst("ClientToken");
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
@@ -1087,6 +1089,7 @@ public class Ec2QueryHandler {
             // or PrivateIpAddress, the template's primary interface places the launch.
             LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
             if (templatePrimary != null) {
+                interfaceDescription = templatePrimary.getDescription();
                 subnetId = templatePrimary.getSubnetId();
                 privateIpAddress = templatePrimary.getPrivateIpAddress();
                 if (associatePublicIp == null) {
@@ -1153,7 +1156,8 @@ public class Ec2QueryHandler {
                 p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
+                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior,
+                interfaceDescription);
 
         // Apply an explicit NetworkInterface.1.DeleteOnTermination to the launched instance.
         if (explicitDeleteOnTermination != null) {
@@ -6111,6 +6115,26 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    private Response handleDescribeNetworkInterfaceAttribute(MultivaluedMap<String, String> p, String region) {
+        String id = requireNetworkInterfaceId(p);
+        String attribute = requiredParam(p, "Attribute");
+        checkDryRun(p);
+        NetworkInterface ni = service.networkInterfaceForAttribute(region, id);
+        XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute").elem("networkInterfaceId", id);
+        switch (attribute) {
+            case "attachment" -> appendNetworkInterfaceAttachment(xml, ni.getAttachment());
+            case "description" -> xml.start("description").elem("value", ni.getDescription()).end("description");
+            case "groupSet" -> appendGroupSet(xml, ni.getGroups());
+            case "sourceDestCheck" -> xml.start("sourceDestCheck")
+                    .elem("value", String.valueOf(ni.isSourceDestCheck())).end("sourceDestCheck");
+            case "associatePublicIpAddress" -> xml.elem("associatePublicIpAddress",
+                    String.valueOf(service.interfaceLaunchAssignsPublicIp(region, ni.getAttachment())));
+            default -> throw new AwsException("InvalidParameterValue",
+                    "Invalid network interface attribute: " + attribute, 400);
+        }
+        return endResponse(xml, "DescribeNetworkInterfaceAttribute");
+    }
+
     /** Shared field emission for a {@code networkInterface} item, used by Describe and Create. */
     private String networkInterfaceXml(NetworkInterface ni) {
         XmlBuilder xml = new XmlBuilder()
@@ -6130,31 +6154,14 @@ public class Ec2QueryHandler {
                 .elem("macAddress", ni.getMacAddress())
                 .elem("privateIpAddress", ni.getPrivateIpAddress())
                 .elem("privateDnsName", ni.getPrivateDnsName())
-                .elem("sourceDestCheck", String.valueOf(ni.isSourceDestCheck()))
-                .start("groupSet");
-        for (GroupIdentifier gi : ni.getGroups()) {
-            xml.start("item")
-                    .elem("groupId", gi.getGroupId())
-                    .elem("groupName", gi.getGroupName())
-                    .end("item");
-        }
-        xml.end("groupSet");
+                .elem("sourceDestCheck", String.valueOf(ni.isSourceDestCheck()));
+        appendGroupSet(xml, ni.getGroups());
         xml.raw(tagSetXml(ni.getTagSet()));
         ni.getPrivateIpAddresses().stream()
                 .filter(ip -> ip.isPrimary() && ip.getAssociation() != null)
                 .findFirst()
                 .ifPresent(ip -> xml.raw(networkInterfaceAssociationXml(ip.getAssociation())));
-        if (ni.getAttachment() != null) {
-            xml.start("attachment")
-                    .elem("attachmentId", ni.getAttachment().getAttachmentId())
-                    .elem("deviceIndex", String.valueOf(ni.getAttachment().getDeviceIndex()))
-                    .elem("status", ni.getAttachment().getStatus())
-                    .elem("attachTime", ni.getAttachment().getAttachTime())
-                    .elem("deleteOnTermination", String.valueOf(ni.getAttachment().isDeleteOnTermination()))
-                    .elem("instanceId", ni.getAttachment().getInstanceId())
-                    .elem("instanceOwnerId", ni.getAttachment().getInstanceOwnerId())
-                    .end("attachment");
-        }
+        appendNetworkInterfaceAttachment(xml, ni.getAttachment());
         if (!ni.getPrivateIpAddresses().isEmpty()) {
             xml.start("privateIpAddressesSet");
             for (NetworkInterfacePrivateIpAddress ip : ni.getPrivateIpAddresses()) {
@@ -6199,6 +6206,28 @@ public class Ec2QueryHandler {
             xml.start("item").elem("ipv4Prefix", prefix).end("item");
         }
         return xml.end("ipv4PrefixSet").build();
+    }
+
+    private static void appendGroupSet(XmlBuilder xml, List<GroupIdentifier> groups) {
+        xml.start("groupSet");
+        for (GroupIdentifier group : groups) {
+            xml.start("item").elem("groupId", group.getGroupId()).elem("groupName", group.getGroupName()).end("item");
+        }
+        xml.end("groupSet");
+    }
+
+    private static void appendNetworkInterfaceAttachment(XmlBuilder xml, NetworkInterfaceAttachment attachment) {
+        if (attachment != null) {
+            xml.start("attachment")
+                    .elem("attachmentId", attachment.getAttachmentId())
+                    .elem("deviceIndex", String.valueOf(attachment.getDeviceIndex()))
+                    .elem("status", attachment.getStatus())
+                    .elem("attachTime", attachment.getAttachTime())
+                    .elem("deleteOnTermination", String.valueOf(attachment.isDeleteOnTermination()))
+                    .elem("instanceId", attachment.getInstanceId())
+                    .elem("instanceOwnerId", attachment.getInstanceOwnerId())
+                    .end("attachment");
+        }
     }
 
     private static String networkInterfaceAssociationXml(NetworkInterfaceAssociation association) {

@@ -376,8 +376,9 @@ use the request's account, region, and partition with the `cluster-pg:<group-nam
 With IAM enforcement on, a policy can condition on the DB instance a request asks for or names: `rds:DatabaseClass`,
 `rds:DatabaseEngine`, `rds:DatabaseName`, `rds:MultiAz`, `rds:Piops`, `rds:StorageEncrypted`, `rds:StorageSize` and
 `rds:Vpc`, and on a resource's tags by its own key (`rds:db-tag/<key>`, `rds:pg-tag/<key>`). The tags a
-request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. See
-[IAM](iam.md) for where each value comes from.
+request gives are read as `rds:req-tag/<key>` beside `aws:RequestTag/<key>`, on the actions AWS lists the key for. A
+snapshot restore, a point-in-time restore or a read replica leaving out the class, engine or IOPS is checked with
+what it takes from its source. See [IAM](iam.md) for where each value comes from.
 
 ## Boolean parameters
 
@@ -820,8 +821,11 @@ refused with `StorageTypeNotSupported` before the instance is created or changed
 modification responses report the stored value, and valid-modification discovery lists these four
 supported types. Aurora and cluster-member instance overrides remain ignored because their
 storage belongs to the cluster. Explicit type overrides also work on snapshot restores, point-in-time copies
-and read replicas. Snapshots and their copies retain the type; Floci carries it into snapshot
-restores, point-in-time copies and read replicas. It also survives persistent, hybrid and WAL storage
+and read replicas. Snapshots and their copies retain the type, and the instance's `Iops`, which
+`DescribeDBSnapshots` reports; Floci carries the type into snapshot
+restores, point-in-time copies and read replicas. A snapshot restore keeping the snapshot's type takes its `Iops`
+when the request gives none ("If this parameter isn't specified, the IOPS value is taken from the backup."), and the
+request's `Iops` when it gives them. It also survives persistent, hybrid and WAL storage
 reloads. Legacy records without the member retain the existing `gp2` fallback.
 
 Storage type changes apply immediately to control-plane metadata; the backing container volume's

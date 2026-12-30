@@ -407,6 +407,37 @@ class S3AuthEnforcementIntegrationTest {
     }
 
     @Test
+    @Order(61)
+    void privateWebsiteRedirectsByPrefixAndForbiddenRulesOnly() {
+        String bucket = "auth-website-routing-bucket";
+        given().filter(LOCAL_SIGNER).when().put("/" + bucket).then().statusCode(200);
+        given().filter(LOCAL_SIGNER).body("private").when().put("/" + bucket + "/guide/setup.html")
+                .then().statusCode(200);
+        given().filter(LOCAL_SIGNER).contentType("application/xml")
+                .body("<WebsiteConfiguration><IndexDocument><Suffix>index.html</Suffix></IndexDocument><RoutingRules>"
+                        + routingRule("<KeyPrefixEquals>guide/</KeyPrefixEquals>", "manual/")
+                        + routingRule("<KeyPrefixEquals>lost/</KeyPrefixEquals>"
+                                + "<HttpErrorCodeReturnedEquals>404</HttpErrorCodeReturnedEquals>", "found/")
+                        + routingRule("<KeyPrefixEquals>members/</KeyPrefixEquals>"
+                                + "<HttpErrorCodeReturnedEquals>403</HttpErrorCodeReturnedEquals>", "signin/")
+                        + "</RoutingRules></WebsiteConfiguration>")
+                .when().put("/" + bucket + "?website").then().statusCode(200);
+        String host = bucket + ".s3-website-us-east-1.localhost:" + RestAssured.port;
+
+        given().header("Host", host).redirects().follow(false).when().get("/guide/setup.html").then()
+                .statusCode(301).header("Location", equalTo("http://" + host + "/manual/setup.html"));
+        given().header("Host", host).redirects().follow(false).when().get("/members/area.html").then()
+                .statusCode(301).header("Location", equalTo("http://" + host + "/signin/area.html"));
+        given().header("Host", host).redirects().follow(false).when().get("/lost/page.html").then()
+                .statusCode(403).header("x-amz-error-code", "AccessDenied");
+    }
+
+    private static String routingRule(String condition, String replacePrefixWith) {
+        return "<RoutingRule><Condition>" + condition + "</Condition><Redirect><ReplaceKeyPrefixWith>"
+                + replacePrefixWith + "</ReplaceKeyPrefixWith></Redirect></RoutingRule>";
+    }
+
+    @Test
     @Order(14)
     void bucketAclPublicReadAllowsUnsignedList() {
         createBucketWithoutPublicAccessBlock(BUCKET_ACL_BUCKET);

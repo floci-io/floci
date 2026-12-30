@@ -365,6 +365,272 @@ class AutoScalingRefreshStorageTest {
         verify(ec2, times(2)).describeInstances(REGION, List.of(), null);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void cancelKeepsTheInstancesNotReplacedYetAndThePreviousTemplateAfterRestart(String mode) throws IOException {
+        setUp(mode);
+        String refreshId = service.startInstanceRefresh(REGION, "suspended-group", refreshToVersion("2"))
+                .getInstanceRefreshId();
+        assertEquals("2", group.getLaunchTemplateVersion());
+        restart(mode);
+        assertEquals(refreshId, service.cancelInstanceRefresh(REGION, "suspended-group", true));
+        restart(mode);
+        InstanceRefresh cancelled = onlyRefresh();
+        assertEquals("Cancelled", cancelled.getStatus());
+        assertEquals("Cancelled due to user request.", cancelled.getStatusReason());
+        assertNotNull(cancelled.getEndTime());
+        assertEquals(1, cancelled.getInstancesToUpdate());
+        assertEquals("1", group.getLaunchTemplateVersion());
+        reconciler.reconcile(group);
+        verify(ec2, never()).terminateInstances(anyString(), anyList());
+        assertEquals(List.of("i-original"), instanceIds());
+        assertEquals("InService", group.getInstances().getFirst().getLifecycleState());
+        assertEquals("ActiveInstanceRefreshNotFound", assertThrows(AwsException.class,
+                () -> service.cancelInstanceRefresh(REGION, "suspended-group", true)).getErrorCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void cancelWaitsForTheReplacementInFlightAfterRestart(String mode) throws IOException {
+        setUp(mode);
+        service.startInstanceRefresh(REGION, "suspended-group", refreshToVersion("2"));
+        reconciler.reconcile(group);
+        assertEquals(List.of("i-replacement"), instanceIds());
+        service.cancelInstanceRefresh(REGION, "suspended-group", true);
+        restart(mode);
+        assertEquals("Cancelling", onlyRefresh().getStatus());
+        assertNull(onlyRefresh().getEndTime());
+        assertEquals("InstanceRefreshInProgress", assertThrows(AwsException.class, () -> service.startInstanceRefresh(
+                REGION, "suspended-group", new InstanceRefresh())).getErrorCode());
+        assertEquals("ActiveInstanceRefreshNotFound", assertThrows(AwsException.class,
+                () -> service.rollbackInstanceRefresh(REGION, "suspended-group")).getErrorCode());
+        reconciler.reconcile(group);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertEquals("Cancelled due to user request.", onlyRefresh().getStatusReason());
+        assertNotNull(onlyRefresh().getEndTime());
+        assertEquals(List.of("i-replacement"), instanceIds());
+    }
+
+    @Test
+    void cancelWithoutWaitingEndsTheRefreshWithItsReplacementInFlight() {
+        setUp("persistent");
+        service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        reconciler.reconcile(group);
+        service.cancelInstanceRefresh(REGION, "suspended-group", false);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertEquals(List.of("i-replacement"), instanceIds());
+    }
+
+    @Test
+    void cancelLeavesAFailedReplacementLaunchToTheDesiredCapacity() {
+        setUp("persistent");
+        when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                .thenThrow(new IllegalStateException("launch unavailable"))
+                .thenReturn(reservation("i-capacity"));
+        service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        reconciler.reconcile(group);
+        assertTrue(group.getInstances().isEmpty());
+        service.suspendProcesses(REGION, "suspended-group", List.of("InstanceRefresh"));
+        service.cancelInstanceRefresh(REGION, "suspended-group", true);
+        assertEquals("Cancelling", onlyRefresh().getStatus());
+        reconciler.reconcile(group);
+        reconciler.reconcile(group);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertEquals(List.of("i-capacity"), instanceIds());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"persistent", "hybrid", "wal"})
+    void rollbackReplacesTheNewInstanceFromThePreviousTemplateAfterRestart(String mode) throws IOException {
+        setUp(mode);
+        LaunchTemplate second = new LaunchTemplate();
+        second.setLaunchTemplateId("lt-original");
+        second.setLatestVersionNumber("2");
+        second.getData().setImageId("ami-second");
+        second.getData().setInstanceType("t3.small");
+        when(ec2.describeLaunchTemplateVersions(REGION, "lt-original", null, List.of("2"))).thenReturn(List.of(second));
+        String refreshId = service.startInstanceRefresh(REGION, "suspended-group", refreshToVersion("2"))
+                .getInstanceRefreshId();
+        reconciler.reconcile(group);
+        assertEquals("2", group.getInstances().getFirst().getLaunchTemplateVersion());
+        restart(mode);
+        assertEquals(refreshId, service.rollbackInstanceRefresh(REGION, "suspended-group"));
+        restart(mode);
+        assertEquals("RollbackInProgress", onlyRefresh().getStatus());
+        assertEquals("Rollback triggered due to user request.", onlyRefresh().getRollback().reason());
+        assertEquals(1, onlyRefresh().getRollback().instancesToUpdate());
+        assertEquals("1", group.getLaunchTemplateVersion());
+        assertEquals(refreshId, service.rollbackInstanceRefresh(REGION, "suspended-group"));
+        when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull())).thenReturn(reservation("i-rolled-back"));
+        reconciler.reconcile(group);
+        reconciler.reconcile(group);
+        verify(ec2).terminateInstances(REGION, List.of("i-replacement"));
+        assertEquals(List.of("i-rolled-back"), instanceIds());
+        assertEquals("1", group.getInstances().getFirst().getLaunchTemplateVersion());
+        assertEquals("RollbackSuccessful", onlyRefresh().getStatus());
+        assertEquals(0, onlyRefresh().getPercentageComplete());
+        assertEquals(1, onlyRefresh().getInstancesToUpdate());
+        assertNotNull(onlyRefresh().getEndTime());
+    }
+
+    @Test
+    void cancelEndsWhileTheGroupsOwnLaunchesKeepFailing() {
+        setUp("persistent");
+        when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity.", 500));
+        service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        try {
+            reconciler.reconcile(group);
+        } catch (AwsException launchFailure) {
+            assertEquals("InsufficientInstanceCapacity", launchFailure.getErrorCode());
+        }
+        service.cancelInstanceRefresh(REGION, "suspended-group", true);
+        assertEquals("Cancelling", onlyRefresh().getStatus());
+        reconciler.reconcile(group);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertTrue(group.getInstances().isEmpty());
+    }
+
+    @Test
+    void cancelKeepsALaunchTheGroupNeverRecorded() throws IOException {
+        setUp("persistent");
+        loseTheReplacementLaunch();
+        reconciler.recoverRefreshLaunches(REGION, "suspended-group");
+        service.cancelInstanceRefresh(REGION, "suspended-group", false);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertEquals(List.of("i-unrecorded"), instanceIds());
+    }
+
+    @Test
+    void rollbackReplacesALaunchTheGroupNeverRecorded() throws IOException {
+        setUp("persistent");
+        loseTheReplacementLaunch();
+        reconciler.recoverRefreshLaunches(REGION, "suspended-group");
+        service.rollbackInstanceRefresh(REGION, "suspended-group");
+        assertEquals("RollbackInProgress", onlyRefresh().getStatus());
+        reconciler.reconcile(group);
+        reconciler.reconcile(group);
+        verify(ec2).terminateInstances(REGION, List.of("i-unrecorded"));
+        assertEquals(List.of("i-replacement"), instanceIds());
+        assertEquals("RollbackSuccessful", onlyRefresh().getStatus());
+    }
+
+    /** EC2 launched the replacement, but Floci stopped before the group or the refresh recorded it. */
+    private void loseTheReplacementLaunch() throws IOException {
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", refreshToVersion("2"));
+        Reservation launched = reservation("i-unrecorded");
+        launched.getInstances().getFirst().setClientToken(refresh.getReplacements().getFirst().getLaunchClientToken());
+        when(ec2.describeInstances(REGION, List.of(), null)).thenReturn(List.of(launched));
+        group.getInstances().clear();
+        service.saveAutoScalingGroupIfPresent(group);
+        restart("persistent");
+    }
+
+    @Test
+    void rollbackProgressGoesBackDownToZero() {
+        setUp("persistent");
+        AsgInstance second = new AsgInstance();
+        second.setInstanceId("i-second");
+        second.setLifecycleState("InService");
+        group.getInstances().add(second);
+        group.setDesiredCapacity(2);
+        service.saveAutoScalingGroupIfPresent(group);
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", refreshToVersion("2"));
+        refresh.getReplacements().getFirst().setReplacementInstanceId("i-replaced");
+        group.getInstances().getFirst().setInstanceId("i-replaced");
+        group.getInstances().getFirst().setLifecycleState("InService");
+        service.completeInstanceRefreshIfSettled(REGION, "suspended-group");
+        assertEquals(50, onlyRefresh().getPercentageComplete());
+        assertEquals(1, onlyRefresh().getInstancesToUpdate());
+
+        service.rollbackInstanceRefresh(REGION, "suspended-group");
+        assertEquals("InService", second.getLifecycleState());
+        assertEquals(50, onlyRefresh().getPercentageComplete());
+        assertEquals(1, onlyRefresh().getInstancesToUpdate());
+        onlyRefresh().getReplacements().getFirst().setPhase("Complete");
+        service.completeInstanceRefreshIfSettled(REGION, "suspended-group");
+        assertEquals("RollbackSuccessful", onlyRefresh().getStatus());
+        assertEquals(0, onlyRefresh().getPercentageComplete());
+        assertEquals(1, onlyRefresh().getInstancesToUpdate());
+        assertEquals(50, onlyRefresh().getRollback().percentageComplete());
+    }
+
+    @Test
+    void cancelOfARefreshWithoutOwnershipWaitsForItsReplacements() {
+        setUp("persistent");
+        InstanceRefresh refresh = service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        refresh.setReplacements(null);
+        service.saveInstanceRefresh(refresh);
+        service.cancelInstanceRefresh(REGION, "suspended-group", true);
+        assertEquals("Cancelling", onlyRefresh().getStatus());
+        reconciler.reconcile(group);
+        reconciler.reconcile(group);
+        assertEquals("Cancelled", onlyRefresh().getStatus());
+        assertEquals(List.of("i-replacement"), instanceIds());
+    }
+
+    @Test
+    void theLaunchConfigurationARefreshCanGoBackToCannotBeDeleted() {
+        setUp("persistent");
+        service.createLaunchConfiguration(REGION, "previous", null, "ami-previous", "t3.micro", null, null, null,
+                null, null);
+        group.setLaunchTemplateId(null);
+        group.setLaunchTemplateVersion(null);
+        group.setLaunchConfigurationName("previous");
+        service.saveAutoScalingGroupIfPresent(group);
+        InstanceRefresh toTemplate = refreshToVersion("1");
+        toTemplate.setDesiredLaunchTemplateId("lt-original");
+        service.startInstanceRefresh(REGION, "suspended-group", toTemplate);
+        assertNull(group.getLaunchConfigurationName());
+        assertEquals("ResourceInUse", assertThrows(AwsException.class,
+                () -> service.deleteLaunchConfiguration(REGION, "previous")).getErrorCode());
+        service.cancelInstanceRefresh(REGION, "suspended-group", true);
+        assertEquals("previous", group.getLaunchConfigurationName());
+    }
+
+    @Test
+    void rollbackRefusesWhatItCannotReverse() {
+        setUp("persistent");
+        assertEquals("ActiveInstanceRefreshNotFound", assertThrows(AwsException.class,
+                () -> service.rollbackInstanceRefresh(REGION, "suspended-group")).getErrorCode());
+        service.startInstanceRefresh(REGION, "suspended-group", new InstanceRefresh());
+        AwsException undesired = assertThrows(AwsException.class,
+                () -> service.rollbackInstanceRefresh(REGION, "suspended-group"));
+        assertEquals("IrreversibleInstanceRefresh", undesired.getErrorCode());
+        assertEquals("The instance refresh cannot be rolled back because there is no desired configuration specified "
+                + "for the instance refresh.", undesired.getMessage());
+        assertEquals("InProgress", onlyRefresh().getStatus());
+        LaunchTemplate parameterImage = new LaunchTemplate();
+        parameterImage.getData().setImageId("resolve:ssm:/images/app");
+        when(ec2.describeLaunchTemplateVersions(eq(REGION), eq("lt-original"), isNull(), anyList()))
+                .thenReturn(List.of(parameterImage));
+        AwsException parameter = assertThrows(AwsException.class,
+                () -> service.rollbackInstanceRefresh(REGION, "suspended-group"));
+        assertEquals("The instance refresh cannot be rolled back because the Auto Scaling group has a launch template "
+                + "that uses a Systems Manager parameter instead of an AMI ID for the ImageId property.",
+                parameter.getMessage());
+    }
+
+    private static InstanceRefresh refreshToVersion(String version) {
+        InstanceRefresh refresh = new InstanceRefresh();
+        refresh.setDesiredLaunchTemplateVersion(version);
+        return refresh;
+    }
+
+    private InstanceRefresh onlyRefresh() {
+        List<InstanceRefresh> refreshes = service.describeInstanceRefreshes(REGION, "suspended-group", null, null, null)
+                .instanceRefreshes();
+        assertEquals(1, refreshes.size());
+        return refreshes.getFirst();
+    }
+
+    private List<String> instanceIds() {
+        return group.getInstances().stream().map(AsgInstance::getInstanceId).toList();
+    }
+
     @Test
     void refreshCleanupFailureRetainsOwnershipAndPropagates() {
         setUp("persistent");

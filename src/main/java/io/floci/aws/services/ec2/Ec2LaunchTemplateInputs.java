@@ -62,6 +62,7 @@ public final class Ec2LaunchTemplateInputs {
             placed.setDeviceIndex(0);
             placed.setSubnetId(existingInterface ? null : primary.getSubnetId());
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());
+            placed.setDescription(primary.getDescription());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));

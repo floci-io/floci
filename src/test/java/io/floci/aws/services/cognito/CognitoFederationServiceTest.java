@@ -16,6 +16,7 @@ import io.floci.aws.services.cognito.model.RevokedTokenInfo;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.SamlMetadata;
 import io.floci.core.storage.InMemoryStorage;
@@ -24,6 +25,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -539,6 +542,26 @@ class CognitoFederationServiceTest {
         assertEquals("Google_provider-subject", user.getUsername());
         assertNotNull(tokenRequest.get());
         assertNotNull(claimsRequest.get());
+    }
+
+    /** Also when the user's identities attribute, which a deployment may have stored without it, does not name it. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aNewUserCannotTakeTheIdentityAFederatedUserSignsInWith(boolean recorded) {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        CognitoUser federated = cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider,
+                "google-subject", null, Map.of());
+        String identities = federated.getAttributes().get("identities");
+        if (!recorded) {
+            CognitoUserFixtures.changeStoredUser(cognitoService, userStore, pool.getId(), federated.getUsername(),
+                    user -> user.getAttributes().remove("identities"));
+        }
+
+        AwsRefusals.assertRefused("InvalidParameterException", "Cannot modify the non-mutable attribute identities",
+                () -> cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("identities", identities),
+                        "Password123!"));
+        assertEquals(federated.getUsername(), cognitoService.provisionFederatedUser(pool.getId(), CLIENT_ID, provider,
+                "google-subject", null, Map.of()).getUsername());
     }
 
     @Test

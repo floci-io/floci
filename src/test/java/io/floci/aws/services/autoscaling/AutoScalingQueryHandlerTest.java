@@ -46,7 +46,8 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.2.ResourceId", "missing");
         params.add("Tags.member.2.PropagateAtLaunch", flag);
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle(action, params, REGION);
 
         assertEquals(400, response.getStatus(), action);
         assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"), action);
@@ -62,7 +63,8 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.3.Key", "invalid");
         params.add("Tags.member.3.PropagateAtLaunch", "yes");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle(action, params, REGION);
 
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().contains("<Code>MalformedInput</Code>"));
@@ -78,7 +80,8 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.1.Key", "invalid");
         params.add("Tags.member.1.PropagateAtLaunch", "invalid" + (char) 0 + (char) 1);
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle(action, params, REGION);
 
         assertEquals(400, response.getStatus());
         Element root = assertModeledNamespace(response.getEntity().toString());
@@ -92,7 +95,8 @@ class AutoScalingQueryHandlerTest {
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("Tags.member.7.Key", "missing-flag");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle("CreateOrUpdateTags", params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle("CreateOrUpdateTags", params, REGION);
 
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().contains("Tags.member.7.PropagateAtLaunch is required"));
@@ -109,7 +113,8 @@ class AutoScalingQueryHandlerTest {
         params.add("Tags.member.1.PropagateAtLaunch", "true");
         params.add("Tags.member.3.PropagateAtLaunch", "false");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle(action, params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle(action, params, REGION);
 
         assertEquals(400, response.getStatus());
         assertTrue(response.getEntity().toString().contains("Tags.member.3.Key is required"));
@@ -145,7 +150,8 @@ class AutoScalingQueryHandlerTest {
         params.add("InstanceIds.member.1", "i-detached");
         params.add("InstanceIds.member.3", "i-detached");
 
-        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class)).handle("DetachInstances", params, REGION);
+        Response response = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class)).handle("DetachInstances", params, REGION);
 
         assertEquals(200, response.getStatus());
         assertEquals(decrementDesiredCapacity ? 2 : 3, group.getDesiredCapacity());
@@ -159,7 +165,8 @@ class AutoScalingQueryHandlerTest {
     @ValueSource(strings = {"AttachInstances", "DetachInstances", "SetInstanceProtection", "EnterStandby", "ExitStandby"})
     void instanceMutationsRetainSparseOrderedAndRepeatedMembers(String action) {
         AutoScalingService service = mock(AutoScalingService.class);
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "indexed-instances");
         params.add("ShouldDecrementDesiredCapacity", "true");
@@ -211,7 +218,8 @@ class AutoScalingQueryHandlerTest {
         params.add("ShouldDecrementDesiredCapacity", "true");
         params.add("InstanceIds.member.1", "AttachInstances".equals(action) ? "i-new" : "i-original");
         params.add("InstanceIds.member.3", "SetInstanceProtection".equals(action) ? "i-missing" : "i-moving");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
 
         Response response = handler.handle(action, params, REGION);
 
@@ -234,7 +242,8 @@ class AutoScalingQueryHandlerTest {
     void capacityReservationMembersRetainSparseTargetsAndRejectMultipleTargets(String field, String target) {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "indexed-capacity");
         params.add("LaunchTemplate.LaunchTemplateId", "lt-original");
@@ -267,7 +276,8 @@ class AutoScalingQueryHandlerTest {
     void describeAutoScalingInstancesEmptyUsesModeledNamespace() throws Exception {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
 
         Response response = handler.handle("DescribeAutoScalingInstances", new MultivaluedHashMap<>(), REGION);
 
@@ -304,7 +314,8 @@ class AutoScalingQueryHandlerTest {
                 List.of("Default"),
                 Map.of(), Map.of(), AsgOptionalFields.none());
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> startParams = new MultivaluedHashMap<>();
         startParams.add("AutoScalingGroupName", "query-asg");
         startParams.add("DesiredConfiguration.LaunchTemplate.LaunchTemplateId", "lt-updated");
@@ -381,7 +392,8 @@ class AutoScalingQueryHandlerTest {
                 .getInstances()
                 .add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> startParams = new MultivaluedHashMap<>();
         startParams.add("AutoScalingGroupName", "query-asg");
         startParams.add("DesiredConfiguration.LaunchTemplate.LaunchTemplateId", "lt-refresh");
@@ -437,7 +449,8 @@ class AutoScalingQueryHandlerTest {
                 .getInstances()
                 .add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupNames.member.1", "query-asg");
 
@@ -474,7 +487,8 @@ class AutoScalingQueryHandlerTest {
         instance.setHealthStatus("Healthy");
         service.describeAutoScalingGroups(REGION, List.of("protected-asg")).getFirst().getInstances().add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "protected-asg");
         params.add("InstanceIds.member.1", "i-protected");
@@ -501,7 +515,8 @@ class AutoScalingQueryHandlerTest {
         instance.setHealthStatus("Healthy");
         service.describeAutoScalingGroups(REGION, List.of("health-asg")).getFirst().getInstances().add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("InstanceId", "i-unhealthy");
         params.add("HealthStatus", "Unhealthy");
@@ -528,7 +543,8 @@ class AutoScalingQueryHandlerTest {
         service.describeAutoScalingGroups(REGION, List.of("no-protection-flag-asg")).getFirst()
                 .getInstances().add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "no-protection-flag-asg");
         params.add("InstanceIds.member.1", "i-flagless");
@@ -557,7 +573,8 @@ class AutoScalingQueryHandlerTest {
         service.describeAutoScalingGroups(REGION, List.of("malformed-flag-asg")).getFirst()
                 .getInstances().add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("AutoScalingGroupName", "malformed-flag-asg");
         params.add("InstanceIds.member.1", "i-malformed");
@@ -586,7 +603,8 @@ class AutoScalingQueryHandlerTest {
         instance.setHealthStatus("Healthy");
         service.describeAutoScalingGroups(REGION, List.of("grace-asg")).getFirst().getInstances().add(instance);
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> params = new MultivaluedHashMap<>();
         params.add("InstanceId", "i-grace");
         params.add("HealthStatus", "Unhealthy");
@@ -625,7 +643,8 @@ class AutoScalingQueryHandlerTest {
                 List.of("Default"),
                 Map.of(), Map.of(), AsgOptionalFields.none());
 
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
         MultivaluedHashMap<String, String> putParams = new MultivaluedHashMap<>();
         putParams.add("AutoScalingGroupName", "target-tracking-asg");
         putParams.add("PolicyName", "cpu-target");
@@ -661,7 +680,8 @@ class AutoScalingQueryHandlerTest {
     void createAutoScalingGroupWithMixedInstancesPolicyUsesAwsQueryXmlShape() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
 
         MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
         createParams.add("AutoScalingGroupName", "mixed-asg");
@@ -705,7 +725,8 @@ class AutoScalingQueryHandlerTest {
     void overrideThatSetsOnlyInstanceRequirementsSurvivesCreateAndDescribe() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
 
         String overrides = "MixedInstancesPolicy.LaunchTemplate.Overrides.member.";
         MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
@@ -738,7 +759,8 @@ class AutoScalingQueryHandlerTest {
     void describeOmitsTheOptionalGroupFieldsTheCreateRequestNeverSet() {
         AutoScalingService service = new AutoScalingService();
         service.regionResolver = new RegionResolver(REGION, "000000000000");
-        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class));
+        AutoScalingQueryHandler handler = new AutoScalingQueryHandler(service, mock(AutoScalingNotifications.class),
+                mock(AutoScalingReconciler.class));
 
         MultivaluedHashMap<String, String> createParams = new MultivaluedHashMap<>();
         createParams.add("AutoScalingGroupName", "bare-asg");
