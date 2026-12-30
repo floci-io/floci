@@ -6,6 +6,7 @@
   "operations": {
     "DeleteIdentities": "DeleteIdentitiesInput",
     "DescribeIdentity": "DescribeIdentityInput",
+    "GetOpenIdToken": "GetOpenIdTokenInput",
     "ListIdentities": "ListIdentitiesInput",
     "LookupDeveloperIdentity": "LookupDeveloperIdentityInput",
     "MergeDeveloperIdentities": "MergeDeveloperIdentitiesInput",
@@ -41,6 +42,16 @@
       "type": "string",
       "min": 1,
       "max": 1024
+    },
+    "GetOpenIdTokenInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "Logins": "LoginsMap"
+      }
     },
     "HideDisabled": {
       "type": "boolean"
