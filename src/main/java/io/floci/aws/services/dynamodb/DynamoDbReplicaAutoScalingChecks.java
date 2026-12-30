@@ -34,9 +34,7 @@ final class DynamoDbReplicaAutoScalingChecks {
 
     private static final Pattern POLICY_NAME = Pattern.compile("\\p{Print}+");
     private static final Pattern ROLE_ARN = Pattern.compile(
-            "[\\x{20}-\\x{D7FF}\\x{E000}-\\x{FFFD}\\x{10000}-\\x{10FFFF}\\r\\n\\t]*");
-    private static final String ROLE_ARN_PATTERN =
-            "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*";
+            "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*");
 
     private final String tableName;
 
@@ -120,10 +118,10 @@ final class DynamoDbReplicaAutoScalingChecks {
                 violations.add(SmithyValidationErrors.notNull(configPath + ".targetValue"));
             }
             textViolations(policy.path("PolicyName"), policyPath + ".policyName", 256, POLICY_NAME,
-                    POLICY_NAME.pattern(), violations);
+                    violations);
         }
         textViolations(update.path("AutoScalingRoleArn"), path + ".autoScalingRoleArn", 1600, ROLE_ARN,
-                ROLE_ARN_PATTERN, violations);
+                violations);
         for (String member : List.of("MinimumUnits", "MaximumUnits")) {
             JsonNode units = update.path(member);
             if (units.isNumber() && units.asLong() < 1) {
@@ -133,14 +131,14 @@ final class DynamoDbReplicaAutoScalingChecks {
         }
     }
 
-    private static void textViolations(JsonNode node, String path, int maxLength, Pattern allowed, String pattern,
+    private static void textViolations(JsonNode node, String path, int maxLength, Pattern allowed,
                                        List<String> violations) {
         if (!node.isString()) {
             return;
         }
         String text = JsonNodes.asText(node);
         if (!allowed.matcher(text).matches()) {
-            violations.add(SmithyValidationErrors.pattern(path, text, pattern));
+            violations.add(SmithyValidationErrors.pattern(path, text, allowed.pattern()));
         }
         String length = SmithyValidationErrors.lengthOutOfRange(path, text, 1, maxLength);
         if (length != null) {
