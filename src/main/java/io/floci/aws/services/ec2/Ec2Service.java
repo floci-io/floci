@@ -297,9 +297,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final Pattern TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN =
             Pattern.compile("^tgw-attach-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Set<String> TRANSIT_GATEWAY_ATTACHMENT_FILTER_NAMES = Set.of(
-            "association.state", "association.transit-gateway-route-table-id", "resource-id",
-            "resource-owner-id", "resource-type", "state", "tag-key", "tag-value",
-            "transit-gateway-attachment-id", "transit-gateway-id", "transit-gateway-owner-id",
+            "association.state", "association.transit-gateway-policy-table-id",
+            "association.transit-gateway-route-table-id", "resource-id", "resource-owner-id", "resource-type",
+            "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id", "transit-gateway-owner-id",
             "vpc-id", "vpc-owner-id");
     private static final Set<String> TRANSIT_GATEWAY_VPC_ATTACHMENT_FILTER_NAMES = Set.of(
             "state", "tag-key", "tag-value", "transit-gateway-attachment-id", "transit-gateway-id", "vpc-id");
@@ -20309,6 +20309,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "transit-gateway-owner-id" -> matchesValue(values, attachment.getTransitGatewayOwnerId());
                 case "association.state" -> attachment.getAssociationState() != null
                         && matchesValue(values, attachment.getAssociationState());
+                // Floci has no transit gateway policy tables, so nothing is ever associated with one.
+                case "association.transit-gateway-policy-table-id" -> false;
                 case "association.transit-gateway-route-table-id" -> attachment.getAssociationRouteTableId() != null
                         && matchesValue(values, attachment.getAssociationRouteTableId());
                 default -> true;

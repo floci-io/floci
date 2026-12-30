@@ -482,6 +482,7 @@ create_attachment_fixture() {
     assert_success
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].TransitGatewayAttachmentId')" = "$id" ]
     [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].AccepterTgwInfo.TransitGatewayId')" = "$peer_tgw" ]
+    [ "$(json_get "$output" '(.TransitGatewayPeeringAttachments[0].Tags // []) | length')" = "0" ]
 
     # Tags belong to the account that set them: the requester sees its own, the accepter does not.
     run aws_cmd ec2 describe-transit-gateway-peering-attachments --transit-gateway-attachment-ids "$id"

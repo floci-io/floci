@@ -77,4 +77,13 @@ class Ec2TransitGatewayDescribeSdkIntegrationTest {
             client.describeTransitGateways(r -> r.filters(state));
         }
     }
+
+    @Test
+    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNothing() {
+        try (Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", "test", Region.US_EAST_1)) {
+            assertEquals(List.of(), client.describeTransitGatewayAttachments(r -> r.filters(
+                    f -> f.name("association.transit-gateway-policy-table-id").values("ptb-1")))
+                    .transitGatewayAttachments());
+        }
+    }
 }

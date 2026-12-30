@@ -655,9 +655,7 @@ class Ec2TransitGatewayPeeringAttachmentIntegrationTest {
             .body("DeleteTransitGatewayPeeringAttachmentResponse.transitGatewayPeeringAttachment.state",
                     equalTo("deleted"));
 
-        // The accepter's own retry must also see "already deleted", not NotFound: the first
-        // delete's cache entry was keyed only by the requester's account, which the accepter's
-        // retry would never hit.
+        // The accepter's own retry must also see "already deleted", not NotFound.
         given()
             .formParam("Action", "DeleteTransitGatewayPeeringAttachment")
             .formParam("TransitGatewayAttachmentId", id)

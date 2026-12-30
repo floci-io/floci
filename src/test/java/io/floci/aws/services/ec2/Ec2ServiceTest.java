@@ -10284,8 +10284,8 @@ class Ec2ServiceTest {
     /**
      * A repeat delete answers with the already-deleted gateway. The deleted-gateway record lives in
      * its own store, like the peering attachment's (below), so {@code clear()} on its own does not
-     * forget it: the real reset wipes storage first (the class javadoc above), which this unit test,
-     * calling {@code clear()} directly, does not simulate.
+     * forget it: the real reset wipes storage before it calls {@code clear()} (see the comment on
+     * {@code Ec2Service.clear()}), which this unit test, calling {@code clear()} directly, does not simulate.
      */
     @Test
     void repeatedDeleteOfAGatewayStillAnswersDeletedAfterAPlainClear() {
@@ -10303,8 +10303,9 @@ class Ec2ServiceTest {
 
     /**
      * Like a deleted gateway (above), a deleted peering attachment stays in its own store, so
-     * {@code clear()} on its own does not forget it: the real reset path wipes storage first (the
-     * class javadoc above), which this unit test, calling {@code clear()} directly, does not simulate.
+     * {@code clear()} on its own does not forget it: the real reset path wipes storage before it
+     * calls {@code clear()} (see the comment on {@code Ec2Service.clear()}), which this unit test, calling
+     * {@code clear()} directly, does not simulate.
      */
     @Test
     void repeatedDeleteOfAPeeringStillAnswersDeletedAfterAPlainClear() {
@@ -10323,6 +10324,28 @@ class Ec2ServiceTest {
 
         assertEquals("deleted",
                 service.deleteTransitGatewayPeeringAttachment("us-east-1", peeringId).getState());
+    }
+
+    /**
+     * The resource-agnostic describe documents the policy-table association filter. Floci has no policy tables, so
+     * it is accepted and matches nothing, while the route-table one on the same attachment still matches.
+     */
+    @Test
+    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNoAttachment() {
+        Ec2Service service = mockModeService();
+        String[] fixture = attachmentFixture(service);
+        TransitGatewayVpcAttachment created = service.createTransitGatewayVpcAttachment("us-east-1", fixture[0],
+                fixture[1], List.of(fixture[2]), null, List.of());
+        String attachmentId = created.getTransitGatewayAttachmentId();
+        String tableId = created.getAssociationRouteTableId();
+
+        assertEquals(List.of(attachmentId), service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-route-table-id", List.of(tableId))).stream()
+                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
+        assertEquals(0, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-policy-table-id", List.of("ptb-0123456789abcdef0"))).size());
+        assertEquals(0, service.describeTransitGatewayVpcAttachments("us-east-1", List.of(),
+                Map.of("association.transit-gateway-policy-table-id", List.of("*"))).size());
     }
 
     /**

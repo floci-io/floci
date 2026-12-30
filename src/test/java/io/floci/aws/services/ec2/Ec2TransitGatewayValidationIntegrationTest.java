@@ -10,8 +10,10 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
- * What the transit gateway calls refuse, and with which code and message. Each refusal is followed
- * by a separate read showing nothing moved.
+ * The transit gateway wire shapes and refusals the SDK tests cannot show: what is accepted on the same
+ * calls, the resource named in a refusal, and what a refusal left in place. Where a refusal could have moved
+ * state, a separate read shows it did not. The refusals every SDK client sees, with their codes and messages,
+ * are in {@code Ec2TransitGatewayDescribeSdkIntegrationTest} and {@code Ec2TransitGatewayRefusalSdkIntegrationTest}.
  */
 @QuarkusTest
 class Ec2TransitGatewayValidationIntegrationTest {
@@ -19,7 +21,6 @@ class Ec2TransitGatewayValidationIntegrationTest {
     private static final String EAST =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
     private static final String ERROR = "Response.Errors.Error.";
-    private static final String BOGUS_ROUTE_TABLE = "tgw-rtb-00000000000000000";
     private static final String BOGUS_ATTACHMENT = "tgw-attach-00000000000000000";
     private static final String BOGUS_GATEWAY = "tgw-00000000000000000";
 
@@ -56,43 +57,8 @@ class Ec2TransitGatewayValidationIntegrationTest {
                         + ".transitGatewayAttachmentId");
     }
 
-    private static String peeringState(String attachmentId) {
-        return call("DescribeTransitGatewayPeeringAttachments", "TransitGatewayAttachmentIds.1", attachmentId)
-                .statusCode(200)
-                .extract().path("DescribeTransitGatewayPeeringAttachmentsResponse"
-                        + ".transitGatewayPeeringAttachments.item.state");
-    }
-
     @Test
-    void maxResultsOutsideFiveToThousandIsRefusedByEveryDescribe() {
-        String[] actions = {"DescribeTransitGateways", "DescribeTransitGatewayAttachments",
-                "DescribeTransitGatewayVpcAttachments", "DescribeTransitGatewayConnects",
-                "DescribeTransitGatewayPeeringAttachments", "DescribeTransitGatewayRouteTables"};
-        for (String action : actions) {
-            call(action, "MaxResults", "5").statusCode(200);
-            call(action, "MaxResults", "1000").statusCode(200);
-            refused(call(action, "MaxResults", "100000"), "InvalidParameterValue",
-                    "Value (100000) for parameter MaxResults is invalid. ");
-            refused(call(action, "MaxResults", "4"), "InvalidMaxResults",
-                    "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
-            refused(call(action, "MaxResults", "0"), "InvalidParameter",
-                    "value 0 for MaxResults is less than required minimum 5");
-        }
-    }
-
-    @Test
-    void unknownFilterNameIsRefusedOnEveryTransitGatewayDescribe() {
-        refused(call("DescribeTransitGatewayAttachments",
-                "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
-                "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
-        refused(call("DescribeTransitGatewayConnects",
-                "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
-                "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
-        for (String action : new String[] {"DescribeTransitGateways",
-                "DescribeTransitGatewayPeeringAttachments", "DescribeTransitGatewayRouteTables"}) {
-            refused(call(action, "Filter.1.Name", "not-a-real-filter", "Filter.1.Value.1", "x"),
-                    "InvalidParameterValue", "Value (not-a-real-filter) for parameter Filter is invalid. ");
-        }
+    void documentedTransitGatewayFiltersAreAccepted() {
         call("DescribeTransitGateways", "Filter.1.Name", "options.default-route-table-association",
                 "Filter.1.Value.1", "enable").statusCode(200);
         call("DescribeTransitGateways", "Filter.1.Name", "options.auto-accept-shared-attachments",
@@ -103,10 +69,7 @@ class Ec2TransitGatewayValidationIntegrationTest {
     }
 
     @Test
-    void vpcAttachmentDescribeRefusesFiltersOnlyTheResourceAgnosticDescribeDocuments() {
-        refused(call("DescribeTransitGatewayVpcAttachments",
-                "Filter.1.Name", "resource-type", "Filter.1.Value.1", "vpc"),
-                "InvalidParameterValue", "Value (resource-type) for parameter Filter is invalid. ");
+    void theResourceAgnosticDescribeAcceptsFiltersTheVpcOnlyDescribeDoesNotDocument() {
         call("DescribeTransitGatewayAttachments", "Filter.1.Name", "resource-type", "Filter.1.Value.1", "vpc")
                 .statusCode(200);
         call("DescribeTransitGatewayVpcAttachments", "Filter.1.Name", "vpc-id", "Filter.1.Value.1", "vpc-1")
@@ -114,24 +77,14 @@ class Ec2TransitGatewayValidationIntegrationTest {
     }
 
     @Test
-    void searchRoutesRefusesMaxResultsOutsideFiveToThousand() {
-        String gateway = createGateway();
-        String routeTable = call("CreateTransitGatewayRouteTable", "TransitGatewayId", gateway).statusCode(200)
-                .extract().path("CreateTransitGatewayRouteTableResponse.transitGatewayRouteTable"
-                        + ".transitGatewayRouteTableId");
-        refused(call("SearchTransitGatewayRoutes", "TransitGatewayRouteTableId", routeTable,
-                        "Filter.1.Name", "state", "Filter.1.Value.1", "active", "MaxResults", "4"),
-                "InvalidMaxResults",
-                "Value ( 4 ) for parameter maxResults is invalid. Expecting a value greater than or equal to 5.");
-    }
-
-    @Test
-    void routeTableReadsOfAnUnknownTableAreRefused() {
-        String message = "Transit Gateway Route Table " + BOGUS_ROUTE_TABLE + " was deleted or does not exist.";
-        refused(call("GetTransitGatewayRouteTableAssociations", "TransitGatewayRouteTableId", BOGUS_ROUTE_TABLE),
-                "InvalidRouteTableID.NotFound", message);
-        refused(call("GetTransitGatewayRouteTablePropagations", "TransitGatewayRouteTableId", BOGUS_ROUTE_TABLE),
-                "InvalidRouteTableID.NotFound", message);
+    void thePolicyTableAssociationFilterIsAcceptedAndMatchesNothing() {
+        noItems(call("DescribeTransitGatewayAttachments",
+                "Filter.1.Name", "association.transit-gateway-policy-table-id", "Filter.1.Value.1", "ptb-1")
+                .statusCode(200), "DescribeTransitGatewayAttachmentsResponse.transitGatewayAttachments.item");
+        refused(call("DescribeTransitGatewayVpcAttachments",
+                "Filter.1.Name", "association.transit-gateway-policy-table-id", "Filter.1.Value.1", "ptb-1"),
+                "InvalidParameterValue",
+                "Value (association.transit-gateway-policy-table-id) for parameter Filter is invalid. ");
     }
 
     @Test
@@ -174,17 +127,6 @@ class Ec2TransitGatewayValidationIntegrationTest {
         noItems(call("DescribeTransitGatewayPeeringAttachments",
                 "Filter.1.Name", "transit-gateway-id", "Filter.1.Value.1", requester).statusCode(200),
                 "DescribeTransitGatewayPeeringAttachmentsResponse.transitGatewayPeeringAttachments.item");
-    }
-
-    @Test
-    void theRequesterCannotAcceptItsOwnPeeringAndTheAttachmentStaysPending() {
-        String attachmentId = createPeering(createGateway(), createGateway());
-
-        refused(call("AcceptTransitGatewayPeeringAttachment", "TransitGatewayAttachmentId", attachmentId),
-                "InvalidParameterValue",
-                "Cannot accept " + attachmentId + " as the source of the peering request.");
-
-        Assertions.assertEquals("pendingAcceptance", peeringState(attachmentId));
     }
 
     @Test
