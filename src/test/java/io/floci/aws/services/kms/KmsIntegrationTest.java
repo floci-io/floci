@@ -1861,7 +1861,8 @@ class KmsIntegrationTest {
                 .when().post("/")
                 .then()
                 .statusCode(400)
-                .body("__type", equalTo("InvalidGrantTokenException"));
+                .body("__type", equalTo("InvalidGrantTokenException"))
+                .body("message", equalTo(""));
     }
 
     @Test
