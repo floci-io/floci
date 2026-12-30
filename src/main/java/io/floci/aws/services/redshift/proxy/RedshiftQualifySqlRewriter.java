@@ -1064,7 +1064,7 @@ public final class RedshiftQualifySqlRewriter {
     }
 
     /** The index at which the alias of a select-list item starts, with its {@code AS}, or the item's size. */
-    private static int aliasStart(List<Token> item) {
+    static int aliasStart(List<Token> item) {
         int n = item.size();
         if (n >= 3 && item.get(n - 2).keyword("AS") && isIdentifierLike(item.getLast())) {
             return n - 2;
@@ -1662,7 +1662,7 @@ public final class RedshiftQualifySqlRewriter {
         return end;
     }
 
-    private static int firstPositive(int... candidates) {
+    static int firstPositive(int... candidates) {
         int best = -1;
         for (int c : candidates) {
             if (c >= 0 && (best < 0 || c < best)) {
