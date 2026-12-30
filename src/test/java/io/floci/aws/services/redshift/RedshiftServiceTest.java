@@ -4575,6 +4575,15 @@ class RedshiftServiceTest {
                 "TagValues.member.1", "staging", "TagValues.member.2", "prod", "TagKeys.member.1", "env")));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", " "})
+    void describeTagsMatchesExplicitBlankValues(String value) {
+        Map<String, String> tags = Map.of("note", value, "env", "prod", "team", "data");
+        assertEquals(Map.of("note", value), describeClusterTags(tags, Map.of("TagValues.member.1", value)));
+        assertEquals(Map.of("note", value, "env", "prod"), describeClusterTags(tags, Map.of(
+                "TagValues.member.1", value, "TagValues.member.2", "prod")));
+    }
+
     private Map<String, String> describeClusterTags(Map<String, String> tags, Map<String, String> filters) {
         Cluster cluster = new Cluster();
         cluster.setClusterIdentifier("analytics");

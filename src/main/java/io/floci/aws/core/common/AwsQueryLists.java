@@ -44,7 +44,10 @@ public final class AwsQueryLists {
         return sentValues(params, list, member).stream().filter(value -> !value.isBlank()).toList();
     }
 
-    /** As {@link #values}, a blank value included, for a service that refuses one rather than passing over it. */
+    /**
+     * As {@link #values}, but preserves empty and whitespace-only values so services can match them
+     * (as Redshift does for tag values) or reject them during validation.
+     */
     public static List<String> sentValues(MultivaluedMap<String, String> params, String list, String member) {
         return sentValues(params, params.keySet(), list, member);
     }

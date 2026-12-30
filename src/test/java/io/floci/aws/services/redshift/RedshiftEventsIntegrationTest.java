@@ -262,6 +262,8 @@ class RedshiftEventsIntegrationTest {
                             .tagValues("staging", "test")).taggedResources().stream().map(TaggedResource::tag).toList());
                     assertTrue(redshift.describeTags(request -> request.resourceName(arn)
                             .tagKeys("team").tagValues("test")).taggedResources().isEmpty());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("")).taggedResources().isEmpty());
                     List<Tag> subscriptionTags = redshift.describeEventSubscriptions(request -> request.subscriptionName(name))
                             .eventSubscriptionsList().getFirst().tags();
                     assertEquals(2, subscriptionTags.size());
