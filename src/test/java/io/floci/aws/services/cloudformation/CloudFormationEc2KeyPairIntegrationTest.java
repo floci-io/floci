@@ -28,6 +28,7 @@ import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.CfnRequests.cfn;
+import static io.floci.aws.testing.CfnRequests.previewUpdate;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -343,9 +344,9 @@ class CloudFormationEc2KeyPairIntegrationTest {
         deploy("CreateStack", stack, template(new Key(name, "rsa", null, null, Map.of()), false));
         assertStatus(stack, "CREATE_COMPLETE");
 
-        assertEquals("True", replacement(stack, "renamed",
+        assertEquals(Map.of("Key", "True"), previewUpdate(stack, "renamed",
                 template(new Key(name + "-next", "rsa", null, null, Map.of()), false)));
-        assertEquals("True", replacement(stack, "retyped",
+        assertEquals(Map.of("Key", "True"), previewUpdate(stack, "retyped",
                 template(new Key(name, "ed25519", null, null, Map.of()), false)));
 
         deleteStack(stack);
@@ -425,15 +426,6 @@ class CloudFormationEc2KeyPairIntegrationTest {
     private static List<Map<String, String>> events(String stack) {
         String body = cfn("DescribeStackEvents", stack).post("/").then().statusCode(200).extract().asString();
         return XmlParser.extractGroups(body, "member");
-    }
-
-    /** The {@code Replacement} a change set to {@code template} reports for the key. */
-    private static String replacement(String stack, String changeSet, String template) {
-        cfn("CreateChangeSet", stack).formParam("ChangeSetName", changeSet).formParam("ChangeSetType", "UPDATE")
-                .formParam("TemplateBody", template).post("/").then().statusCode(200);
-        return cfn("DescribeChangeSet", stack).formParam("ChangeSetName", changeSet).post("/")
-                .then().statusCode(200).extract().xmlPath()
-                .getString("**.find { it.name() == 'ResourceChange' }.Replacement");
     }
 
     private static RequestSpecification ec2(String action) {
