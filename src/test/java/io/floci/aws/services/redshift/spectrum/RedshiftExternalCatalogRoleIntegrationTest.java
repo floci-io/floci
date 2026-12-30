@@ -1,10 +1,13 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture;
+import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.RoleChain;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.S3IamEnforcementProfile;
@@ -49,8 +52,7 @@ class RedshiftExternalCatalogRoleIntegrationTest {
     @Test
     void aCatalogRoleChainReadsTheOtherAccountsCatalog() {
         String database = databaseWithTable();
-        String last = EnforcementFixtures.uniqueName("catalog-last");
-        ExternalSchemaBinding binding = chainedSchema(database, last);
+        ExternalSchemaBinding binding = schema(database, catalogChain());
         SpectrumSession session = session(binding);
 
         assertThat(asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders")).getName(),
@@ -67,13 +69,14 @@ class RedshiftExternalCatalogRoleIntegrationTest {
     @Test
     void revokingTheLastRolesTrustStopsTheNextRequest() {
         String database = databaseWithTable();
-        String last = EnforcementFixtures.uniqueName("catalog-last");
-        ExternalSchemaBinding binding = chainedSchema(database, last);
+        RoleChain chain = catalogChain();
+        ExternalSchemaBinding binding = schema(database, chain);
         SpectrumSession session = session(binding);
         asCluster(() -> catalog.getTable(binding, session.roleCaller(), "orders"));
 
         EnforcementFixtures.query(endpoint.getPort(), EnforcementFixtures.auth(CATALOG_ACCOUNT, "iam"),
-                "UpdateAssumeRolePolicy", "RoleName", last, "PolicyDocument",
+                "UpdateAssumeRolePolicy", "RoleName", AwsArnUtils.parse(chain.lastArn()).resource().substring("role/".length()),
+                "PolicyDocument",
                 EnforcementFixtures.serviceTrust("lambda.amazonaws.com"))
                 .statusCode(200);
 
@@ -86,7 +89,7 @@ class RedshiftExternalCatalogRoleIntegrationTest {
     @Test
     void writesLandInTheOtherAccountsCatalog() {
         String database = EnforcementFixtures.uniqueName("catalog").replace('-', '_');
-        ExternalSchemaBinding binding = chainedSchema(database, EnforcementFixtures.uniqueName("catalog-last"));
+        ExternalSchemaBinding binding = schema(database, catalogChain());
         SpectrumSession session = session(binding);
 
         cleanup.register(() -> RequestScopes.runAs(CATALOG_ACCOUNT, () -> glue.deleteDatabase(database)));
@@ -123,18 +126,16 @@ class RedshiftExternalCatalogRoleIntegrationTest {
         return name;
     }
 
-    /** A schema whose catalog is read through a role of the cluster's account and then {@code lastName}. */
-    private ExternalSchemaBinding chainedSchema(String database, String lastName) {
-        String lastArn = "arn:aws:iam::" + CATALOG_ACCOUNT + ":role/" + lastName;
-        String first = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CLUSTER_ACCOUNT, "/",
-                EnforcementFixtures.uniqueName("catalog-first"),
-                EnforcementFixtures.serviceTrust("redshift.amazonaws.com"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "sts:AssumeRole", lastArn)));
-        EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CATALOG_ACCOUNT, "/", lastName,
-                EnforcementFixtures.trustPolicy("{\"AWS\":\"" + first + "\"}"),
-                EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow", "glue:*", "*")));
+    /** A role of the cluster's account and then one of the catalog's, which may do anything in Glue. */
+    private RoleChain catalogChain() {
+        return RedshiftRoleChainFixture.createChain(cleanup, endpoint.getPort(), CATALOG_ACCOUNT, "catalog",
+                EnforcementFixtures.uniqueName("chain"), List.of("glue:*"));
+    }
+
+    /** A schema whose data is read as the first role of {@code chain}, and whose catalog through all of it. */
+    private static ExternalSchemaBinding schema(String database, RoleChain chain) {
         return new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":cluster-1", "dev", "lake", database,
-                first, first + "," + lastArn);
+                chain.firstArn(), chain.value());
     }
 
     private static SpectrumSession session(ExternalSchemaBinding binding) {
