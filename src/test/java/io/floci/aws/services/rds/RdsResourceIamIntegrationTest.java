@@ -296,6 +296,73 @@ class RdsResourceIamIntegrationTest {
         }
     }
 
+    /**
+     * A restore or a read replica leaving a member out is checked with what it takes from what it restores or
+     * replicates, as botocore documents the member's default: a snapshot's class and engine, and no Provisioned IOPS
+     * for a snapshot without them, and the class of a replica's source instance. A member the request gives is the
+     * one checked.
+     */
+    @Test
+    void aRestoreOrAReplicaIsCheckedWithWhatItTakesFromItsSource() {
+        String name = "iam-source-" + UUID.randomUUID().toString().substring(0, 12);
+        String user = "rds-source-" + UUID.randomUUID();
+        EnforcementFixtures.UserCredentials credentials = EnforcementFixtures.createUser(cleanup,
+                RestAssured.port, auth(ACCOUNT, "iam"), user);
+        String statements = """
+                [{"Effect":"Allow","Action":["rds:RestoreDBInstanceFromDBSnapshot","rds:CreateDBInstanceReadReplica"],
+                  "NotResource":"arn:aws:rds:*:%1$s:db:*"},
+                 {"Effect":"Allow","Action":"rds:RestoreDBInstanceFromDBSnapshot","Resource":"arn:aws:rds:*:%1$s:db:*",
+                  "Condition":{"StringEquals":{"rds:DatabaseClass":"%2$s","rds:DatabaseEngine":"%3$s"},
+                   "NumericEquals":{"rds:Piops":"0"}}},
+                 {"Effect":"Allow","Action":"rds:CreateDBInstanceReadReplica","Resource":"arn:aws:rds:*:%1$s:db:*",
+                  "Condition":{"StringEquals":{"rds:DatabaseClass":"%2$s"}}}]
+                """;
+        String snapshot = name + "-snap";
+        String restored = name + "-restored";
+        String replica = name + "-replica";
+        try (RdsClient root = AwsTestClients.create(RdsClient.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient limited = AwsTestClients.create(RdsClient.builder(), credentials.accessKeyId(),
+                     credentials.secretAccessKey(), Region.US_EAST_1)) {
+            root.createDBInstance(r -> r.dbInstanceIdentifier(name).engine("postgres").dbInstanceClass("db.t3.micro")
+                    .allocatedStorage(20).backupRetentionPeriod(1).masterUsername("admin")
+                    .masterUserPassword("Password12345"));
+            try {
+                root.createDBSnapshot(r -> r.dbInstanceIdentifier(name).dbSnapshotIdentifier(snapshot));
+                policy(user, statements.formatted(ACCOUNT, "db.t3.small", "mysql"));
+                denied(() -> limited.restoreDBInstanceFromDBSnapshot(r -> r.dbInstanceIdentifier(restored)
+                        .dbSnapshotIdentifier(snapshot)));
+                denied(() -> limited.createDBInstanceReadReplica(r -> r.dbInstanceIdentifier(replica)
+                        .sourceDBInstanceIdentifier(name)));
+                policy(user, statements.formatted(ACCOUNT, "db.t3.micro", "postgres"));
+                denied(() -> limited.restoreDBInstanceFromDBSnapshot(r -> r.dbInstanceIdentifier(restored)
+                        .dbSnapshotIdentifier(snapshot).engine("mysql")));
+                denied(() -> limited.restoreDBInstanceFromDBSnapshot(r -> r.dbInstanceIdentifier(restored)
+                        .dbSnapshotIdentifier(snapshot).dbInstanceClass("db.r5.large")));
+                denied(() -> limited.createDBInstanceReadReplica(r -> r.dbInstanceIdentifier(replica)
+                        .sourceDBInstanceIdentifier(name).dbInstanceClass("db.r5.large")));
+                limited.restoreDBInstanceFromDBSnapshot(r -> r.dbInstanceIdentifier(restored)
+                        .dbSnapshotIdentifier(snapshot));
+                limited.createDBInstanceReadReplica(r -> r.dbInstanceIdentifier(replica)
+                        .sourceDBInstanceIdentifier(name));
+            } finally {
+                for (String instance : List.of(replica, restored)) {
+                    try {
+                        delete(root, "db", instance);
+                    } catch (RdsException notMade) {
+                        // A check the test expects to pass refused it, which the assertion above reports.
+                    }
+                }
+                try {
+                    root.deleteDBSnapshot(r -> r.dbSnapshotIdentifier(snapshot));
+                } catch (RdsException notTaken) {
+                    // The snapshot was not taken, which the step taking it reports.
+                } finally {
+                    delete(root, "db", name);
+                }
+            }
+        }
+    }
+
     @Test
     void taggedClusterEndpointHonorsExplicitDeny() {
         String name = "iam-endpoint-" + UUID.randomUUID().toString().substring(0, 8);

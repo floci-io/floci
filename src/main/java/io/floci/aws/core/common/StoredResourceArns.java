@@ -193,7 +193,8 @@ public interface StoredResourceArns {
     /**
      * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
      * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
-     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * member, a member it records nothing in left out, and one it records without knowing its value (a record kept
+     * before its service kept that member) holding none. A service reads the resource once for all of them, so the
      * values are of one version of it; by default each value {@link #heldRecord} holds in each member, as botocore
      * names it ({@link RecordMembers#values}), else what {@link #recorded} gives each member.
      */

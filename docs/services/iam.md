@@ -6332,10 +6332,28 @@ floci populates:
   [another](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAM.Conditions.Examples.html) denies
   it on `"*"` where `rds:Piops` is not 0. Every other key is on the resources whose row in the reference lists it.
   `ModifyDBInstance`'s `Engine`, "The target Oracle DB engine when you convert a non-CDB to a CDB", is not the
-  instance's engine and is not read. A restore or a read replica leaving a member out carries no key for it, though
-  AWS takes it from the source. `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
+  instance's engine and is not read. A restore or a read replica leaving a member out is checked with what it takes
+  from what it restores or replicates, as botocore documents the member: a `CreateDBInstanceReadReplica` without
+  `DBInstanceClass` has the class of the instance its `SourceDBInstanceIdentifier` names ("Default: Inherits the value
+  from the source DB instance."), a `RestoreDBInstanceFromDBSnapshot` without `DBInstanceClass`, `Engine` or `Iops`
+  the class, engine and provisioned IOPS its snapshot holds of the instance it was taken from ("Default: The same
+  DBInstanceClass as the original DB instance.", "Default: The same as source", "the IOPS value is taken from the
+  backup"), `rds:Piops` `0` for a snapshot without them, and a `RestoreDBInstanceToPointInTime` the class and engine
+  of its source instance, or of the instance its automated backup was kept of. A snapshot keeps its instance's class
+  as AWS's emulator keeps it, "what a restore of this snapshot provisions when the request names no class of its
+  own", and a retained automated backup as the RDS user guide says it does ("They also include your DB instance
+  properties like allocated storage and DB instance class, which are required to restore it to an active
+  instance."). A source the request names by its ARN in another Region is the one at that ARN, which the handler
+  reads, and a snapshot kept before Floci kept a snapshot's IOPS, on a storage type carrying them, gives no
+  `rds:Piops`, what it held not being known. A blank member is left out, as the handler reads it. A point-in-time
+  restore naming its source by `SourceDbiResourceId` carries none of them: no generated table yet ties a DB
+  instance's resource ID to the `db` it names. An instance restore from a Multi-AZ DB cluster snapshot carries none
+  either: Floci keeps no instance class, storage type or IOPS of a Multi-AZ DB cluster.
+  `tools/aws/fetch_rds_conditions.py` vendors the rows of the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html) with the members of
-  botocore's `DBInstance` they name into `tools/aws/sources/rds-condition-keys.json`.
+  botocore's `DBInstance` they name, and botocore's sentences on what a restore or a read replica takes with the
+  members naming its source, into `tools/aws/sources/rds-condition-keys.json`; `request-condition-keys.json` gives
+  each source as the request resources table spells it (`sourceMembers`).
 - `ssm:DocumentType` on every operation acting on a Systems Manager document: the `DocumentType` of the document
   Systems Manager holds, or of the AWS-owned one the request names, so the user guide's policies for approval policies
   and Session Manager preferences cover `GetDocument`, `DescribeDocument`, `UpdateDocument` and `DeleteDocument` as
