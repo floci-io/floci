@@ -126,6 +126,7 @@ from regen_partitions import resolve_botocore_data
 from regen_query_services import client_of, load_model, versioned_models
 from regen_rest_routes import scopes as rest_scopes
 from served_namespaces import reference_namespaces
+from vendored_sources import member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-passed-roles.json"
@@ -1632,9 +1633,7 @@ def render(document: dict) -> str:
         lines.append(f'  "{key}": {json.dumps(document[key])},')
     if "ownedRunbooks" in document:
         lines.append('  "ownedRunbooks": {')
-        owned = list(document["ownedRunbooks"].items())
-        for index, (name, parameter) in enumerate(owned):
-            lines.append(f"    {json.dumps(name)}: {json.dumps(parameter)}{',' if index < len(owned) - 1 else ''}")
+        lines += member_lines(document["ownedRunbooks"], "    ")
         lines.append("  },")
     if "runbookVariables" in document:
         lines.append(f'  "runbookVariables": {json.dumps(document["runbookVariables"])},')

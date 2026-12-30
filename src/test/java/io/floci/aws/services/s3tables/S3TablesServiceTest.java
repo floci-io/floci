@@ -28,7 +28,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -40,6 +39,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -627,13 +627,13 @@ class S3TablesServiceTest {
     @Test
     void tagResourceCountsTheTagsTheResourceAlreadyHasAgainstTheLimitOfFifty() {
         String arn = createBucket().getArn();
-        service.tagResource(arn, numberedTags(0, 49), REGION);
+        service.tagResource(arn, numberedTags(0, 49, "key-", "value"), REGION);
         service.tagResource(arn, Map.of("key-0", "replaced"), REGION);
 
         assertBadRequest(TOO_MANY_TAGS,
-                () -> service.tagResource(arn, numberedTags(49, 51), REGION));
+                () -> service.tagResource(arn, numberedTags(49, 51, "key-", "value"), REGION));
         assertEquals(49, service.listTagsForResource(arn, REGION).size());
-        service.tagResource(arn, numberedTags(49, 50), REGION);
+        service.tagResource(arn, numberedTags(49, 50, "key-", "value"), REGION);
         assertEquals(50, service.listTagsForResource(arn, REGION).size());
     }
 
@@ -642,21 +642,13 @@ class S3TablesServiceTest {
         assertBadRequest("Tags beginning with 'aws:' are reserved for system use.",
                 () -> service.createTableBucket(BUCKET, null, null, Map.of("aws:team", "data"), REGION));
         assertBadRequest(TOO_MANY_TAGS,
-                () -> service.createTableBucket(BUCKET, null, null, numberedTags(0, 51), REGION));
+                () -> service.createTableBucket(BUCKET, null, null, numberedTags(0, 51, "key-", "value"), REGION));
         assertEquals(List.of(), service.listTableBuckets(null, REGION));
         String arn = createBucketWithNamespace("analytics");
         assertBadRequest("Tags beginning with 'aws:' are reserved for system use.",
                 () -> service.createTable(arn, "analytics", "events", "ICEBERG", null, null, null,
                         Map.of("aws:team", "data"), REGION));
         assertError("NotFoundException", () -> service.getTable(arn, "analytics", "events", REGION));
-    }
-
-    private static Map<String, String> numberedTags(int from, int to) {
-        Map<String, String> tags = new LinkedHashMap<>();
-        for (int i = from; i < to; i++) {
-            tags.put("key-" + i, "value");
-        }
-        return tags;
     }
 
     private static String oneViolation(String violation) {

@@ -79,14 +79,14 @@ class SpectrumMskViewPreparationTest {
                 restClient, authorizer, Clock.systemUTC());
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
         KinesisStreamingViews kinesisViews = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 null, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(mock(ExternalCatalogRegistry.class),
                 new KinesisSchemaRegistry(AccountAwareStorageBackend.<KinesisSchemaBinding>inMemory(ACCOUNT)),
                 mskSchemas, new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), mock(GlueService.class), metadata,
+                mock(ExternalTableMaterializer.class), new ExternalStatementParser(), UncheckedGlueCatalog.of(mock(GlueService.class)), metadata,
                 new ExternalCatalogLocks(), kinesisViews, mskViews, (accountId, clusterIdentifier) -> null);
     }
 
