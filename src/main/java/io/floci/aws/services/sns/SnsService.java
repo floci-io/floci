@@ -71,6 +71,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -1319,6 +1320,7 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             if (topicStore.get(topicKey(region, topicArn)).isEmpty()) {
                 throw new AwsException("NotFound", "Topic does not exist.", 404);
             }
+            validateFilterMatchTypes(attributes == null ? null : attributes.get("FilterPolicy"), "Attributes");
             for (Subscription existing : subscriptionsByTopic(topicArn, region)) {
                 if (protocol.equals(existing.getProtocol())
                         && Objects.equals(endpoint, existing.getEndpoint())) {
@@ -1963,6 +1965,9 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
             if ("firehose".equals(sub.getProtocol()) && SUBSCRIPTION_ROLE_ARN.equals(attributeName)) {
                 requireFirehoseRoleArn(attributeValue);
             }
+            if ("FilterPolicy".equals(attributeName)) {
+                validateFilterMatchTypes(attributeValue, "FilterPolicy");
+            }
             sub.getAttributes().put(attributeName, attributeValue);
             subscriptionStore.put(key, sub);
         }
@@ -2228,6 +2233,61 @@ public class SnsService implements Resettable, ResourceProvider, AccountPurgeabl
         } catch (Exception e) {
             LOG.warnv("Failed to parse filter policy for {0}: {1}", sub.getSubscriptionArn(), e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Reject unknown match types before storing a policy. Property names are not match types:
+     * descend into nested policy objects and real $or clauses, but inspect object members in
+     * ordinary rule arrays. Parsing failures and other policy constraints are outside this check.
+     */
+    private void validateFilterMatchTypes(String policyJson, String parameter) {
+        if (policyJson == null || policyJson.isBlank()) {
+            return;
+        }
+        JsonNode policy;
+        try {
+            policy = objectMapper.readTree(policyJson);
+        } catch (JacksonException ignored) {
+            return;
+        }
+        if (policy == null || !policy.isObject()) {
+            return;
+        }
+        Deque<JsonNode> pending = new ArrayDeque<>();
+        pending.add(policy);
+        while (!pending.isEmpty()) {
+            for (Map.Entry<String, JsonNode> entry : pending.removeFirst().properties()) {
+                JsonNode value = entry.getValue();
+                if (isOrOperator(entry.getKey(), value)) {
+                    for (JsonNode clause : value) {
+                        pending.addLast(clause);
+                    }
+                } else if (value.isObject()) {
+                    pending.addLast(value);
+                } else if (value.isArray()) {
+                    for (JsonNode rule : value) {
+                        if (rule.isObject()) {
+                            for (String name : rule.propertyNames()) {
+                                requireKnownMatchType(name, parameter);
+                            }
+                            JsonNode exclusion = rule.get("anything-but");
+                            if (exclusion != null && exclusion.isObject()) {
+                                for (String name : exclusion.propertyNames()) {
+                                    requireKnownMatchType(name, parameter);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void requireKnownMatchType(String name, String parameter) {
+        if (!RESERVED_POLICY_KEYWORDS.contains(name) || "$or".equals(name)) {
+            throw new AwsException("InvalidParameter", "Invalid parameter: " + parameter
+                    + " Reason: FilterPolicy: Unrecognized match type " + name, 400);
         }
     }
 
