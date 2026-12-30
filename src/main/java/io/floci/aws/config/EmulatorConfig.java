@@ -5258,7 +5258,10 @@ public interface EmulatorConfig extends FlociCoreConfig {
         @WithDefault("true")
         boolean backendKeepAlive();
 
-        /** Default idle-pool timeout in seconds; zero disables expiry. Target Keep-Alive may override it. */
+        /**
+         * Default idle-pool timeout in seconds, for HTTP/1.x and HTTP/2 connections; zero disables expiry. An HTTP/1.x
+         * target's Keep-Alive may override it.
+         */
         @WithDefault("60")
         int backendKeepAliveTimeoutSeconds();
 

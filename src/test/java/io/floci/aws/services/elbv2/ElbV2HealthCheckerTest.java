@@ -13,6 +13,8 @@ import io.vertx.core.Vertx;
 import io.vertx.core.VertxOptions;
 import io.vertx.core.WorkerExecutor;
 import io.vertx.core.http.HttpServer;
+import io.vertx.core.http.HttpServerOptions;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.core.net.NetServer;
 import io.vertx.core.net.NetSocket;
@@ -578,6 +580,121 @@ class ElbV2HealthCheckerTest {
         } finally {
             close(server);
         }
+    }
+
+    @Test
+    void http2GroupIsProbedOverHttp2FromTheFirstByte() throws Exception {
+        CompletableFuture<String> probe = new CompletableFuture<>();
+        HttpServer server = startServer(request -> {
+            probe.complete(request.version() + " " + request.method() + " " + request.path());
+            request.response().end();
+        });
+        try {
+            assertEquals("healthy", probedHealth(server, "HTTP2", "200", null).state());
+            assertEquals("HTTP_2 GET /", probe.get(2, TimeUnit.SECONDS));
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void http2GroupFailsATargetThatSpeaksOnlyHttp1() throws Exception {
+        HttpServer server = vertx.createHttpServer(new HttpServerOptions().setHttp2ClearTextEnabled(false))
+                .requestHandler(request -> request.response().end())
+                .listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        try {
+            assertEquals("unhealthy", probedHealth(server, "HTTP2", "200", null).state());
+        } finally {
+            close(server);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"12,true", "12,false", "0-5;12,true", "0-5;12,false"})
+    void grpcGroupIsProbedWithACallWhoseStatusItsMatcherHolds(String matcher, boolean trailersOnly) throws Exception {
+        CompletableFuture<String> probe = new CompletableFuture<>();
+        HttpServer server = startServer(request -> request.body().onSuccess(body -> {
+            probe.complete(request.method() + " " + request.path() + " " + request.getHeader("Content-Type") + " "
+                    + request.getHeader("TE") + " " + body.length());
+            answerCall(request.response(), "12", trailersOnly);
+        }));
+        try {
+            assertEquals("healthy", probedHealth(server, "GRPC", null, matcher.replace(';', ',')).state());
+            assertEquals("POST / application/grpc trailers 5", probe.get(2, TimeUnit.SECONDS));
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void grpcStatusOutsideTheMatcherIsACodeMismatch() throws Exception {
+        HttpServer server = startServer(request -> answerCall(request.response(), "14", false));
+        try {
+            ElbV2HealthChecker.TargetHealthStatus health = probedHealth(server, "GRPC", null, "0");
+            assertEquals("unhealthy", health.state());
+            assertEquals("Target.ResponseCodeMismatch", health.reason());
+            assertEquals("Health checks failed with these codes: [14]", health.description());
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void anAnswerWithNoGrpcStatusFailsTheCheck() throws Exception {
+        HttpServer server = startServer(request -> request.response().end("not gRPC"));
+        try {
+            ElbV2HealthChecker.TargetHealthStatus health = probedHealth(server, "GRPC", null, "0-99");
+            assertEquals("unhealthy", health.state());
+            assertEquals("Target.FailedHealthChecks", health.reason());
+        } finally {
+            close(server);
+        }
+    }
+
+    @Test
+    void aGrpcTargetThatNeverAnswersTimesOut() throws Exception {
+        HttpServer server = startHangingServer();
+        try {
+            assertEquals("Target.Timeout", probedHealth(server, "GRPC", null, "0").reason());
+        } finally {
+            close(server);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"200,200,true", "200;302,302,true", "200-299,204,true", "200-299,300,false", "0-5;12,12,true",
+            "0-5;12,3,true", "0-5;12,6,false", "abc,200,false"})
+    void matcherHoldsCodesAndRanges(String matcher, int code, boolean matches) {
+        assertEquals(matches, ElbV2HealthChecker.matchesStatusCode(code, matcher.replace(';', ',')));
+    }
+
+    /** The health of {@code server} after its first check as a target of a group with {@code protocolVersion}. */
+    private ElbV2HealthChecker.TargetHealthStatus probedHealth(HttpServer server, String protocolVersion,
+                                                               String matcher, String grpcMatcher) {
+        ElbV2HealthChecker checker = healthChecker();
+        TargetGroup group = targetGroup(server.actualPort(), matcher, 1, 1);
+        group.setProtocolVersion(protocolVersion);
+        group.setGrpcMatcher(grpcMatcher);
+        TargetDescription target = target("127.0.0.1", server.actualPort());
+        checker.addTargets(group.getTargetGroupArn(), List.of(target), group);
+        return await().atMost(Duration.ofSeconds(5)).until(
+                () -> checker.getHealth(group.getTargetGroupArn(), target.getId(), target.getPort()),
+                health -> !"initial".equals(health.state()));
+    }
+
+    private static void answerCall(HttpServerResponse response, String status, boolean trailersOnly) {
+        response.putHeader("Content-Type", "application/grpc");
+        if (trailersOnly) {
+            response.putHeader("grpc-status", status).end();
+        } else {
+            response.writeHead();
+            response.putTrailer("grpc-status", status).end();
+        }
+    }
+
+    private HttpServer startServer(Handler<HttpServerRequest> handler) throws Exception {
+        return vertx.createHttpServer().requestHandler(handler).listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
     }
 
     private ElbV2HealthChecker healthChecker() {
