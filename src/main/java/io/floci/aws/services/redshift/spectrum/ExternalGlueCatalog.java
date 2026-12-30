@@ -1,17 +1,12 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleAccess;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,14 +21,12 @@ import java.util.function.Function;
 
 /**
  * The Glue Data Catalog behind an external schema, reached as its {@code CATALOG_ROLE}, or its {@code IAM_ROLE} when it
- * names none. No statement gives Redshift a catalog ID with a role ARN, so the catalog is the one of the account the
- * last role of the chain belongs to ({@link ExternalSchemaBinding#catalogAccountId}), which may be another than the
- * cluster's.
+ * names none. Floci does not support {@code CATALOG_ID}, so the catalog is the one of the account the last role of the
+ * chain belongs to ({@link ExternalSchemaBinding#catalogAccountId}), which may be another than the cluster's.
  *
- * <p>With IAM enforcement on, a statement needs the Glue actions the Redshift guide's "Controlling access to the AWS
- * Glue Data Catalog" gives it, on the resources the same Glue request made directly needs them on. A chain, a
- * {@code CATALOG_ROLE} or a role of another account is always checked to be one Redshift can assume, as the
- * {@code IAM_ROLE} of a read is.
+ * <p>A chain, a {@code CATALOG_ROLE} or a role of another account is always checked to be one Redshift can assume, as
+ * the {@code IAM_ROLE} of a read is; with IAM enforcement on, so is any other role. Whether the role's policies allow
+ * the Glue actions of a statement is not checked.
  */
 @ApplicationScoped
 public class ExternalGlueCatalog {
@@ -41,27 +34,23 @@ public class ExternalGlueCatalog {
     private static final Logger LOG = Logger.getLogger(ExternalGlueCatalog.class);
     private static final String NOT_AUTHORIZED = "42501";
 
-    /** The tables of a schema's Glue database its role may list, with the partitions of each it may list. */
+    /** The tables of a schema's Glue database, with the partitions of each. */
     record Listing(List<Table> tables, Map<String, List<Partition>> partitions) {
     }
 
-    /** Why a schema's catalog role may not be used, or nothing when it may. */
+    /** Why Redshift cannot assume a schema's catalog role, or nothing when it can. */
+    @FunctionalInterface
     interface Access {
 
-        /** Why Redshift cannot assume the role. */
-        Optional<String> chainRefusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller);
-
-        /** Why the role, once assumed, may not make {@code request}. */
-        Optional<String> requestRefusal(ExternalSchemaBinding binding, String operation, Map<String, ?> request);
+        Optional<String> refusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller);
     }
 
     private final GlueService glue;
     private final Access access;
 
     @Inject
-    public ExternalGlueCatalog(GlueService glue, IamService iamService, RoleResourceAccessAuthorizer roleAccess,
-                               RegionResolver regionResolver, EmulatorConfig config) {
-        this(glue, new IamAccess(iamService, roleAccess, regionResolver, config));
+    public ExternalGlueCatalog(GlueService glue, IamService iamService, EmulatorConfig config) {
+        this(glue, new IamAccess(iamService, config));
     }
 
     ExternalGlueCatalog(GlueService glue, Access access) {
@@ -70,12 +59,12 @@ public class ExternalGlueCatalog {
     }
 
     public Database getDatabase(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
-        authorize(binding, caller, "GetDatabase", Map.of("Name", databaseName(binding)));
+        authorize(binding, caller);
         return unchecked(binding, catalog -> catalog.getDatabase(binding.glueDatabase()));
     }
 
     public void createDatabase(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
-        authorize(binding, caller, "CreateDatabase", Map.of("DatabaseInput", Map.of("Name", databaseName(binding))));
+        authorize(binding, caller);
         Database database = new Database();
         database.setName(binding.glueDatabase());
         unchecked(binding, catalog -> {
@@ -85,13 +74,12 @@ public class ExternalGlueCatalog {
     }
 
     public Table getTable(ExternalSchemaBinding binding, RedshiftRoleCaller caller, String tableName) {
-        authorize(binding, caller, "GetTable", Map.of("DatabaseName", databaseName(binding), "Name", GlueService.normalizeName(tableName)));
+        authorize(binding, caller);
         return unchecked(binding, catalog -> catalog.getTable(binding.glueDatabase(), tableName));
     }
 
     public void createTable(ExternalSchemaBinding binding, RedshiftRoleCaller caller, Table table) {
-        authorize(binding, caller, "CreateTable",
-                Map.of("DatabaseName", databaseName(binding), "TableInput", Map.of("Name", GlueService.normalizeName(table.getName()))));
+        authorize(binding, caller);
         unchecked(binding, catalog -> {
             catalog.createTable(binding.glueDatabase(), table);
             return null;
@@ -99,110 +87,59 @@ public class ExternalGlueCatalog {
     }
 
     public List<Partition> getPartitions(ExternalSchemaBinding binding, RedshiftRoleCaller caller, String tableName) {
-        authorize(binding, caller, "GetPartitions", partitionsRequest(binding, tableName));
+        authorize(binding, caller);
         return unchecked(binding, catalog -> catalog.getPartitions(binding.glueDatabase(), tableName));
     }
 
-    /**
-     * What the role may list, empty where it may not. The role is assumed once for the whole listing, while each
-     * table's partitions are a request of their own.
-     */
+    /** The schema's tables and partitions, empty when Redshift cannot assume the role, which is checked once. */
     Listing listing(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
-        Optional<String> chainRefusal = RequestScopes.callAs(binding.catalogAccountId(),
-                () -> access.chainRefusal(binding, caller));
-        if (chainRefusal.isPresent()) {
-            LOG.debugv("External schema {0} lists nothing: {1}", binding.schemaName(), chainRefusal.get());
-            return new Listing(List.of(), Map.of());
-        }
-        if (!mayList(binding, "GetTables", Map.of("DatabaseName", databaseName(binding)))) {
+        Optional<String> refusal = refusal(binding, caller);
+        if (refusal.isPresent()) {
+            LOG.debugv("External schema {0} lists nothing: {1}", binding.schemaName(), refusal.get());
             return new Listing(List.of(), Map.of());
         }
         List<Table> tables = unchecked(binding, catalog -> catalog.getTables(binding.glueDatabase()));
         Map<String, List<Partition>> partitions = new LinkedHashMap<>();
         for (Table table : tables) {
-            String name = table.getName();
-            partitions.put(name, mayList(binding, "GetPartitions", partitionsRequest(binding, name))
-                    ? unchecked(binding, catalog -> catalog.getPartitions(binding.glueDatabase(), name)) : List.of());
+            partitions.put(table.getName(),
+                    unchecked(binding, catalog -> catalog.getPartitions(binding.glueDatabase(), table.getName())));
         }
         return new Listing(tables, partitions);
     }
 
-    public void requireMayDeleteTable(ExternalSchemaBinding binding, RedshiftRoleCaller caller, String tableName) {
-        authorize(binding, caller, "DeleteTable", Map.of("DatabaseName", databaseName(binding), "Name", GlueService.normalizeName(tableName)));
-    }
-
-    public void requireMayCreatePartitions(ExternalSchemaBinding binding, RedshiftRoleCaller caller, String tableName,
-                                           List<Partition> partitions) {
-        authorize(binding, caller, "BatchCreatePartition", Map.of("DatabaseName", databaseName(binding),
-                "TableName", GlueService.normalizeName(tableName), "PartitionInputList",
-                partitions.stream().map(partition -> Map.of("Values", partition.getValues())).toList()));
-    }
-
     /**
-     * Runs {@code body} on the schema's catalog without checking its role: for a request already authorized, or one
-     * Floci makes for its own bookkeeping that Redshift asks no permission for, such as undoing a failed statement.
+     * Runs {@code body} on the schema's catalog without checking its role: for a statement whose role is already
+     * checked, or for Floci's own bookkeeping, such as undoing a failed statement.
      */
     <T> T unchecked(ExternalSchemaBinding binding, Function<GlueService, T> body) {
         return RequestScopes.callAs(binding.catalogAccountId(), () -> body.apply(glue));
     }
 
-    private static Map<String, ?> partitionsRequest(ExternalSchemaBinding binding, String tableName) {
-        return Map.of("DatabaseName", databaseName(binding), "TableName", GlueService.normalizeName(tableName));
+    private Optional<String> refusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
+        return RequestScopes.callAs(binding.catalogAccountId(), () -> access.refusal(binding, caller));
     }
 
-    /** The database's name as Glue stores it, which is the one an ARN in a policy carries. */
-    private static String databaseName(ExternalSchemaBinding binding) {
-        return GlueService.normalizeName(binding.glueDatabase());
-    }
-
-    private boolean mayList(ExternalSchemaBinding binding, String operation, Map<String, ?> request) {
-        Optional<String> refusal = RequestScopes.callAs(binding.catalogAccountId(),
-                () -> access.requestRefusal(binding, operation, request));
-        refusal.ifPresent(reason -> LOG.debugv("Glue {0} lists nothing for external schema {1}: {2}",
-                operation, binding.schemaName(), reason));
-        return refusal.isEmpty();
-    }
-
-    private void authorize(ExternalSchemaBinding binding, RedshiftRoleCaller caller, String operation,
-                           Map<String, ?> request) {
-        Optional<String> refusal = RequestScopes.callAs(binding.catalogAccountId(),
-                () -> access.chainRefusal(binding, caller)
-                        .or(() -> access.requestRefusal(binding, operation, request)));
+    private void authorize(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
+        Optional<String> refusal = refusal(binding, caller);
         if (refusal.isPresent()) {
-            LOG.infov("Redshift may not call Glue {0} for external schema {1}: {2}",
-                    operation, binding.schemaName(), refusal.get());
+            LOG.infov("Redshift may not read the Data Catalog for external schema {0}: {1}",
+                    binding.schemaName(), refusal.get());
             throw new SpectrumSqlException(NOT_AUTHORIZED, refusal.get());
         }
     }
 
-    private record IamAccess(IamService iamService, RoleResourceAccessAuthorizer roleAccess,
-                             RegionResolver regionResolver, EmulatorConfig config) implements Access {
+    private record IamAccess(IamService iamService, EmulatorConfig config) implements Access {
 
         @Override
-        public Optional<String> chainRefusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
+        public Optional<String> refusal(ExternalSchemaBinding binding, RedshiftRoleCaller caller) {
             String roles = binding.catalogAccessRoleArn();
             boolean chained = !RedshiftRoleAccess.RoleChain.terminalRoleArn(roles).equals(roles);
             boolean crossAccount = !binding.catalogAccountId().equals(binding.accountId());
-            if (!enforced() && binding.catalogRoleArn() == null && !chained && !crossAccount) {
+            if (!config.services().iam().enforcementEnabled() && binding.catalogRoleArn() == null && !chained
+                    && !crossAccount) {
                 return Optional.empty();
             }
             return RedshiftRoleAccess.chainRefusal(roles, iamService, caller);
-        }
-
-        @Override
-        public Optional<String> requestRefusal(ExternalSchemaBinding binding, String operation,
-                                               Map<String, ?> request) {
-            if (!enforced()) {
-                return Optional.empty();
-            }
-            String lastRole = RedshiftRoleAccess.RoleChain.terminalRoleArn(binding.catalogAccessRoleArn());
-            return roleAccess.requestRefusal(lastRole, "glue:" + operation,
-                    SentRequest.json(JacksonConfig.jsonMapper().valueToTree(request)),
-                    AwsArnUtils.parse(lastRole).partition(), regionResolver.getRegion(), binding.catalogAccountId());
-        }
-
-        private boolean enforced() {
-            return config.services().iam().enforcementEnabled();
         }
     }
 }

@@ -38,7 +38,7 @@ public class ExternalMetadataWriter {
         this.objectMapper = objectMapper;
     }
 
-    /** Lists what the schema's role may list, so the views show no table or partition it may not. */
+    /** Lists the schema's tables and partitions, or none when Redshift cannot assume its catalog role. */
     public void refresh(BackendSql backend, RedshiftRoleCaller caller, ExternalSchemaBinding binding) {
         ExternalGlueCatalog.Listing listing = catalog.listing(binding, caller);
         run(backend, refreshSql(binding, listing.tables(), listing.partitions()), false);

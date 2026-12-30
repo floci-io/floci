@@ -86,9 +86,8 @@ public class ExternalStatementParser {
         Matcher schema = CREATE_SCHEMA.matcher(text);
         if (schema.matches()) {
             if (schema.group(7) != null) {
-                // AWS takes one only with a federated session as the catalog role
-                throw new SpectrumSqlException("0A000", "CATALOG_ID is only supported with CATALOG_ROLE 'SESSION', "
-                        + "which is not supported");
+                // Floci reads the catalog of the account the role belongs to and has no support for naming another
+                throw new SpectrumSqlException("0A000", "CATALOG_ID is not supported");
             }
             return Optional.of(new ExternalStatement.CreateSchema(identifier(schema.group(2)),
                     schema.group(3).replace("''", "'"), dataCatalogRole("IAM_ROLE", schema.group(4)),

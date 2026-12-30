@@ -1,19 +1,15 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleCaller;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
-import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 import java.util.Map;
@@ -24,8 +20,6 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -41,14 +35,11 @@ class ExternalGlueCatalogTest {
 
     private final GlueService glue = mock(GlueService.class);
     private final IamService iam = mock(IamService.class);
-    private final RoleResourceAccessAuthorizer roleAccess = mock(RoleResourceAccessAuthorizer.class);
-    private final RegionResolver regions = mock(RegionResolver.class);
     private final EmulatorConfig config = mock(EmulatorConfig.class, Answers.RETURNS_DEEP_STUBS);
-    private final ExternalGlueCatalog catalog = new ExternalGlueCatalog(glue, iam, roleAccess, regions, config);
+    private final ExternalGlueCatalog catalog = new ExternalGlueCatalog(glue, iam, config);
 
     @BeforeEach
     void setUp() {
-        when(regions.getRegion()).thenReturn("us-east-1");
         IamRole role = mock(IamRole.class);
         when(role.getArn()).thenReturn(ROLE);
         IamRole catalogRole = mock(IamRole.class);
@@ -59,17 +50,16 @@ class ExternalGlueCatalogTest {
         when(catalogRole.getAssumeRolePolicyDocument()).thenReturn(trust);
         when(iam.findRole(ACCOUNT, "R")).thenReturn(Optional.of(role));
         when(iam.findRole(ACCOUNT, "Catalog")).thenReturn(Optional.of(catalogRole));
-        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
     }
 
     @Test
-    void withoutEnforcementTheDataRoleNeedsNoGluePermission() {
+    void withoutEnforcementASingleDataRoleOfTheClustersAccountIsNotChecked() {
         Table table = new Table();
         when(glue.getTable("sales", "orders")).thenReturn(table);
 
         assertEquals(table, catalog.getTable(binding(null), caller(), "orders"));
 
-        verifyNoInteractions(roleAccess);
+        verifyNoInteractions(iam);
     }
 
     @Test
@@ -84,8 +74,8 @@ class ExternalGlueCatalogTest {
         assertRefused(() -> catalog.getDatabase(crossAccount, caller));
         assertRefused(() -> catalog.createDatabase(crossAccount, caller));
         assertRefused(() -> catalog.createTable(crossAccount, caller, table));
-        assertRefused(() -> catalog.requireMayDeleteTable(crossAccount, caller, "orders"));
-        assertRefused(() -> catalog.requireMayCreatePartitions(crossAccount, caller, "orders", List.of()));
+        assertRefused(() -> catalog.getTable(crossAccount, caller, "orders"));
+        assertRefused(() -> catalog.getPartitions(crossAccount, caller, "orders"));
         assertEquals(List.of(), catalog.listing(crossAccount, caller).tables());
         verifyNoInteractions(glue);
     }
@@ -101,78 +91,25 @@ class ExternalGlueCatalogTest {
     }
 
     @Test
-    void withEnforcementTheCatalogRoleMakesTheRequest() {
-        enforce();
-
-        catalog.getTable(binding(CATALOG_ROLE), CALLER, "orders");
-
-        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
-        verify(roleAccess).requestRefusal(eq(CATALOG_ROLE), eq("glue:GetTable"), request.capture(), eq("aws"),
-                eq("us-east-1"), eq(ACCOUNT));
-        assertEquals("sales", request.getValue().body().path("DatabaseName").asString());
-        assertEquals("orders", request.getValue().body().path("Name").asString());
-    }
-
-    @Test
-    void theRequestNamesTheDatabaseAndTableAsGlueStoresThem() {
-        enforce();
-        ExternalSchemaBinding mixedCase = new ExternalSchemaBinding(ACCOUNT, ACCOUNT + ":c", "dev", "lake", "Sales",
-                ROLE, CATALOG_ROLE);
-
-        catalog.getTable(mixedCase, CALLER, "Orders");
-
-        ArgumentCaptor<SentRequest> request = ArgumentCaptor.forClass(SentRequest.class);
-        verify(roleAccess).requestRefusal(eq(CATALOG_ROLE), eq("glue:GetTable"), request.capture(), any(), any(),
-                any());
-        assertEquals("sales", request.getValue().body().path("DatabaseName").asString());
-        assertEquals("orders", request.getValue().body().path("Name").asString());
-    }
-
-    @Test
-    void withEnforcementTheDataRoleMakesTheRequestOfASchemaWithoutACatalogRole() {
+    void withEnforcementTheDataRoleOfASchemaWithoutACatalogRoleIsChecked() {
         enforce();
 
         catalog.getDatabase(binding(null), CALLER);
 
-        verify(roleAccess).requestRefusal(eq(ROLE), eq("glue:GetDatabase"), any(), any(), any(), eq(ACCOUNT));
+        verify(iam).findRole(ACCOUNT, "R");
+        assertRefused(() -> catalog.getDatabase(binding(null), caller(CATALOG_ROLE)));
     }
 
     @Test
-    void aRefusedRequestNeverReachesGlue() {
-        enforce();
-        refuse("glue:DeleteTable");
-        refuse("glue:BatchCreatePartition");
-        refuse("glue:CreateTable");
-        Partition partition = new Partition();
-        partition.setValues(List.of("2026-12-29"));
-        Table table = new Table();
-        table.setName("orders");
-
-        assertRefused(() -> catalog.requireMayDeleteTable(binding(CATALOG_ROLE), CALLER, "orders"));
-        assertRefused(() -> catalog.requireMayCreatePartitions(binding(CATALOG_ROLE), CALLER, "orders",
-                List.of(partition)));
-        assertRefused(() -> catalog.createTable(binding(CATALOG_ROLE), CALLER, table));
-        verifyNoInteractions(glue);
-    }
-
-    @Test
-    void listingShowsNothingToARoleThatMayNotList() {
-        enforce();
+    void listingHoldsTheTablesAndTheirPartitions() {
         Partition partition = new Partition();
         listTables("orders");
         when(glue.getPartitions("sales", "orders")).thenReturn(List.of(partition));
 
         ExternalGlueCatalog.Listing listing = catalog.listing(binding(CATALOG_ROLE), CALLER);
+
         assertEquals(1, listing.tables().size());
         assertEquals(Map.of("orders", List.of(partition)), listing.partitions());
-
-        refuse("glue:GetPartitions");
-        ExternalGlueCatalog.Listing withoutPartitions = catalog.listing(binding(CATALOG_ROLE), CALLER);
-        assertEquals(1, withoutPartitions.tables().size());
-        assertEquals(Map.of("orders", List.of()), withoutPartitions.partitions());
-
-        refuse("glue:GetTables");
-        assertEquals(List.of(), catalog.listing(binding(CATALOG_ROLE), CALLER).tables());
     }
 
     @Test
@@ -183,7 +120,6 @@ class ExternalGlueCatalogTest {
         catalog.listing(binding(CATALOG_ROLE), CALLER);
 
         verify(iam, times(1)).findRole(ACCOUNT, "Catalog");
-        verify(roleAccess, times(3)).requestRefusal(any(), eq("glue:GetPartitions"), any(), any(), any(), any());
     }
 
     @Test
@@ -203,11 +139,6 @@ class ExternalGlueCatalogTest {
 
     private void enforce() {
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
-    }
-
-    private void refuse(String operation) {
-        when(roleAccess.requestRefusal(any(), eq(operation), any(), any(), any(), any()))
-                .thenReturn(Optional.of("not authorized to perform: " + operation));
     }
 
     private static void assertRefused(Runnable statement) {

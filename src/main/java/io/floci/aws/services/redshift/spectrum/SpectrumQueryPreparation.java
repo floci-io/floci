@@ -810,7 +810,6 @@ public class SpectrumQueryPreparation {
         }
         List<Partition> requested = statement.partitions().stream()
                 .map(spec -> GlueTableBuilder.toGluePartition(table, spec)).toList();
-        glue.requireMayCreatePartitions(binding, session.roleCaller(), statement.tableName(), requested);
         Set<List<String>> values = new HashSet<>();
         List<Partition> registered = glue.unchecked(binding,
                 catalog -> catalog.getPartitions(binding.glueDatabase(), statement.tableName()));
@@ -865,10 +864,9 @@ public class SpectrumQueryPreparation {
 
     private void dropTableLocked(ExternalStatement.DropTable statement, ExternalSchemaBinding binding,
                                  SpectrumSession session, BackendSql backend) {
-        glue.requireMayDeleteTable(binding, session.roleCaller(), statement.tableName());
         boolean exists = true;
         try {
-            glue.unchecked(binding, catalog -> catalog.getTable(binding.glueDatabase(), statement.tableName()));
+            glue.getTable(binding, session.roleCaller(), statement.tableName());
         } catch (AwsException exception) {
             if (!statement.ifExists() || !"EntityNotFoundException".equals(exception.getErrorCode())) {
                 throw exception;
