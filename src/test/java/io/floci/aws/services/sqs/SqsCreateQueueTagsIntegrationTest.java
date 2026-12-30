@@ -9,12 +9,12 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.QueueDoesNotExistException;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.services.sqs.SqsFifoSendRefusals.INVALID_PARAMETER_TYPE;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,13 +33,13 @@ class SqsCreateQueueTagsIntegrationTest {
     @Test
     void oneTagOverTheLimitMakesNoQueue() {
         String name = UUID.randomUUID().toString();
-        assertRefused(name, tags(51), "Too many tags added for queue " + name + ".");
+        assertRefused(name, numberedTags(0, 51, "key", "value%d"), "Too many tags added for queue " + name + ".");
     }
 
     @Test
     void fiftyTagsSurviveAnIdempotentCreate() {
         String name = UUID.randomUUID().toString();
-        Map<String, String> tags = tags(50);
+        Map<String, String> tags = numberedTags(0, 50, "key", "value%d");
         try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
             String url = sqs.createQueue(r -> r.queueName(name).tags(tags)).queueUrl();
             try {
@@ -76,13 +76,5 @@ class SqsCreateQueueTagsIntegrationTest {
                     .readTree(error.awsErrorDetails().rawResponse().asByteArray()).path("__type").asString());
             assertThrows(QueueDoesNotExistException.class, () -> sqs.getQueueUrl(r -> r.queueName(name)));
         }
-    }
-
-    private static Map<String, String> tags(int count) {
-        Map<String, String> tags = new HashMap<>();
-        for (int i = 0; i < count; i++) {
-            tags.put("key" + i, "value" + i);
-        }
-        return tags;
     }
 }
