@@ -103,19 +103,24 @@ class MapIterationSchedulerTest {
         try (ExecutorService driver = Executors.newSingleThreadExecutor()) {
             Future<List<Integer>> execution = driver.submit(() -> MapIterationScheduler.execute(
                     4, concurrency, index -> () -> {
-                        firstStarted.countDown();
                         threeStarted.countDown();
+                        // Last, so whoever waits for the first start sees it counted in the other latch.
+                        firstStarted.countDown();
                         release.await();
                         return index;
                     }, Long.MAX_VALUE, index -> { }));
-            assertTrue(firstStarted.await(2, TimeUnit.SECONDS), "the first iteration did not start");
-            assertEquals(2, threeStarted.getCount(), "only one iteration may run at the first limit");
+            try {
+                assertTrue(firstStarted.await(2, TimeUnit.SECONDS), "the first iteration did not start");
+                assertEquals(2, threeStarted.getCount(), "only one iteration may run at the first limit");
 
-            limit.set(3);
-            changed.get().run();
-            assertTrue(threeStarted.await(2, TimeUnit.SECONDS), "the raised limit waited for an iteration to end");
-
-            release.countDown();
+                limit.set(3);
+                changed.get().run();
+                assertTrue(threeStarted.await(2, TimeUnit.SECONDS),
+                        "the raised limit waited for an iteration to end");
+            } finally {
+                // Closing the driver waits for the iterations, so a failed assertion has to let them go too.
+                release.countDown();
+            }
             assertEquals(List.of(0, 1, 2, 3), execution.get(5, TimeUnit.SECONDS));
         }
     }
