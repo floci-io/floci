@@ -2283,6 +2283,8 @@ public class Ec2QueryHandler {
                         .end("baseEndpointDnsNameSet")
                         .elem("privateDnsName", svc.privateDnsName)
                         .raw(Ec2QueryProtocol.tagSetXml(svc.tags));
+            } else if (svc.privateDnsName != null) {
+                xml.elem("privateDnsName", svc.privateDnsName);
             }
             xml.end("item");
         }
@@ -2393,11 +2395,31 @@ public class Ec2QueryHandler {
                     region,
                     List.of("ipv4", "ipv6"),
                     null,
-                    null,
+                    gatewayInterfaces.containsKey(full) || gatewayInterfaces.containsValue(full)
+                            ? null : regionalServicePrivateDnsName(full, region),
                     List.of()));
         }
 
         return services;
+    }
+
+    /**
+     * The private DNS name of an AWS interface service named the way the region names its services
+     * ({@code com.amazonaws.<region>.<service>}), null for any other name, such as an endpoint
+     * service of another account. The caller leaves out S3 and DynamoDB: their interface endpoints
+     * answer to names floci does not model.
+     */
+    private static String regionalServicePrivateDnsName(String serviceName, String region) {
+        String regionSegment = "." + region + ".";
+        int at = serviceName.indexOf(regionSegment);
+        if (at < 0) {
+            return null;
+        }
+        String service = serviceName.substring(at + regionSegment.length());
+        if (service.isEmpty() || !serviceName.equals(AwsRegionFacts.vpcEndpointServiceName(region, service))) {
+            return null;
+        }
+        return Ec2Service.awsServicePrivateDnsName(serviceName, region);
     }
 
     private List<ServiceDetail> applyVpcEndpointServiceFilters(List<ServiceDetail> services,
