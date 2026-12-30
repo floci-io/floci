@@ -5,6 +5,8 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 
@@ -18,6 +20,11 @@ public final class QueryRequests {
             params.add(namesAndValues[i], namesAndValues[i + 1]);
         }
         return params;
+    }
+
+    /** A query of {@code count} parameters no operation knows, short enough for a request line of 4,096 bytes. */
+    public static String unknownNames(int count) {
+        return IntStream.range(0, count).mapToObj(i -> Integer.toString(i + 36, 36)).collect(Collectors.joining("&"));
     }
 
     static RequestSpecification formRequest() {
