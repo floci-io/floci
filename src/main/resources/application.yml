@@ -165,6 +165,41 @@ quarkus:
     # --link-at-build-time itself, so a reachable class missing from the classpath fails the build).
     additional-build-args:
       - --enable-url-protocols=http,https
+      # Vendored tables parsed only by a static initializer. Quarkus runs every static initializer
+      # while the image is built, so the parsed table is already in the image heap and the file would
+      # be a second copy nothing reads (the reason the managed-policy catalog is not in the includes).
+      # They are dropped here and not under quarkus.native.resources.excludes, which Quarkus no longer
+      # passes to native-image. Only tables of 50 KB or more are listed. A table read after startup
+      # must stay in the image: NativeImageResourceExcludesTest fails when a listed one is read
+      # anywhere but a static initializer. The option is experimental, hence the unlock around it.
+      - -H:+UnlockExperimentalVMOptions
+      - -H:ExcludeResources=aws/amplifygen3-request-shapes\.json
+      - -H:ExcludeResources=aws/bcm-data-exports-tables\.json
+      - -H:ExcludeResources=aws/cfn-handler-permissions\.json
+      - -H:ExcludeResources=aws/cfn-property-types\.json
+      - -H:ExcludeResources=aws/cloudwatch-otel-enrichment\.json
+      - -H:ExcludeResources=aws/config-request-shapes\.json
+      - -H:ExcludeResources=aws/control-catalog\.json
+      - -H:ExcludeResources=aws/dynamodb-request-shapes\.json
+      - -H:ExcludeResources=aws/ecs-request-shapes\.json
+      - -H:ExcludeResources=aws/firehose-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-access-denied-forms\.json
+      - -H:ExcludeResources=aws/iam-authorized-actions\.json
+      - -H:ExcludeResources=aws/iam-condition-keys\.json
+      - -H:ExcludeResources=aws/iam-passed-roles\.json
+      - -H:ExcludeResources=aws/iam-request-resources\.json
+      - -H:ExcludeResources=aws/iam-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-tag-on-create\.json
+      - -H:ExcludeResources=aws/iam-tagging-api-actions\.json
+      - -H:ExcludeResources=aws/kms-request-shapes\.json
+      - -H:ExcludeResources=aws/query-services\.json
+      - -H:ExcludeResources=aws/redshift-role-trust\.json
+      - -H:ExcludeResources=aws/request-condition-keys\.json
+      - -H:ExcludeResources=aws/rest-routes\.json
+      - -H:ExcludeResources=aws/rpcv2-cbor-shapes\.json
+      - -H:ExcludeResources=aws/s3-policy-refusals\.json
+      - -H:ExcludeResources=aws/tag-policy-resource-types\.json
+      - -H:-UnlockExperimentalVMOptions
       - --initialize-at-run-time=io.vertx.ext.mail.impl.sasl.NTLMEngineImpl
       # JNA, which docker-java's named-pipe socket loads on Windows, binds its native dispatch
       # library in Native's static initializer. Initialized at build time (the Quarkus default),
