@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,24 +8,22 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
+import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.latestSms;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoAttributeVerificationIntegrationTest {
 
-    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String USERNAME = "verify+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "Verify1234!";
 
@@ -279,7 +276,7 @@ class CognitoAttributeVerificationIntegrationTest {
                 .body("CodeDeliveryDetails.AttributeName", equalTo("phone_number"))
                 .body("CodeDeliveryDetails.DeliveryMedium", equalTo("SMS"))
                 .body("CodeDeliveryDetails.Destination", equalTo("+*******4567"));
-        String phoneCode = fetchLatestSnsVerificationCode(phoneNumber);
+        String phoneCode = CognitoCodes.sixDigitCode(latestSms(phoneNumber));
 
         cognitoAction("VerifyUserAttribute", """
                 {
@@ -424,19 +421,6 @@ class CognitoAttributeVerificationIntegrationTest {
                 .delete(path)
                 .then()
                 .statusCode(200);
-    }
-
-    private static String fetchLatestSnsVerificationCode(String phoneNumber) throws Exception {
-        String response = given()
-                .queryParam("phone", phoneNumber)
-                .get("/_aws/sns")
-                .then()
-                .statusCode(200)
-                .extract()
-                .asString();
-        JsonNode messages = JSON.readTree(response).path("messages");
-        assertTrue(messages.isArray() && !messages.isEmpty());
-        return CognitoCodes.sixDigitCode(messages.get(0).path("Message").asString());
     }
 
     private static String differentCode(String code) {

@@ -1955,18 +1955,14 @@ class CognitoManagedLoginIntegrationTest {
     }
 
     private static String confirmationCode(String email, int index) {
-        return CognitoCodes.sixDigitCode(emailText(emailsTo(email).get(index)));
+        return CognitoCodes.sixDigitCode(emailsTo(email).get(index).path("Body").path("text_part").asString());
     }
 
     /** The code in the one message Floci's SES holds for {@code email}. */
     private static String latestEmailCode(String email) throws Exception {
         JsonNode messages = emailsTo(email);
         assertEquals(1, messages.size(), messages.toString());
-        return CognitoCodes.emailSignInCode(emailText(messages.get(0)));
-    }
-
-    private static String emailText(JsonNode message) {
-        return message.path("Body").path("text_part").asString();
+        return CognitoCodes.latestMailedSignInCode(email);
     }
 
     private static JsonNode emailsTo(String email) {
