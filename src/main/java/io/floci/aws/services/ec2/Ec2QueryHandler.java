@@ -1033,6 +1033,7 @@ public class Ec2QueryHandler {
         // the instance's primary interface (network_interface { network_interface_id = ... }).
         String networkInterfaceId = p.getFirst("NetworkInterface.1.NetworkInterfaceId");
         int networkInterfaceDeviceIndex = parseIntParam(p, "NetworkInterface.1.DeviceIndex", 0);
+        String interfaceDescription = networkInterfaceDeviceIndex == 0 ? p.getFirst("NetworkInterface.1.Description") : null;
         Boolean explicitDeleteOnTermination = parseOptionalBoolean(p.getFirst("NetworkInterface.1.DeleteOnTermination"), "NetworkInterface.1.DeleteOnTermination");
         String clientToken = p.getFirst("ClientToken");
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
@@ -1098,6 +1099,7 @@ public class Ec2QueryHandler {
             // or PrivateIpAddress, the template's primary interface places the launch.
             LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
             if (templatePrimary != null) {
+                interfaceDescription = templatePrimary.getDescription();
                 subnetId = templatePrimary.getSubnetId();
                 privateIpAddress = templatePrimary.getPrivateIpAddress();
                 if (associatePublicIp == null) {
@@ -1168,7 +1170,8 @@ public class Ec2QueryHandler {
                 p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
-                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
+                "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior,
+                interfaceDescription);
 
         // Apply an explicit NetworkInterface.1.DeleteOnTermination to the launched instance.
         if (explicitDeleteOnTermination != null) {
@@ -6130,8 +6133,7 @@ public class Ec2QueryHandler {
         String id = requireNetworkInterfaceId(p);
         String attribute = requiredParam(p, "Attribute");
         checkDryRun(p);
-        NetworkInterface ni = service.describeNetworkInterfaces(region, List.of(id), Map.of())
-                .networkInterfaces().getFirst();
+        NetworkInterface ni = service.networkInterfaceForAttribute(region, id);
         XmlBuilder xml = startResponse("DescribeNetworkInterfaceAttribute").elem("networkInterfaceId", id);
         switch (attribute) {
             case "attachment" -> appendNetworkInterfaceAttachment(xml, ni.getAttachment());
@@ -6140,18 +6142,11 @@ public class Ec2QueryHandler {
             case "sourceDestCheck" -> xml.start("sourceDestCheck")
                     .elem("value", String.valueOf(ni.isSourceDestCheck())).end("sourceDestCheck");
             case "associatePublicIpAddress" -> xml.elem("associatePublicIpAddress",
-                    String.valueOf(launchAssignsPublicIp(region, ni.getAttachment())));
+                    String.valueOf(service.interfaceLaunchAssignsPublicIp(region, ni.getAttachment())));
             default -> throw new AwsException("InvalidParameterValue",
                     "Invalid network interface attribute: " + attribute, 400);
         }
         return endResponse(xml, "DescribeNetworkInterfaceAttribute");
-    }
-
-    private boolean launchAssignsPublicIp(String region, NetworkInterfaceAttachment attachment) {
-        if (attachment == null || attachment.getDeviceIndex() != 0) {
-            return false;
-        }
-        return service.getInstance(region, attachment.getInstanceId()).map(Instance::isAssociatePublicIp).orElse(false);
     }
 
     /** Shared field emission for a {@code networkInterface} item, used by Describe and Create. */
