@@ -80,8 +80,8 @@ public class OpenSearchPackageApi {
         List<Filter> filters = new ArrayList<>();
         request.path("Filters").forEach(filter -> filters.add(new Filter(text(filter, "Name") == null ? ""
                 : text(filter, "Name"), JsonNodes.asTexts(filter.path("Value")))));
-        return page("PackageDetailsList", packages.describe(filters, maxResults(request), text(request, "NextToken"),
-                regionResolver.resolveRegion(headers)),
+        return page("PackageDetailsList", packages.describe(filters, OpenSearchPaging.maxResults(request),
+                text(request, "NextToken"), regionResolver.resolveRegion(headers)),
                 stored -> packageDetails(stored, stored.status(), stored.current(), legacy));
     }
 
@@ -94,22 +94,23 @@ public class OpenSearchPackageApi {
     Response history(HttpHeaders headers, String id, String maxResults, String nextToken, boolean legacy) {
         ObjectNode request = listRequest("GetPackageVersionHistory", "PackageID", checkedId(id), maxResults, nextToken,
                 legacy);
-        ObjectNode response = pageNode("PackageVersionHistoryList", packages.history(id, maxResults(request), nextToken,
-                regionResolver.resolveRegion(headers)), version -> version(version, legacy));
+        ObjectNode response = OpenSearchPaging.node(objectMapper, "PackageVersionHistoryList",
+                packages.history(id, OpenSearchPaging.maxResults(request), nextToken,
+                        regionResolver.resolveRegion(headers)), version -> version(version, legacy));
         return Response.ok(response.put("PackageID", id)).build();
     }
 
     Response domainsOf(HttpHeaders headers, String id, String maxResults, String nextToken, boolean legacy) {
         ObjectNode request = listRequest("ListDomainsForPackage", "PackageID", checkedId(id), maxResults, nextToken,
                 legacy);
-        return page("DomainPackageDetailsList", packages.domainsOf(id, maxResults(request), nextToken,
+        return page("DomainPackageDetailsList", packages.domainsOf(id, OpenSearchPaging.maxResults(request), nextToken,
                 regionResolver.resolveRegion(headers)), entry -> domainPackage(entry, legacy));
     }
 
     Response packagesOf(HttpHeaders headers, String domain, String maxResults, String nextToken, boolean legacy) {
         ObjectNode request = listRequest("ListPackagesForDomain", "DomainName", domain, maxResults, nextToken, legacy);
-        return page("DomainPackageDetailsList", packages.packagesOf(domain, maxResults(request), nextToken,
-                regionResolver.resolveRegion(headers)), entry -> domainPackage(entry, legacy));
+        return page("DomainPackageDetailsList", packages.packagesOf(domain, OpenSearchPaging.maxResults(request),
+                nextToken, regionResolver.resolveRegion(headers)), entry -> domainPackage(entry, legacy));
     }
 
     Response associate(HttpHeaders headers, String id, String domain, String body, boolean legacy) {
@@ -163,17 +164,7 @@ public class OpenSearchPackageApi {
     /** A list operation's request as its shape describes it, its page size a number when the query gives one. */
     private ObjectNode listRequest(String operation, String member, String value, String maxResults,
                                    String nextToken, boolean legacy) {
-        ObjectNode request = objectMapper.createObjectNode().put(member, value);
-        if (maxResults != null) {
-            if (maxResults.matches("-?[0-9]{1,9}")) {
-                request.put("MaxResults", Integer.parseInt(maxResults));
-            } else {
-                request.put("MaxResults", maxResults);
-            }
-        }
-        if (nextToken != null) {
-            request.put("NextToken", nextToken);
-        }
+        ObjectNode request = OpenSearchPaging.request(objectMapper, member, value, maxResults, nextToken);
         check(operation, request, legacy);
         return request;
     }
@@ -314,22 +305,11 @@ public class OpenSearchPackageApi {
     }
 
     private <T> Response page(String member, PaginatedResult<T> page, Function<T, ObjectNode> node) {
-        return Response.ok(pageNode(member, page, node)).build();
-    }
-
-    private <T> ObjectNode pageNode(String member, PaginatedResult<T> page, Function<T, ObjectNode> node) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode list = response.putArray(member);
-        page.items().forEach(item -> list.add(node.apply(item)));
-        return response.put("NextToken", page.nextToken());
+        return Response.ok(OpenSearchPaging.node(objectMapper, member, page, node)).build();
     }
 
     private static double seconds(long millis) {
         return millis / 1000.0;
-    }
-
-    private static Integer maxResults(JsonNode request) {
-        return request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.get("MaxResults"), 0) : null;
     }
 
     private static String text(JsonNode node, String member) {
