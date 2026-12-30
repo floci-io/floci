@@ -157,9 +157,13 @@ public class DynamoDbReplicaAutoScalingService {
 
     private void addChange(List<Change> changes, String region, String resourceId, String dimension,
                            String metric, JsonNode update) {
-        if (update.isObject()) {
-            changes.add(new Change(region, resourceId, dimension, metric, update,
-                    target(resourceId, dimension, region).orElse(null)));
+        if (!update.isObject()) {
+            return;
+        }
+        ScalableTarget existing = target(resourceId, dimension, region).orElse(null);
+        // Without a target there is nothing to suspend.
+        if (existing != null || !DynamoDbReplicaAutoScalingChecks.onlyDisables(update)) {
+            changes.add(new Change(region, resourceId, dimension, metric, update, existing));
         }
     }
 

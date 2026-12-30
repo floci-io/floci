@@ -179,8 +179,8 @@ final class DynamoDbReplicaAutoScalingChecks {
         if (!update.isObject()) {
             return;
         }
-        List<String> given = SETTINGS.stream().filter(update::hasNonNull).toList();
-        if (Boolean.TRUE.equals(DynamoDbReplicaAutoScalingService.flag(update.path("AutoScalingDisabled")))) {
+        List<String> given = given(update);
+        if (disables(update)) {
             if (!given.isEmpty()) {
                 // DynamoDB leaves the colon after "name" out of this text alone.
                 throw invalid("Failed to update settings for global table with name ‘" + tableName + "’: Parameters "
@@ -202,6 +202,19 @@ final class DynamoDbReplicaAutoScalingChecks {
             throw failure(": Parameters " + quoted(SETTINGS.stream().filter(member -> !given.contains(member)).toList())
                     + " are required unless auto scaling is being disabled.");
         }
+    }
+
+    /** Whether settings turn auto scaling off and hold nothing to register a target with. */
+    static boolean onlyDisables(JsonNode update) {
+        return disables(update) && given(update).isEmpty();
+    }
+
+    private static boolean disables(JsonNode update) {
+        return Boolean.TRUE.equals(DynamoDbReplicaAutoScalingService.flag(update.path("AutoScalingDisabled")));
+    }
+
+    private static List<String> given(JsonNode update) {
+        return SETTINGS.stream().filter(update::hasNonNull).toList();
     }
 
     /** Application Auto Scaling holds a capacity as a 32-bit integer. */

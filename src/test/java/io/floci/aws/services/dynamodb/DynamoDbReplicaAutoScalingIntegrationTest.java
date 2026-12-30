@@ -10,6 +10,7 @@ import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -135,6 +136,36 @@ class DynamoDbReplicaAutoScalingIntegrationTest {
                     + ".AutoScalingDisabled", contains(nullValue(), nullValue()))
             .body("TableAutoScalingDescription.Replicas[0].ReplicaProvisionedWriteCapacityAutoScalingSettings"
                     + ".ScalingPolicies[0].TargetTrackingScalingPolicyConfiguration.DisableScaleIn", equalTo(true));
+    }
+
+    @Test
+    void disablingAutoScalingWithoutATargetRegistersNone() {
+        String table = globalTable("ras-none", "eu-west-1");
+        ddb("UpdateTableReplicaAutoScaling", """
+                {
+                  "TableName": "%s",
+                  "ProvisionedWriteCapacityAutoScalingUpdate": {"AutoScalingDisabled": true},
+                  "GlobalSecondaryIndexUpdates": [
+                    {"IndexName": "byV", "ProvisionedWriteCapacityAutoScalingUpdate": {"AutoScalingDisabled": true}}
+                  ],
+                  "ReplicaUpdates": [{
+                    "RegionName": "eu-west-1",
+                    "ReplicaProvisionedReadCapacityAutoScalingUpdate": {"AutoScalingDisabled": true},
+                    "ReplicaGlobalSecondaryIndexUpdates": [
+                      {"IndexName": "byV", "ProvisionedReadCapacityAutoScalingUpdate": {"AutoScalingDisabled": true}}
+                    ]
+                  }]
+                }
+                """.formatted(table)).statusCode(200)
+            .body("TableAutoScalingDescription.Replicas.RegionName", contains("eu-west-1", "us-east-1"))
+            .body("TableAutoScalingDescription.Replicas.ReplicaProvisionedWriteCapacityAutoScalingSettings",
+                    contains(nullValue(), nullValue()));
+        for (String region : new String[] {"us-east-1", "eu-west-1"}) {
+            autoScaling(region, "DescribeScalableTargets",
+                    "{\"ServiceNamespace\": \"dynamodb\", \"ResourceIds\": [\"table/" + table + "\", \"table/"
+                            + table + "/index/byV\"]}")
+                .body("ScalableTargets", empty());
+        }
     }
 
     @Test
