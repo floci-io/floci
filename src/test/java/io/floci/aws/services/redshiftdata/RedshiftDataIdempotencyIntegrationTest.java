@@ -110,6 +110,16 @@ class RedshiftDataIdempotencyIntegrationTest {
     }
 
     @Test
+    void sdkReadsTheStatusFromTheExecuteResponse() {
+        ExecuteStatementRequest request = ExecuteStatementRequest.builder().clusterIdentifier("wh").dbUser("admin")
+                .database("dev").clientToken(UUID.randomUUID().toString()).sql("SELECT 1").waitTimeSeconds(10).build();
+        assertEquals("FINISHED", data.executeStatement(request).statusAsString());
+        assertEquals("FINISHED", data.executeStatement(request).statusAsString());
+        assertEquals("FAILED", data.batchExecuteStatement(r -> r.clusterIdentifier("wh").dbUser("admin").database("dev")
+                .sqls("SELECT 1", "SELECT * FROM missing_table").waitTimeSeconds(10)).statusAsString());
+    }
+
+    @Test
     void malformedTokenReturnsAnAwsJsonValidationError() {
         RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
                 {"ClusterIdentifier":"wh","DbUser":"admin","Database":"dev","Sql":"SELECT 1","ClientToken":12}

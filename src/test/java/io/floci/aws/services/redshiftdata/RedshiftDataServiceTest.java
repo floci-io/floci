@@ -225,6 +225,23 @@ class RedshiftDataServiceTest {
     }
 
     @Test
+    void executeReturnsTheStatusTheWaitEndedWith() {
+        assertEquals("FINISHED", service.executeStatement(req("select 1"), REGION).path("Status").asString());
+        assertEquals("FAILED", service.executeStatement(req("select * from missing_table"), REGION)
+                .path("Status").asString());
+    }
+
+    @Test
+    void batchExecuteReturnsTheStatusTheWaitEndedWith() {
+        ObjectNode request = req("unused");
+        request.remove("Sql");
+        request.putArray("Sqls").add("select 1").add("select 2");
+        assertEquals("FINISHED", service.batchExecuteStatement(request, REGION).path("Status").asString());
+        request.putArray("Sqls").add("select 1").add("select * from missing_table");
+        assertEquals("FAILED", service.batchExecuteStatement(request, REGION).path("Status").asString());
+    }
+
+    @Test
     void aWorkgroupStatementNamesItsWorkgroupAndOmitsTheClusterIdentifier() {
         ObjectNode request = om.createObjectNode().put("WaitTimeSeconds", 5);
         request.put("Sql", "select 1");
