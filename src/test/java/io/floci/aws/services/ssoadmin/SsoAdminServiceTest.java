@@ -1664,17 +1664,16 @@ class SsoAdminServiceTest {
                 "role-id");
         String key = permissionSetArn + "::222222222222";
         RequestScopes.runAs(owner, () -> provisionings.put(key, provisioning));
-        List<Boolean> readsTheOwnersRecord = new ArrayList<>();
+        List<String> scopedAccounts = new ArrayList<>();
         Mockito.when(provisioner.markLegacyRole(provisioning, "eu-central-1")).thenAnswer(invocation -> {
-            readsTheOwnersRecord.add(provisionings.get(key).isPresent());
+            scopedAccounts.add(provisionings.accountId());
             return true;
         });
 
         accountService.markLegacyProvisionedRoles();
 
-        // The record is read in the account that stores it: only there does the store hold it.
-        assertTrue(provisionings.get(key).isEmpty());
-        assertEquals(List.of(true), readsTheOwnersRecord);
+        // Marked once, from inside the account that stores the record, not the default account.
+        assertEquals(List.of(owner), scopedAccounts);
     }
 
     /**
