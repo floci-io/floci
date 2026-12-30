@@ -9,8 +9,6 @@ import org.postgresql.Driver;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Properties;
@@ -70,7 +68,7 @@ class RedshiftDataConnectionFactory {
         // server infer the column's type from context, matching how AWS binds parameters.
         String applicationName = RedshiftInternalAuth.issueDataApiToken();
         // A SQL database name is a literal JDBC URL component, not connection options.
-        String database = URLEncoder.encode(target.database(), StandardCharsets.UTF_8).replace("+", "%20");
+        String database = JdbcConnections.encodeDatabasePath(target.database());
         String url = JdbcConnections.postgresUrl(target.host(), target.port(), database,
                 "sslmode=disable&stringtype=unspecified&ApplicationName=" + applicationName);
         Properties props = new Properties();

@@ -366,6 +366,40 @@ class RedshiftDataResourceResolverTest {
     }
 
     @Test
+    void rejectsOverlongServerlessDatabaseBeforeLookingUpBackend() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of("a".repeat(64), "é".repeat(32))) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> resolver.resolve(request, REGION)).getErrorCode());
+        }
+        verifyNoInteractions(serverless);
+    }
+
+    @Test
+    void rejectsMalformedUtf16DatabaseBeforeLookingUpBackend() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of("db\ud800", "db\udc00")) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> resolver.resolve(request, REGION)).getErrorCode());
+        }
+        verifyNoInteractions(serverless);
+    }
+
+    @Test
+    void acceptsLiteralServerlessDatabaseNamesWithinTheBackendByteLimit() {
+        when(serverless.getWorkgroupTarget("wg-1", REGION)).thenReturn(workgroupTarget());
+        RedshiftDataResourceResolver resolver = resolver(mock(RedshiftService.class), mock(SecretsManagerService.class));
+        for (String database : List.of(" ", "a".repeat(63), "é".repeat(31) + "a", "db\ud83d\ude00")) {
+            ObjectNode request = mapper.createObjectNode().put("WorkgroupName", "wg-1").put("Database", database);
+            assertEquals(database, resolver.resolve(request, REGION).database());
+        }
+    }
+
+    @Test
     void rejectsUnknownCluster() {
         RedshiftService redshift = mock(RedshiftService.class);
         when(redshift.describeClusters("missing"))
