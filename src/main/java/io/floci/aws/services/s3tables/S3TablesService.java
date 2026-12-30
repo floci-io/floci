@@ -40,6 +40,8 @@ public class S3TablesService {
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
     private static final int MAX_LIST_TABLES = 1000;
+    private static final int MAX_LIST_BUCKETS = 1000;
+    private static final int MAX_LIST_NAMESPACES = 1000;
     private static final String SSE_AES256 = "AES256";
     private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
@@ -174,6 +176,15 @@ public class S3TablesService {
                 .toList();
     }
 
+    public synchronized PaginatedResult<TableBucket> listTableBuckets(String prefix, Integer maxBuckets,
+                                                                     String continuationToken, String region) {
+        int limit = Pagination.validatePageSize(maxBuckets, Integer.MAX_VALUE, MAX_LIST_BUCKETS,
+                "BadRequestException", "maxBuckets must be between 1 and " + MAX_LIST_BUCKETS + ".");
+        return Pagination.paginate(listTableBuckets(prefix, region), TableBucket::getName, limit,
+                continuationToken, listingScope("ListTableBuckets", region, null, prefix),
+                token -> badRequest("Invalid continuationToken."));
+    }
+
     public synchronized void deleteTableBucket(String tableBucketArn, String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         if (!bucket.getNamespaces().isEmpty()) {
@@ -235,6 +246,26 @@ public class S3TablesService {
                 .filter(namespace -> prefix == null || namespace.getName().startsWith(prefix))
                 .sorted(Comparator.comparing(Namespace::getName))
                 .toList();
+    }
+
+    public synchronized PaginatedResult<Namespace> listNamespaces(String tableBucketArn, String prefix,
+                                                                  Integer maxNamespaces, String continuationToken,
+                                                                  String region) {
+        int limit = Pagination.validatePageSize(maxNamespaces, Integer.MAX_VALUE, MAX_LIST_NAMESPACES,
+                "BadRequestException", "maxNamespaces must be between 1 and " + MAX_LIST_NAMESPACES + ".");
+        return Pagination.paginate(listNamespaces(tableBucketArn, prefix, region), Namespace::getName, limit,
+                continuationToken, listingScope("ListNamespaces", region, tableBucketArn, prefix),
+                token -> badRequest("Invalid continuationToken."));
+    }
+
+    /** Length-prefixed scope parts distinguish absent filters from a prefix with the same spelling. */
+    private String listingScope(String operation, String region, String tableBucketArn, String prefix) {
+        StringBuilder scope = new StringBuilder("s3tables:").append(operation);
+        String[] parts = {regionResolver.getAccountId(), region, tableBucketArn, prefix};
+        for (String part : parts) {
+            scope.append(':').append(part == null ? "-1:" : part.length() + ":" + part);
+        }
+        return scope.toString();
     }
 
     public synchronized void deleteNamespace(String tableBucketArn, String namespaceName, String region) {
