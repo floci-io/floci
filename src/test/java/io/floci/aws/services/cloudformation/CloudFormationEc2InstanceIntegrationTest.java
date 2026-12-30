@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.ec2.model.GroupIdentifier;
 import software.amazon.awssdk.services.ec2.model.IamInstanceProfile;
 import software.amazon.awssdk.services.ec2.model.InstanceBlockDeviceMapping;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplateBlockDeviceMappingRequest;
+import software.amazon.awssdk.services.ec2.model.LaunchTemplateInstanceNetworkInterfaceSpecificationRequest;
 import software.amazon.awssdk.services.ec2.model.Volume;
 import software.amazon.awssdk.services.ec2.model.VolumeType;
 
@@ -507,14 +508,51 @@ class CloudFormationEc2InstanceIntegrationTest {
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
              Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
             Stack stack = CfnStackWaits.createStack(cfn, stackName, template, "CREATE_COMPLETE");
-            String id = CfnStackWaits.output(stack, "InstanceId");
-            List<String> groups = client.describeInstances(r -> r.instanceIds(id))
-                    .reservations().getFirst().instances().getFirst().securityGroups().stream()
-                    .map(GroupIdentifier::groupId).toList();
-            assertEquals(List.of(CfnStackWaits.output(stack, "GroupId")), groups);
+            assertInstanceGroups(client, stack, List.of(CfnStackWaits.output(stack, "GroupId")));
         } finally {
             CfnStackWaits.deleteStack(stackName, CFN_AUTH);
         }
+    }
+
+    @Test
+    void instanceInheritsLaunchTemplateNetworkInterfaceGroups() {
+        String name = "cfn-ec2-lt-interface-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Resources":{"Server":{"Type":"AWS::EC2::Instance","Properties":{
+                  "LaunchTemplate":{"LaunchTemplateName":"%s","Version":"1"}
+                }}}, "Outputs":{"InstanceId":{"Value":{"Ref":"Server"}}}}
+                """.formatted(name);
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String groupId = client.createSecurityGroup(r -> r.groupName(name).description(name)).groupId();
+            try {
+                client.createLaunchTemplate(r -> r.launchTemplateName(name).launchTemplateData(t -> t
+                        .imageId("ami-12345678").instanceType("t3.micro").networkInterfaces(
+                                LaunchTemplateInstanceNetworkInterfaceSpecificationRequest.builder()
+                                        .deviceIndex(0).groups(groupId).build())));
+                try {
+                    cfn.createStack(r -> r.stackName(name).templateBody(template));
+                    try {
+                        Stack stack = CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE");
+                        assertInstanceGroups(client, stack, List.of(groupId));
+                    } finally {
+                        CfnStackWaits.deleteStack(cfn, name);
+                    }
+                } finally {
+                    client.deleteLaunchTemplate(r -> r.launchTemplateName(name));
+                }
+            } finally {
+                client.deleteSecurityGroup(r -> r.groupId(groupId));
+            }
+        }
+    }
+
+    private static void assertInstanceGroups(Ec2Client client, Stack stack, List<String> expected) {
+        String id = CfnStackWaits.output(stack, "InstanceId");
+        List<String> groups = client.describeInstances(r -> r.instanceIds(id))
+                .reservations().getFirst().instances().getFirst().securityGroups().stream()
+                .map(GroupIdentifier::groupId).toList();
+        assertEquals(expected, groups);
     }
 
     @Test
