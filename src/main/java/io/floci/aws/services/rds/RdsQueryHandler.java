@@ -2352,7 +2352,8 @@ public class RdsQueryHandler {
                     dbInstanceClass, availabilityZone, multiAz, dbSubnetGroupName,
                     vpcSecurityGroupIds, tags, region, requestedPort,
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"), params.getFirst("StorageType"),
-                    params.getFirst("CACertificateIdentifier"), parseIntegerParam(params, "Iops"));
+                    params.getFirst("CACertificateIdentifier"), parseIntegerParam(params, "Iops"),
+                    params.getFirst("Engine"));
             String result = dbInstanceXml(instance);
             return Response.ok(AwsQueryResponse.envelope("RestoreDBInstanceFromDBSnapshot", AwsNamespaces.RDS, result)).build();
         } catch (AwsException e) {
@@ -3261,7 +3262,8 @@ public class RdsQueryHandler {
                     parseIntegerParam(params, "BackupRetentionPeriod"),
                     params.getFirst("PreferredBackupWindow"),
                     parseOptionalBoolean(params, "DeletionProtection"),
-                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"));
+                    parseTags(params), params.getFirst("StorageType"), params.getFirst("CACertificateIdentifier"),
+                    params.getFirst("Engine"));
             DbInstance instance = service.restoreDbInstanceToPointInTime(request, region);
             return Response.ok(AwsQueryResponse.envelope(
                     "RestoreDBInstanceToPointInTime", AwsNamespaces.RDS, dbInstanceXml(instance))).build();
