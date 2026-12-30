@@ -639,8 +639,9 @@ Deleting a resource that is already gone is tolerated.
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`
 to EC2. You can inspect the attached EBS volumes with `DescribeInstances` and
-`DescribeVolumes`. Floci does not apply mapping changes to a running instance
-during an in-place stack update.
+`DescribeVolumes`. On stack update, a change to `DeleteOnTermination` alone updates the
+attachment in place. Other mapping changes, such as a new `VolumeSize`, replace the
+instance. EC2 uses the old attachments' flags to delete or retain their volumes.
 
 ## Auto Scaling Launch Configurations
 
@@ -1278,9 +1279,11 @@ goes back to its create default, or is kept, on the AppSync resources, the EC2 n
 and a function's `Name`,
 an API key's `Expires`, a GraphQL API's `ApiType` and `Visibility`, a UNIT resolver's `DataSourceName`,
 a `NatGateway`'s `PrivateIpAddress`, a `PrefixList`'s `MaxEntries`, a `Stage`'s `StageName` and an
-`Instance`'s `SecurityGroupIds`, `NetworkInterfaces` and `LaunchTemplate`. A dropped `LaunchTemplate` keeps
-the instance, but the instance type and the `MetadataOptions` members the template supplied go back to
-their defaults, and the instance profile it supplied is disassociated. A service's `TaskDefinition`,
+`Instance`'s `SecurityGroupIds` and `NetworkInterfaces`. Dropping `LaunchTemplate` replaces the instance
+if it changes any block device mapping setting other than `DeleteOnTermination`. A change to
+`DeleteOnTermination` alone applies in place. When the instance is kept, the instance type and
+`MetadataOptions` members the template supplied return to their defaults, and the instance profile
+it supplied is disassociated. A service's `TaskDefinition`,
 `NetworkConfiguration`, `ServiceName`, `LaunchType`, `LoadBalancers`, `CapacityProviderStrategy`,
 `ServiceRegistries`, `EnableExecuteCommand`, `EnableECSManagedTags`, `PropagateTags` and
 `HealthCheckGracePeriodSeconds` are kept, and so is its `DesiredCount`: an update that leaves it out does not send it,
