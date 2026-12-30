@@ -117,7 +117,7 @@ MEASURED_SCHEDULER_UNSUPPORTED = {
 # ---------------------------------------------------------------------------------------------------------------------
 _EXTENDED_EVIDENCE = (
     "the errorMessage of EventBridge V2's dead-letter queue message, measured on 2026-12-28 in us-east-1 with 19 "
-    "services, https://github.com/floci-io/floci/pull/0 ({})")
+    "services, https://github.com/floci-io/floci/pull/13146 ({})")
 MEASURED_EXTENDED_REQUEST_IDS = {
     "kinesis": _EXTENDED_EVIDENCE.format("kinesis:putRecord"),
     "s3": _EXTENDED_EVIDENCE.format("s3:deleteBucket"),
