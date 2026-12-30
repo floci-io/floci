@@ -292,8 +292,8 @@ public class CloudMapHandler {
 
     private Response handleDiscoverInstances(JsonNode request, String region) {
         CloudMapRequestShapes.check("DiscoverInstances", request);
-        rejectReservedDiscoveryFilterKeys(request.path("QueryParameters"));
-        rejectReservedDiscoveryFilterKeys(request.path("OptionalParameters"));
+        rejectReservedDiscoveryFilterKeys(request.path("QueryParameters"), "QueryParameters");
+        rejectReservedDiscoveryFilterKeys(request.path("OptionalParameters"), "OptionalParameters");
         Integer maxResults = request.has("MaxResults") ? JsonNodes.asInt(request.path("MaxResults"), 0) : null;
         CloudMapService.DiscoverResult result = service.discoverInstances(
                 text(request, "NamespaceName"), text(request, "ServiceName"),
@@ -490,11 +490,13 @@ public class CloudMapHandler {
         return attributes;
     }
 
-    private void rejectReservedDiscoveryFilterKeys(JsonNode filters) {
+    private void rejectReservedDiscoveryFilterKeys(JsonNode filters, String mapName) {
         if (filters.isObject()) {
             for (Map.Entry<String, JsonNode> entry : filters.properties()) {
-                if (entry.getKey().startsWith("AWS_")) {
-                    throw new AwsException("InvalidInput", "AWS_ attributes are not valid discovery filters.", 400);
+                String key = entry.getKey();
+                if (key.regionMatches(true, 0, "aws_", 0, 4)) {
+                    throw new AwsException("InvalidInput", "Request " + mapName + " contains invalid attribute: ["
+                            + key + "]. [aws_] prefix is reserved for AWS attributes.", 400);
                 }
             }
         }
