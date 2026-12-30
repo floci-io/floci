@@ -86,6 +86,40 @@ class Ec2UserDataAttributeIntegrationTest {
         }
     }
 
+    @Test
+    void userDataBesideAnotherAttributeIsRefusedAndNeitherChanges() {
+        String id = given().header("Authorization", AUTH).formParam("Action", "RunInstances")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("UserData", "b2xk").post("/").then().statusCode(200)
+                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        try {
+            given().header("Authorization", AUTH).formParam("Action", "StopInstances")
+                    .formParam("InstanceId.1", id).post("/").then().statusCode(200);
+            // AWS takes one attribute at a time, whether named by a member of its own or by Attribute.
+            given().header("Authorization", AUTH).formParam("Action", "ModifyInstanceAttribute")
+                    .formParam("InstanceId", id).formParam("UserData.Value", "bmV3")
+                    .formParam("InstanceType.Value", "t3.small")
+                    .post("/").then().statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                    .body("Response.Errors.Error.Message", equalTo("You can specify only one attribute at a time."));
+            given().header("Authorization", AUTH).formParam("Action", "ModifyInstanceAttribute")
+                    .formParam("InstanceId", id).formParam("Attribute", "disableApiTermination")
+                    .formParam("Value", "true").formParam("UserData.Value", "bmV3")
+                    .post("/").then().statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"));
+            given().header("Authorization", AUTH).formParam("Action", "DescribeInstanceAttribute")
+                    .formParam("InstanceId", id).formParam("Attribute", "userData")
+                    .post("/").then().statusCode(200)
+                    .body("DescribeInstanceAttributeResponse.userData.value.text()", equalTo("b2xk"));
+            given().header("Authorization", AUTH).formParam("Action", "DescribeInstanceAttribute")
+                    .formParam("InstanceId", id).formParam("Attribute", "instanceType")
+                    .post("/").then().statusCode(200)
+                    .body("DescribeInstanceAttributeResponse.instanceType.value.text()", equalTo("t3.micro"));
+        } finally {
+            terminate(id);
+        }
+    }
+
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"YQ==", "YQ", "/w", "H4sIAAAAAAAC/1NW1E/KzNMvzuBKTc7IV8hIzcnJ5wIAedQ/FxUAAAA=", ""})

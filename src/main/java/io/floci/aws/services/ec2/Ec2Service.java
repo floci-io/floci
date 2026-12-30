@@ -20355,6 +20355,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .anyMatch(address -> matchesValue(values, address));
                 case "attachment.instance-id" -> ni.getAttachment() != null
                         && matchesValue(values, ni.getAttachment().getInstanceId());
+                case "attachment.status" -> ni.getAttachment() != null && ni.getAttachment().getStatus() != null
+                        && matchesValue(values, ni.getAttachment().getStatus());
                 case "association.ip-owner-id" -> ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
                                 && ip.getAssociation().getIpOwnerId() != null
@@ -20922,7 +20924,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
         }
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
-        // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.
+        // Throughput is a gp3 and gp3a attribute; AWS reports 125 MiB/s by default for both, which withBaseline gives
+        // gp3a.
         if ("gp3".equals(effectiveType)) {
             vol.setThroughput(throughput != null && throughput > 0 ? throughput : GP3_BASELINE_THROUGHPUT);
         } else {
