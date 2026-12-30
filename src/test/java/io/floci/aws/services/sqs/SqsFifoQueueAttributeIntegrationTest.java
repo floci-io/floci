@@ -19,6 +19,7 @@ import java.util.UUID;
 import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.THROUGHPUT_PAIR;
 import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.TYPE_CHANGE;
 import static io.floci.aws.services.sqs.SqsFifoQueueRefusals.UNKNOWN_ATTRIBUTE;
+import static io.floci.aws.services.sqs.SqsQueueNameRefusals.EXISTS;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
 import static io.restassured.RestAssured.given;
@@ -80,8 +81,7 @@ class SqsFifoQueueAttributeIntegrationTest {
     @Test
     void createQueueRefusesADifferentDeduplicationScopeOnADefaultFifoQueue() {
         String url = createFifoQueue();
-        assertAwsError("QueueAlreadyExists", 400,
-                "A queue already exists with the same name and a different value for attribute DeduplicationScope",
+        assertAwsError("QueueAlreadyExists", 400, EXISTS + "attribute DeduplicationScope",
                 () -> sqs.createQueue(r -> r.queueName(unique + ".fifo").attributes(Map.of(
                         QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.DEDUPLICATION_SCOPE, "messageGroup"))));
         assertEquals(url, sqs.createQueue(r -> r.queueName(unique + ".fifo")

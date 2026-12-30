@@ -3,6 +3,7 @@ package io.floci.aws.services.sqs;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.sqs.SqsService.InvalidParameterValueException;
 
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -14,7 +15,7 @@ import java.util.Set;
  * @see <a href="https://github.com/aws/aws-emulator-evaluation-suite/tree/8105249defdbe2bc58a38aabfe5ac240df3eb4e3/wire/sqs">
  *     the recordings of these operations</a>
  */
-final class SqsQueueTags {
+public final class SqsQueueTags {
 
     private static final String SYSTEM_PREFIX = "aws:";
     private static final int MAX_TAGS = 50;
@@ -45,6 +46,13 @@ final class SqsQueueTags {
         if (keys.size() > MAX_TAGS && keys.size() > held.size()) {
             throw new InvalidParameterValueException("Too many tags added for queue " + queueName + ".");
         }
+    }
+
+    /** Refuses {@code desired} as {@link #checkAdded} does once the queue's other tags are removed. */
+    public static void checkReplacement(String queueName, Map<String, String> held, Map<String, String> desired) {
+        Map<String, String> kept = new HashMap<>(held);
+        kept.keySet().retainAll(desired.keySet());
+        checkAdded(queueName, kept, desired);
     }
 
     /** Refuses a key no tag can have. One the queue holds can always be removed. */

@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.testing.AwsRefusals.assertRefused;
 import static io.floci.aws.testing.SqsRedrivePolicies.storedRedrivePolicy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -365,6 +366,19 @@ class SqsCfnProvisionerTest {
         ArgumentCaptor<Map<String, String>> captor = ArgumentCaptor.forClass(Map.class);
         verify(sqs).createQueue(eq("jobs"), captor.capture(), any(), eq("us-east-1"));
         assertEquals(Map.of("DelaySeconds", "5"), captor.getValue());
+    }
+
+    @Test
+    void anUpdateWithATagTheQueueRefusesChangesNoAttribute() {
+        StackResource r = resource("AWS::SQS::Queue", "Jobs");
+        r.setAttributes(new HashMap<>(Map.of("QueueName", "jobs")));
+        ObjectNode props = mapper.createObjectNode().put("QueueName", "jobs").put("MessageRetentionPeriod", 60);
+        props.putArray("Tags").addObject().put("Key", "aws:team").put("Value", "a");
+
+        assertRefused("InvalidParameterValue", 400, "Caller is an end user and not allowed to mutate system tags",
+                () -> provisioner.provision(r, props, updateCtx("http://localhost:4566/000000000000/jobs")));
+
+        verify(sqs, never()).setQueueAttributes(anyString(), any(), anyString());
     }
 
     @Test

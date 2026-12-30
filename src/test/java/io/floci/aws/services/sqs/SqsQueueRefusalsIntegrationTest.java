@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 
+import static io.floci.aws.services.sqs.SqsQueueNameRefusals.EXISTS;
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -30,7 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 @QuarkusTest
 class SqsQueueRefusalsIntegrationTest {
 
-    private static final String EXISTS = "A queue already exists with the same name and a different value for ";
     private static final String KEY_LENGTH = "Tag keys must be between 1 and 128 characters in length.";
 
     private final String name = "refusals-" + UUID.randomUUID();

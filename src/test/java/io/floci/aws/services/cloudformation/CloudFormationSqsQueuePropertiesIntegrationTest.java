@@ -313,8 +313,11 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
              SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "v".repeat(257)),
                     "ROLLBACK_COMPLETE");
-            SqsQueueAssertions.assertQueueAbsent(name);
-            CfnStackWaits.deleteStack(cfn, name);
+            try {
+                SqsQueueAssertions.assertQueueAbsent(name);
+            } finally {
+                CfnStackWaits.deleteStack(cfn, name);
+            }
 
             CfnStackWaits.createStack(cfn, name, template.formatted(name, 60, "team", "a"), "CREATE_COMPLETE");
             try {

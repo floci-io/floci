@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.sqs.SqsQueueTags;
 import io.floci.aws.services.sqs.SqsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -252,6 +253,8 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
                 attrs.remove("ContentBasedDeduplication", currentAttrs.get("ContentBasedDeduplication"));
             }
             Map<String, String> currentTags = sqsService.listQueueTags(ctx.priorPhysicalId(), ctx.region());
+            // First, since a shorter retention period can already have dropped messages when the tags are refused.
+            SqsQueueTags.checkReplacement(queueName, currentTags, tags);
             ObjectNode snapshot = MAPPER.createObjectNode();
             snapshot.put("queueUrl", ctx.priorPhysicalId());
             snapshot.put("region", ctx.region());
@@ -265,7 +268,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
 
             sqsService.setQueueAttributes(ctx.priorPhysicalId(), attrs, ctx.region());
             queueUrl = ctx.priorPhysicalId();
-            // Refused tags leave the queue the attributes and tags it had.
+            // A tag call that fails leaves the queue the attributes and tags it had.
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> rollbackUpdate(r),
                     () -> reconcileTags(queueUrl, tags, ctx.region()));
         } else {

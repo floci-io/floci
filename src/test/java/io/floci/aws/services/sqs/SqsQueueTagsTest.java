@@ -60,4 +60,15 @@ class SqsQueueTagsTest {
         sqs.untagQueue(url, List.of(LONG_KEY, "long", "aws:owner", "key0"), REGION);
         assertEquals(59, sqs.listQueueTags(url, REGION).size());
     }
+
+    @Test
+    void aFullSetReplacesAnotherButOneMoreIsRefused() {
+        Map<String, String> held = numberedTags(0, 50);
+        held.put("aws:owner", "me");
+
+        SqsQueueTags.checkReplacement("orders", held, numberedTags(50, 100));
+        SqsQueueTags.checkReplacement("orders", held, Map.of("aws:owner", "me"));
+        assertRefused("InvalidParameterValue", 400, TOO_MANY,
+                () -> SqsQueueTags.checkReplacement("orders", held, numberedTags(50, 101)));
+    }
 }
