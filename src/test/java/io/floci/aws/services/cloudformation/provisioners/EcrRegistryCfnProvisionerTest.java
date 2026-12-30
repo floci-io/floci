@@ -79,15 +79,17 @@ class EcrRegistryCfnProvisionerTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
-            AWS::ECR::RegistryScanningConfiguration | {"ScanType":"ENHANCED","Rules":[],"RegistryId":"111122223333"}
+            AWS::ECR::RegistryScanningConfiguration | {"ScanType":"ENHANCED","Rules":[],"RegistryId":"000000000000"}
             AWS::ECR::ReplicationConfiguration \
-            | {"ReplicationConfiguration":{"Rules":[]},"RegistryId":"111122223333"}
+            | {"ReplicationConfiguration":{"Rules":[{"Destinations":[{"Region":"us-west-2",\
+            "RegistryId":"000000000000"}]}]},"RegistryId":"000000000000"}
             """)
-    void theRegistryIsTheAccountsWhateverTheTemplateNames(String type, String properties) {
-        StackResource created = provisioned(type, properties);
+    void aTemplateThatSetsTheRegistryIdIsRefusedBeforeTheRegistryChanges(String type, String properties) {
+        AwsRefusals.assertRefused("InvalidRequest",
+                "RegistryId is a ReadOnly property which cannot be specified in the template",
+                () -> provisioned(type, properties));
 
-        assertEquals(ACCOUNT, created.getPhysicalId());
-        assertEquals(Map.of("RegistryId", ACCOUNT), publicAttributes(created));
+        assertRegistry("BASIC", 0);
     }
 
     @Test

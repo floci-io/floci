@@ -205,6 +205,8 @@ not acted on, so are those that a stack makes: no image is replicated or scanned
 | `AWS::ECR::ReplicationConfiguration` | the registry ID | `RegistryId` | clears the rules |
 | `AWS::ECR::PullTimeUpdateExclusion` | the principal's ARN | none | removes the principal from the list |
 
+`RegistryId` is read-only: a template that sets it is refused before the registry changes.
+
 A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
 handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
 somebody removed them meanwhile. A scanning configuration takes the place of what the registry has. An update changes

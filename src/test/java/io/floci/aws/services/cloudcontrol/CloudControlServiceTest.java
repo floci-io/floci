@@ -191,7 +191,7 @@ class CloudControlServiceTest {
         "AWS::VerifiedPermissions::Policy;PolicyId;SP1;{\"PolicyStoreId\":\"PS1\"};SP1|PS1;SP1",
         "AWS::VerifiedPermissions::PolicyTemplate;PolicyTemplateId;PS1|PT1;{\"PolicyStoreId\":\"PS1\"};PS1|PT1;PT1",
         "AWS::VerifiedPermissions::PolicyStore;PolicyStoreId;PS1;{\"ValidationSettings\":{\"Mode\":\"OFF\"}};PS1;PS1",
-        "AWS::ECR::RegistryScanningConfiguration;RegistryId;111111111111;{\"Rules\":[],\"RegistryId\":\"222222222222\"};111111111111;111111111111",
+        "AWS::ECR::RegistryScanningConfiguration;RegistryId;111111111111;{\"ScanType\":\"BASIC\",\"Rules\":[]};111111111111;111111111111",
         "AWS::ECR::ReplicationConfiguration;RegistryId;111111111111;{\"ReplicationConfiguration\":{\"Rules\":[]}};111111111111;111111111111",
         "AWS::ECR::PullTimeUpdateExclusion;PrincipalArn;arn:aws:iam::111111111111:role/r;{\"PrincipalArn\":\"arn:aws:iam::111111111111:role/r\"};arn:aws:iam::111111111111:role/r;arn:aws:iam::111111111111:role/r"
     })

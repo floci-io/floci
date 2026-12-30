@@ -12,6 +12,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -67,12 +68,10 @@ public class EcrRegistryCfnProvisioner implements CfnSnapshotUndo {
         }
     }
 
-    /** RegistryId is read-only, so a template that sets it does so to no effect: the registry is the account's. */
     private static ObjectNode request(String type, JsonNode props, ProvisionContext ctx) {
-        ObjectNode request = (ObjectNode) CfnPropertyTypes.withApiNames(type,
-                CfnPropertyTypes.readValidated(type, props, ctx.engine()));
-        request.remove("registryId");
-        return request;
+        JsonNode resolved = CfnPropertyTypes.readValidated(type, props, ctx.engine());
+        CfnExceptions.refuseReadOnly(resolved, List.of("RegistryId"));
+        return (ObjectNode) CfnPropertyTypes.withApiNames(type, resolved);
     }
 
     /**
