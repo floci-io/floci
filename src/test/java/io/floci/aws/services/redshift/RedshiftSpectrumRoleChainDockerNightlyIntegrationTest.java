@@ -2,13 +2,10 @@ package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
-import io.floci.aws.services.glue.model.Database;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture;
 import io.floci.aws.services.redshift.proxy.RedshiftRoleChainFixture.RoleChain;
-import io.floci.aws.services.redshift.spectrum.ExternalStatement;
-import io.floci.aws.services.redshift.spectrum.ExternalStatementParser;
-import io.floci.aws.services.redshift.spectrum.GlueTableBuilder;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
@@ -21,20 +18,19 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.List;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.SpectrumEventsTable.sumAmount;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A query on an external table whose {@code IAM_ROLE} chain ends in one account and whose bucket another account owns:
@@ -43,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 @TestProfile(SidecarServiceSettingsProfile.class)
-class RedshiftSpectrumRoleChainS3IntegrationTest {
+@EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
+class RedshiftSpectrumRoleChainDockerNightlyIntegrationTest {
 
     private static final String ROLE_ACCOUNT = "000000000977";
     private static final String BUCKET_ACCOUNT = "000000000978";
@@ -61,6 +58,9 @@ class RedshiftSpectrumRoleChainS3IntegrationTest {
     S3Service s3Service;
 
     @Inject
+    IamService iamService;
+
+    @Inject
     GlueService glueService;
 
     @BeforeAll
@@ -76,9 +76,13 @@ class RedshiftSpectrumRoleChainS3IntegrationTest {
         RoleChain chain = RedshiftRoleChainFixture.createChain(cleanup, endpoint.getPort(), ROLE_ACCOUNT, "spectrum",
                 suffix, List.of("s3:GetObject", "s3:ListBucket"));
         String bucket = "spectrum-" + suffix;
-        createBucket(bucket, chain.lastArn());
+        RedshiftRoleChainFixture chains = new RedshiftRoleChainFixture(endpoint.getPort(), cleanup, s3Service, iamService);
+        chains.createBucketAs(BUCKET_ACCOUNT, bucket);
+        chains.putObjectAs(BUCKET_ACCOUNT, bucket, "events/part-1.csv", "1,10\n2,7\n");
+        chains.allowReadAs(BUCKET_ACCOUNT, bucket, chain.lastArn());
         String database = ("spectrum_" + suffix).replace('-', '_');
-        createTable(database, bucket);
+        cleanup.register(() -> glueService.deleteDatabase(database));
+        SpectrumEventsTable.create(glueService, database, bucket);
 
         String clusterId = "it-" + suffix;
         cleanup.register(() -> redshiftService.deleteCluster(clusterId));
@@ -95,41 +99,6 @@ class RedshiftSpectrumRoleChainS3IntegrationTest {
             RequestScopes.runAs(BUCKET_ACCOUNT, () -> s3Service.deleteBucketPolicy(bucket));
             SQLException refused = assertThrows(SQLException.class, () -> sumAmount(statement));
             assertEquals("42501", refused.getSQLState(), refused.getMessage());
-        }
-    }
-
-    private void createBucket(String bucket, String readerArn) {
-        String key = "events/part-1.csv";
-        RequestScopes.runAs(BUCKET_ACCOUNT, () -> {
-            s3Service.createBucket(bucket, "us-east-1");
-            s3Service.putObject(bucket, key, "1,10\n2,7\n".getBytes(StandardCharsets.UTF_8), "text/csv", null);
-            s3Service.putBucketPolicy(bucket, """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
-                    "Action":["s3:GetObject","s3:ListBucket"],
-                    "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(readerArn, bucket, bucket));
-        });
-        cleanup.register(() -> RequestScopes.runAs(BUCKET_ACCOUNT, () -> {
-            s3Service.deleteObject(bucket, key);
-            s3Service.deleteBucket(bucket);
-        }));
-    }
-
-    private void createTable(String databaseName, String bucket) {
-        Database database = new Database();
-        database.setName(databaseName);
-        glueService.createDatabase(database);
-        cleanup.register(() -> glueService.deleteDatabase(databaseName));
-        ExternalStatement.CreateTable external = (ExternalStatement.CreateTable) new ExternalStatementParser()
-                .parse("CREATE EXTERNAL TABLE lake.events (id INTEGER, amount INTEGER) "
-                        + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://"
-                        + bucket + "/events/'").orElseThrow();
-        glueService.createTable(databaseName, GlueTableBuilder.toGlueTable(external));
-    }
-
-    private static long sumAmount(Statement statement) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("SELECT SUM(amount) FROM lake.events")) {
-            assertTrue(rows.next());
-            return rows.getLong(1);
         }
     }
 }

@@ -177,10 +177,10 @@ public class FlociDuckClient {
 
     /**
      * Variant of {@link #execute(String, String, String, String, String, String)} that reads as {@code reader} and
-     * writes the result as {@code writer}, for an output bucket the reader has no access to. {@code sql} must not
+     * writes the result as {@code writer}, for an output bucket the reader may have no access to. {@code sql} must not
      * read from the output bucket, as every request to it is signed as {@code writer}.
      */
-    public void executeAs(S3Credentials reader, S3Credentials writer, String sql, String setupDdl, String outputS3Path) {
+    public void executeAs(String sql, String setupDdl, String outputS3Path, S3Credentials reader, S3Credentials writer) {
         String duckUrl = duckManager.ensureReady();
 
         String readerSetup = withBucketRegions(injectSessionToken(setupDdl, reader.sessionToken()),
@@ -252,8 +252,11 @@ public class FlociDuckClient {
         if (sessionToken == null || sessionToken.isBlank()) {
             return setupDdl;
         }
-        String setToken = "SET s3_session_token = '" + sessionToken.replace("'", "''") + "';\n";
-        return setupDdl == null || setupDdl.isBlank() ? setToken : setToken + setupDdl;
+        return prepend("SET s3_session_token = " + literal(sessionToken) + ";\n", setupDdl);
+    }
+
+    private static String prepend(String statements, String setupDdl) {
+        return setupDdl == null || setupDdl.isBlank() ? statements : statements + setupDdl;
     }
 
     /**
@@ -287,10 +290,7 @@ public class FlociDuckClient {
             secrets.append(bucketSecret("floci_bucket_" + index++, bucket, region.get(),
                     new S3Credentials(accessKeyId, secretAccessKey, sessionToken)));
         }
-        if (secrets.isEmpty()) {
-            return setupDdl;
-        }
-        return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
+        return secrets.isEmpty() ? setupDdl : prepend(secrets.toString(), setupDdl);
     }
 
     /** {@code setupDdl} after a secret that signs every request to {@code outputS3Path}'s bucket as {@code writer}. */
@@ -300,8 +300,8 @@ public class FlociDuckClient {
             throw new IllegalArgumentException("Not an S3 output path: " + outputS3Path);
         }
         String bucket = matcher.group(1);
-        String secret = bucketSecret("floci_output", bucket, bucketRegions.apply(bucket).orElseGet(callerRegion), writer);
-        return setupDdl == null || setupDdl.isBlank() ? secret : secret + setupDdl;
+        String region = bucketRegions.apply(bucket).orElseGet(callerRegion);
+        return prepend(bucketSecret("floci_output", bucket, region, writer), setupDdl);
     }
 
     /** A temporary DuckDB secret that signs every request to {@code bucket} for {@code region}. */

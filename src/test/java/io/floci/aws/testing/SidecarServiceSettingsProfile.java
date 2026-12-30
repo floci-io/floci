@@ -25,7 +25,7 @@ import java.util.Map;
  *   query read an external table only when Lake Formation lets the external schema's role select
  *   from it. {@code RedshiftSpectrumLakeFormationIntegrationTest} relies on it.</li>
  *   <li>{@code floci.services.s3.global-bucket-namespace=true} lets a role of one account find a
- *   bucket another account owns. {@code RedshiftSpectrumRoleChainS3IntegrationTest} relies on it, and
+ *   bucket another account owns. {@code RedshiftSpectrumRoleChainDockerNightlyIntegrationTest} relies on it, and
  *   on S3 authentication.</li>
  *   <li>{@link ExternalPostgresResource} starts a PostgreSQL server before Floci boots and makes it
  *   the DSQL backend, with {@code floci.services.dsql.mock=false}, so every cluster's database is
@@ -40,8 +40,7 @@ import java.util.Map;
  * check its grants, and puts AWS's defaults back once it is done. Its role may read the bucket it
  * queries, so the signed session it gets under S3 authentication reads the table as before. Every
  * other class reaches a bucket only from the account that owns it, so the namespace never comes
- * into play for them. The
- * UNLOAD class reads no external table. The Redshift classes create no DSQL cluster, and the DSQL
+ * into play for them. The UNLOAD class reads no external table. The Redshift classes create no DSQL cluster, and the DSQL
  * class sends no S3 request and runs no Spectrum query. The S3 Select class creates no cluster or
  * table. The DSQL classes on
  * {@link SidecarContainersProfile} run each cluster in a container of its own, the default

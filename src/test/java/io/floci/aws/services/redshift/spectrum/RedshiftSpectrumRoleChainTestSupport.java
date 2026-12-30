@@ -19,13 +19,19 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testutil.S3RequestSigner;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.restassured.response.Response;
-import jakarta.enterprise.context.Dependent;
 import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,16 +51,22 @@ import static org.mockito.Mockito.mock;
 /**
  * An external table whose bucket another account owns than the one its {@code IAM_ROLE} ends in, read
  * through the real S3 and IAM. A stand-in for floci-duck sends the requests of a transfer over HTTP, signed as the
- * materializer asks, so S3 and the enforcement filter decide them as they would DuckDB's.
+ * materializer asks, so S3 and the enforcement filter decide them as they would DuckDB's. Each subclass runs this under
+ * one enforcement mode.
  */
-@Dependent
-class SpectrumRoleChainScenario {
+abstract class RedshiftSpectrumRoleChainTestSupport {
 
     private static final String CLUSTER_ACCOUNT = "000000000000";
     private static final String ROLE_ACCOUNT = "000000000975";
     private static final String BUCKET_ACCOUNT = "000000000976";
     private static final String TABLE = "events";
     private static final Pattern OBJECT_URI = Pattern.compile("s3://([^/']+)/([^']+)");
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Inject
     S3Service s3;
@@ -74,8 +86,14 @@ class SpectrumRoleChainScenario {
     @Inject
     LakeFormationAuthorizer lakeFormation;
 
+    private RedshiftRoleChainFixture chains;
     private S3Credentials lastReader;
     private S3Credentials lastWriter;
+
+    @BeforeEach
+    void createFixture() {
+        chains = new RedshiftRoleChainFixture(endpoint.getPort(), cleanup, s3, iam);
+    }
 
     /** What keeps rows already loaded, each of which a revoked role must not reach. */
     enum Held {
@@ -87,8 +105,9 @@ class SpectrumRoleChainScenario {
         PENDING
     }
 
-    void coldLoadReadsAsTheLastRoleAndKeepsScratchInTheClustersAccount(int port, PartitionCleanup cleanup) {
-        Setup setup = setUp(port, cleanup, Held.TABLE);
+    @Test
+    void coldLoadReadsAsTheLastRoleAndKeepsScratchInTheClustersAccount() {
+        Setup setup = setUp(Held.TABLE);
 
         assertEquals(ExternalTableMaterializer.Outcome.LOADED, setup.query());
 
@@ -99,13 +118,15 @@ class SpectrumRoleChainScenario {
                 () -> iam.findSecretKey(lastWriter.accessKeyId(), lastWriter.sessionToken())).isEmpty());
     }
 
-    void aRoleOfTheClustersAccountReadsAndWritesScratchAsItself(int port, PartitionCleanup cleanup) {
+    @Test
+    void aRoleOfTheClustersAccountReadsAndWritesScratchAsItself() {
         String suffix = EnforcementFixtures.uniqueName("t");
-        String role = EnforcementFixtures.createRole(cleanup, port, CLUSTER_ACCOUNT, "/", "spectrum-own-" + suffix,
+        String role = EnforcementFixtures.createRole(cleanup, endpoint.getPort(), CLUSTER_ACCOUNT, "/",
+                "spectrum-own-" + suffix,
                 EnforcementFixtures.serviceTrust("redshift.amazonaws.com"),
                 EnforcementFixtures.policyOf(EnforcementFixtures.statement("Allow",
                         List.of("s3:ListBucket", "s3:GetObject"), "*")));
-        Setup setup = setUp(port, cleanup, Held.TABLE, suffix, role, new RoleChain(role, role));
+        Setup setup = setUp(Held.TABLE, suffix, role, new RoleChain(role, role));
 
         assertEquals(ExternalTableMaterializer.Outcome.LOADED, setup.query());
 
@@ -114,8 +135,10 @@ class SpectrumRoleChainScenario {
         assertTrue(lastReader.accessKeyId().startsWith("ASIA"), lastReader.toString());
     }
 
-    void aRevokeStopsTheNextQueryOfHeldRows(int port, PartitionCleanup cleanup, Held held) {
-        Setup setup = setUp(port, cleanup, held);
+    @ParameterizedTest
+    @EnumSource(Held.class)
+    void aRevokeStopsTheNextQueryOfHeldRows(Held held) {
+        Setup setup = setUp(held);
         assertEquals(ExternalTableMaterializer.Outcome.LOADED, setup.query());
         assertEquals(ExternalTableMaterializer.Outcome.CURRENT, setup.query());
 
@@ -125,8 +148,9 @@ class SpectrumRoleChainScenario {
         assertEquals(ExternalTableMaterializer.Outcome.CURRENT, setup.query());
 
         String lastRole = AwsArnUtils.parse(setup.chain.lastArn()).resource().substring("role/".length());
-        EnforcementFixtures.query(port, EnforcementFixtures.auth(ROLE_ACCOUNT, "iam"), "UpdateAssumeRolePolicy",
-                "RoleName", lastRole, "PolicyDocument", EnforcementFixtures.serviceTrust("lambda.amazonaws.com"))
+        EnforcementFixtures.query(endpoint.getPort(), EnforcementFixtures.auth(ROLE_ACCOUNT, "iam"),
+                "UpdateAssumeRolePolicy", "RoleName", lastRole,
+                "PolicyDocument", EnforcementFixtures.serviceTrust("lambda.amazonaws.com"))
                 .statusCode(200);
         setup.assertRefused();
         assertEquals(List.of("1,10\n"), setup.backend.copied);
@@ -137,24 +161,18 @@ class SpectrumRoleChainScenario {
                 () -> s3.isScratchBucket(S3Service.REDSHIFT_SPECTRUM_SCRATCH_BUCKET, accountId));
     }
 
-    private Setup setUp(int port, PartitionCleanup cleanup, Held held) {
+    private Setup setUp(Held held) {
         String suffix = EnforcementFixtures.uniqueName("t");
-        RoleChain chain = RedshiftRoleChainFixture.createChain(cleanup, port, ROLE_ACCOUNT, "spectrum", suffix,
-                List.of("s3:ListBucket", "s3:GetObject"));
-        return setUp(port, cleanup, held, suffix, chain.value(), chain);
+        RoleChain chain = RedshiftRoleChainFixture.createChain(cleanup, endpoint.getPort(), ROLE_ACCOUNT,
+                "spectrum", suffix, List.of("s3:ListBucket", "s3:GetObject"));
+        return setUp(held, suffix, chain.value(), chain);
     }
 
-    private Setup setUp(int port, PartitionCleanup cleanup, Held held, String suffix, String iamRole, RoleChain chain) {
+    private Setup setUp(Held held, String suffix, String iamRole, RoleChain chain) {
         String bucket = "rs-spectrum-" + suffix;
         String key = held == Held.PARTITIONS ? "events/day=1/part.csv" : "events/part.csv";
-        RequestScopes.runAs(BUCKET_ACCOUNT, () -> {
-            s3.createBucket(bucket, "us-east-1");
-            s3.putObject(bucket, key, "1,10\n".getBytes(StandardCharsets.UTF_8), "text/csv", null);
-        });
-        cleanup.register(() -> RequestScopes.runAs(BUCKET_ACCOUNT, () -> {
-            s3.deleteObject(bucket, key);
-            s3.deleteBucket(bucket);
-        }));
+        chains.createBucketAs(BUCKET_ACCOUNT, bucket);
+        chains.putObjectAs(BUCKET_ACCOUNT, bucket, key, "1,10\n");
 
         String database = ("spectrum_" + suffix).replace('-', '_');
         RequestScopes.runAs(CLUSTER_ACCOUNT, () -> createTable(database, bucket, held == Held.PARTITIONS));
@@ -163,7 +181,7 @@ class SpectrumRoleChainScenario {
         ExternalSchemaBinding binding = new ExternalSchemaBinding(CLUSTER_ACCOUNT, CLUSTER_ACCOUNT + ":" + suffix,
                 "dev", "lake", database, iamRole, chain.firstArn());
         Setup setup = new Setup(chain, bucket, binding, new CapturingBackend(held != Held.PENDING),
-                new ExternalTableMaterializer(duckOverHttp(port), catalog, s3, iam, config, lakeFormation));
+                new ExternalTableMaterializer(duckOverHttp(), catalog, s3, iam, config, lakeFormation));
         setup.allowLastRole();
         return setup;
     }
@@ -202,36 +220,28 @@ class SpectrumRoleChainScenario {
         return column;
     }
 
-    private FlociDuckClient duckOverHttp(int port) {
+    private FlociDuckClient duckOverHttp() {
         FlociDuckClient duck = mock(FlociDuckClient.class);
-        doAnswer(call -> {
-            S3Credentials account = new S3Credentials(call.getArgument(3), "test", null);
-            return transfer(port, call.getArgument(0), call.getArgument(2), account, account);
-        }).when(duck).execute(anyString(), any(), anyString(), anyString());
-        doAnswer(call -> {
-            S3Credentials role = new S3Credentials(call.getArgument(3), call.getArgument(4), call.getArgument(5));
-            return transfer(port, call.getArgument(0), call.getArgument(2), role, role);
-        }).when(duck).execute(anyString(), any(), anyString(), anyString(), anyString(), anyString());
-        doAnswer(call -> transfer(port, call.getArgument(2), call.getArgument(4), call.getArgument(0),
-                call.getArgument(1))).when(duck).executeAs(any(), any(), anyString(), any(), anyString());
+        doAnswer(call -> transfer(call.getArgument(0), call.getArgument(2), call.getArgument(3), call.getArgument(4)))
+                .when(duck).executeAs(anyString(), any(), anyString(), any(), any());
         return duck;
     }
 
-    /** Reads every object {@code sql} names as {@code reader}, and writes their bytes to {@code output} as {@code writer}. */
-    private Void transfer(int port, String sql, String output, S3Credentials reader, S3Credentials writer) {
+    /** Copies every object {@code sql} names to {@code output}, read as {@code reader} and written as {@code writer}. */
+    private Void transfer(String sql, String output, S3Credentials reader, S3Credentials writer) {
         lastReader = reader;
         lastWriter = writer;
         StringBuilder rows = new StringBuilder();
         Matcher object = OBJECT_URI.matcher(sql);
         while (object.find()) {
-            Response read = given().port(port).filter(signer(reader)).urlEncodingEnabled(false)
+            Response read = given().port(endpoint.getPort()).filter(signer(reader)).urlEncodingEnabled(false)
                     .when().get(path(object));
             requireOk(read, "GET " + object.group());
             rows.append(read.asString());
         }
         Matcher target = OBJECT_URI.matcher(output);
         assertTrue(target.matches(), output);
-        requireOk(given().port(port).filter(signer(writer)).body(rows.toString()).when().put(path(target)),
+        requireOk(given().port(endpoint.getPort()).filter(signer(writer)).body(rows.toString()).when().put(path(target)),
                 "PUT " + output);
         return null;
     }
@@ -269,10 +279,7 @@ class SpectrumRoleChainScenario {
         }
 
         private void allowLastRole() {
-            RequestScopes.runAs(BUCKET_ACCOUNT, () -> s3.putBucketPolicy(bucket, """
-                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
-                    "Action":["s3:ListBucket","s3:GetObject"],
-                    "Resource":["arn:aws:s3:::%s","arn:aws:s3:::%s/*"]}]}""".formatted(chain.lastArn(), bucket, bucket)));
+            chains.allowReadAs(BUCKET_ACCOUNT, bucket, chain.lastArn());
         }
 
         private ExternalTableMaterializer.Outcome query() {

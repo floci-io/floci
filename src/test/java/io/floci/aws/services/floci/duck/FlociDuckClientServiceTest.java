@@ -22,6 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -128,6 +129,11 @@ class FlociDuckClientServiceTest {
 
     /** A client of the floci-duck {@link #server} stands in for, sending {@code token} when it is not null. */
     private FlociDuckClient clientOfServer(ObjectMapper mapper, String token) {
+        return clientOfServer(mapper, token, bucket -> Optional.empty());
+    }
+
+    private FlociDuckClient clientOfServer(ObjectMapper mapper, String token,
+                                           Function<String, Optional<String>> bucketRegions) {
         FlociDuckManager duckManager = mock(FlociDuckManager.class);
         EmulatorConfig config = mock(EmulatorConfig.class);
         DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
@@ -135,12 +141,12 @@ class FlociDuckClientServiceTest {
         when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
         when(duckManager.token()).thenReturn(Optional.ofNullable(token));
         when(config.baseUrl()).thenReturn("http://localhost:4566");
-        when(config.defaultRegion()).thenReturn("us-east-1");
         when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
         when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
         when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
-        return new FlociDuckClient(duckManager, config,
-                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
+        return new FlociDuckClient(duckManager, () -> "us-east-1",
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper,
+                bucketRegions);
     }
 
     @Test
@@ -222,20 +228,11 @@ class FlociDuckClientServiceTest {
             exchange.close();
         });
         server.start();
-        FlociDuckManager duckManager = mock(FlociDuckManager.class);
-        when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
-        EmulatorConfig config = mock(EmulatorConfig.class);
-        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
-        when(config.hostname()).thenReturn(Optional.of("floci.internal"));
-        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
-        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("127.0.0.1"));
-        FlociDuckClient client = new FlociDuckClient(duckManager, () -> "us-east-1",
-                new ContainerReachableEndpoint(config, mock(DockerHostResolver.class), embeddedDnsServer, null, 4566),
-                mapper, bucket -> Optional.of("eu-west-1"));
+        FlociDuckClient client = clientOfServer(mapper, null, bucket -> Optional.of("eu-west-1"));
 
-        client.executeAs(new FlociDuckClient.S3Credentials("ASIAREADER", "reader-secret", "reader-token"),
-                new FlociDuckClient.S3Credentials("ASIAWRITER", "writer'secret", "writer-token"),
-                "SELECT 1", "SET threads = 1;", "s3://scratch/out.csv");
+        client.executeAs("SELECT 1", "SET threads = 1;", "s3://scratch/out.csv",
+                new FlociDuckClient.S3Credentials("ASIAREADER", "reader-secret", "reader-token"),
+                new FlociDuckClient.S3Credentials("ASIAWRITER", "writer'secret", "writer-token"));
 
         JsonNode body = requestBody.get();
         assertEquals("ASIAREADER", body.path("s3_access_key").asString());
@@ -243,7 +240,7 @@ class FlociDuckClientServiceTest {
         assertEquals("s3://scratch/out.csv", body.path("output_s3_path").asString());
         assertEquals("CREATE OR REPLACE TEMPORARY SECRET floci_output (TYPE s3, KEY_ID 'ASIAWRITER', "
                 + "SECRET 'writer''secret', SESSION_TOKEN 'writer-token', REGION 'eu-west-1', "
-                + "ENDPOINT 'floci.internal:4566', URL_STYLE 'path', USE_SSL false, SCOPE 's3://scratch');\n"
+                + "ENDPOINT '127.0.0.1:4566', URL_STYLE 'path', USE_SSL false, SCOPE 's3://scratch');\n"
                 + "SET s3_session_token = 'reader-token';\nSET threads = 1;", body.path("setup_sql").asString());
     }
 

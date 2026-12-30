@@ -751,8 +751,8 @@ public class ExternalTableMaterializer {
     }
 
     /**
-     * Iceberg manifests can name data files outside the table location. DuckDB performs the scan
-     * with account credentials, so authorize each live data-file path as the bound role first.
+     * Iceberg manifests can name data files outside the table location, so authorize each live
+     * data-file path as the bound role before DuckDB scans it.
      * The listing and the scan re-read the metadata, so both name the snapshot pinned when the manifests
      * were authorized, and the metadata object's ETag is checked around them (see {@link #verifyIcebergPin}).
      */
@@ -786,8 +786,7 @@ public class ExternalTableMaterializer {
 
     /**
      * Iceberg's metadata scan reads manifest lists and manifests before it can return data-file paths.
-     * Resolve and authorize both levels first, so the sidecar cannot read them using the emulator's
-     * account credentials when the bound Redshift role is denied access.
+     * Resolve and authorize both levels first, as the bound role.
      */
     private IcebergPin authorizeIcebergManifests(String accountId, ExternalSchemaBinding binding,
                                                  RedshiftRoleAccess.RoleSession roleSession, Table table,
@@ -1282,13 +1281,10 @@ public class ExternalTableMaterializer {
         verifyIcebergPin(accountId, pin);
         try {
             String limited = query + " LIMIT " + (maxRows + 1);
-            if (!s3Service.checksAccess()) {
-                duckClient.execute(limited, setup, outputPath, accountId);
-            } else if (scratchSession == roleSession) {
-                duckClient.execute(limited, setup, outputPath,
-                        roleSession.accessKeyId(), roleSession.secretAccessKey(), roleSession.sessionToken());
+            if (s3Service.checksAccess()) {
+                duckClient.executeAs(limited, setup, outputPath, credentials(roleSession), credentials(scratchSession));
             } else {
-                duckClient.executeAs(credentials(roleSession), credentials(scratchSession), limited, setup, outputPath);
+                duckClient.execute(limited, setup, outputPath, accountId);
             }
         } catch (RuntimeException exception) {
             if (isAccessDenied(exception)) {
