@@ -52,6 +52,12 @@ class SdkRestRequestTest {
     }
 
     @Test
+    void aNullMemberIsLeftOutOfAJsonBody() {
+        assertEquals("{\"name\":\"a\"}",
+                text(request("apigateway", "createRestApi", "{\"Name\":\"a\",\"Description\":null}")));
+    }
+
+    @Test
     void aRequestWithoutALabelIsRefused() {
         IllegalArgumentException missing = assertThrows(IllegalArgumentException.class,
                 () -> request("scheduler", "getSchedule", "{}"));
