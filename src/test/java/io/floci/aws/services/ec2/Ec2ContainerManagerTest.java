@@ -555,6 +555,24 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void aContainerThatDoesNotStartRunsTheFailedStartHookOnceTheInstanceIsStopped() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        when(dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenThrow(new IllegalStateException("daemon refused"));
+        Ec2ContainerManager manager = managerWith(mock(ContainerLifecycleManager.class), dockerClient,
+                mock(Ec2MetadataServer.class));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-start-refused");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        List<String> events = new CopyOnWriteArrayList<>();
+
+        manager.start(instance, () -> events.add("postStart"),
+                () -> events.add("failed while " + instance.getState().getName()));
+
+        awaitUntil(() -> !events.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of("failed while stopped"), events);
+    }
+
+    @Test
     void startRegistersTheNewBridgeAddressDockerHandsOutOnRestart() throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
