@@ -1740,6 +1740,7 @@ public class Ec2QueryHandler {
 
     private Response handleStopInstances(MultivaluedMap<String, String> p, String region) {
         List<String> ids = getList(p, "InstanceId");
+        Ec2Service.requireWellFormedInstanceIds(ids);
         List<Map<String, String>> changes = service.stopInstances(region, ids, dryRun(p));
         return xmlResponse(buildInstanceStateChangeXml("StopInstancesResponse", changes));
     }
@@ -1957,7 +1958,13 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination", "You can specify only one attribute at a time.",
                     400);
         }
+        // A dry run naming an instance is answered before the instance is looked up, as AWS answers one naming an
+        // instance that doesn't exist, or changing the type of a running one (measured). One naming no instance, or
+        // changing block device mappings, still runs the checks first (not measured).
         boolean dryRun = dryRun(p);
+        if (dryRun && instanceId != null && !instanceId.isBlank() && blockDeviceMappings.isEmpty()) {
+            throw Ec2Service.dryRunOperation();
+        }
         if (dryRun || !blockDeviceMappings.isEmpty()) {
             service.checkInstanceAttributeChange(region, instanceId, userDataEncoded != null, attrName, groupIds);
             if (!blockDeviceMappings.isEmpty()) {
