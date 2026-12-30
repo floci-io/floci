@@ -434,7 +434,7 @@ public class DocDbService {
             return subnetGroupZones(rdsService.getDbSubnetGroup(name, region), region);
         } catch (AwsException e) {
             LOG.debugv("Subnet group {0} of a DocDB cluster cannot be read ({1}); its zones are taken as the "
-                    + "region's", name, e.getErrorCode());
+                    + "region''s", name, e.getErrorCode());
             return Ec2Service.modelledAvailabilityZones(region);
         }
     }

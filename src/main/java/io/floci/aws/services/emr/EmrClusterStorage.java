@@ -2815,7 +2815,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
                 if (!copied) {
                     LOG.infov("The image the bootstrap actions of EMR cluster {0} left holds no {1}, which its"
-                            + " password authenticator names: {2}'s own image may", clusterId, file,
+                            + " password authenticator names: {2}''s own image may", clusterId, file,
                             engine.application());
                 }
             }

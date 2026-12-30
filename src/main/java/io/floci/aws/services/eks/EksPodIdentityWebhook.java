@@ -393,7 +393,7 @@ public class EksPodIdentityWebhook {
             try {
                 readKnownAccounts();
             } catch (RuntimeException e) {
-                LOG.warnv(e, "EKS pod-identity-webhook: could not read the clusters'' service accounts again");
+                LOG.warnv(e, "EKS pod-identity-webhook: could not read the clusters' service accounts again");
             }
         }, SERVICE_ACCOUNT_REFRESH.toSeconds(), SERVICE_ACCOUNT_REFRESH.toSeconds(), TimeUnit.SECONDS);
     }

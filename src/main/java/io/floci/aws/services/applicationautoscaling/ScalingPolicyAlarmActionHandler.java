@@ -191,7 +191,7 @@ public class ScalingPolicyAlarmActionHandler implements AlarmActionHandler {
 
         int cooldown = cooldownSeconds(policy, isScaleOutAction);
         if (!adjuster.setCapacityForPolicy(target.getResourceId(), newCapacity, cooldown, region)) {
-            LOG.debugv("Policy {0} changed nothing on {1}: its resource's own service held it back",
+            LOG.debugv("Policy {0} changed nothing on {1}: its resource''s own service held it back",
                     policy.getPolicyName(), target.getResourceId());
             return;
         }
