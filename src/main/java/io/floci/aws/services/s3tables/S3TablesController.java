@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -53,10 +54,17 @@ public class S3TablesController {
 
     @GET
     @Path("/buckets")
-    public Response listTableBuckets(@Context HttpHeaders headers, @QueryParam("prefix") String prefix) {
-        List<Map<String, Object>> buckets = service.listTableBuckets(prefix, region(headers)).stream()
-                .map(this::bucketRepresentation).toList();
-        return Response.ok(Map.of("tableBuckets", buckets)).build();
+    public Response listTableBuckets(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                     @QueryParam("prefix") String prefix) {
+        PaginatedResult<TableBucket> page = service.listTableBuckets(prefix,
+                Pagination.parseQueryMaxResults(uriInfo, "maxBuckets", "maxBuckets", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                region(headers));
+        List<Map<String, Object>> buckets = page.items().stream().map(this::bucketRepresentation).toList();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("tableBuckets", buckets);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @GET
@@ -179,12 +187,20 @@ public class S3TablesController {
 
     @GET
     @Path("/namespaces/{tableBucketARN}")
-    public Response listNamespaces(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+    public Response listNamespaces(@Context HttpHeaders headers, @Context UriInfo uriInfo,
+                                   @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                    @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
-        List<Map<String, Object>> namespaces = service.listNamespaces(arn, prefix, region(headers)).stream()
+        PaginatedResult<Namespace> page = service.listNamespaces(arn, prefix,
+                Pagination.parseQueryMaxResults(uriInfo, "maxNamespaces", "maxNamespaces", "BadRequestException"),
+                Pagination.rawQueryToken(uriInfo, "continuationToken"),
+                region(headers));
+        List<Map<String, Object>> namespaces = page.items().stream()
                 .map(namespace -> namespaceSummary(arn, namespace)).toList();
-        return Response.ok(Map.of("namespaces", namespaces)).build();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("namespaces", namespaces);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @GET
