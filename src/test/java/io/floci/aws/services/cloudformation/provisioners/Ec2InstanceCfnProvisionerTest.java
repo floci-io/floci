@@ -148,18 +148,80 @@ class Ec2InstanceCfnProvisionerTest {
 
     @ParameterizedTest
     @CsvSource({
-            "'\"SubnetId\":\"subnet-1\"', subnet ID",
-            "'\"SecurityGroupIds\":[\"sg-1\"]', security groups"
+            "'\"SubnetId\":\"subnet-1\"', '\"NetworkInterfaceId\":\"eni-1\"', subnet ID",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"NetworkInterfaceId\":\"eni-1\"', security groups",
+            "'\"SecurityGroupIds\":[\"sg-1\"]', '\"GroupSet\":[\"sg-2\"]', security groups"
     })
-    void existingInterfaceConflictsWithInstancePlacement(String property, String name) {
+    void primaryInterfaceConflictsWithInstancePlacement(String property, String networkInterface, String name) {
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
-                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0","NetworkInterfaceId":"eni-1"}]}
-                """.formatted(property)), ctx()));
+                {"ImageId":"ami-1",%s,"NetworkInterfaces":[{"DeviceIndex":"0",%s}]}
+                """.formatted(property, networkInterface)), ctx()));
 
         assertEquals(400, error.getHttpStatus());
         assertEquals("InvalidParameterCombination", error.getErrorCode());
         assertEquals("Network interfaces and an instance-level " + name + " may not be specified on the same request",
                 error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "sg-own, , '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"SubnetId\":\"subnet-1\"}]', sg-own",
+            "sg-own, , '\"NetworkInterfaces\":[{\"DeviceIndex\":\"1\",\"GroupSet\":[\"sg-nic\"]}]', sg-own",
+            "sg-own, interface, , sg-own",
+            ", instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic",
+            "'', instance, '\"NetworkInterfaces\":[{\"DeviceIndex\":\"0\",\"GroupSet\":[\"sg-nic\"]}]', sg-nic"
+    })
+    void launchTakesTheGroupsThatDoNotConflict(String instanceGroup, String templateGroups, String interfaces,
+                                               String expected) throws Exception {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        stubLaunch(instance);
+        StringBuilder properties = new StringBuilder("{\"ImageId\":\"ami-1\"");
+        if (instanceGroup != null) {
+            properties.append(",\"SecurityGroupIds\":[\"").append(instanceGroup).append("\"]");
+        }
+        if (templateGroups != null) {
+            LaunchTemplateData data = templateVersion("lt-1", "1");
+            if (templateGroups.equals("interface")) {
+                LaunchTemplateData.NetworkInterface primary = new LaunchTemplateData.NetworkInterface();
+                primary.setDeviceIndex(0);
+                primary.setGroups(List.of("sg-template"));
+                data.setNetworkInterfaces(List.of(primary));
+            } else {
+                data.setSecurityGroupIds(List.of("sg-template"));
+            }
+            properties.append(",\"LaunchTemplate\":{\"LaunchTemplateId\":\"lt-1\",\"Version\":\"1\"}");
+        }
+        if (interfaces != null) {
+            properties.append(',').append(interfaces);
+        }
+
+        provisioner.provision(resource("Server"), props(properties.append('}').toString()), ctx());
+
+        verify(ec2).runInstances(anyString(), any(), anyString(), anyInt(), anyInt(), any(), eq(List.of(expected)),
+                any(), any(), anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                anyBoolean(), any(), any(), any(), anyBoolean(), any());
+    }
+
+    @Test
+    void conflictingGroupsFailAnUpdateOnlyWhenItLaunchesAReplacement() throws Exception {
+        Instance prior = stubLaunches("i-1").getFirst();
+        prior.setSecurityGroups(new ArrayList<>(List.of(new GroupIdentifier("sg-1", "own"))));
+        StackResource r = resource("Server");
+        r.setPhysicalId("i-1");
+        String template = """
+                {"ImageId":"%s","SecurityGroupIds":["sg-1"],
+                 "NetworkInterfaces":[{"DeviceIndex":"0","GroupSet":["sg-2"]}]}
+                """;
+
+        provisioner.provision(r, props(template.formatted("ami-1")), ctx("i-1"));
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props(template.formatted("ami-2")), ctx("i-1")));
+
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("i-1", r.getPhysicalId());
+        runInstancesWithAnyArguments(verify(ec2, never()));
+        verify(ec2, never()).terminateInstances(any(), any());
     }
 
     @Test
@@ -1799,6 +1861,12 @@ class Ec2InstanceCfnProvisionerTest {
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
+        });
+        when(engine.resolveStringList(any())).thenAnswer(inv -> {
+            List<String> values = new ArrayList<>();
+            inv.<JsonNode>getArgument(0).forEach(value -> values.add(JsonNodes.asText(value)));
+            values.removeIf(String::isBlank);
+            return values;
         });
         when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));

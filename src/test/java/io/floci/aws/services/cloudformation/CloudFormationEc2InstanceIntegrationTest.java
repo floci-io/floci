@@ -645,7 +645,7 @@ class CloudFormationEc2InstanceIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"inherit", "public", "override", "selected"})
+    @ValueSource(strings = {"inherit", "public", "override", "selected", "instanceGroups"})
     void instanceUsesPrimaryNetworkInterfacePlacementAndGroups(String scenario) {
         String name = "cfn-ec2-placement-" + Long.toString(System.nanoTime(), 36);
         String network = """
@@ -691,13 +691,54 @@ class CloudFormationEc2InstanceIntegrationTest {
                 String properties = switch (scenario) {
                     case "selected" -> ",\"NetworkInterfaces\":[{\"Fn::Select\":[1," + override + "]}]";
                     case "override" -> ",\"NetworkInterfaces\":" + override;
+                    case "instanceGroups" -> ",\"SecurityGroupIds\":[\"" + instanceGroup + "\"]";
                     default -> "";
                 };
+                boolean templatePlacement = !properties.contains("NetworkInterfaces");
                 assertInterfaceLaunch(cfn, client, name, interfaces, properties,
-                        properties.isEmpty() ? first : second, properties.isEmpty() ? templateGroup : instanceGroup,
-                        publicIp, properties.isEmpty() ? "10.81.1.50" : "10.81.2.51");
+                        templatePlacement ? first : second, properties.isEmpty() ? templateGroup : instanceGroup,
+                        publicIp, templatePlacement ? "10.81.1.50" : "10.81.2.51");
             } finally {
                 CfnStackWaits.deleteStack(cfn, networkName);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[\"%s\"]", "{\"Ref\":\"Groups\"}"})
+    void instanceGroupsBesideInterfaceGroupsRollTheStackBack(String instanceGroups) {
+        String name = "cfn-ec2-group-conflict-" + Long.toString(System.nanoTime(), 36);
+        String interfaceGroup = name + "-interface";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.of(REGION));
+             Ec2Client client = AwsTestClients.create(Ec2Client.builder(), "test", Region.of(REGION))) {
+            String groupId = client.createSecurityGroup(r -> r.groupName(name).description(name)).groupId();
+            try {
+                String template = """
+                        {"Parameters":{"Groups":{"Type":"List<AWS::EC2::SecurityGroup::Id>","Default":"%s"}},
+                         "Resources":{
+                          "InterfaceGroup":{"Type":"AWS::EC2::SecurityGroup","Properties":{
+                            "GroupName":"%s","GroupDescription":"Interface group"}},
+                          "Server":{"Type":"AWS::EC2::Instance","Properties":{
+                            "ImageId":"ami-12345678","Tags":[{"Key":"Name","Value":"%s"}],
+                            "SecurityGroupIds":%s,"NetworkInterfaces":[
+                              {"DeviceIndex":"0","GroupSet":[{"Fn::GetAtt":["InterfaceGroup","GroupId"]}]}]}}
+                        }}
+                        """.formatted(groupId, interfaceGroup, name, instanceGroups.formatted(groupId));
+                cfn.createStack(r -> r.stackName(name).templateBody(template));
+                try {
+                    CfnStackWaits.awaitStatus(cfn, name, "ROLLBACK_COMPLETE");
+                    String reason = CfnStackWaits.failedResourceReason(name, CFN_AUTH);
+                    assertTrue(reason.contains("Network interfaces and an instance-level security groups may not be "
+                            + "specified on the same request"), reason);
+                    assertTrue(client.describeInstances(r -> r.filters(f -> f.name("tag:Name")
+                            .values(name))).reservations().isEmpty());
+                    assertTrue(client.describeSecurityGroups(r -> r.filters(f -> f.name("group-name")
+                            .values(interfaceGroup))).securityGroups().isEmpty());
+                } finally {
+                    CfnStackWaits.deleteStack(cfn, name);
+                }
+            } finally {
+                client.deleteSecurityGroup(r -> r.groupId(groupId));
             }
         }
     }
