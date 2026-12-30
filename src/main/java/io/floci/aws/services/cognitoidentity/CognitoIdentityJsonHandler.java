@@ -53,7 +53,7 @@ public class CognitoIdentityJsonHandler {
 
             case "DeleteIdentityPool" -> {
                 cognitoIdentityService.deleteIdentityPool(text(request, "IdentityPoolId"), region);
-                yield Response.ok(objectMapper.createObjectNode()).build();
+                yield Response.ok().build();
             }
 
             case "ListIdentityPools" -> {
@@ -75,7 +75,7 @@ public class CognitoIdentityJsonHandler {
             case "SetIdentityPoolRoles" -> {
                 cognitoIdentityService.setIdentityPoolRoles(text(request, "IdentityPoolId"),
                         stringMap(request.get("Roles")), request.get("RoleMappings"), region);
-                yield Response.ok(objectMapper.createObjectNode()).build();
+                yield Response.ok().build();
             }
 
             case "GetIdentityPoolRoles" -> {
@@ -143,7 +143,8 @@ public class CognitoIdentityJsonHandler {
                 CognitoIdentityRequestShapes.check(action, request);
                 String identityPoolId = text(request, "IdentityPoolId");
                 CognitoIdentityService.IdentityPage page = cognitoIdentityService.listIdentities(identityPoolId,
-                        integer(request, "MaxResults"), text(request, "NextToken"), region);
+                        integer(request, "MaxResults"), text(request, "NextToken"),
+                        JsonNodes.asBoolean(request.path("HideDisabled"), false), region);
                 ObjectNode response = objectMapper.createObjectNode();
                 response.put("IdentityPoolId", identityPoolId);
                 ArrayNode identities = response.putArray("Identities");
@@ -160,6 +161,52 @@ public class CognitoIdentityJsonHandler {
                 ObjectNode response = objectMapper.createObjectNode();
                 response.putArray("UnprocessedIdentityIds");
                 yield Response.ok(response).build();
+            }
+
+            case "LookupDeveloperIdentity" -> {
+                ObjectNode lookup = objectMapper.createObjectNode();
+                // AWS reads an absent MaxResults as 0 and refuses it, though the model leaves it optional.
+                lookup.put("MaxResults", 0);
+                request.properties().stream().filter(member -> !member.getValue().isNull())
+                        .forEach(member -> lookup.set(member.getKey(), member.getValue()));
+                CognitoIdentityRequestShapes.check(action, lookup);
+                CognitoIdentityService.DeveloperUsers users = cognitoIdentityService.lookupDeveloperIdentity(
+                        text(lookup, "IdentityPoolId"), text(lookup, "IdentityId"),
+                        text(lookup, "DeveloperUserIdentifier"), integer(lookup, "MaxResults"),
+                        text(lookup, "NextToken"), region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", users.identityId());
+                ArrayNode identifiers = response.putArray("DeveloperUserIdentifierList");
+                users.developerUserIdentifiers().forEach(identifiers::add);
+                if (users.nextToken() != null) {
+                    response.put("NextToken", users.nextToken());
+                }
+                yield Response.ok(response).build();
+            }
+
+            case "MergeDeveloperIdentities" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("IdentityId", cognitoIdentityService.mergeDeveloperIdentities(
+                        text(request, "IdentityPoolId"), text(request, "DeveloperProviderName"),
+                        text(request, "SourceUserIdentifier"), text(request, "DestinationUserIdentifier"), region));
+                yield Response.ok(response).build();
+            }
+
+            case "UnlinkDeveloperIdentity" -> {
+                CognitoIdentityRequestShapes.check(action, request);
+                cognitoIdentityService.unlinkDeveloperIdentity(text(request, "IdentityId"),
+                        text(request, "IdentityPoolId"), text(request, "DeveloperProviderName"),
+                        text(request, "DeveloperUserIdentifier"), region);
+                yield Response.ok().build();
+            }
+
+            case "UnlinkIdentity" -> {
+                CognitoIdentityRequestShapes.checkUnlinkIdentity(request);
+                cognitoIdentityService.unlinkIdentity(text(request, "IdentityId"),
+                        strictStringMap(request.get("Logins"), "Logins"), stringList(request.get("LoginsToRemove")),
+                        region);
+                yield Response.ok().build();
             }
 
             case "GetOpenIdTokenForDeveloperIdentity" -> {

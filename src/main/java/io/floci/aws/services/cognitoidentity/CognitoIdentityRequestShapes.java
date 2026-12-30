@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RequestConstraintCheck.ViolationOrder;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.databind.JsonNode;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -17,11 +18,26 @@ final class CognitoIdentityRequestShapes {
             "aws/cognito-identity-request-shapes.json", "Cognito Identity request shapes",
             RequestConstraintCheck.standardMessages("ValidationException"), new ViolationOrder(false, false, false));
 
+    /** For {@code Logins}, whose tokens the model marks sensitive, so neither half of an entry is quoted back. */
+    private static final RequestConstraintCheck UNQUOTED =
+            CHECK.withCollectionForm(SmithyValidationErrors.Violations.WITHOUT_VALUES);
+
     private CognitoIdentityRequestShapes() {
     }
 
     static void check(String operation, JsonNode request) {
-        List<String> violations = CHECK.violations(operation, request);
+        refuse(CHECK.violations(operation, request));
+    }
+
+    static void checkUnlinkIdentity(JsonNode request) {
+        String operation = "UnlinkIdentity";
+        List<String> violations = new ArrayList<>(CHECK.violations(operation, List.of("IdentityId"), request));
+        violations.addAll(UNQUOTED.violations(operation, List.of("Logins"), request));
+        violations.addAll(CHECK.violations(operation, List.of("LoginsToRemove"), request));
+        refuse(violations);
+    }
+
+    private static void refuse(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

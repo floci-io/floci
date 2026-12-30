@@ -61,6 +61,8 @@ class CognitoIdentityServiceTest {
     private static final String IDENTITY = "us-east-1:00000000-0000-4000-8000-00000000000a";
     private static final String SIGNATURE = "c2lnbmF0dXJl";
     private static final String DEVELOPER = "login.example.com";
+    private static final String LOGINS_DONT_MATCH =
+            "Logins don't match. Please include at least one valid login for this identity or identity pool.";
 
     private final InMemoryStorage<String, IdentityPool> raw = new InMemoryStorage<>();
     private final CognitoService userPools = userPools();
@@ -143,16 +145,16 @@ class CognitoIdentityServiceTest {
         }
         service.getId(developerPool(), null, REGION);
 
-        CognitoIdentityService.IdentityPage first = service.listIdentities(poolId, 1, null, REGION);
+        CognitoIdentityService.IdentityPage first = service.listIdentities(poolId, 1, null, false, REGION);
         assertEquals(ids.subList(0, 1), ids(first));
         service.deleteIdentities(ids.subList(0, 1), REGION);
-        CognitoIdentityService.IdentityPage rest = service.listIdentities(poolId, 2, first.nextToken(), REGION);
+        CognitoIdentityService.IdentityPage rest = service.listIdentities(poolId, 2, first.nextToken(), false, REGION);
         assertEquals(ids.subList(1, 3), ids(rest));
         assertNull(rest.nextToken());
 
         String otherPool = developerPool();
         assertRefused("InvalidParameterException", "Invalid NextToken: " + first.nextToken(),
-                () -> service.listIdentities(otherPool, 1, first.nextToken(), REGION));
+                () -> service.listIdentities(otherPool, 1, first.nextToken(), false, REGION));
     }
 
     @Test
@@ -191,10 +193,10 @@ class CognitoIdentityServiceTest {
         PooledIdentity identity = service.describeIdentity(IDENTITY, REGION);
         assertEquals(List.of(NORTH, "retired.example.com"), identity.logins());
         assertEquals(Instant.parse("2026-12-27T10:00:00.123Z"), identity.creationDate());
-        assertEquals(List.of(identity), service.listIdentities(poolId, 60, null, REGION).identities());
+        assertEquals(List.of(identity), service.listIdentities(poolId, 60, null, false, REGION).identities());
 
         service.deleteIdentities(List.of(IDENTITY), REGION);
-        assertEquals(List.of(), service.listIdentities(poolId, 60, null, REGION).identities());
+        assertEquals(List.of(), service.listIdentities(poolId, 60, null, false, REGION).identities());
     }
 
     @Test
@@ -214,7 +216,291 @@ class CognitoIdentityServiceTest {
         assertEquals(List.of("host.example.com:8443/oidc"), service.describeIdentity(IDENTITY, REGION).logins());
         assertEquals(List.of("https://retired.example.com"), service.describeIdentity(retired, REGION).logins());
         assertEquals(Set.of(IDENTITY, retired),
-                Set.copyOf(ids(service.listIdentities(poolId, 60, null, REGION))));
+                Set.copyOf(ids(service.listIdentities(poolId, 60, null, false, REGION))));
+    }
+
+    @Test
+    void aMergeMovesTheLoginsToTheSourceUsersIdentityAndDisablesTheOther() {
+        String poolId = developerPool();
+        String left = signIn(poolId, null, "destination");
+        String kept = signIn(poolId, null, "source");
+        clock.advance(Duration.ofSeconds(5));
+
+        assertEquals(kept, merge(poolId, "source", "destination"));
+        assertEquals(kept, merge(poolId, "source", "destination"), "the two are one user already");
+
+        assertEquals(List.of(DEVELOPER, DEVELOPER), service.describeIdentity(kept, REGION).logins());
+        PooledIdentity disabled = service.describeIdentity(left, REGION);
+        assertEquals(List.of("DISABLED", REGION), disabled.logins());
+        assertEquals(disabled.creationDate().plusSeconds(5), disabled.lastModifiedDate());
+        assertEquals(List.of(kept), ids(service.listIdentities(poolId, 60, null, true, REGION)));
+        assertEquals(Set.of(kept, left), Set.copyOf(ids(service.listIdentities(poolId, 60, null, false, REGION))));
+        assertEquals(new CognitoIdentityService.DeveloperUsers(kept, List.of("destination", "source"), null),
+                lookup(poolId, kept, null, 60, null));
+        assertEquals(kept, signIn(poolId, left, "destination"), "the disabled identity leads to the one kept");
+        assertRefused("NotAuthorizedException", "You do not have access to this identity",
+                () -> lookup(poolId, left, null, 60, null));
+
+        service.unlinkDeveloperIdentity(kept, poolId, DEVELOPER, "destination", REGION);
+        assertEquals(List.of(DEVELOPER), service.describeIdentity(kept, REGION).logins());
+        assertEquals(kept, signIn(poolId, null, "source"));
+        assertNotEquals(kept, signIn(poolId, null, "destination"));
+    }
+
+    @Test
+    void aMergeRefusesUnknownUsersAnotherProviderAndTwoUsersOfOnePublicProvider() {
+        String poolId = mixedPool();
+        String ivy = signIn(poolId, service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "ivy")), REGION),
+                "ivy");
+        String jon = signIn(poolId, service.getId(poolId, Map.of(NORTH, idToken("us-east-1_north", "jon")), REGION),
+                "jon");
+
+        assertRefused("ResourceNotFoundException", "User 'ghost' not found.", () -> merge(poolId, "ghost", "ivy"));
+        assertRefused("ResourceNotFoundException", "User 'ghost' not found.", () -> merge(poolId, "ivy", "ghost"));
+        assertRefused("InvalidParameterException",
+                "This identity pool does not support the specified developer provider.",
+                () -> service.mergeDeveloperIdentities(poolId, "login.other.com", "ivy", "jon", REGION));
+        assertRefused("ResourceConflictException", "Cannot merge these identities.",
+                () -> merge(poolId, "ivy", "jon"));
+
+        assertEquals(ivy, lookup(poolId, null, "ivy", 60, null).identityId());
+        assertEquals(jon, lookup(poolId, null, "jon", 60, null).identityId());
+    }
+
+    @Test
+    void aMergeRefusesMoreThanTwentyLogins() {
+        String poolId = developerPool();
+        String first = signIn(poolId, null, "first");
+        for (int i = 1; i < 20; i++) {
+            signIn(poolId, first, "first" + i);
+        }
+        String second = signIn(poolId, null, "second");
+
+        assertRefused("InvalidParameterException", "The number of linked logins is limited to 20.",
+                () -> merge(poolId, "second", "first"));
+        assertEquals(second, signIn(poolId, null, "second"));
+    }
+
+    @Test
+    void aLookupResolvesAUserOrAnIdentityAndPagesItsUsers() {
+        String poolId = developerPool();
+        String identity = signIn(poolId, null, "b");
+        signIn(poolId, identity, "c");
+        signIn(poolId, identity, "a");
+        String other = signIn(poolId, null, "other");
+        String guest = service.getId(poolId, null, REGION);
+
+        assertEquals(new CognitoIdentityService.DeveloperUsers(identity, List.of("b"), null),
+                lookup(poolId, null, "b", 1, null));
+        assertEquals(List.of("b"), lookup(poolId, identity, "b", 1, null).developerUserIdentifiers());
+        CognitoIdentityService.DeveloperUsers first = lookup(poolId, identity, null, 2, null);
+        assertEquals(List.of("a", "b"), first.developerUserIdentifiers());
+        assertEquals(new CognitoIdentityService.DeveloperUsers(identity, List.of("c"), null),
+                lookup(poolId, identity, null, 2, first.nextToken()));
+
+        assertRefused("InvalidParameterException", "Invalid NextToken: " + first.nextToken(),
+                () -> lookup(poolId, other, null, 2, first.nextToken()));
+        assertRefused("InvalidParameterException",
+                "Please specify either an identity id or developer user identifier",
+                () -> lookup(poolId, null, null, 1, null));
+        assertRefused("ResourceConflictException", "The provided user identifier and identity id do not match.",
+                () -> lookup(poolId, other, "b", 1, null));
+        assertRefused("NotAuthorizedException", "You do not have access to this identity",
+                () -> lookup(poolId, null, "nobody", 1, null));
+        assertRefused("NotAuthorizedException", "You do not have access to this identity",
+                () -> lookup(poolId, guest, null, 1, null));
+        String otherPool = developerPool();
+        assertRefused("NotAuthorizedException", "You do not have access to this identity",
+                () -> lookup(otherPool, identity, null, 1, null));
+    }
+
+    @Test
+    void anUnlinkedDeveloperUserSignsInAsANewIdentity() {
+        String poolId = developerPool();
+        String old = signIn(poolId, null, "member");
+        String other = signIn(poolId, null, "other");
+
+        assertRefused("ResourceConflictException",
+                "The developer user identifier 'other' is already linked to another identity.",
+                () -> service.unlinkDeveloperIdentity(old, poolId, DEVELOPER, "other", REGION));
+        assertRefused("InvalidParameterException",
+                "This identity pool does not support the specified developer provider.",
+                () -> service.unlinkDeveloperIdentity(old, poolId, "login.other.com", "member", REGION));
+        String otherPool = developerPool();
+        assertRefused("NotAuthorizedException", "Access to Identity '" + old + "' is forbidden.",
+                () -> service.unlinkDeveloperIdentity(old, otherPool, DEVELOPER, "member", REGION));
+
+        service.unlinkDeveloperIdentity(old, poolId, DEVELOPER, "member", REGION);
+        PooledIdentity disabled = service.describeIdentity(old, REGION);
+        assertEquals(List.of("DISABLED"), disabled.logins());
+        clock.advance(Duration.ofSeconds(5));
+        service.unlinkDeveloperIdentity(old, poolId, DEVELOPER, "member", REGION);
+        assertEquals(disabled, service.describeIdentity(old, REGION), "a second unlink changes nothing");
+
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH, () -> signIn(poolId, old, "member"));
+        String renewed = signIn(poolId, null, "member");
+        assertNotEquals(old, renewed);
+        assertEquals(renewed, signIn(poolId, old, "member"));
+        assertEquals(other, signIn(poolId, null, "other"));
+    }
+
+    @Test
+    void anUnlinkedPublicLoginResolvesToANewIdentity() {
+        String poolId = mixedPool();
+        Map<String, String> ivy = Map.of(NORTH, idToken("us-east-1_north", "ivy"));
+        String old = service.getId(poolId, ivy, REGION);
+        signIn(poolId, old, "ivy");
+
+        service.unlinkIdentity(old, ivy, List.of("graph.facebook.com"), REGION);
+        assertEquals(List.of(NORTH, DEVELOPER), service.describeIdentity(old, REGION).logins());
+        service.unlinkIdentity(old, ivy, List.of("floci.test:4566/us-east-1_north"), REGION);
+        assertEquals(List.of(DEVELOPER), service.describeIdentity(old, REGION).logins());
+        assertEquals(old, signIn(poolId, null, "ivy"));
+
+        String renewed = service.getId(poolId, ivy, REGION);
+        assertNotEquals(old, renewed);
+        service.unlinkIdentity(renewed, ivy, List.of(NORTH), REGION);
+        assertEquals(List.of("DISABLED"), service.describeIdentity(renewed, REGION).logins());
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
+                () -> service.unlinkIdentity(renewed, ivy, List.of(NORTH), REGION));
+    }
+
+    @Test
+    void anUnlinkTakesALoginOfTheIdentityWithAPublicProvider() {
+        String poolId = mixedPool();
+        Map<String, String> ivy = Map.of(NORTH, idToken("us-east-1_north", "ivy"));
+        Map<String, String> jon = Map.of(NORTH, idToken("us-east-1_north", "jon"));
+        String identity = service.getId(poolId, ivy, REGION);
+        signIn(poolId, identity, "ivy");
+        service.getId(poolId, jon, REGION);
+        String guest = service.getId(poolId, null, REGION);
+
+        assertRefused("NotAuthorizedException", "Cannot unlink unauthenticated user.",
+                () -> service.unlinkIdentity(guest, ivy, List.of(NORTH), REGION));
+        assertRefused("NotAuthorizedException", "Access to Identity '" + identity + "' is forbidden.",
+                () -> service.unlinkIdentity(identity, Map.of(), List.of(), REGION));
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH,
+                () -> service.unlinkIdentity(identity, jon, List.of(NORTH), REGION));
+        assertRefused("NotAuthorizedException", "Invalid login token. Not a valid OpenId Connect identity token.",
+                () -> service.unlinkIdentity(identity, Map.of(NORTH, "bogus"), List.of(NORTH), REGION));
+        assertRefused("InvalidParameterException", "Please provide a valid public provider",
+                () -> service.unlinkIdentity(identity, Map.of(DEVELOPER, "ivy"), List.of(NORTH), REGION));
+        assertRefused("ResourceConflictException", "A login presented for identity '" + identity
+                        + "' is already linked to another identity.",
+                () -> service.unlinkIdentity(identity, Map.of(DEVELOPER, "ivy", NORTH,
+                        idToken("us-east-1_north", "jon")), List.of(NORTH), REGION));
+
+        assertEquals(List.of(NORTH, DEVELOPER), service.describeIdentity(identity, REGION).logins());
+        assertEquals(identity, service.getId(poolId, ivy, REGION));
+    }
+
+    @Test
+    void anUnlinkTakesNoDeveloperUserAsProofAndUnlinksNone() {
+        String poolId = mixedPool();
+        Map<String, String> ivy = Map.of(NORTH, idToken("us-east-1_north", "ivy"));
+        String identity = service.getId(poolId, ivy, REGION);
+        signIn(poolId, identity, "ivy");
+
+        assertRefused("NotAuthorizedException", LOGINS_DONT_MATCH, () -> service.unlinkIdentity(identity,
+                Map.of(DEVELOPER, "ivy", NORTH, idToken("us-east-1_north", "stranger")), List.of(NORTH), REGION));
+        service.unlinkIdentity(identity, ivy, List.of(DEVELOPER), REGION);
+
+        assertEquals(List.of(NORTH, DEVELOPER), service.describeIdentity(identity, REGION).logins());
+        assertEquals(identity, signIn(poolId, null, "ivy"));
+    }
+
+    @Test
+    void anUnlinkedSamlLoginResolvesToANewIdentity() {
+        String saml = "arn:aws:iam::" + ACCOUNT + ":saml-provider/corp";
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("saml");
+        spec.setAllowUnauthenticatedIdentities(false);
+        spec.setSamlProviderArns(new ArrayList<>(List.of(saml)));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        Map<String, String> assertion = Map.of(saml, "PHNhbWw+");
+        String old = service.getId(poolId, assertion, REGION);
+
+        service.unlinkIdentity(old, assertion, List.of(saml), REGION);
+
+        assertEquals(List.of("DISABLED"), service.describeIdentity(old, REGION).logins());
+        assertNotEquals(old, service.getId(poolId, assertion, REGION));
+    }
+
+    @Test
+    void anUnlinkAndAMergeFollowAUserPoolThePoolNamesAnotherWayNow() {
+        String issuerName = "floci.test:4566/us-east-1_north";
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("renamed");
+        spec.setAllowUnauthenticatedIdentities(false);
+        spec.setDeveloperProviderName(DEVELOPER);
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(issuerName, false))));
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String ivy = service.getId(poolId, Map.of(issuerName, idToken("us-east-1_north", "ivy")), REGION);
+        signIn(poolId, ivy, "ivy");
+        IdentityPool update = new IdentityPool();
+        update.setIdentityPoolId(poolId);
+        update.setIdentityPoolName("renamed");
+        update.setAllowUnauthenticatedIdentities(false);
+        update.setDeveloperProviderName(DEVELOPER);
+        update.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        service.updateIdentityPool(update, REGION);
+        Map<String, String> jon = Map.of(NORTH, idToken("us-east-1_north", "jon"));
+        String other = signIn(poolId, service.getId(poolId, jon, REGION), "jon");
+
+        assertRefused("ResourceConflictException", "Cannot merge these identities.",
+                () -> merge(poolId, "jon", "ivy"));
+        // The login of the same user under the new name, which is what a caller has to present now.
+        service.describeIdentityPool(poolId, REGION).getDeveloperIdentities().put(NORTH + ":ivy", ivy);
+        service.unlinkIdentity(ivy, Map.of(NORTH, idToken("us-east-1_north", "ivy")), List.of(NORTH), REGION);
+
+        assertEquals(List.of(DEVELOPER), service.describeIdentity(ivy, REGION).logins());
+        assertEquals(Set.of(DEVELOPER + ":ivy", DEVELOPER + ":jon", NORTH + ":jon"),
+                service.describeIdentityPool(poolId, REGION).getDeveloperIdentities().keySet());
+        assertEquals(other, signIn(poolId, null, "jon"));
+    }
+
+    @Test
+    void aDeveloperProviderNamedDisabledLeavesItsIdentitiesActive() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("named disabled");
+        spec.setAllowUnauthenticatedIdentities(false);
+        spec.setDeveloperProviderName("DISABLED");
+        String poolId = service.createIdentityPool(spec, REGION).getIdentityPoolId();
+        String identity = service.getOpenIdTokenForDeveloperIdentity(poolId, null, Map.of("DISABLED", "ivy"),
+                Map.of(), null, REGION).identityId();
+
+        assertEquals(List.of(identity), ids(service.listIdentities(poolId, 60, null, true, REGION)));
+        assertEquals(identity, service.getOpenIdTokenForDeveloperIdentity(poolId, identity, Map.of("DISABLED", "jon"),
+                Map.of(), null, REGION).identityId());
+        service.unlinkDeveloperIdentity(identity, poolId, "DISABLED", "ivy", REGION);
+        service.unlinkDeveloperIdentity(identity, poolId, "DISABLED", "jon", REGION);
+        assertEquals(List.of(), ids(service.listIdentities(poolId, 60, null, true, REGION)));
+    }
+
+    @Test
+    void anIdentityStoredBeforeOneCouldBeDisabledIsActive() {
+        PooledIdentity stored = JacksonConfig.jsonMapper().readValue("""
+                {"identityId": "%s", "identityPoolId": "p", "logins": ["%s"]}""".formatted(IDENTITY, DEVELOPER),
+                PooledIdentity.class);
+        assertEquals(false, stored.disabled());
+    }
+
+    private String merge(String poolId, String source, String destination) {
+        return service.mergeDeveloperIdentities(poolId, DEVELOPER, source, destination, REGION);
+    }
+
+    private CognitoIdentityService.DeveloperUsers lookup(String poolId, String identityId, String user,
+                                                         int maxResults, String nextToken) {
+        return service.lookupDeveloperIdentity(poolId, identityId, user, maxResults, nextToken, REGION);
+    }
+
+    private String mixedPool() {
+        IdentityPool spec = new IdentityPool();
+        spec.setIdentityPoolName("developer and user pool");
+        spec.setAllowUnauthenticatedIdentities(true);
+        spec.setDeveloperProviderName(DEVELOPER);
+        spec.setCognitoIdentityProviders(new ArrayList<>(List.of(provider(NORTH, false))));
+        return service.createIdentityPool(spec, REGION).getIdentityPoolId();
     }
 
     private String developerPool() {

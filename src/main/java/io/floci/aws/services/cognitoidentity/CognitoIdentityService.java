@@ -53,6 +53,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -94,6 +95,9 @@ public class CognitoIdentityService implements StoredResourceArns {
     private static final String AWS_TAGS_CLAIM = "https://aws.amazon.com/tags";
     private static final int MAX_LIST_RESULTS = 60;
     private static final int MAX_LOGINS = 10;
+    private static final int MAX_LINKED_LOGINS = 20;
+    private static final String LOGINS_DONT_MATCH =
+            "Logins don't match. Please include at least one valid login for this identity or identity pool.";
     private static final int MAX_LOGIN_PROVIDER_LENGTH = 128;
     private static final int MAX_LOGIN_TOKEN_LENGTH = 50000;
     private static final List<String> LOGIN_PROVIDER_RULES =
@@ -362,11 +366,9 @@ public class CognitoIdentityService implements StoredResourceArns {
         }
         String developerProviderName = pool.getDeveloperProviderName();
         if (developerProviderName != null && presented.containsKey(developerProviderName)) {
-            throw new AwsException("InvalidParameterException", "Please provide a valid public provider", 400);
+            throw noPublicProvider();
         }
-        presented.forEach((provider, token) -> refusePresentedToken(pool, provider, token));
-        presented.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
-        presented.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
+        refuseLogins(pool, presented);
 
         // The identity the logins resolve to, with the unlinked ones linked to it, or a new identity holding them all.
         Map<String, String> linked = pool.getDeveloperIdentities();
@@ -428,8 +430,7 @@ public class CognitoIdentityService implements StoredResourceArns {
         loginKeys.values().forEach(loginKey -> linked.put(loginKey, identityId));
         Set<String> logins = new LinkedHashSet<>(identity.logins());
         logins.addAll(loginKeys.keySet());
-        identities.put(storageKey(region, identityId), new PooledIdentity(identityId, pool.getIdentityPoolId(),
-                identity.creationDate(), now(), List.copyOf(logins)));
+        identities.put(storageKey(region, identityId), identity.withLogins(List.copyOf(logins), now()));
         return true;
     }
 
@@ -452,9 +453,9 @@ public class CognitoIdentityService implements StoredResourceArns {
                 "Identity '" + identityId + "' not found.", 400));
     }
 
-    /** One page of the pool's identities, the newest first. */
+    /** One page of the pool's identities, the newest first, without the disabled ones when {@code hideDisabled}. */
     public synchronized IdentityPage listIdentities(String identityPoolId, int maxResults, String nextToken,
-                                                    String region) {
+                                                    boolean hideDisabled, String region) {
         IdentityPool pool = describeIdentityPool(identityPoolId, region);
         String scope = storageKey(region, identityPoolId);
         PooledIdentity last = nextToken == null ? null : lastListed(scope, nextToken);
@@ -463,23 +464,29 @@ public class CognitoIdentityService implements StoredResourceArns {
         linkedIdentities(pool, identityId -> !held.containsKey(identityId))
                 .forEach(identity -> held.put(identity.identityId(), identity));
         List<PooledIdentity> remaining = held.values().stream()
+                .filter(identity -> !hideDisabled || !identity.disabled())
                 .filter(identity -> last == null || NEWEST_FIRST.compare(identity, last) > 0)
                 .sorted(NEWEST_FIRST)
-                .limit(maxResults + 1L)
                 .toList();
+        Slice<PooledIdentity> page = slice(remaining, maxResults, scope,
+                end -> end.creationDate().toEpochMilli() + "|" + end.identityId());
+        return new IdentityPage(page.items(), page.nextToken());
+    }
+
+    /** The first {@code maxResults} of what is left to list, and the token of the rest, or null when that is all. */
+    private <T> Slice<T> slice(List<T> remaining, int maxResults, String scope, Function<T, String> cursor) {
         if (remaining.size() <= maxResults) {
-            return new IdentityPage(remaining, null);
+            return new Slice<>(remaining, null);
         }
-        PooledIdentity end = remaining.get(maxResults - 1);
-        return new IdentityPage(remaining.subList(0, maxResults),
-                identityMarkers.issue(scope, end.creationDate().toEpochMilli() + "|" + end.identityId()));
+        return new Slice<>(remaining.subList(0, maxResults),
+                identityMarkers.issue(scope, cursor.apply(remaining.get(maxResults - 1))));
     }
 
     /** The position the page before ended on, which holds even once that identity is deleted. */
     private PooledIdentity lastListed(String scope, String nextToken) {
         String cursor = identityMarkers.cursorOf(scope, nextToken);
         if (cursor == null) {
-            throw new AwsException("InvalidParameterException", "Invalid NextToken: " + nextToken, 400);
+            throw invalidNextToken(nextToken);
         }
         int separator = cursor.indexOf('|');
         Instant creationDate = Instant.ofEpochMilli(Long.parseLong(cursor.substring(0, separator)));
@@ -500,6 +507,249 @@ public class CognitoIdentityService implements StoredResourceArns {
                 identities.delete(storageKey(region, identityId));
             });
         }
+    }
+
+    private static AwsException invalidNextToken(String nextToken) {
+        return new AwsException("InvalidParameterException", "Invalid NextToken: " + nextToken, 400);
+    }
+
+    // ──────────────────────────── Links between logins and identities ────────────────────────────
+
+    /**
+     * The developer users of an identity, or the identity of a developer user, one of which the caller names. Given
+     * both, they must belong together.
+     */
+    public synchronized DeveloperUsers lookupDeveloperIdentity(String identityPoolId, String identityId,
+                                                               String developerUserIdentifier, int maxResults,
+                                                               String nextToken, String region) {
+        IdentityPool pool = describeIdentityPool(identityPoolId, region);
+        PooledIdentity identity = identityId == null ? null : describeIdentity(identityId, region);
+        if (identity != null && !identityPoolId.equals(identity.identityPoolId())) {
+            throw noAccessToIdentity();
+        }
+        if (identityId == null && developerUserIdentifier == null) {
+            throw new AwsException("InvalidParameterException",
+                    "Please specify either an identity id or developer user identifier", 400);
+        }
+        String owner = identityId;
+        List<String> users;
+        if (developerUserIdentifier == null) {
+            users = developerUsersOf(pool, identity);
+        } else {
+            owner = developerIdentity(pool, developerUserIdentifier);
+            if (identityId != null && !identityId.equals(owner)) {
+                throw new AwsException("ResourceConflictException",
+                        "The provided user identifier and identity id do not match.", 400);
+            }
+            users = owner == null ? List.of() : List.of(developerUserIdentifier);
+        }
+        if (users.isEmpty()) {
+            throw noAccessToIdentity();
+        }
+        String scope = storageKey(region, identityPoolId) + "/" + owner;
+        String last = nextToken == null ? null : identityMarkers.cursorOf(scope, nextToken);
+        if (nextToken != null && last == null) {
+            throw invalidNextToken(nextToken);
+        }
+        List<String> remaining = users.stream()
+                .filter(user -> last == null || user.compareTo(last) > 0)
+                .sorted()
+                .toList();
+        Slice<String> page = slice(remaining, maxResults, scope, Function.identity());
+        return new DeveloperUsers(owner, page.items(), page.nextToken());
+    }
+
+    /**
+     * Moves every login of the destination user's identity to the source user's and disables the identity they leave.
+     * AWS keeps the identity of the source, though its API reference reads the other way round.
+     */
+    public synchronized String mergeDeveloperIdentities(String identityPoolId, String developerProviderName,
+                                                        String sourceUserIdentifier,
+                                                        String destinationUserIdentifier, String region) {
+        IdentityPool pool = describeIdentityPool(identityPoolId, region);
+        refuseOtherDeveloperProvider(pool, developerProviderName);
+        String kept = requireDeveloperIdentity(pool, sourceUserIdentifier);
+        String left = requireDeveloperIdentity(pool, destinationUserIdentifier);
+        if (kept.equals(left)) {
+            return kept;
+        }
+        PooledIdentity keptIdentity = describeIdentity(kept, region);
+        PooledIdentity leftIdentity = describeIdentity(left, region);
+        Map<String, String> keptLogins = loginsOf(pool, keptIdentity);
+        Map<String, String> leftLogins = loginsOf(pool, leftIdentity);
+        if (leftLogins.values().stream().anyMatch(provider -> !provider.equals(developerProviderName)
+                && keptLogins.containsValue(provider))) {
+            throw new AwsException("ResourceConflictException", "Cannot merge these identities.", 400);
+        }
+        if (keptLogins.size() + leftLogins.size() > MAX_LINKED_LOGINS) {
+            throw new AwsException("InvalidParameterException",
+                    "The number of linked logins is limited to " + MAX_LINKED_LOGINS + ".", 400);
+        }
+        Instant now = now();
+        // The provider of the merged user is named again, even one the identity already has.
+        List<String> logins = new ArrayList<>(keptIdentity.logins());
+        logins.addAll(leftIdentity.logins());
+        leftLogins.keySet().forEach(loginKey -> pool.getDeveloperIdentities().put(loginKey, kept));
+        identities.put(storageKey(region, kept), keptIdentity.withLogins(logins, now));
+        identities.put(storageKey(region, left), leftIdentity.mergedAway(region, now));
+        pools.put(storageKey(region, identityPoolId), pool);
+        return kept;
+    }
+
+    /** Unlinks one developer user from its identity. One that no identity of the pool has is passed over, as on AWS. */
+    public synchronized void unlinkDeveloperIdentity(String identityId, String identityPoolId,
+                                                     String developerProviderName, String developerUserIdentifier,
+                                                     String region) {
+        PooledIdentity identity = describeIdentity(identityId, region);
+        IdentityPool pool = describeIdentityPool(identityPoolId, region);
+        refuseOtherDeveloperProvider(pool, developerProviderName);
+        if (!identityPoolId.equals(identity.identityPoolId())) {
+            throw forbiddenIdentity(identityId);
+        }
+        String owner = developerIdentity(pool, developerUserIdentifier);
+        if (owner == null) {
+            return;
+        }
+        if (!owner.equals(identityId)) {
+            throw new AwsException("ResourceConflictException", "The developer user identifier '"
+                    + developerUserIdentifier + "' is already linked to another identity.", 400);
+        }
+        pool.getDeveloperIdentities().remove(developerLoginKey(pool, developerUserIdentifier));
+        // A merged identity names the provider once for each user merged into it, and a linked one once for them all.
+        int left = developerUsersOf(pool, identity).size();
+        List<String> logins = new ArrayList<>(identity.logins());
+        while (logins.stream().filter(developerProviderName::equals).count() > left) {
+            logins.remove(developerProviderName);
+        }
+        storeUnlinked(pool, identity, logins, region);
+    }
+
+    /**
+     * Unlinks the logins of {@code providersToRemove} from an identity, for a caller who presents one of its logins
+     * with a public provider. A provider the identity has no login of is passed over, as on AWS.
+     */
+    public synchronized void unlinkIdentity(String identityId, Map<String, String> logins,
+                                            List<String> providersToRemove, String region) {
+        PooledIdentity identity = describeIdentity(identityId, region);
+        IdentityPool pool = describeIdentityPool(identity.identityPoolId(), region);
+        if (identity.logins().isEmpty()) {
+            throw new AwsException("NotAuthorizedException", "Cannot unlink unauthenticated user.", 400);
+        }
+        Map<String, String> presented = new TreeMap<>(logins);
+        refuseLogins(pool, presented);
+        if (presented.isEmpty()) {
+            throw forbiddenIdentity(identityId);
+        }
+        Map<String, String> linked = pool.getDeveloperIdentities();
+        Set<String> owners = new HashSet<>();
+        loginKeys(pool, presented).values().forEach(loginKey -> owners.add(linked.get(loginKey)));
+        if (!owners.contains(identityId)) {
+            throw new AwsException("NotAuthorizedException", LOGINS_DONT_MATCH, 400);
+        }
+        if (presented.keySet().stream().allMatch(provider -> provider.equals(pool.getDeveloperProviderName()))) {
+            throw noPublicProvider();
+        }
+        if (owners.stream().anyMatch(owner -> owner != null && !owner.equals(identityId))) {
+            throw new AwsException("ResourceConflictException", "A login presented for identity '" + identityId
+                    + "' is already linked to another identity.", 400);
+        }
+        // A developer user identifier is no secret, so one next to a public login proves nothing.
+        presented.keySet().removeIf(provider -> provider.equals(pool.getDeveloperProviderName()));
+        if (loginKeys(pool, presented).values().stream().map(linked::get).noneMatch(identityId::equals)) {
+            throw new AwsException("NotAuthorizedException", LOGINS_DONT_MATCH, 400);
+        }
+        Set<String> removed = new HashSet<>();
+        providersToRemove.forEach(provider -> removed.add(configuredProviderName(pool, provider)));
+        // Only UnlinkDeveloperIdentity, which needs AWS credentials, unlinks a developer user.
+        removed.remove(pool.getDeveloperProviderName());
+        List<String> kept = identity.logins().stream()
+                .filter(provider -> !removed.contains(configuredProviderName(pool, provider))).toList();
+        boolean unlinked = false;
+        for (Map.Entry<String, String> login : loginsOf(pool, identity).entrySet()) {
+            if (removed.contains(login.getValue())) {
+                linked.remove(login.getKey());
+                unlinked = true;
+            }
+        }
+        if (unlinked || kept.size() < identity.logins().size()) {
+            storeUnlinked(pool, identity, kept, region);
+        }
+    }
+
+    /** Stores what an unlink left, an identity with no login being disabled. */
+    private void storeUnlinked(IdentityPool pool, PooledIdentity identity, List<String> logins, String region) {
+        identities.put(storageKey(region, identity.identityId()),
+                logins.isEmpty() ? identity.unlinked(now()) : identity.withLogins(logins, now()));
+        pools.put(storageKey(region, pool.getIdentityPoolId()), pool);
+    }
+
+    /**
+     * The logins linked to an identity: the provider of each, by its key. The identity names the providers its logins
+     * were linked under, which the pool may have dropped or spelled another way since.
+     */
+    private Map<String, String> loginsOf(IdentityPool pool, PooledIdentity identity) {
+        Set<String> providers = providersOf(pool);
+        providers.addAll(identity.logins());
+        Map<String, String> logins = new LinkedHashMap<>();
+        pool.getDeveloperIdentities().forEach((loginKey, owner) -> {
+            if (owner.equals(identity.identityId())) {
+                logins.put(loginKey, configuredProviderName(pool, providerOf(providers, loginKey)));
+            }
+        });
+        return logins;
+    }
+
+    private List<String> developerUsersOf(IdentityPool pool, PooledIdentity identity) {
+        String developerProviderName = pool.getDeveloperProviderName();
+        return loginsOf(pool, identity).entrySet().stream()
+                .filter(login -> login.getValue().equals(developerProviderName))
+                .map(login -> login.getKey().substring(developerProviderName.length() + 1))
+                .toList();
+    }
+
+    /** The identity a developer user of the pool is linked to, or null. */
+    private static String developerIdentity(IdentityPool pool, String developerUserIdentifier) {
+        return pool.getDeveloperIdentities().get(developerLoginKey(pool, developerUserIdentifier));
+    }
+
+    private static String developerLoginKey(IdentityPool pool, String developerUserIdentifier) {
+        return pool.getDeveloperProviderName() + ":" + developerUserIdentifier;
+    }
+
+    private static String requireDeveloperIdentity(IdentityPool pool, String developerUserIdentifier) {
+        String identityId = developerIdentity(pool, developerUserIdentifier);
+        if (identityId == null) {
+            throw new AwsException("ResourceNotFoundException", "User '" + developerUserIdentifier + "' not found.",
+                    400);
+        }
+        return identityId;
+    }
+
+    private static void refuseOtherDeveloperProvider(IdentityPool pool, String developerProviderName) {
+        if (!developerProviderName.equals(pool.getDeveloperProviderName())) {
+            throw new AwsException("InvalidParameterException",
+                    "This identity pool does not support the specified developer provider.", 400);
+        }
+    }
+
+    private static AwsException noAccessToIdentity() {
+        return new AwsException("NotAuthorizedException", "You do not have access to this identity", 400);
+    }
+
+    private static AwsException forbiddenIdentity(String identityId) {
+        return new AwsException("NotAuthorizedException", "Access to Identity '" + identityId + "' is forbidden.",
+                400);
+    }
+
+    private static AwsException noPublicProvider() {
+        return new AwsException("InvalidParameterException", "Please provide a valid public provider", 400);
+    }
+
+    /** Refuses logins whose tokens their providers do not stand behind, or whose providers the pool does not take. */
+    private void refuseLogins(IdentityPool pool, Map<String, String> logins) {
+        logins.forEach((provider, token) -> refusePresentedToken(pool, provider, token));
+        logins.forEach((provider, token) -> refuseUntrustedProvider(pool, provider, token));
+        logins.forEach((provider, token) -> refuseInactiveToken(pool, provider, token));
     }
 
     private Optional<PooledIdentity> findIdentity(String identityId, String region) {
@@ -543,6 +793,7 @@ public class CognitoIdentityService implements StoredResourceArns {
     private static Set<String> providersOf(IdentityPool pool) {
         Set<String> providers = new HashSet<>(pool.getSupportedLoginProviders().keySet());
         providers.addAll(openIdConnectProviderUrls(pool));
+        providers.addAll(pool.getSamlProviderArns());
         pool.getCognitoIdentityProviders().forEach(provider -> providers.add(provider.getProviderName()));
         if (pool.getDeveloperProviderName() != null) {
             providers.add(pool.getDeveloperProviderName());
@@ -786,17 +1037,24 @@ public class CognitoIdentityService implements StoredResourceArns {
         String identityId;
         boolean poolModified = false;
         if (requestedIdentityId != null) {
-            if (findIdentity(requestedIdentityId, region)
-                    .filter(identity -> identityPoolId.equals(identity.identityPoolId())).isEmpty()) {
-                throw new AwsException("ResourceNotFoundException",
-                        "Identity '" + requestedIdentityId + "' not found.", 400);
+            PooledIdentity requested = findIdentity(requestedIdentityId, region)
+                    .filter(identity -> identityPoolId.equals(identity.identityPoolId()))
+                    .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                            "Identity '" + requestedIdentityId + "' not found.", 400));
+            if (requested.disabled()) {
+                // A disabled identity takes no login, so its name leads to the identity the user has now.
+                if (existingIdentityId == null) {
+                    throw new AwsException("NotAuthorizedException", LOGINS_DONT_MATCH, 400);
+                }
+                identityId = existingIdentityId;
+            } else {
+                if (existingIdentityId != null && !existingIdentityId.equals(requestedIdentityId)) {
+                    throw new AwsException("DeveloperUserAlreadyRegisteredException",
+                            "Developer user identifier '" + developerUserIdentifier
+                                    + "' is already registered with another identity.", 400);
+                }
+                identityId = requestedIdentityId;
             }
-            if (existingIdentityId != null && !existingIdentityId.equals(requestedIdentityId)) {
-                throw new AwsException("DeveloperUserAlreadyRegisteredException",
-                        "Developer user identifier '" + developerUserIdentifier
-                                + "' is already registered with another identity.", 400);
-            }
-            identityId = requestedIdentityId;
         } else {
             identityId = existingIdentityId;
         }
@@ -941,7 +1199,12 @@ public class CognitoIdentityService implements StoredResourceArns {
     /** One page of {@code ListIdentityPools} results plus the token for the page after it. */
     public record Page(List<IdentityPool> identityPools, String nextToken) {}
 
+    private record Slice<T>(List<T> items, String nextToken) {}
+
     public record IdentityPage(List<PooledIdentity> identities, String nextToken) {}
+
+    /** One page of {@code LookupDeveloperIdentity}: an identity and the developer users linked to it. */
+    public record DeveloperUsers(String identityId, List<String> developerUserIdentifiers, String nextToken) {}
 
     /** Result of {@code GetOpenIdTokenForDeveloperIdentity}: the resolved identity id and signed OIDC JWT. */
     public record DeveloperOpenIdToken(String identityId, String token) {}

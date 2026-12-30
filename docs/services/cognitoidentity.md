@@ -5,7 +5,8 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane, its identities (`GetId`, `ListIdentities`) and developer-authenticated OpenID token issuance
+management plane, its identities (`GetId`, `ListIdentities`) with the logins linked to them, and
+developer-authenticated OpenID token issuance
 (`GetOpenIdTokenForDeveloperIdentity`).
 
 ## Supported Actions
@@ -29,6 +30,10 @@ management plane, its identities (`GetId`, `ListIdentities`) and developer-authe
 | `DescribeIdentity` | Read an identity: its dates and the providers it has a login of |
 | `ListIdentities` | Page through the identities of a pool, newest first |
 | `DeleteIdentities` | Delete up to 60 identities and their logins |
+| `LookupDeveloperIdentity` | Page through the developer users of an identity, or find the identity of one |
+| `MergeDeveloperIdentities` | Move the logins of one developer user's identity to another's and disable it |
+| `UnlinkDeveloperIdentity` | Unlink a developer user from its identity |
+| `UnlinkIdentity` | Unlink the logins of public providers from an identity |
 | `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
 <!-- floci:actions:end -->
 
@@ -90,24 +95,41 @@ a new token to a new one.
 
 `ListIdentities` returns the pool's identities, guests included, newest first. `Logins` names
 the providers an identity has a login of and is left out for a guest. Reading an identity
-changes nothing, and linking a login to it moves `LastModifiedDate`. No identity is ever
-disabled, since `UnlinkIdentity` and `MergeDeveloperIdentities` are not served, so
-`HideDisabled` hides none. An identity an earlier Floci linked to a login is listed with its
-pool's creation date, because its own was not kept.
+changes nothing, and linking a login to it or unlinking one moves `LastModifiedDate`. An
+identity that has lost its last login is disabled: it is still described, with `DISABLED` in
+its `Logins`, and `HideDisabled` leaves it out. An identity an earlier Floci linked to a login
+is listed with its pool's creation date, because its own was not kept.
 
 `DeleteIdentities` also forgets the identities' logins, so the next `GetId` with one of them
 mints a new identity. Ids no identity has are passed over and `UnprocessedIdentityIds` is
 empty, as on AWS. An id given twice fails with `InvalidParameterException`.
 
+`LookupDeveloperIdentity` returns the developer users of an identity, or the identity of a
+developer user. As on AWS, a call without `MaxResults` fails with `ValidationException`, and an
+identity with no developer user, or a user no identity has, with `NotAuthorizedException`.
+
+`MergeDeveloperIdentities` moves the logins of the destination user's identity to the source
+user's, which is the one AWS keeps, and disables the other. It refuses two identities with users
+of one public provider (`ResourceConflictException`) and more than 20 logins together
+(`InvalidParameterException`).
+
+`UnlinkDeveloperIdentity` unlinks one developer user, and `UnlinkIdentity` the logins of the
+providers in `LoginsToRemove`, for a caller who presents a login of the identity, with the same
+token checks as `GetId`. That login must be one of a public provider, and a developer provider in
+`LoginsToRemove` is passed over: only `UnlinkDeveloperIdentity`, which takes AWS credentials,
+unlinks a developer user. The next sign-in with an unlinked login makes a new identity. A user or
+a provider that is not linked is passed over. `GetOpenIdTokenForDeveloperIdentity` with the
+`IdentityId` of a disabled identity answers for the identity its user has now, or fails with
+`NotAuthorizedException` when it has none.
+
 ## Not implemented
 
-The remaining identity and credential-vending operations are absent and return
+The remaining credential-vending operations are absent and return
 `UnknownOperationException`:
 
-`GetCredentialsForIdentity`, `GetOpenIdToken`, `UnlinkIdentity`,
-`UnlinkDeveloperIdentity`, `LookupDeveloperIdentity`, `MergeDeveloperIdentities`.
+`GetCredentialsForIdentity` and `GetOpenIdToken`.
 
-`GetCredentialsForIdentity` and `GetOpenIdToken` mint real STS session credentials and signed
+They mint real STS session credentials and signed
 OIDC tokens against a pool's configured providers, so an identity id from `GetId` cannot be
 exchanged for either yet.
 
