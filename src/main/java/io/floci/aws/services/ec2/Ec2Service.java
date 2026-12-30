@@ -310,6 +310,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "ecs-telemetry", "ecs-t",
             "data.iot", "",
             "dynamodb", "");
+    /**
+     * Services with no endpoint on the partition's plain DNS suffix, by the token in the endpoint
+     * service name: AWS serves them on the dual-stack suffix alone, such as
+     * {@code eks-auth.<region>.api.aws}.
+     */
+    private static final Set<String> DUAL_STACK_ONLY_SERVICES = Set.of("eks-auth");
     // A first launch may need to pull a large AMI-backed image. Keep a finite CloudFormation
     // bound, but allow enough time for that legitimate cold-start path before cancellation.
     private static final Duration CONTAINER_LAUNCH_TIMEOUT = Duration.ofMinutes(5);
@@ -10791,13 +10797,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * The private DNS name of the interface endpoints of an AWS service, such as
      * {@code api.ecr.<region>.amazonaws.com} for {@code com.amazonaws.<region>.ecr.api}, or null for
-     * the services AWS serves no private name for. DescribeVpcEndpoints reports it as the private
+     * the services AWS serves no private name for. The suffix is the one the service's own endpoint
+     * is on ({@link #DUAL_STACK_ONLY_SERVICES}). DescribeVpcEndpoints reports it as the private
      * DnsEntry and DescribeVpcEndpointServices as the service's PrivateDnsName, so both agree.
      */
     static String awsServicePrivateDnsName(String serviceName, String region) {
         String serviceToken = endpointServiceToken(serviceName, region);
         String privateName = PRIVATE_DNS_NAMES.getOrDefault(serviceToken, serviceToken);
-        return privateName.isEmpty() ? null : privateName + "." + region + "." + AwsRegions.dnsSuffixFor(region);
+        if (privateName.isEmpty()) {
+            return null;
+        }
+        AwsPartition partition = AwsPartitions.forRegionOrCommercial(region);
+        String dnsSuffix = DUAL_STACK_ONLY_SERVICES.contains(serviceToken)
+                ? partition.dualStackDnsSuffix() : partition.dnsSuffix();
+        return privateName + "." + region + "." + dnsSuffix;
     }
 
     private static String endpointDnsDiscriminator(String endpointId) {
