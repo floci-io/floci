@@ -166,7 +166,7 @@ class Ec2DescribeNetworkInterfaceAttributeIntegrationTest {
                     r -> r.networkInterfaceId(unknown).attribute("description").dryRun(true)));
             assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
             Ec2Exception malformed = assertThrows(Ec2Exception.class, () -> attribute(client, "bad", "description"));
-            assertEquals("InvalidNetworkInterfaceID.Malformed", malformed.awsErrorDetails().errorCode());
+            assertEquals("InvalidNetworkInterfaceId.Malformed", malformed.awsErrorDetails().errorCode());
             Ec2Exception absent = assertThrows(Ec2Exception.class, () -> attribute(client, unknown, "description"));
             assertEquals("InvalidNetworkInterfaceID.NotFound", absent.awsErrorDetails().errorCode());
         }
