@@ -12,6 +12,7 @@ import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SentRequest;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StoredResourceArnsByNamespace;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -44,7 +45,7 @@ public class ResourceArnBuilder {
      * constructed by the enforcement filter, which the services themselves do not depend on, and a direct injection
      * would close that loop.
      */
-    private final Instance<StoredResourceArns> storedResourceArns;
+    private final StoredResourceArnsByNamespace arnProviders;
     /**
      * Looked up lazily as well, to read a path's labels as the namespace's handlers read them where the router's
      * normalized path gives them otherwise (an S3 key's own slashes).
@@ -55,7 +56,7 @@ public class ResourceArnBuilder {
     public ResourceArnBuilder(ObjectMapper objectMapper, Instance<StoredResourceArns> storedResourceArns,
                               Instance<RequestPathLabels> requestPathLabels) {
         this.objectMapper = objectMapper;
-        this.storedResourceArns = storedResourceArns;
+        this.arnProviders = new StoredResourceArnsByNamespace(storedResourceArns);
         this.requestPathLabels = requestPathLabels;
     }
 
@@ -281,15 +282,7 @@ public class ResourceArnBuilder {
      * serving none.
      */
     public StoredResourceArns storedResourceArns(String namespace) {
-        if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return null;
-        }
-        for (StoredResourceArns stored : storedResourceArns) {
-            if (namespace != null && namespace.equals(stored.namespace())) {
-                return stored;
-            }
-        }
-        return null;
+        return arnProviders.find(namespace);
     }
 
     /**

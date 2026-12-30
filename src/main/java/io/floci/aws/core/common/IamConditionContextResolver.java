@@ -139,7 +139,7 @@ public class IamConditionContextResolver {
     private final Instance<IamService> iamService;
     private final Instance<LambdaWebService> lambdaWebService;
     private final Instance<RequestConditionSpelling> requestConditionSpellings;
-    private final Instance<StoredResourceArns> storedResourceArns;
+    private final StoredResourceArnsByNamespace arnProviders;
     private final Instance<TaggingStoreTags> taggingStore;
     private final RequestContext requestContext;
     private final RegionResolver regionResolver;
@@ -191,7 +191,7 @@ public class IamConditionContextResolver {
         this.iamService = iamService;
         this.lambdaWebService = lambdaWebService;
         this.requestConditionSpellings = requestConditionSpellings;
-        this.storedResourceArns = storedResourceArns;
+        this.arnProviders = new StoredResourceArnsByNamespace(storedResourceArns);
         this.taggingStore = taggingStore;
         this.requestContext = requestContext;
         this.regionResolver = regionResolver;
@@ -220,7 +220,7 @@ public class IamConditionContextResolver {
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, List<String>> types = RequestResourceMembers.table().resourceTagKeys()
                 .getOrDefault(namespace, Map.of());
-        StoredResourceArns stored = types.isEmpty() ? null : storedResourceArns(namespace);
+        StoredResourceArns stored = types.isEmpty() ? null : arnProviders.find(namespace);
         if (stored == null) {
             return null;
         }
@@ -375,7 +375,7 @@ public class IamConditionContextResolver {
                 .filter(key -> key.key().startsWith(namespace + ":")).toList();
         Map<String, String> containers = containerKeys(resource);
         StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
-                ? null : storedResourceArns(namespace);
+                ? null : arnProviders.find(namespace);
         if (stored == null && containers.isEmpty()) {
             return null;
         }
@@ -583,7 +583,7 @@ public class IamConditionContextResolver {
         if (alike.isPresent() || splits.size() < 2) {
             return alike;
         }
-        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(arn).service());
+        StoredResourceArns stored = arnProviders.find(AwsArnUtils.parse(arn).service());
         if (stored == null) {
             return Optional.empty();
         }
@@ -720,7 +720,7 @@ public class IamConditionContextResolver {
         if (copies.isEmpty()) {
             return List.of(own);
         }
-        StoredResourceArns owner = storedResourceArns(arn.service());
+        StoredResourceArns owner = arnProviders.find(arn.service());
         // A set, as a service that keeps its own tags in the tagging store gives the same keys twice.
         Set<Map<String, List<String>>> contexts = new LinkedHashSet<>();
         contexts.add(own);
@@ -813,19 +813,6 @@ public class IamConditionContextResolver {
             }
         }
         return fittedType;
-    }
-
-    /** The registered finder of the namespace's stored resources; null when there is none. */
-    private StoredResourceArns storedResourceArns(String namespace) {
-        if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
-            return null;
-        }
-        for (StoredResourceArns stored : storedResourceArns) {
-            if (namespace.equals(stored.namespace())) {
-                return stored;
-            }
-        }
-        return null;
     }
 
     /**
@@ -1391,7 +1378,7 @@ public class IamConditionContextResolver {
         String region = requestRegion();
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
-                storedResourceArns(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
+                arnProviders.find(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
         // Another service's resource is found by that service in the request's account, as the request names it, and
         // the action's resource named by its ID is the one of that ID in the request's account.
         ValueArns found = new ValueArns((resource, value) -> foundArn(resource, value, region),
@@ -2032,8 +2019,8 @@ public class IamConditionContextResolver {
         String namespace = action.substring(0, action.indexOf(':'));
         return sentConditions(action, request,
                 resource -> RequestResources.resourceArns(action, resource, request,
-                        regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
-                new ValueArns((resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
+                        regionResolver.partitionForRegion(region), region, accountId, arnProviders.find(namespace)),
+                new ValueArns((resource, value) -> Optional.ofNullable(arnProviders.find(resource.namespace()))
                         .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
                                 region)),
                         idArns(region, accountId)),
@@ -2127,7 +2114,7 @@ public class IamConditionContextResolver {
         String where = region == null ? requestRegion() : region;
         BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> found = accountId == null
                 ? (resource, value) -> foundArn(resource, value, where)
-                : (resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace())).flatMap(stored ->
+                : (resource, value) -> Optional.ofNullable(arnProviders.find(resource.namespace())).flatMap(stored ->
                         stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId, where));
         Map<String, List<String>> held = new LinkedHashMap<>();
         conditions.forEach((key, values) -> {
@@ -2143,7 +2130,7 @@ public class IamConditionContextResolver {
 
     /** The ARN of the caller's resource of the type {@code resource} gives, its service finding it by {@code value}. */
     private Optional<String> foundArn(RequestConditionKeys.FoundResource resource, String value, String region) {
-        return Optional.ofNullable(storedResourceArns(resource.namespace()))
+        return Optional.ofNullable(arnProviders.find(resource.namespace()))
                 .flatMap(stored -> stored.findNamedByOtherService(resource.type(), value, region));
     }
 
@@ -3137,7 +3124,7 @@ public class IamConditionContextResolver {
         } else {
             inherited = new Inherited(RequestResources.inheritance(operation, ctx,
                     regionResolver.partitionForRegion(region), region, accountId,
-                    storedResourceArns(operation.substring(0, operation.indexOf(':')))).orElse(null));
+                    arnProviders.find(operation.substring(0, operation.indexOf(':')))).orElse(null));
             ctx.setProperty(property, inherited);
         }
         Map<String, List<String>> keys = inherited.inheritance() == null ? Map.of()
@@ -3174,7 +3161,7 @@ public class IamConditionContextResolver {
             String namespace = operation.substring(0, operation.indexOf(':'));
             Map<String, Map<String, List<String>>> keys = new LinkedHashMap<>();
             RequestResources.routed(operation, ctx, regionResolver.partitionForRegion(region), region, accountId,
-                            storedResourceArns(namespace), IamActionRegistry.pathLabels(namespace, ctx))
+                            arnProviders.find(namespace), IamActionRegistry.pathLabels(namespace, ctx))
                     .forEach(reached -> keys.put(reached.resource(), reached.keys()));
             routed = new Routed(Map.copyOf(keys));
             ctx.setProperty(property, routed);
@@ -3204,7 +3191,7 @@ public class IamConditionContextResolver {
         if (accessPoint == null) {
             return;
         }
-        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(accessPoint).service());
+        StoredResourceArns stored = arnProviders.find(AwsArnUtils.parse(accessPoint).service());
         Map<String, List<String>> keys = AccessPointRequests.keys(operation, accessPoint,
                 (arn, members) -> stored == null ? Map.of() : stored.recordedValues(arn, members),
                 member -> specifies(ctx, member));
@@ -3312,7 +3299,7 @@ public class IamConditionContextResolver {
                                                              Map<String, String> form,
                                                              List<Map<String, List<String>>> contexts) {
         return withMade(scope, action, resource, region, accountId, type -> {
-            StoredResourceArns stored = storedResourceArns("ec2");
+            StoredResourceArns stored = arnProviders.find("ec2");
             return stored == null ? List.of() : stored.made(action, type, form, region);
         }, contexts);
     }
