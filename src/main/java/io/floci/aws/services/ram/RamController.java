@@ -484,10 +484,19 @@ public class RamController {
         }
     }
 
-    /** The {@code [{"key": ..., "value": ...}]} tag list of a RAM request. */
+    /**
+     * The {@code [{"key": ..., "value": ...}]} tag list of a RAM request. Every tag must have a key; the
+     * value may be empty, and a missing or null value is empty.
+     */
     private static Map<String, String> tagMap(JsonNode node) {
         Map<String, String> tags = new LinkedHashMap<>();
-        node.forEach(tag -> tags.put(JsonNodes.asText(tag.path("key")), JsonNodes.asText(tag.path("value"))));
+        for (JsonNode tag : node) {
+            String key = JsonNodes.asText(tag.path("key"), "");
+            if (key.isEmpty()) {
+                throw new AwsException("InvalidParameterException", "Every tag must have a key.", 400);
+            }
+            tags.put(key, JsonNodes.asText(tag.path("value"), ""));
+        }
         return tags;
     }
 

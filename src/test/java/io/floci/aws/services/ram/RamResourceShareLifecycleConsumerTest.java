@@ -193,6 +193,49 @@ class RamResourceShareLifecycleConsumerTest {
     }
 
     @Test
+    void createResourceShare_withATagWithoutKey_returns400AndCreatesNothing() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                { "name": "lifecycle-keyless-tag", "tags": [{ "value": "prod" }] }
+                """)
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                { "resourceOwner": "SELF" }
+                """)
+        .when()
+            .post("/getresourceshares")
+        .then()
+            .statusCode(200)
+            .body("resourceShares.name", not(hasItem("lifecycle-keyless-tag")));
+    }
+
+    @Test
+    void createResourceShare_storesATagWithoutValueAsEmpty() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                { "name": "lifecycle-valueless-tag", "tags": [{ "key": "team" }, { "key": "owner", "value": null }] }
+                """)
+        .when()
+            .post("/createresourceshare")
+        .then()
+            .statusCode(200)
+            .body("resourceShare.tags.find { it.key == 'team' }.value", equalTo(""))
+            .body("resourceShare.tags.find { it.key == 'owner' }.value", equalTo(""));
+    }
+
+    @Test
     void tagThenUntagResource_addsAndRemovesTag() {
         String arn = createShare("lifecycle-tags");
 
