@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.KeyPair;
+import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.SpotPrice;
 import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.testing.Ec2ServiceFixtures;
@@ -76,6 +77,65 @@ class Ec2ServiceTimelineTest {
     }
 
     @Test
+    void aStopAndStartMovesTheLaunchTime() {
+        Instance instance = launch();
+        String id = instance.getInstanceId();
+
+        clock.advance(Duration.ofMinutes(5));
+        service.stopInstances(REGION, List.of(id));
+        assertEquals(START, described(id).getLaunchTime(), "a stopped instance still reports its last launch");
+
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+
+        assertEquals(START.plus(Duration.ofMinutes(10)), described(id).getLaunchTime());
+    }
+
+    @Test
+    void startingARunningInstanceKeepsItsLaunchTime() {
+        Instance instance = launch();
+        String id = instance.getInstanceId();
+        assertEquals("running", described(id).getState().getName());
+
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+
+        assertEquals(START, described(id).getLaunchTime());
+    }
+
+    @Test
+    void aStopAndStartKeepsTheAttachTimeOfTheInterfaceTheLaunchCreated() {
+        Instance instance = launch();
+        String id = instance.getInstanceId();
+        String attachedAtLaunch = attachTime(id);
+
+        clock.advance(Duration.ofMinutes(5));
+        service.stopInstances(REGION, List.of(id));
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+
+        assertEquals("2031-03-04T05:06:07.890Z", attachedAtLaunch);
+        assertEquals(attachedAtLaunch, attachTime(id));
+    }
+
+    @Test
+    void aStopAndStartKeepsTheAttachTimeAnInterfaceStoredWithoutOneReported() {
+        Instance instance = launch();
+        String id = instance.getInstanceId();
+        // As stored by a version that did not record the attach time, which then reads the launch time.
+        instance.getNetworkInterfaces().forEach(eni -> eni.setAttachTime(null));
+        assertEquals("2031-03-04T05:06:07.890Z", attachTime(id));
+
+        clock.advance(Duration.ofMinutes(5));
+        service.stopInstances(REGION, List.of(id));
+        clock.advance(Duration.ofMinutes(5));
+        service.startInstances(REGION, List.of(id));
+
+        assertEquals("2031-03-04T05:06:07.890Z", attachTime(id));
+        assertEquals(START.plus(Duration.ofMinutes(10)), described(id).getLaunchTime());
+    }
+
+    @Test
     void spotPriceHistoryStartingAfterNowIsEmptyAndStartingNowIsNot() {
         List<SpotPrice> future = spotPrices(START.plusMillis(1));
         assertThat(future, is(empty()));
@@ -110,6 +170,17 @@ class Ec2ServiceTimelineTest {
     private Instance launch() {
         return service.runInstances(REGION, "ami-test", "t3.micro", 1, 1, null, List.of(), null, null,
                 List.of(), null, null).getInstances().getFirst();
+    }
+
+    private Instance described(String instanceId) {
+        return service.describeInstances(REGION, List.of(instanceId), Map.of()).getFirst().getInstances().getFirst();
+    }
+
+    private String attachTime(String instanceId) {
+        List<NetworkInterface> interfaces = service.describeNetworkInterfaces(REGION, List.of(),
+                Map.of("attachment.instance-id", List.of(instanceId))).networkInterfaces();
+        assertEquals(1, interfaces.size());
+        return interfaces.getFirst().getAttachment().getAttachTime();
     }
 
     private List<String> describedIds(Instance instance) {

@@ -8163,6 +8163,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String id : instanceIds) {
             Instance inst = requireStartableInstance(region, id);
             InstanceState prev = inst.getState();
+            Instant prevLaunchTime = inst.getLaunchTime();
             // Takes back what this start changed; null when it found the instance neither stopped nor stopping.
             Runnable undoStart = null;
             synchronized (capacityReservationLock) {
@@ -8174,6 +8175,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     undoStart = () -> {
                         // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
                         if (inst.compareAndSetState(pending, prev)) {
+                            inst.setLaunchTime(prevLaunchTime);
                             inst.setStartBlockDevices(prevStartDevices);
                             inst.setStateReasonCode(prevReasonCode);
                             inst.setStateReasonMessage(prevReasonMessage);
@@ -8181,6 +8183,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         }
                     };
                     inst.setState(pending);
+                    // LaunchTime is the time of the last launch, which this start now is.
+                    keepAttachTimes(inst);
+                    inst.setLaunchTime(clock.instant());
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -8213,7 +8218,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     throw failure;
                 }
-                containerManager.start(inst, () -> restoreAttachedVolumesForInstance(region, inst));
+                // A container that does not start leaves the instance stopped, with the launch before this one.
+                Runnable restoreLaunchTime = undoStart == null ? null : () -> inst.setLaunchTime(prevLaunchTime);
+                containerManager.start(inst, () -> restoreAttachedVolumesForInstance(region, inst), restoreLaunchTime);
             }
             instances.put(key(region, id), inst);
             Map<String, String> entry = new LinkedHashMap<>();
@@ -8225,6 +8232,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             result.add(entry);
         }
         return result;
+    }
+
+    /**
+     * Stores the attach time on each interface that has none. Such an interface reports the launch time, which a
+     * start is about to move.
+     */
+    private static void keepAttachTimes(Instance instance) {
+        if (instance.getLaunchTime() == null || instance.getNetworkInterfaces() == null) {
+            return;
+        }
+        String attachedAt = ISO_FMT.format(instance.getLaunchTime());
+        for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+            if (eni.getAttachTime() == null) {
+                eni.setAttachTime(attachedAt);
+            }
+        }
     }
 
     /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
@@ -22463,7 +22486,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
-        if (inst.getLaunchTime() != null) {
+        // The interface was attached at the first launch; a later start moves only the launch time.
+        if (eni.getAttachTime() != null) {
+            att.setAttachTime(eni.getAttachTime());
+        } else if (inst.getLaunchTime() != null) {
             att.setAttachTime(ISO_FMT.format(inst.getLaunchTime()));
         }
         att.setDeleteOnTermination(eni.isDeleteOnTermination());
