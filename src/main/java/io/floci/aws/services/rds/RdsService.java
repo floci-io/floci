@@ -3822,10 +3822,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         String account = currentAccountId();
         String effectiveRegion = effectiveRegion(region);
-        String selector = names.getFirst();
-        String snapshotName = AwsArnUtils.isArnFor(selector, "rds")
-                ? AwsArnUtils.parse(selector).resource().substring(AwsArnUtils.parse(selector).resource().indexOf(':') + 1)
-                : selector;
         Optional<String> found = switch (type) {
             case "proxy" -> names.size() == 1
                     ? readScopedResource(proxies, account, effectiveRegion, names.getFirst()).map(DbProxy::getDbProxyArn)
@@ -3837,13 +3833,6 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     ? readScopedResource(proxyTargetGroups, account, effectiveRegion, names.getFirst())
                             .filter(group -> (names.size() == 1 ? "default" : names.get(1)).equals(group.getTargetGroupName()))
                             .map(DbProxyTargetGroup::getTargetGroupArn) : Optional.empty();
-            case "snapshot" -> names.size() == 1
-                    ? readScopedResource(clusterSnapshots, account, effectiveRegion, snapshotName)
-                            .map(DbClusterSnapshot::getDbClusterSnapshotArn)
-                            .or(() -> readScopedResource(snapshots, account, effectiveRegion, snapshotName)
-                                    .map(DbSnapshot::getDbSnapshotArn))
-                            .filter(value -> !AwsArnUtils.looksLikeArn(selector) || selector.equals(value))
-                    : Optional.empty();
             default -> Optional.empty();
         };
         return found.filter(value -> AwsArnUtils.isArnFor(value, "rds"))

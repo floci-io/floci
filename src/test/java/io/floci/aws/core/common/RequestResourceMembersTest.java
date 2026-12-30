@@ -1605,7 +1605,8 @@ class RequestResourceMembersTest {
                                     && (other.endpoint() == null || resource.endpoint() == null
                                     || other.endpoint().equals(resource.endpoint()))
                                     // The request is routed at the resource's route, or at none.
-                                    && (other.route() == null || other.route().equals(resource.route())))
+                                    && (other.route() == null || other.route().equals(resource.route()))
+                                    && !readAsAnother(other, resource, type))
                             .flatMap(other -> other == resource && !resource.oneOf().isEmpty()
                                     ? oneOfEach(format.format(), resource, account)
                                     : other == resource
@@ -1770,6 +1771,19 @@ class RequestResourceMembersTest {
         return other.arn() != null && !resource.fill().isEmpty()
                 && resource.fill().values().stream().allMatch(other.arn()::equals)
                 && type.equals(resource.arnOf().get(other.arn().path()));
+    }
+
+    /**
+     * Whether a resource its variables are filled for reads them from the member the other is read from as an ARN of
+     * the type the test gives, a type other than its own and not one whose ARN it fills its variables from
+     * ({@code arnOf}): that ARN names the other's resource alone (RestoreDBClusterFromSnapshot's
+     * {@code SnapshotIdentifier} given a DB snapshot's ARN names no DB cluster snapshot).
+     */
+    private static boolean readAsAnother(Resource resource, Resource other, String type) {
+        return other.arn() != null && resource.arn() == null && resource.find().isEmpty() && resource.path() == null
+                && resource.through() == null && resource.statement() == null && !resource.signer()
+                && !resource.used() && !resource.byDefault() && resource.fill().containsValue(other.arn())
+                && !resource.types().getFirst().equals(type) && !type.equals(resource.arnOf().get(other.arn().path()));
     }
 
     /**

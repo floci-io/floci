@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -36,6 +37,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RETRY_STATUSES = (429, 502, 503, 504)
 ATTEMPTS = 6
 WAIT_LIMIT_SECONDS = 120.0
+
+# The hosts GitHub serves a repository's API, its files and its archives from, and the variable naming a token a request
+# to one of them carries where it is set, as the CI job sets it to the job's own: GitHub refuses a request carrying
+# none past 60 an hour from one address ("HTTP Error 403: rate limit exceeded"), and a runner shares its address with
+# other jobs. The token goes to these hosts alone, over HTTPS, and never on to a page one of them redirects to.
+GITHUB_HOSTS = ("api.github.com", "raw.githubusercontent.com", "codeload.github.com")
+GITHUB_TOKEN_VARIABLE = "GITHUB_TOKEN"
 
 # The variable naming a directory in which the checks of one run keep the pages they read, so that one does not ask AWS
 # for a page another has read. The CI job sets it to a directory of its own. Unset, each page is asked for.
@@ -82,13 +90,19 @@ def _ask(url: str, agent: str, headers: dict[str, str] | None, attempts: int, re
          now: Callable[[], float] | None) -> bytes:
     """The page at `url`, asked for again within `attempts` tries and the bounds above, while `retry` says so for its
     failure. Any other failure is raised at once, and so is the last one once the tries or the bounds are spent. A
-    Retry-After is read for RETRY_STATUSES only; any other retried failure waits as the backoff says."""
+    Retry-After is read for RETRY_STATUSES only; any other retried failure waits as the backoff says. A request to one
+    of GITHUB_HOSTS carries the token GITHUB_TOKEN_VARIABLE names, where it is set and the request carries none."""
     opener = opener or urllib.request.urlopen
     sleep = sleep or time.sleep
     now = now or time.time
     waited = 0.0
     for attempt in range(1, attempts + 1):
         request = urllib.request.Request(url, headers={"User-Agent": agent, **(headers or {})})
+        token = os.environ.get(GITHUB_TOKEN_VARIABLE)
+        address = urllib.parse.urlsplit(url)
+        if token and address.scheme == "https" and address.hostname in GITHUB_HOSTS \
+                and not request.has_header("Authorization"):
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
         try:
             with opener(request, timeout=timeout) as response:
                 return response.read()

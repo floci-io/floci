@@ -40,10 +40,6 @@ public class RdsStoredResourceArns implements StoredResourceArns {
 
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
-        if ("snapshot".equals(type) && names.size() == 1) {
-            return documentDb.findStoredSnapshotArn(names.getFirst(), region)
-                    .or(() -> rds.findStoredArn(type, names, region));
-        }
         return rds.findStoredArn(type, names, region);
     }
 
