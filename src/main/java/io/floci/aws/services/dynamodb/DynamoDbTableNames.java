@@ -94,7 +94,6 @@ public final class DynamoDbTableNames {
 
     /** Checks the short name of a table call, which reports every problem of an empty name too. */
     public static void requireTableCallName(String input) {
-        requireInputLength(input);
         if (input != null && !AwsArnUtils.looksLikeArn(input)) {
             validateTableName(input);
         }

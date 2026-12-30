@@ -1,12 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
-import io.floci.aws.services.dynamodb.model.TableDefinition;
-import io.floci.aws.services.iam.CreatedServiceLinkedRoles;
-import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,9 +10,8 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static io.floci.aws.services.dynamodb.DynamoDbRefusals.tableCallMessageOf;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
 
 /** Answers of DynamoDB in us-east-1. */
 class DynamoDbTableCallMembersTest {
@@ -34,14 +27,6 @@ class DynamoDbTableCallMembersTest {
     private static final String BAD_MEMBERS = """
             "BillingMode": "X", "Limit": 0, "MaxResults": 1000, "IndexName": "a!", "ContributorInsightsAction": "X",
             "StreamArn": "x", "ReplicaUpdates": []""";
-
-    private final InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
-    private final RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
-    private final DynamoDbStreamService streams = new DynamoDbStreamService(MAPPER, tables);
-    private final DynamoDbService service = new DynamoDbService(tables, regions);
-    private final DynamoDbJsonHandler handler = new DynamoDbJsonHandler(new NativeDynamoDbBackend(
-            new NativeDynamoDbJsonHandler(service, streams, null, MAPPER), null, null, service, streams, null, MAPPER),
-            regions, mock(CreatedServiceLinkedRoles.class), mock(DynamoDbCallerAccess.class));
 
     @ParameterizedTest
     @ValueSource(strings = {"CreateTable", "DescribeTable", "DeleteTable", "UpdateTable", "DescribeTimeToLive",
@@ -69,8 +54,8 @@ class DynamoDbTableCallMembersTest {
         refusals.put(TABLE_ARN + "a!",
                 one(TABLE_ARN + "a!", "Table name of ARN must have length greater than or equal to 3"));
 
-        refusals.forEach((name, message) ->
-                assertRefused(operation, "{\"TableName\":\"" + name + "\"," + BAD_MEMBERS + "}", message));
+        refusals.forEach((name, message) -> assertEquals(message,
+                tableCallMessageOf(operation, "{\"TableName\":\"" + name + "\"," + BAD_MEMBERS + "}")));
     }
 
     @ParameterizedTest
@@ -91,8 +76,8 @@ class DynamoDbTableCallMembersTest {
             UpdateKinesisStreamingDestination   | The parameter 'TableName' is required but was not present in the request
             """)
     void aTableCallNeedsATableName(String operation, String message) {
-        assertRefused(operation, "{" + BAD_MEMBERS + "}", message);
-        assertRefused(operation, "{\"TableName\":null," + BAD_MEMBERS + "}", message);
+        assertEquals(message, tableCallMessageOf(operation, "{" + BAD_MEMBERS + "}"));
+        assertEquals(message, tableCallMessageOf(operation, "{\"TableName\":null," + BAD_MEMBERS + "}"));
     }
 
     @ParameterizedTest
@@ -110,18 +95,12 @@ class DynamoDbTableCallMembersTest {
             ObjectNode request = (ObjectNode) MAPPER.readTree(members.replace("\"ARN\"", "\"" + STREAM_ARN + "\"")
                     .replace("CONFIG", configuration).replace("\"P\"", "\"ApproximateCreationDateTimePrecision\""));
             request.put("TableName", "Missing");
-            assertRefused(operation + "KinesisStreamingDestination", request.toString(),
-                    message.replace("'config.", "'" + configuration.replaceFirst("^U", "u").replaceFirst("^E", "e") + "."));
+            assertEquals(message.replace("'config.", "'" + NativeDynamoDbJsonHandler.decapitalize(configuration) + "."),
+                    tableCallMessageOf(operation + "KinesisStreamingDestination", request.toString()), operation);
         }
     }
 
     private static String one(String name, String constraint) {
         return "1 validation error detected: Value '" + name + CONSTRAINT + constraint;
-    }
-
-    private void assertRefused(String operation, String body, String message) {
-        AwsException refused = assertThrows(AwsException.class,
-                () -> handler.handle(operation, MAPPER.readTree(body), "us-east-1"), operation + " " + body);
-        assertEquals(message, refused.getMessage(), operation);
     }
 }
