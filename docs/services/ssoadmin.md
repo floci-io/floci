@@ -127,8 +127,8 @@ A later assignment creates a role with a new suffix. A role is tracked by the na
 gives: IAM refuses the account any change to a role Identity Center made, as the
 [IAM](iam.md#iam-identity-center-roles) page sets out, so the role of that name is the one
 Identity Center made, and reprovisioning, the portal and cleanup all act on it. A role stored
-before IAM marked the roles Identity Center makes is marked at startup when a provisioning names
-its ARN, so assignments made before then keep issuing portal credentials.
+before IAM marked the roles Identity Center makes is marked at startup when a provisioning stored
+then names its ARN and role ID, so assignments made before then keep issuing portal credentials.
 
 The local access portal issues credentials for this role after checking the user's assignments.
 The role trusts Identity Center's SAML provider, `AWSSSO_<instance-id>_DO_NOT_DELETE`, for
