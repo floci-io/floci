@@ -116,9 +116,10 @@ A revision goes ACTIVE, then INACTIVE on `DeregisterTaskDefinition` (which stamp
 `deregisteredAt`), then `DELETE_IN_PROGRESS` on `DeleteTaskDefinitions` (which stamps
 `deleteRequestedAt`). Deleting a revision that has not been deregistered is refused, as is a
 reference that names only the family: `DeleteTaskDefinitions` takes a revision, at most 10 per
-call. A deleted revision is not dropped, because AWS keeps describing it and the tasks already on
-it keep running; it just cannot start anything new, so `RunTask`, `CreateService` and
-`UpdateService` refuse it.
+call. `DeregisterTaskDefinition` takes a revision as well: a family alone, or an ARN without its
+revision, is refused with `InvalidParameterException`. A deleted revision is not dropped, because
+AWS keeps describing it and the tasks already on it keep running; it just cannot start anything
+new, so `RunTask`, `CreateService` and `UpdateService` refuse it.
 
 `ListTaskDefinitions` lists only `ACTIVE` revisions unless another `status` is asked for, orders
 them lexicographically by family and then numerically by revision (`sort: DESC` reverses it, so
