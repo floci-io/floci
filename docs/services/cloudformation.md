@@ -1723,7 +1723,8 @@ When a second update fails too, `RollbackStack` goes back to the state from befo
 resource that both changed, and that the second did not return to its stable properties, cannot follow
 when its rollback needs the state Floci saved as it changed it: it is left `UPDATE_FAILED` and the stack
 settles in `UPDATE_ROLLBACK_FAILED`, where `ContinueUpdateRollback` can skip it. A change set created in
-`UPDATE_FAILED` lists what the new template changes, compared in the same way. Rolling back an
+`UPDATE_FAILED` lists what the new template changes, compared in the same way, and also a resource that
+the failed update did not get to and that still has what an earlier failed one gave it. Rolling back an
 update deletes what it created whatever its `DeletionPolicy`, and the response of `RollbackStack` carries
 no `OperationId`.
 

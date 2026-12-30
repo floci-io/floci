@@ -6,6 +6,7 @@ import io.floci.aws.testing.NestedTemplates;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -175,7 +176,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             update(template(firstQueue, 30, true, 30), "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
-            assertEquals(List.of(), replacementOfLast(stable));
+            assertEquals(List.of(), previewed(stable, "Last"));
             update(stable, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -214,6 +215,154 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         }
     }
 
+    /** The queue has no stable definition, and the retry excludes it or leaves it out. */
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, false", "false, true"})
+    void aRetryDeletesAResourceThatOnlyAFailedUpdateMade(boolean excluded, boolean secondLeavesItOut) {
+        String paused = template(firstQueue, 60, true, 30);
+        String retry = !excluded ? paused
+                : withExtraQueue(paused, "\"Condition\":\"Never\"").replaceFirst("\\{",
+                        "{\"Conditions\":{\"Never\":{\"Fn::Equals\":[\"a\",\"b\"]}},");
+        try {
+            createStack();
+            update(withExtraQueue(paused, "\"Properties\":{\"DelaySeconds\":5}"), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            String queue = CfnRequests.physicalIdUnauthenticated(stackName, "Extra");
+            update(secondLeavesItOut ? template(firstQueue, 90, true, 30) : withExtraQueue(paused,
+                    "\"DependsOn\":\"Taken\",\"Properties\":{\"DelaySeconds\":9}"), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+
+            deleteLogGroup();
+            assertEquals(List.of("Remove"), previewed(retry, "Extra"));
+            update(retry, "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+            assertQueueAbsent(queue.substring(queue.lastIndexOf('/') + 1));
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+        }
+    }
+
+    /** The first failed update gave the queue 60 seconds, the second was to give it 90 and did not get there. */
+    @Test
+    void aRetryBackToTheStableStateResetsWhatAnEarlierFailedUpdateChanged() {
+        String stable = template(firstQueue, 30, false, 30);
+        try {
+            pauseUpdate();
+            update(template(firstQueue, 90, true, 60).replace("\"DependsOn\":\"First\",", "")
+                    .replace("\"First\":{", "\"First\":{\"DependsOn\":\"Taken\","), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("60", visibilityTimeout(firstQueue));
+
+            assertEquals(List.of("Modify False"), previewed(stable, "First"));
+            assertEquals(List.of(), previewed(stable, "Last"));
+            update(stable, "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+            assertEquals("30", visibilityTimeout(firstQueue));
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+        }
+    }
+
+    /** The queue the second update could not change is back at what the first gave it, not at its stable state. */
+    @Test
+    void rollbackStackRestoresAResourceTheSecondFailedUpdateFailedOn() {
+        try {
+            pauseUpdate();
+            update(template(firstQueue, 43201, true, 60), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("60", visibilityTimeout(firstQueue));
+
+            rollbackStack().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+
+            assertEquals("30", visibilityTimeout(firstQueue));
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+        }
+    }
+
+    /**
+     * The failed update moved the version that the stable queue name reads, and did not get to rename the queue. The
+     * retry gives the queue another timeout too, or not.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {30, 45})
+    void aRetryReplacesAResourceWhoseNameReadsAnAttributeTheFailedUpdateMoved(int lastTimeout) {
+        String name = "{\"Fn::Sub\":\"" + lastQueue + "-${Launch.LatestVersionNumber}\"}";
+        String named = withLastQueueNameFrom(withLaunchTemplate(template(firstQueue, 30, false, 30), "t3.micro"), name);
+        String retry = withLastQueueNameFrom(
+                withLaunchTemplate(template(firstQueue, 30, false, lastTimeout), "t3.small"), name);
+        try {
+            createStack(named);
+            assertEquals(queueUrl(lastQueue + "-1"), CfnRequests.physicalIdUnauthenticated(stackName, "Last"));
+            update(withLaunchTemplate(template(firstQueue, 60, true, 30), "t3.small")
+                    .replace("\"DependsOn\":\"First\"", "\"DependsOn\":[\"First\",\"Launch\"]"), "true")
+                    .statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+
+            assertEquals(List.of("Modify True"), previewed(retry, "Last"));
+            assertEquals(List.of(), previewed(retry, "Launch"));
+            update(retry, "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+            assertEquals(queueUrl(lastQueue + "-2"), CfnRequests.physicalIdUnauthenticated(stackName, "Last"));
+            assertQueueAbsent(lastQueue + "-1");
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+        }
+    }
+
+    /**
+     * The failed update moved the value the stable queue name reads: that of a parameter, of a nested stack's output,
+     * or of a parameter that takes it from that output. The retry moves it back before it gets to the queue.
+     */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '`', value = {
+            "`\"Name\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{\"Type\":\"String\","
+                    + "\"Value\":\"%s\"}}`, Value",
+            "`\"Name\":{\"Type\":\"AWS::CloudFormation::Stack\",\"Properties\":{\"TemplateURL\":\"CHILD\","
+                    + "\"Parameters\":{\"Name\":\"%s\"}}}`, Outputs.Name",
+            "`\"Child\":{\"Type\":\"AWS::CloudFormation::Stack\",\"Properties\":{\"TemplateURL\":\"CHILD\","
+                    + "\"Parameters\":{\"Name\":\"%s\"}}},\"Name\":{\"Type\":\"AWS::SSM::Parameter\",\"Properties\":{"
+                    + "\"Type\":\"String\",\"Value\":{\"Fn::GetAtt\":\"Child.Outputs.Name\"}}}`, Value"})
+    void aRetryKeepsAResourceWhoseNameReadsAValueItPutsBack(String source, String attribute) {
+        String bucket = stackName + "-child";
+        String child = NestedTemplates.host(bucket, """
+                {"Parameters":{"Name":{"Type":"String"}},
+                 "Resources":{"Topic":{"Type":"AWS::SNS::Topic"}},
+                 "Outputs":{"Name":{"Value":{"Ref":"Name"}}}}
+                """);
+        String resources = "{\"Resources\":{" + source.replace("CHILD", child) + ",";
+        String name = "{\"Fn::GetAtt\":\"Name." + attribute + "\"}";
+        String stable = withLastQueueNameFrom(template(firstQueue, 30, false, 30), name)
+                .replace("{\"Resources\":{", resources.formatted(lastQueue));
+        try {
+            createStack(stable);
+            String queue = CfnRequests.physicalIdUnauthenticated(stackName, "Last");
+            assertEquals(queueUrl(lastQueue), queue);
+            update(withLastQueueNameFrom(template(firstQueue, 60, true, 30), name)
+                    .replace("{\"Resources\":{", resources.formatted(lastQueue + "-moved"))
+                    .replace("\"DependsOn\":\"First\"", "\"DependsOn\":[\"First\",\"Name\"]"), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+
+            assertEquals(List.of("Modify Conditional"), previewed(stable, "Last"));
+            update(stable, "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
+
+            assertEquals(queue, CfnRequests.physicalIdUnauthenticated(stackName, "Last"));
+            assertQueueAbsent(lastQueue + "-moved");
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+            NestedTemplates.delete(bucket);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aRetryReplacesAResourceTheFailedUpdateDidNotReach(boolean leftOut) {
@@ -225,7 +374,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
             deleteLogGroup();
-            assertEquals(List.of("True"), replacementOfLast(retry));
+            assertEquals(List.of("Modify True"), previewed(retry, "Last"));
             update(retry, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -435,8 +584,16 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
     }
 
     private static String withExtraQueue(String template, String members) {
-        return template.replace("{\"Resources\":{", "{\"Resources\":{\"Extra\":{\"Type\":\"AWS::SQS::Queue\",%s},"
-                .formatted(members));
+        return template.replace("{\"Resources\":{",
+                "{\"Resources\":{\"Extra\":{\"Type\":\"AWS::SQS::Queue\",%s},".formatted(members));
+    }
+
+    private static String withLaunchTemplate(String template, String instanceType) {
+        return template.replace("{\"Resources\":{", """
+                {"Resources":{
+                  "Launch":{"Type":"AWS::EC2::LaunchTemplate","Properties":{
+                    "LaunchTemplateData":{"InstanceType":"%s"}}},
+                """.formatted(instanceType));
     }
 
     private String withLastQueueName(String template, String name) {
@@ -444,14 +601,19 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                 name == null ? "" : "\"QueueName\":\"" + name + "\",");
     }
 
-    /** What a change set to {@code template} says of replacing the last queue, nothing when it does not change it. */
-    private List<String> replacementOfLast(String template) {
+    private String withLastQueueNameFrom(String template, String function) {
+        return template.replace("\"QueueName\":\"" + lastQueue + "\"", "\"QueueName\":" + function);
+    }
+
+    /** The action and replacement a change set to {@code template} lists for a resource, nothing when it lists none. */
+    private List<String> previewed(String template, String logicalId) {
         CfnRequests.cfn("CreateChangeSet", stackName).formParam("ChangeSetName", "preview")
                 .formParam("ChangeSetType", "UPDATE").formParam("TemplateBody", template)
                 .when().post("/").then().statusCode(200);
-        return CfnRequests.cfn("DescribeChangeSet", stackName).formParam("ChangeSetName", "preview")
-                .when().post("/").then().statusCode(200).extract().xmlPath()
-                .getList("**.findAll { it.name() == 'ResourceChange' && it.LogicalResourceId == 'Last' }.Replacement");
+        String change = "**.findAll { it.name() == 'ResourceChange' && it.LogicalResourceId == '" + logicalId + "' }";
+        XmlPath described = CfnRequests.cfn("DescribeChangeSet", stackName).formParam("ChangeSetName", "preview")
+                .when().post("/").then().statusCode(200).extract().xmlPath();
+        return described.getList(change + ".collect { (it.Action.text() + ' ' + it.Replacement.text()).trim() }");
     }
 
     private static String withKey(String template, String keyProperties) {
