@@ -9,9 +9,11 @@ import regen_sts_shapes as s
 MODEL = {"operations": {name: {} for name in (
     "AssumeRole", "GetCallerIdentity", "GetFederationToken", "GetSessionToken", "GetWebIdentityToken")}}
 LIMITS = {
-    "GetSessionToken": {"iamWithMfa": True, "stsOperations": ["GetWebIdentityToken", "AssumeRole"],
+    "GetSessionToken": {"longTermCaller": True, "iamWithMfa": True,
+                        "stsOperations": ["GetWebIdentityToken", "AssumeRole"],
                         "sentences": ["..."]},
-    "GetFederationToken": {"iamWithMfa": False, "stsOperations": ["GetCallerIdentity"], "sentences": ["..."]},
+    "GetFederationToken": {"longTermCaller": True, "iamWithMfa": False, "stsOperations": ["GetCallerIdentity"],
+                           "sentences": ["..."]},
 }
 
 
@@ -23,8 +25,9 @@ def read(limits: dict = LIMITS) -> dict:
 
 def test_each_session_keeps_its_mfa_reading_and_the_sts_operations_it_can_call_in_name_order():
     assert read() == {
-        "GetFederationToken": {"iamWithMfa": False, "stsOperations": ["GetCallerIdentity"]},
-        "GetSessionToken": {"iamWithMfa": True, "stsOperations": ["AssumeRole", "GetWebIdentityToken"]},
+        "GetFederationToken": {"longTermCaller": True, "iamWithMfa": False, "stsOperations": ["GetCallerIdentity"]},
+        "GetSessionToken": {"longTermCaller": True, "iamWithMfa": True,
+                            "stsOperations": ["AssumeRole", "GetWebIdentityToken"]},
     }
 
 
@@ -84,3 +87,25 @@ def test_the_members_passing_an_mfa_device_and_its_code_are_read_by_action_from_
 def test_mfa_members_that_are_not_one_device_and_one_code_are_refused(requests, problem):
     with pytest.raises(ValueError, match=problem):
         s.mfa_members(mfa_model(**requests), {})
+
+
+LIMIT = "<p>The ARNs of the IAM managed policies. You can provide up to {} managed policy ARNs. However, ...</p>"
+
+
+def test_the_managed_policy_arns_each_request_may_name_are_read_by_operation_from_their_documentation():
+    document = {}
+    s.policy_arn_limits(mfa_model(AssumeRole={"RoleArn": "<p>The role.</p>", "PolicyArns": LIMIT.format(10)},
+                                  GetFederationToken={"Name": "<p>A name.</p>", "Arns": LIMIT.format(5)},
+                                  GetCallerIdentity={}), document)
+    assert document["policyArnLimits"] == {"AssumeRole": {"member": "PolicyArns", "limit": 10},
+                                           "GetFederationToken": {"member": "Arns", "limit": 5}}
+
+
+@pytest.mark.parametrize("requests, problem", [
+    ({"AssumeRole": {"PolicyArns": LIMIT.format(10), "Other": LIMIT.format(10)}}, "not one member with one number"),
+    ({"AssumeRole": {"PolicyArns": LIMIT.format(10) + LIMIT.format(5)}}, "not one member with one number"),
+    ({"AssumeRole": {"RoleArn": "<p>The role.</p>"}}, "documents no request member naming managed policy ARNs"),
+])
+def test_managed_policy_arn_limits_that_are_not_one_member_with_one_number_are_refused(requests, problem):
+    with pytest.raises(ValueError, match=problem):
+        s.policy_arn_limits(mfa_model(**requests), {})

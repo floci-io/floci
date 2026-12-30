@@ -6,6 +6,8 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
@@ -170,6 +172,92 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
                 CfnStackWaits.deleteStack(cf, stack);
             }
         }
+    }
+
+    @Test
+    void stackVariablesAreAppliedDroppedAndRolledBack() {
+        String stack = "apigw-cfn-stage-variables-it";
+        CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        try {
+            CfnStackWaits.createStack(cf, stack,
+                    inStack("D1", "\"Variables\":{\"env\":\"dev\",\"old\":\"1\"}", ""), "CREATE_COMPLETE");
+            String apiId = physicalId(cf, stack, "Api");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("variables.env", equalTo("dev")).body("variables.old", equalTo("1"));
+            given().contentType("application/json")
+                    .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/variables/k\",\"value\":\"v\"}]}")
+                    .when().patch("/restapis/" + apiId + "/stages/prod").then().statusCode(200);
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"Variables\":{\"env\":\"prod\"}", ""),
+                    "UPDATE_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("variables.env", equalTo("prod")).body("variables.old", nullValue())
+                    .body("variables.k", equalTo("v"));
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "\"Variables\":{\"env\":\"next\",\"added\":\"2\"}",
+                    CfnStackWaits.failingResourceAfter("Stage")), "UPDATE_ROLLBACK_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("variables.env", equalTo("prod")).body("variables.added", nullValue());
+
+            CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+            given().when().get("/restapis/" + apiId + "/stages/prod").then().statusCode(200)
+                    .body("variables.env", nullValue()).body("variables.k", equalTo("v"));
+        } finally {
+            try {
+                CfnStackWaits.deleteStack(cf, stack);
+            } finally {
+                cf.close();
+            }
+        }
+    }
+
+    @Test
+    void aDeploymentsStageDescriptionSetsTheVariablesOfItsStage() {
+        String stack = "apigw-cfn-stage-inline-variables-it";
+        CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        String inline = """
+                ,"Inline":{"Type":"AWS::ApiGateway::Deployment","DependsOn":"M","Properties":{"RestApiId":{"Ref":"Api"},
+                  "StageName":"inline","StageDescription":{"Variables":{"env":"dev"}}}}""";
+        try {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", "", inline), "CREATE_COMPLETE");
+            given().when().get("/restapis/" + physicalId(cf, stack, "Api") + "/stages/inline").then().statusCode(200)
+                    .body("variables.env", equalTo("dev"));
+        } finally {
+            try {
+                CfnStackWaits.deleteStack(cf, stack);
+            } finally {
+                cf.close();
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"a/b\":\"dev\"", "\"env\":\"two words\"", "\"env\":\"\""})
+    void aVariableApiGatewayRefusesFailsTheDeploymentAndLeavesNone(String variable) {
+        String stack = "apigw-cfn-stage-refused-variable-" + Long.toString(System.nanoTime(), 36);
+        CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+        try {
+            String apiId = outsideApi("stage-refused")[0];
+            int deployments = deploymentCount(apiId);
+            CfnStackWaits.createStack(cf, stack, """
+                    {"Resources":{"D":{"Type":"AWS::ApiGateway::Deployment","Properties":{"RestApiId":"%s",
+                      "StageName":"inline","StageDescription":{"Variables":{%s}}}}}}
+                    """.formatted(apiId, variable), "ROLLBACK_COMPLETE");
+
+            assertTrue(CfnStackWaits.failedResourceReason(stack).startsWith("Invalid stage variable "));
+            assertEquals(deployments, deploymentCount(apiId));
+        } finally {
+            try {
+                CfnStackWaits.deleteStack(cf, stack);
+            } finally {
+                cf.close();
+            }
+        }
+    }
+
+    private static int deploymentCount(String apiId) {
+        return given().when().get("/restapis/" + apiId + "/deployments").then().statusCode(200)
+                .extract().path("item.size()");
     }
 
     private static AccessLogSettings logs(ApiGatewayClient api, String apiId) {

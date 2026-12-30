@@ -10,6 +10,7 @@ import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.netty.handler.codec.http.QueryStringDecoder;
 import io.vertx.core.MultiMap;
@@ -62,6 +63,11 @@ public class ChannelAuthentication {
     public record AgentIdentity(String accountId, String region, String instanceId) {}
 
     private record Claim(SigV4SignedRequest signature, CredentialScope scope, String sessionToken, String host) {}
+
+    /** The action opening or creating a channel is authorized as. */
+    static String action(String operation) {
+        return IamAuthorizedActions.actionFor("ssmmessages", operation);
+    }
 
     /** Returns the signing instance. The caller must match it to the target of the requested channel. */
     public AgentIdentity authenticateAgent(HttpServerRequest request, byte[] body, String action) {
@@ -120,7 +126,7 @@ public class ChannelAuthentication {
                     .orElseThrow(ChannelAuthentication::denied);
             verify(request, EMPTY_BODY, claim, secret);
             iamEnforcement.authorizeRequestParameters(AccountResolver.SIGV4_SCHEME + " Credential="
-                    + claim.signature().credential(), "ssmmessages:OpenDataChannel", sessionArn, request::getParam);
+                    + claim.signature().credential(), action("OpenDataChannel"), sessionArn, request::getParam);
             return Optional.of(key);
         });
     }

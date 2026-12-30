@@ -95,7 +95,6 @@ class SecurityHubServiceTest {
         administrator.tagResource(REGION, policy, Map.of("team", "ops"));
         administrator.untagResource(REGION, policy, List.of("env"));
 
-        assertEquals("securityhub", administrator.namespace());
         assertEquals(Map.of("team", "data"), administrator.storedTags(hub));
         assertEquals(Map.of("team", "ops"), administrator.storedTags(policy));
         assertTrue(administrator.storedTags(hub.replace(ACCOUNT_ID, "111122223333")).isEmpty());

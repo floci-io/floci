@@ -1,10 +1,10 @@
 package io.floci.aws.services.redshiftserverless;
 
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -29,7 +29,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
@@ -69,10 +68,7 @@ class RedshiftServerlessSnapshotSharingIamEnforcementIntegrationTest {
 
     @BeforeEach
     void stubRuntime() {
-        when(runtime.generatePassword()).thenReturn("Generated123");
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential(invocation.getArgument(3), "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));

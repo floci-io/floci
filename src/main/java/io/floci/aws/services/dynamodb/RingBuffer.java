@@ -1,6 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.function.Predicate;
 
@@ -9,7 +11,7 @@ import java.util.function.Predicate;
  * time, as in {@link java.util.ArrayDeque}, but any element can also be read by its position, so a buffer kept in
  * order can be binary searched. Not thread-safe.
  */
-final class RingBuffer<T> implements Iterable<T> {
+final class RingBuffer<T> implements OrderedRecords<T>, Iterable<T> {
 
     private static final int INITIAL_CAPACITY = 16;
 
@@ -37,41 +39,62 @@ final class RingBuffer<T> implements Iterable<T> {
         return first;
     }
 
-    T getFirst() {
+    @Override
+    public T getFirst() {
         if (size == 0) {
             throw new NoSuchElementException();
         }
         return element(head);
     }
 
-    T getLast() {
+    @Override
+    public T getLast() {
         if (size == 0) {
             throw new NoSuchElementException();
         }
         return element(slot(size - 1));
     }
 
-    /** The element {@code index} places after the oldest. */
-    T get(int index) {
+    @Override
+    public T get(int index) {
         if (index < 0 || index >= size) {
             throw new IndexOutOfBoundsException("Index " + index + " out of bounds for size " + size);
         }
         return element(slot(index));
     }
 
-    int size() {
+    @Override
+    public int size() {
         return size;
     }
 
-    boolean isEmpty() {
-        return size == 0;
+    @Override
+    public List<T> slice(int from, int to) {
+        List<T> slice = new ArrayList<>(to - from);
+        for (int i = from; i < to; i++) {
+            slice.add(get(i));
+        }
+        return slice;
     }
 
-    /**
-     * The position of the first element {@code reached} accepts, or {@link #size()} when it accepts none. The buffer
-     * must be ordered for it: once an element is accepted, every newer one is too.
-     */
-    int firstIndexWhere(Predicate<? super T> reached) {
+    @Override
+    public int leadingWhere(Predicate<? super T> accepted) {
+        int count = 0;
+        while (count < size && accepted.test(element(slot(count)))) {
+            count++;
+        }
+        return count;
+    }
+
+    @Override
+    public void removeFirst(int count) {
+        for (int i = 0; i < count; i++) {
+            removeFirst();
+        }
+    }
+
+    @Override
+    public int firstIndexWhere(Predicate<? super T> reached) {
         int low = 0;
         int high = size;
         while (low < high) {

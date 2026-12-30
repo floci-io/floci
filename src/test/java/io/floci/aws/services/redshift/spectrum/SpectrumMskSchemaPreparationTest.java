@@ -57,12 +57,12 @@ class SpectrumMskSchemaPreparationTest {
         materializer = mock(ExternalTableMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                kinesisService, null, null, Clock.systemUTC());
+                kinesisService, null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas, functions, materializer,
-                new ExternalStatementParser(), mock(GlueService.class), metadata, new ExternalCatalogLocks(),
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(mock(GlueService.class)), metadata, new ExternalCatalogLocks(),
                 views, (accountId, clusterIdentifier) -> null);
     }
 
@@ -92,6 +92,16 @@ class SpectrumMskSchemaPreparationTest {
 
         MskSchemaBinding binding = bound("msk").orElseThrow();
         assertThat(binding.authentication(), equalTo("NONE"));
+    }
+
+    @Test
+    void aSchemaWithoutAuthenticationNeedsNoRoleAndListsNone() {
+        preparation.prepare("CREATE EXTERNAL SCHEMA msk FROM MSK AUTHENTICATION none CLUSTER_ARN '" + CLUSTER + "'",
+                SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.contains("\"eskind\":10") && sql.contains(CLUSTER)
+                && !sql.contains("IAM_ROLE")));
+        assertThat(bound("msk").orElseThrow().iamRoleArn(), equalTo(null));
     }
 
     @Test
@@ -151,9 +161,9 @@ class SpectrumMskSchemaPreparationTest {
         GlueService glue = mock(GlueService.class);
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
-                null, null, null, Clock.systemUTC());
+                null, null, null, null, Clock.systemUTC());
         SpectrumQueryPreparation withGlue = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas,
-                functions, materializer, new ExternalStatementParser(), glue, new ExternalMetadataWriter(glue, JacksonConfig.jsonMapper()),
+                functions, materializer, new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), new ExternalMetadataWriter(UncheckedGlueCatalog.of(glue), JacksonConfig.jsonMapper()),
                 new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
         preparation.prepare(CREATE, SESSION, backend);
 

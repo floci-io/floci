@@ -1,0 +1,291 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cloudmap_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "DeleteServiceAttributes": "DeleteServiceAttributesRequest",
+    "GetServiceAttributes": "GetServiceAttributesRequest",
+    "UpdateHttpNamespace": "UpdateHttpNamespaceRequest",
+    "UpdateInstanceCustomHealthStatus": "UpdateInstanceCustomHealthStatusRequest",
+    "UpdatePrivateDnsNamespace": "UpdatePrivateDnsNamespaceRequest",
+    "UpdatePublicDnsNamespace": "UpdatePublicDnsNamespaceRequest",
+    "UpdateService": "UpdateServiceRequest",
+    "UpdateServiceAttributes": "UpdateServiceAttributesRequest"
+  },
+  "shapes": {
+    "Arn": {
+      "type": "string",
+      "max": 255
+    },
+    "CustomHealthStatus": {
+      "type": "string",
+      "enum": [
+        "HEALTHY",
+        "UNHEALTHY"
+      ]
+    },
+    "DeleteServiceAttributesRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceId",
+        "Attributes"
+      ],
+      "members": {
+        "ServiceId": "Arn",
+        "Attributes": "ServiceAttributeKeyList"
+      }
+    },
+    "DnsConfigChange": {
+      "type": "structure",
+      "required": [
+        "DnsRecords"
+      ],
+      "members": {
+        "DnsRecords": "DnsRecordList"
+      }
+    },
+    "DnsRecord": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "TTL"
+      ],
+      "members": {
+        "Type": "RecordType",
+        "TTL": "RecordTTL"
+      }
+    },
+    "DnsRecordList": {
+      "type": "list",
+      "member": "DnsRecord"
+    },
+    "FailureThreshold": {
+      "type": "integer",
+      "min": 1,
+      "max": 10
+    },
+    "GetServiceAttributesRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceId"
+      ],
+      "members": {
+        "ServiceId": "Arn"
+      }
+    },
+    "HealthCheckConfig": {
+      "type": "structure",
+      "required": [
+        "Type"
+      ],
+      "members": {
+        "Type": "HealthCheckType",
+        "ResourcePath": "ResourcePath",
+        "FailureThreshold": "FailureThreshold"
+      }
+    },
+    "HealthCheckType": {
+      "type": "string",
+      "enum": [
+        "HTTP",
+        "HTTPS",
+        "TCP"
+      ]
+    },
+    "HttpNamespaceChange": {
+      "type": "structure",
+      "required": [
+        "Description"
+      ],
+      "members": {
+        "Description": "ResourceDescription"
+      }
+    },
+    "PrivateDnsNamespaceChange": {
+      "type": "structure",
+      "members": {
+        "Description": "ResourceDescription",
+        "Properties": "PrivateDnsNamespacePropertiesChange"
+      }
+    },
+    "PrivateDnsNamespacePropertiesChange": {
+      "type": "structure",
+      "required": [
+        "DnsProperties"
+      ],
+      "members": {
+        "DnsProperties": "PrivateDnsPropertiesMutableChange"
+      }
+    },
+    "PrivateDnsPropertiesMutableChange": {
+      "type": "structure",
+      "required": [
+        "SOA"
+      ],
+      "members": {
+        "SOA": "SOAChange"
+      }
+    },
+    "PublicDnsNamespaceChange": {
+      "type": "structure",
+      "members": {
+        "Description": "ResourceDescription",
+        "Properties": "PublicDnsNamespacePropertiesChange"
+      }
+    },
+    "PublicDnsNamespacePropertiesChange": {
+      "type": "structure",
+      "required": [
+        "DnsProperties"
+      ],
+      "members": {
+        "DnsProperties": "PublicDnsPropertiesMutableChange"
+      }
+    },
+    "PublicDnsPropertiesMutableChange": {
+      "type": "structure",
+      "required": [
+        "SOA"
+      ],
+      "members": {
+        "SOA": "SOAChange"
+      }
+    },
+    "RecordTTL": {
+      "type": "long",
+      "min": 0,
+      "max": 2147483647
+    },
+    "RecordType": {
+      "type": "string",
+      "enum": [
+        "SRV",
+        "A",
+        "AAAA",
+        "CNAME"
+      ]
+    },
+    "ResourceDescription": {
+      "type": "string",
+      "max": 1024
+    },
+    "ResourceId": {
+      "type": "string",
+      "max": 64
+    },
+    "ResourcePath": {
+      "type": "string",
+      "max": 255
+    },
+    "SOAChange": {
+      "type": "structure",
+      "required": [
+        "TTL"
+      ],
+      "members": {
+        "TTL": "RecordTTL"
+      }
+    },
+    "ServiceAttributeKey": {
+      "type": "string",
+      "max": 255
+    },
+    "ServiceAttributeKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 30,
+      "member": "ServiceAttributeKey"
+    },
+    "ServiceAttributeValue": {
+      "type": "string",
+      "max": 1024
+    },
+    "ServiceAttributesMap": {
+      "type": "map",
+      "min": 1,
+      "max": 30,
+      "key": "ServiceAttributeKey",
+      "value": "ServiceAttributeValue"
+    },
+    "ServiceChange": {
+      "type": "structure",
+      "members": {
+        "Description": "ResourceDescription",
+        "DnsConfig": "DnsConfigChange",
+        "HealthCheckConfig": "HealthCheckConfig"
+      }
+    },
+    "UpdateHttpNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Namespace"
+      ],
+      "members": {
+        "Id": "Arn",
+        "UpdaterRequestId": "ResourceId",
+        "Namespace": "HttpNamespaceChange"
+      }
+    },
+    "UpdateInstanceCustomHealthStatusRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceId",
+        "InstanceId",
+        "Status"
+      ],
+      "members": {
+        "ServiceId": "Arn",
+        "InstanceId": "ResourceId",
+        "Status": "CustomHealthStatus"
+      }
+    },
+    "UpdatePrivateDnsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Namespace"
+      ],
+      "members": {
+        "Id": "Arn",
+        "UpdaterRequestId": "ResourceId",
+        "Namespace": "PrivateDnsNamespaceChange"
+      }
+    },
+    "UpdatePublicDnsNamespaceRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Namespace"
+      ],
+      "members": {
+        "Id": "Arn",
+        "UpdaterRequestId": "ResourceId",
+        "Namespace": "PublicDnsNamespaceChange"
+      }
+    },
+    "UpdateServiceAttributesRequest": {
+      "type": "structure",
+      "required": [
+        "ServiceId",
+        "Attributes"
+      ],
+      "members": {
+        "ServiceId": "Arn",
+        "Attributes": "ServiceAttributesMap"
+      }
+    },
+    "UpdateServiceRequest": {
+      "type": "structure",
+      "required": [
+        "Id",
+        "Service"
+      ],
+      "members": {
+        "Id": "Arn",
+        "Service": "ServiceChange"
+      }
+    }
+  }
+}

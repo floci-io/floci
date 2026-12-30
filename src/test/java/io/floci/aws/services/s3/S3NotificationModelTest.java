@@ -5,9 +5,12 @@ import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.QueueNotification;
 import io.floci.aws.services.s3.model.TopicNotification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.util.List;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.*;
 
 class S3NotificationModelTest {
@@ -77,5 +80,20 @@ class S3NotificationModelTest {
     void filterRuleNameIsCaseInsensitive() {
         assertTrue(new FilterRule("Prefix", "images/").matches("images/photo.jpg"));
         assertTrue(new FilterRule("SUFFIX", ".jpg").matches("photo.jpg"));
+    }
+
+    @Test
+    @ResourceLock(Resources.GLOBAL)
+    void filterRuleNameIsCaseInsensitiveUnderTurkishLocale() {
+        withTurkishLocale(() -> {
+            assertTrue(new FilterRule("PREFIX", "images/").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("SUFFIX", ".jpg").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("PrEfIx", "images/").matches("images/photo.jpg"));
+            assertTrue(new FilterRule("SuFfIx", ".jpg").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("PREFIX", "docs/").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("SUFFIX", ".png").matches("images/photo.jpg"));
+            assertFalse(new FilterRule(null, "images/").matches("images/photo.jpg"));
+            assertFalse(new FilterRule("PREFIX", null).matches("images/photo.jpg"));
+        });
     }
 }

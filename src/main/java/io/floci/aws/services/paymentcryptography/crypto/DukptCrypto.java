@@ -14,7 +14,7 @@ import java.util.HexFormat;
  *
  * <p>Validated against the vectors ANSI X9.24-1 publishes, which the test holds: the
  * initial sequence of the standard's annex A.4.2. TDES only: AES DUKPT (X9.24-3) is
- * out of scope.
+ * {@link AesDukptCrypto}.
  *
  * <p>The odd parity the standard puts on the key bytes is not enforced here. The cipher
  * ignores the parity bits, and the published vectors carry parity-bearing keys, so the
@@ -25,6 +25,7 @@ public final class DukptCrypto {
     private static final byte[] KEY_VARIANT = HexFormat.of().parseHex("C0C0C0C000000000C0C0C0C000000000");
     private static final byte[] PIN_MASK = HexFormat.of().parseHex("00000000000000FF00000000000000FF");
     private static final byte[] MAC_REQUEST_MASK = HexFormat.of().parseHex("000000000000FF00000000000000FF00");
+    private static final byte[] MAC_RESPONSE_MASK = HexFormat.of().parseHex("00000000FF00000000000000FF000000");
 
     private DukptCrypto() {
     }
@@ -113,12 +114,22 @@ public final class DukptCrypto {
 
     /** The PIN encryption working key. */
     public static byte[] pinKey(String bdkHex, String ksnHex) {
-        return Ciphers.xor(deriveTransactionKey(bdkHex, ksnHex), PIN_MASK);
+        return workingKey(bdkHex, ksnHex, PIN_MASK);
     }
 
     /** The MAC-request working key. */
     public static byte[] macKey(String bdkHex, String ksnHex) {
-        return Ciphers.xor(deriveTransactionKey(bdkHex, ksnHex), MAC_REQUEST_MASK);
+        return workingKey(bdkHex, ksnHex, MAC_REQUEST_MASK);
+    }
+
+    /** The MAC-response working key. */
+    public static byte[] macResponseKey(String bdkHex, String ksnHex) {
+        return workingKey(bdkHex, ksnHex, MAC_RESPONSE_MASK);
+    }
+
+    /** The transaction key under the mask of what it is used for. */
+    private static byte[] workingKey(String bdkHex, String ksnHex, byte[] mask) {
+        return Ciphers.xor(deriveTransactionKey(bdkHex, ksnHex), mask);
     }
 
     private static byte[] right(byte[] key16, byte[] reg8) {

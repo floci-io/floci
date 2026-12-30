@@ -180,6 +180,48 @@ class SesBulkV1IntegrationTest {
                     + "failed to satisfy constraint: Member must not be null"));
     }
 
+    /**
+     * SES's Query reader refuses a Destinations index of 0, then one spelled with a leading zero, ahead of the model
+     * validation (probe-confirmed on ReorderReceiptRuleSet's RuleNames), rather than passing over the member.
+     */
+    @Test
+    @Order(6)
+    void sendBulkTemplatedEmail_destinationIndexOfZeroOrWithALeadingZero_isMalformedInput() {
+        bulkSpec(FULL_TEMPLATE_DATA)
+            .formParam("Destinations.member.0.Destination.ToAddresses.member.1", "alice@example.com")
+            .formParam("Destinations.member.1.Destination.ToAddresses.member.1", "bob@example.com")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("MalformedInput"))
+            .body("ErrorResponse.Error.Message", equalTo("0 is not a valid index"));
+        bulkSpec(FULL_TEMPLATE_DATA)
+            .formParam("Destinations.member.01.Destination.ToAddresses.member.1", "alice@example.com")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("MalformedInput"))
+            .body("ErrorResponse.Error.Message", equalTo("Value found where not expected"));
+    }
+
+    /** A destination numbered bare ({@code Destinations.1}) is one, as every Query list is read. */
+    @Test
+    @Order(6)
+    void sendBulkTemplatedEmail_bareDestinationIndex_isADestination() {
+        bulkSpec(FULL_TEMPLATE_DATA)
+            .formParam("Destinations.1.Destination.ToAddresses.member.1", "alice@example.com")
+            .formParam("Destinations.member.2.Destination.ToAddresses.member.1", "bob@example.com")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(MEMBERS + ".size()", equalTo(2))
+            .body(MEMBERS + "[0].Status", equalTo("Success"))
+            .body(MEMBERS + "[1].Status", equalTo("Success"));
+    }
+
     @Test
     @Order(6)
     void sendBulkTemplatedEmail_entryWithoutDestination_isAValidationError() {

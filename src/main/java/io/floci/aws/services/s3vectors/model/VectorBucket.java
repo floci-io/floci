@@ -14,6 +14,8 @@ public class VectorBucket {
     private String vectorBucketArn;
     private Object encryptionConfiguration;
     private String policy;
+    private String defaultIndexMode;
+    private VectorBucketLogging logging;
     private Map<String, VectorIndex> indexes = new ConcurrentHashMap<>();
 
     public VectorBucket() {}
@@ -41,6 +43,14 @@ public class VectorBucket {
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
+
+    /** The mode a new index of the bucket gets, {@code CLASSIC} or {@code ENHANCED}. */
+    public String getDefaultIndexMode() { return defaultIndexMode; }
+    public void setDefaultIndexMode(String defaultIndexMode) { this.defaultIndexMode = defaultIndexMode; }
+
+    /** Where the bucket's server access logs go, or null when it does not log. */
+    public VectorBucketLogging getLogging() { return logging; }
+    public void setLogging(VectorBucketLogging logging) { this.logging = logging; }
 
     public Map<String, VectorIndex> getIndexes() { return indexes; }
     public void setIndexes(Map<String, VectorIndex> indexes) { this.indexes = indexes; }

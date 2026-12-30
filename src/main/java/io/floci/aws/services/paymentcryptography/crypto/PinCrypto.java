@@ -85,20 +85,41 @@ public final class PinCrypto {
      * {@code 0000} followed by the account field.
      */
     public static String iso0PinBlock(String pin, String pan) {
+        String panField = "0000" + account12(pan);
+        return HEX.formatHex(Ciphers.xor(
+                HEX.parseHex(filledPinField('0', pin)), HEX.parseHex(panField)));
+    }
+
+    /**
+     * A PIN field: the control nibble, the PIN length, the PIN digits, then {@code F} up to
+     * 16 hex characters.
+     */
+    private static String filledPinField(char control, String pin) {
+        StringBuilder pinField = openPinField(control, pin);
+        while (pinField.length() < 16) {
+            pinField.append('F');
+        }
+        return pinField.toString();
+    }
+
+    /** A PIN field whose fill nibbles are random values from {@code lowest} to F. */
+    private static String randomPinField(char control, String pin, int lowest, Random random) {
+        StringBuilder pinField = openPinField(control, pin);
+        while (pinField.length() < 16) {
+            pinField.append(Integer.toHexString(lowest + random.nextInt(16 - lowest)).toUpperCase());
+        }
+        return pinField.toString();
+    }
+
+    private static StringBuilder openPinField(char control, String pin) {
         String p = digits(pin);
         if (p.length() < 4 || p.length() > 12) {
             throw new IllegalArgumentException("PIN length must be 4..12");
         }
-        StringBuilder pinField = new StringBuilder();
-        pinField.append('0');
-        pinField.append(Integer.toHexString(p.length()).toUpperCase());
-        pinField.append(p);
-        while (pinField.length() < 16) {
-            pinField.append('F');
-        }
-        String panField = "0000" + account12(pan);
-        return HEX.formatHex(Ciphers.xor(
-                HEX.parseHex(pinField.toString()), HEX.parseHex(panField)));
+        return new StringBuilder()
+                .append(control)
+                .append(Integer.toHexString(p.length()).toUpperCase())
+                .append(p);
     }
 
     /**
@@ -128,18 +149,8 @@ public final class PinCrypto {
             throw new IllegalArgumentException("the PIN block is a format " + formatNibble
                     + " block, and a " + format.label() + " block was expected");
         }
-        int len = Character.digit(pinField.charAt(1), 16);
-        if (len < 4 || len > 12) {
-            throw new IllegalArgumentException("the PIN block says the PIN is " + len
-                    + " digits; it is 4 to 12");
-        }
-        String pin = pinField.substring(2, 2 + len);
-        for (int i = 0; i < pin.length(); i++) {
-            if (!Character.isDigit(pin.charAt(i))) {
-                throw new IllegalArgumentException("the PIN block does not carry digits");
-            }
-        }
-        for (int i = 2 + len; i < pinField.length(); i++) {
+        String pin = readPin(pinField);
+        for (int i = 2 + pin.length(); i < pinField.length(); i++) {
             char fill = pinField.charAt(i);
             // Format 0 fills with F, and format 3 with a value in the range A to F.
             boolean good = format == PinBlockFormat.ISO_FORMAT_3
@@ -151,6 +162,69 @@ public final class PinCrypto {
             }
         }
         return pin;
+    }
+
+    /** The PIN digits a PIN field carries after its control and length nibbles. */
+    private static String readPin(String pinField) {
+        int len = Character.digit(pinField.charAt(1), 16);
+        if (len < 4 || len > 12) {
+            throw new IllegalArgumentException("the PIN block says the PIN is " + len
+                    + " digits; it is 4 to 12");
+        }
+        String pin = pinField.substring(2, 2 + len);
+        for (int i = 0; i < pin.length(); i++) {
+            if (!Character.isDigit(pin.charAt(i))) {
+                throw new IllegalArgumentException("the PIN block does not carry digits");
+            }
+        }
+        return pin;
+    }
+
+    // ---- ISO 9564-1 Format 1 ------------------------------------------------
+
+    /**
+     * The ISO 9564-1 Format-1 clear PIN block, as 16 upper-case hex characters.
+     *
+     * <p>The block carries no account number. Its fill is a transaction field, which the
+     * standard lets be random.
+     */
+    public static String iso1PinBlock(String pin, Random random) {
+        return randomPinField('1', pin, 0, random);
+    }
+
+    /** Recover the clear PIN digits from a clear Format-1 block, whose fill may be anything. */
+    public static String decodeIso1PinBlock(String blockHex) {
+        if (blockHex.charAt(0) != '1') {
+            throw new IllegalArgumentException("the PIN block is a format " + blockHex.charAt(0)
+                    + " block, and a " + PinBlockFormat.ISO_FORMAT_1.label() + " block was expected");
+        }
+        return readPin(blockHex);
+    }
+
+    // ---- the blocks a card reads --------------------------------------------
+
+    /** The ISO 9564-1 Format-2 clear PIN block, the one an issuer script sends to a card. */
+    public static byte[] iso2PinBlock(String pin) {
+        return HEX.parseHex(filledPinField('2', pin));
+    }
+
+    /**
+     * The clear PIN block of the Visa Integrated Circuit Card Specification.
+     *
+     * <p>The PIN field is XORed with the right half of the left key of the card's application
+     * cryptogram master key, and with the current PIN when the change carries it.
+     *
+     * @param acMasterKey the card's application cryptogram master key
+     * @param currentPin the PIN the card holds, or null
+     */
+    public static byte[] visaPinBlock(byte[] acMasterKey, String pin, String currentPin) {
+        byte[] authenticationCode = new byte[8];
+        System.arraycopy(acMasterKey, 4, authenticationCode, 4, 4);
+        byte[] block = Ciphers.xor(HEX.parseHex(filledPinField('0', pin)), authenticationCode);
+        if (currentPin == null) {
+            return block;
+        }
+        return Ciphers.xor(block, HEX.parseHex(currentPin + "0".repeat(16 - currentPin.length())));
     }
 
     // ---- ISO 9564-1 Format 3 ------------------------------------------------
@@ -166,21 +240,9 @@ public final class PinCrypto {
      * @param random the source of the fill nibbles
      */
     public static String iso3PinBlock(String pin, String pan, Random random) {
-        String p = digits(pin);
-        if (p.length() < 4 || p.length() > 12) {
-            throw new IllegalArgumentException("PIN length must be 4..12");
-        }
-        StringBuilder pinField = new StringBuilder();
-        pinField.append('3');
-        pinField.append(Integer.toHexString(p.length()).toUpperCase());
-        pinField.append(p);
-        while (pinField.length() < 16) {
-            // 10 to 15, which is A to F.
-            pinField.append(Integer.toHexString(10 + random.nextInt(6)).toUpperCase());
-        }
         String panField = "0000" + account12(pan);
         return HEX.formatHex(Ciphers.xor(
-                HEX.parseHex(pinField.toString()), HEX.parseHex(panField)));
+                HEX.parseHex(randomPinField('3', pin, 10, random)), HEX.parseHex(panField)));
     }
 
     // ---- ISO 9564-1 Format 4 ------------------------------------------------
@@ -303,8 +365,8 @@ public final class PinCrypto {
      * @param format the ISO 9564-1 format
      * @param pin the clear PIN
      * @param pan the PAN, or the account field it gives, which is what every
-     *            format binds the PIN to
-     * @param key the PIN encryption key: TDES for formats 0 and 3, AES for
+     *            format but the format 1 binds the PIN to
+     * @param key the PIN encryption key: TDES for formats 0, 1 and 3, AES for
      *            format 4
      * @param random the source of the random fill
      */
@@ -314,6 +376,9 @@ public final class PinCrypto {
             case ISO_FORMAT_0:
                 return HEX.formatHex(Ciphers.tdes3Encrypt(
                         HEX.parseHex(iso0PinBlock(pin, pan)), key));
+            case ISO_FORMAT_1:
+                return HEX.formatHex(Ciphers.tdes3Encrypt(
+                        HEX.parseHex(iso1PinBlock(pin, random)), key));
             case ISO_FORMAT_3:
                 return HEX.formatHex(Ciphers.tdes3Encrypt(
                         HEX.parseHex(iso3PinBlock(pin, pan, random)), key));
@@ -340,6 +405,9 @@ public final class PinCrypto {
                 return decodeIso0PinBlock(
                         HEX.formatHex(Ciphers.tdesEcbDecrypt(HEX.parseHex(blockHex), key)), pan,
                         format);
+            case ISO_FORMAT_1:
+                return decodeIso1PinBlock(
+                        HEX.formatHex(Ciphers.tdesEcbDecrypt(HEX.parseHex(blockHex), key)));
             case ISO_FORMAT_4:
                 return decodeIso4PinBlock(blockHex, pan, key);
             default:

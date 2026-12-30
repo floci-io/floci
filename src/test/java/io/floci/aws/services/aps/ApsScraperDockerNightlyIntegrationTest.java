@@ -5,15 +5,19 @@ import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.msk.MskDnsRecordSource;
+import io.floci.aws.services.msk.MskService;
+import io.floci.aws.services.msk.RedpandaManager;
+import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.opensearch.OpenSearchVersions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.EksVpcNetworksProfile;
 import io.floci.aws.testing.LogsRequests;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.floci.aws.testutil.AwsRequestSigner;
+import io.floci.core.docker.ContainerExec;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -36,6 +40,8 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.eks.EksClient;
 import software.amazon.awssdk.services.eks.model.ClusterStatus;
+import software.amazon.awssdk.services.opensearch.OpenSearchClient;
+import software.amazon.awssdk.services.opensearch.model.CreateDomainRequest;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +50,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static io.floci.aws.services.aps.ApsSignedRequests.APS;
 import static io.restassured.RestAssured.given;
@@ -70,9 +77,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * CloudWatch dataset runs AWS's OpenTelemetry collector instead, whose samples CloudWatch's PromQL answers under their
  * scraped names. A scraper of a VPC source with a managed Kafka exporter runs kafka_exporter beside its collector
  * against an MSK cluster's Redpanda broker, and writes the guide's consumer group metrics; one scraping an open
- * monitoring cluster's brokers at their addresses in their subnets writes each broker's node exporter metrics. It pulls
- * k3s, Cortex, Prometheus, the collector, kafka_exporter, Redpanda, the node exporter and socat, so it runs with the
- * nightly checks.
+ * monitoring cluster's brokers at their addresses in their subnets writes each broker's node exporter metrics; one
+ * with a managed OpenSearch exporter runs elasticsearch_exporter against an OpenSearch domain's node, and writes its
+ * metrics under the guide's {@code opensearch_} names; one of a domain with fine-grained access control stays ACTIVE
+ * while the domain's Security plugin refuses the exporter's unsigned reads. It pulls k3s, Cortex, Prometheus, the
+ * collector, kafka_exporter, Redpanda, the node exporter, socat, elasticsearch_exporter and OpenSearch, so it runs
+ * with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksVpcNetworksProfile.class)
@@ -114,18 +124,39 @@ class ApsScraperDockerNightlyIntegrationTest {
                     regex: default;kubernetes
             """;
 
-    /** The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets. */
+    /**
+     * The managed Kafka exporter's job, which Floci points at the exporter whatever its own targets, and another job
+     * aimed at the exporter, which it refuses: at the loopback address it listens on, as a static target must be an IP
+     * address.
+     */
     private static final String KAFKA_CONFIGURATION = """
             global:
               scrape_interval: 30s
             scrape_configs:
               - job_name: kafka-exporter
+              - job_name: kafka-exporter-again
+                scheme: https
+                tls_config:
+                  insecure_skip_verify: true
+                static_configs:
+                  - targets: ["127.0.0.1:%s"]
+            """.formatted(ManagedExporter.Kind.KAFKA.target().substring(
+            ManagedExporter.Kind.KAFKA.target().lastIndexOf(':') + 1));
+
+    /** The managed OpenSearch exporter's job, which has no targets of its own: "you do not specify scrape targets". */
+    private static final String OPENSEARCH_CONFIGURATION = """
+            global:
+              scrape_interval: 30s
+            scrape_configs:
+              - job_name: opensearch-exporter
             """;
 
     @TestHTTPResource("/")
     URI endpoint;
     @Inject DockerClient docker;
     @Inject MskDnsRecordSource dnsRecordSource;
+    @Inject MskService msk;
+    @Inject RedpandaManager redpanda;
 
     @BeforeEach
     void requireImages() {
@@ -317,6 +348,11 @@ class ApsScraperDockerNightlyIntegrationTest {
                 String consumer = docker.execCreateCmd(broker).withCmd("rpk", "topic", "consume", "orders", "-g",
                         "payments").exec().getId();
                 docker.execStartCmd(consumer).withDetach(true).exec(new ResultCallback.Adapter<>());
+                // What the cluster's policy is decided on under IAM enforcement: the broker's own listing.
+                MskCluster kafka = msk.getClusterForAccount(ACCOUNT, clusterArn).orElseThrow();
+                assertThat(redpanda.listTopics(kafka).orElseThrow(), hasItem("orders"));
+                await("the group listed").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> redpanda.listGroups(kafka).orElse(List.of()).contains("payments"));
 
                 String workspaceId = amp.createWorkspace(r -> r.alias("scraper-kafka-nightly-" + suffix))
                         .workspaceId();
@@ -338,7 +374,13 @@ class ApsScraperDockerNightlyIntegrationTest {
                 showingTheCollectorsLog(scraperId, () -> {
                     await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
                             .pollInterval(Duration.ofSeconds(5))
-                            .untilAsserted(() -> assertThat(up(workspaceId, KafkaExporter.JOB), hasItem("1")));
+                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.KAFKA.job()),
+                                    hasItem("1")));
+                    // Catches: another job of the configuration reading the exporter, which reads more of the
+                    // broker than the cluster's policy allows and keeps less only for its own job.
+                    await("another job refused by the exporter").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, "kafka-exporter-again"), hasItem("0")));
                     await("the group's live member").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(5))
                             .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
                                     "/workspaces/" + workspaceId,
@@ -470,6 +512,137 @@ class ApsScraperDockerNightlyIntegrationTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test
+    void aScraperOfAVpcSourceWritesTheOpenSearchExportersMetricsUnderTheGuidesNames() {
+        withAnOpenSearchScraper("10.185", domain -> { }, workspaceId -> {
+            await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                    .pollInterval(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
+                            hasItem("1")));
+            await("the domain's node, under the guide's name").atMost(Duration.ofMinutes(1))
+                    .pollInterval(Duration.ofSeconds(5))
+                    .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                            "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"), hasItem("1")));
+            assertThat("no metric keeps the exporter's own name", values(given().header("Authorization", APS),
+                    "/workspaces/" + workspaceId, "{__name__=~\"elasticsearch_.+\"}"), empty());
+        });
+    }
+
+    @Test
+    void aScraperOfADomainWithFineGrainedAccessControlStaysActiveWhileItsUnsignedReadsAreRefused() {
+        withAnOpenSearchScraper("10.186", domain -> domain.advancedSecurityOptions(options -> options.enabled(true)
+                .internalUserDatabaseEnabled(true)
+                .masterUserOptions(user -> user.masterUserName("master").masterUserPassword("Master-Pass1!"))),
+                workspaceId -> {
+                    await("the exporter's samples in the workspace").atMost(Duration.ofMinutes(2))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(up(workspaceId, ManagedExporter.Kind.OPENSEARCH.job()),
+                                    hasItem("1")));
+                    await("the domain refusing the exporter's cluster info call").atMost(Duration.ofMinutes(1))
+                            .pollInterval(Duration.ofSeconds(5))
+                            .untilAsserted(() -> assertThat(values(given().header("Authorization", APS),
+                                    "/workspaces/" + workspaceId, "opensearch_clusterinfo_up"), hasItem("0")));
+                    assertThat("none of the domain's metrics", values(given().header("Authorization", APS),
+                            "/workspaces/" + workspaceId, "opensearch_cluster_health_number_of_nodes"), empty());
+                });
+    }
+
+    /**
+     * Creates an OpenSearch domain with VPC access, in a VPC of its own ({@code prefix}.0.0/16), with what
+     * {@code domain} adds to its request, and a scraper of that VPC whose managed OpenSearch exporter reads it, writing
+     * to a new workspace. Once the scraper is ACTIVE with its collector and exporter running, runs {@code checks} on
+     * the workspace's ID, then deletes the scraper and finds both gone.
+     */
+    private void withAnOpenSearchScraper(String prefix, Consumer<CreateDomainRequest.Builder> domain,
+                                         Consumer<String> checks) {
+        SidecarContainersProfile.requireDockerAndImage("floci.services.aps.opensearch-exporter-image");
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        List<Runnable> cleanup = new ArrayList<>();
+        Region region = Region.of(REGION);
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, region, endpoint);
+             AmpClient amp = AwsTestClients.create(AmpClient.builder(), ACCOUNT, region, endpoint);
+             OpenSearchClient openSearch = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, region,
+                     endpoint)) {
+            Throwable failure = null;
+            try {
+                String vpcId = ec2.createVpc(r -> r.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
+                cleanup.add(() -> ec2.deleteVpc(r -> r.vpcId(vpcId)));
+                String subnetId = ec2.createSubnet(r -> r.vpcId(vpcId).cidrBlock(prefix + ".1.0/24")).subnet()
+                        .subnetId();
+                cleanup.add(() -> ec2.deleteSubnet(r -> r.subnetId(subnetId)));
+                String groupId = ec2.createSecurityGroup(r -> r.vpcId(vpcId).groupName("collector-" + suffix)
+                        .description("AMP collector")).groupId();
+                cleanup.add(() -> ec2.deleteSecurityGroup(r -> r.groupId(groupId)));
+
+                String domainName = "aps-os-" + suffix;
+                String domainArn = openSearch.createDomain(r -> {
+                    r.domainName(domainName).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+                            .vpcOptions(v -> v.subnetIds(subnetId).securityGroupIds(groupId));
+                    domain.accept(r);
+                }).domainStatus().arn();
+                cleanup.add(() -> openSearch.deleteDomain(r -> r.domainName(domainName)));
+                await("OpenSearch domain ready").atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> !openSearch.describeDomain(r -> r.domainName(domainName)).domainStatus()
+                                .processing());
+
+                String workspaceId = amp.createWorkspace(r -> r.alias("scraper-opensearch-nightly-" + suffix))
+                        .workspaceId();
+                cleanup.add(() -> amp.deleteWorkspace(r -> r.workspaceId(workspaceId)));
+                String workspaceArn = amp.describeWorkspace(r -> r.workspaceId(workspaceId)).workspace().arn();
+                String scraperId = amp.createScraper(r -> r.alias("nightly-opensearch-" + suffix)
+                        .scrapeConfiguration(c -> c.configurationBlob(
+                                SdkBytes.fromUtf8String(OPENSEARCH_CONFIGURATION)))
+                        .source(s -> s.vpcConfiguration(v -> v.subnetIds(subnetId).securityGroupIds(groupId)))
+                        .exporters(e -> e.openSearchConfiguration(o -> o.domainArn(domainArn)))
+                        .destination(d -> d.ampConfiguration(a -> a.workspaceArn(workspaceArn)))).scraperId();
+                cleanup.add(() -> amp.deleteScraper(r -> r.scraperId(scraperId)));
+
+                await("scraper settled").atMost(Duration.ofMinutes(2)).pollInterval(Duration.ofSeconds(2))
+                        .until(() -> describe(amp, scraperId).status().statusCode() != ScraperStatusCode.CREATING);
+                ScraperDescription scraper = describe(amp, scraperId);
+                assertEquals(ScraperStatusCode.ACTIVE, scraper.status().statusCode(), scraper.statusReason());
+                assertThat("the collector and its exporter", collectors(scraperId), hasSize(2));
+
+                showingTheCollectorsLog(scraperId, () -> checks.accept(workspaceId));
+
+                amp.deleteScraper(r -> r.scraperId(scraperId));
+                cleanup.removeLast(); // The scraper's own step, which would find nothing left to delete.
+                amp.waiter().waitUntilScraperDeleted(r -> r.scraperId(scraperId));
+                assertThat(collectors(scraperId), empty());
+            } catch (RuntimeException | Error e) {
+                failure = e;
+                throw e;
+            } finally {
+                cleanUp(cleanup, failure);
+            }
+        }
+    }
+
+    /**
+     * Runs the cleanup {@code steps} in reverse, each whatever the ones before it did. A step that fails fails the test
+     * once all have run, or, when the test failed already ({@code failure}), is added to that failure, which stays the
+     * one reported.
+     */
+    private static void cleanUp(List<Runnable> steps, Throwable failure) {
+        RuntimeException failed = null;
+        for (Runnable step : steps.reversed()) {
+            try {
+                step.run();
+            } catch (RuntimeException e) {
+                if (failure != null) {
+                    failure.addSuppressed(e);
+                } else if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
         }
     }
 

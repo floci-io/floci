@@ -31,6 +31,15 @@ public final class RecordMembers {
     }
 
     /**
+     * The scalar {@code record} holds in the botocore member {@code member} ({@link #member}), as text; null when it
+     * holds no such field, or holds a structure, a list or null there.
+     */
+    public static String scalar(JsonNode record, String member) {
+        JsonNode value = member(record, member);
+        return value != null && value.isValueNode() && !value.isNull() ? JsonNodes.asText(value) : null;
+    }
+
+    /**
      * What {@code record} holds in the botocore member {@code member}, its field of that name, case aside, step by
      * step for a field of a structure it holds ({@code Placement.Tenancy}); null when it holds no such field.
      */

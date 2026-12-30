@@ -29,12 +29,12 @@ final class CopyJobRunner {
     }
 
     static long load(CopyBackendSession backend, String name, S3Service s3, IamService iam,
-                     String account, List<String> roles) throws IOException {
-        return load(backend, name, s3, iam, account, roles, null);
+                     RedshiftRoleCaller caller) throws IOException {
+        return load(backend, name, s3, iam, caller, null);
     }
 
     static long load(CopyBackendSession backend, String name, S3Service s3, IamService iam,
-                     String account, List<String> roles, RedshiftParquetWriter parquetWriter) throws IOException {
+                     RedshiftRoleCaller caller, RedshiftParquetWriter parquetWriter) throws IOException {
         List<List<String>> jobs = backend.query("SELECT job_id, job_text, bucket, prefix, "
                 + "extract(epoch FROM created_at), owner FROM floci_internal.copy_job_for_run("
                 + PostgresWire.quoteLiteral(name) + ")");
@@ -46,13 +46,13 @@ final class CopyJobRunner {
         if (!(parsed instanceof CopyStatementParser.S3CopyFrom copy)) {
             throw new S3TransferException("0A000", "Unsupported COPY options in job " + name, null);
         }
-        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(copy.iamRoleArn(), iam, account, roles);
+        RedshiftRoleAccess.RoleSession session = RedshiftRoleAccess.resolveRoleSession(copy.iamRoleArn(), iam, caller);
         try {
             RedshiftRoleAccess.authorizeRoleList(s3, iam, session, copy.iamRoleArn(), copy.bucket(), copy.keyOrPrefix());
-            String caller = backend.query("SELECT current_user").getFirst().getFirst();
+            String currentUser = backend.query("SELECT current_user").getFirst().getFirst();
             backend.execute("SET LOCAL ROLE " + identifier(job.get(5)));
-            long count = loadFiles(backend, job, copy, s3, iam, account, roles, parquetWriter);
-            backend.execute("SET LOCAL ROLE " + identifier(caller));
+            long count = loadFiles(backend, job, copy, s3, iam, caller, parquetWriter);
+            backend.execute("SET LOCAL ROLE " + identifier(currentUser));
             return count;
         } finally {
             RedshiftRoleAccess.releaseRoleSession(session, copy.iamRoleArn(), iam);
@@ -60,7 +60,7 @@ final class CopyJobRunner {
     }
 
     private static long loadFiles(CopyBackendSession backend, List<String> job, CopyStatementParser.S3CopyFrom copy,
-                                  S3Service s3, IamService iam, String account, List<String> roles,
+                                  S3Service s3, IamService iam, RedshiftRoleCaller caller,
                                   RedshiftParquetWriter parquetWriter) throws IOException {
         long id = Long.parseLong(job.get(0));
         // S3 stores lastModified at millisecond precision.
@@ -107,7 +107,7 @@ final class CopyJobRunner {
                         continue;
                     }
                     count += CopyEtlLoader.executeObject(backend, forObject(copy, object.getKey()),
-                            object.getETag(), object.getVersionId(), s3, iam, account, roles, parquetWriter);
+                            object.getETag(), object.getVersionId(), s3, iam, caller, parquetWriter);
                     backend.execute("RELEASE SAVEPOINT " + fileSavepoint);
                     checkpointed.add(object.getKey());
                     failedFiles.remove(object.getKey());

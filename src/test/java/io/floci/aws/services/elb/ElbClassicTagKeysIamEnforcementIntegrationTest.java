@@ -64,6 +64,11 @@ class ElbClassicTagKeysIamEnforcementIntegrationTest {
         elb(caller, Map.of("Action", "RemoveTags", "LoadBalancerNames.member.1", name, "Tags.member.1.Key", "owner"))
                 .statusCode(403)
                 .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
+        // A key past a missing number is one the handler removes, so it is checked too.
+        elb(caller, Map.of("Action", "RemoveTags", "LoadBalancerNames.member.1", name, "Tags.member.1.Key", "env",
+                "Tags.member.3.Key", "owner"))
+                .statusCode(403)
+                .body("ErrorResponse.Error.Code", equalTo("AccessDenied"));
         elb(caller, Map.of("Action", "RemoveTags", "LoadBalancerNames.member.1", name, "Tags.member.1.Key", "env"))
                 .statusCode(200);
     }

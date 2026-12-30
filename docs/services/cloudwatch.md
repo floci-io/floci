@@ -91,7 +91,8 @@ delivery behavior, or the features available on a group.
 
 Log group deletion protection defaults to disabled and is persisted with the log group. When it is
 enabled, `DeleteLogGroup` returns `ValidationException` until protection is explicitly disabled
-with `PutLogGroupDeletionProtection`.
+with `PutLogGroupDeletionProtection`. In a stack, `AWS::Logs::LogGroup` sets it through
+`DeletionProtectionEnabled`.
 
 One action is currently simplified:
 
@@ -169,6 +170,13 @@ configuration and does not deliver the source's logs.
   source, the destination and the new delivery; `DeleteDeliverySource` on the delivery destinations the
   deliveries from the source it deletes send to, the type the reference lists for it, and on `*` for a source
   with none. The Describe actions are authorized on `*`, as the reference lists no resource for them.
+- With IAM enforcement on, `PutDeliverySource` also needs the `AllowVendedLogDeliveryForResource` action of the
+  service whose resource its `resourceArn` names, on that resource, where the Service Reference gives the service
+  one: `s3:AllowVendedLogDeliveryForResource` on a bucket, `events:AllowVendedLogDeliveryForResource` on an event bus,
+  and so on. The CloudWatch Logs user guide says "some services require explicit authorization that customers are
+  allowed to send logs from their resources", and the Amazon S3 user guide "Access Denied on `PutDeliverySource` –
+  The caller needs the `logs:PutDeliverySource` and `s3:AllowVendedLogDeliveryForResource` permission". A resource of
+  a service Floci does not serve is not checked, nor are the action's condition keys (`s3:logType` and its siblings).
 
 Not modelled: delivery destination policies (`PutDeliveryDestinationPolicy` and its siblings), and
 record field defaults for sources other than an EventBridge event bus.
@@ -190,6 +198,16 @@ For Kinesis destinations, `distribution` controls the partition key: `ByLogStrea
 name, while `Random` assigns a randomized UUID partition key. Cross-account Logs destinations
 (`PutDestination`), IAM role permission checks, and the `CONTROL_MESSAGE` ping on filter creation
 are deferred.
+
+Floci does not deliver to an OTLP endpoint (`otlpDestination`, or `OtlpDestination` in a subscription filter policy),
+but with IAM enforcement on it checks the caller for the secret such a request names, as AWS does: "You must have
+`secretsmanager:GetSecretValue` permission on the secret and `kms:Decrypt` permission on its key". Both
+`PutSubscriptionFilter` and `PutAccountPolicy` need the read on the secret and, for a secret under a customer managed
+key, the decrypt on that key, made through Secrets Manager: `kms:ViaService` is `secretsmanager.<region>.amazonaws.com`
+and `kms:EncryptionContext:SecretARN` the secret's ARN. A key that is disabled, deleted or pending deletion is refused.
+The key is the one the secret's current value was written under, whatever an alias naming it points at since. The
+secret's version, which Secrets Manager also sends, is not in the context, and whether
+CloudWatch Logs itself may read the secret is not checked.
 
 ### Metric filters {#metric-filters}
 
@@ -308,6 +326,15 @@ full compatibility with an AWS group that has an active transformer.
 See [Metric-filter contract verification](cloudwatch-metric-filters-verification.md) for the
 scenarios tagged **Verified on Live AWS**, the recorded fixtures and their evidence boundaries.
 
+### Log ingestion metrics
+
+CloudWatch Logs publishes `IncomingLogEvents` in `AWS/Logs` once a minute. Use the `Sum` statistic
+with the `LogGroupName` dimension for a single group, or omit dimensions for the account total in
+the Region. Floci counts accepted events in their ingestion minute, regardless of the timestamps
+in the messages. A minute without uploads produces no sample. Pending counts are held in memory
+until publication. Set `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED=false` to disable
+publication. [AWS metric reference](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CloudWatch-Logs-Monitoring-CloudWatch-Metrics.html)
+
 ### Logs Insights {#logs-insights}
 
 `StartQuery` accepts log group names and canonical log group ARNs in `logGroupIdentifiers`.
@@ -384,6 +411,7 @@ given rather than by omitting it, which is what its SDK paginators expect.
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_ENABLED` | `true` | Enable or disable the CloudWatch Logs service |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_MAX_EVENTS_PER_QUERY` | `10000` | Maximum events returned per `FilterLogEvents` / `GetLogEvents` call, and the upper bound for a Logs Insights `limit` |
 | `FLOCI_SERVICES_CLOUDWATCHLOGS_QUERY_COMPLETION_DELAY_MS` | `0` | Artificial Logs Insights query delay. With `0` a query completes immediately. A positive value emulates the real asynchronous lifecycle (`Running` → `Complete` after the delay), which also makes `StopQuery` on a still-running query return `success=true` |
+| `FLOCI_SERVICES_CLOUDWATCHLOGS_CLOUDWATCH_METRICS_ENABLED` | `true` | Publish `AWS/Logs` event counts to CloudWatch once a minute |
 
 ### Storage
 
@@ -459,6 +487,21 @@ aws logs put-retention-policy \
 adjacent query windows do not count their shared boundary twice. A whole-second sample
 before a fractional-second `EndTime` remains included.
 
+`GetMetricData` returns the `Timestamps` and `Values` of each result newest first, or oldest
+first when `ScanBy` is `TimestampAscending`.
+
+`MaxDatapoints` limits the datapoints of one `GetMetricData` page, counted over all its queries
+together. The default is 100,800. AWS documents neither an error for other values nor how a page is
+divided over the queries, so these are Floci's choices:
+
+- A `MaxDatapoints` below 1 or above 100,800 is read as the default.
+- A page takes the datapoints of all queries in time order, in the direction of `ScanBy`. The first
+  page lists every query, a later one only the queries it has datapoints of.
+- A result is `PartialData` while datapoints of it are left for a later page, and `Complete` on the
+  page that ends it.
+- `NextToken` continues the same queries, time range and `ScanBy`, with any `MaxDatapoints`. A token
+  from another request is refused with `InvalidNextToken`.
+
 The OTLP HTTP metrics endpoint accepts `POST /v1/metrics` with `application/json` or
 `application/x-protobuf`, optionally gzip-compressed. Requests are stored separately from classic
 CloudWatch metrics, retaining their OTLP resource, scope and metric data. The uncompressed request
@@ -474,7 +517,13 @@ without increasing the rejected datapoint count.
 Stored batches expire 14 days after ingestion and are removed on a later ingestion in the same account
 and region. Cleanup runs at most once per minute for each account and region.
 With IAM enforcement enabled, requests require AWS credentials and the `cloudwatch:PutMetricData`
-permission. Bearer-token authentication for this endpoint is not implemented.
+permission on the account's dataset in the request's Region,
+`arn:aws:cloudwatch:<region>:<account>:dataset/default`: the CloudWatch user guide logs a request sent
+to this endpoint as a `PutMetricData` event on that dataset ("CloudWatch data events in CloudTrail"),
+and says the default dataset is the only supported one. A policy granting `dataset/*`, as a scraper's
+service-linked role has, allows it. The classic `PutMetricData` of the Query API, which the guide logs
+on a metric rather than a dataset, is still checked on `*`. Bearer-token authentication for this
+endpoint is not implemented.
 
 CloudWatch Query operations accept form-encoded POST requests and root GET requests with
 URL query parameters. GET uses the existing handlers, signature validation and IAM policy checks. A `monitoring`
@@ -570,6 +619,15 @@ returns HTTP 404.
 | `ListMetrics` | List available metrics |
 | `GetMetricStatistics` | Get metric statistics (Average, Sum, etc.) |
 | `GetMetricData` | Query metrics with math expressions |
+| `GetInsightRuleReport` | Report the top contributors of a DynamoDB Contributor Insights rule (see [Contributor Insights](#contributor-insights)) |
+| `PutAnomalyDetector` | Create the anomaly detector of a metric or a metric math expression, or replace its configuration (see [Anomaly detectors](#anomaly-detectors)) |
+| `DescribeAnomalyDetectors` | List anomaly detectors, optionally by ID, metric or type |
+| `DeleteAnomalyDetector` | Delete an anomaly detector by its ID or by what it watches |
+| `PutInsightRule` | Create a Contributor Insights rule, or replace all but its tags (see [Contributor Insights](#contributor-insights)) |
+| `DescribeInsightRules` | List the Contributor Insights rules you created |
+| `EnableInsightRules` | Enable Contributor Insights rules by name |
+| `DisableInsightRules` | Disable Contributor Insights rules by name |
+| `DeleteInsightRules` | Delete Contributor Insights rules by name |
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
@@ -598,9 +656,9 @@ returns HTTP 404.
 | `GetDashboard` | Read a dashboard body and ARN |
 | `ListDashboards` | List dashboards, optionally by name prefix |
 | `DeleteDashboards` | Delete dashboards by name |
-| `TagResource` | Tag an alarm or dashboard by ARN |
-| `UntagResource` | Remove tags from an alarm or dashboard |
-| `ListTagsForResource` | List the tags of an alarm or dashboard |
+| `TagResource` | Tag an alarm, dashboard, metric stream or Contributor Insights rule by ARN |
+| `UntagResource` | Remove tags from one of them |
+| `ListTagsForResource` | List the tags of one of them |
 
 Metric streams are stored as definitions with their `running` or `stopped` state. Floci never
 delivers metrics to the Firehose delivery stream a metric stream names.
@@ -608,6 +666,10 @@ delivers metrics to the Firehose delivery stream a metric stream names.
 SQS publishes its queue metrics under `AWS/SQS` once a minute; see
 [SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
 `AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
+MWAA publishes its environments' metrics under `AmazonMWAA` and `AWS/MWAA` once a minute; see
+[MWAA CloudWatch metrics](mwaa.md#cloudwatch-metrics). Managed Service for Prometheus publishes its workspaces' and
+anomaly detectors' metrics under `AWS/Prometheus` once a minute; see
+[Managed Prometheus CloudWatch metrics](managed-prometheus.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -621,7 +683,7 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS`, `AWS/Redshift` and `AWS/ElasticMapReduce`
+itself, `AWS/SQS`, `AWS/Redshift`, `AWS/ElasticMapReduce`, `AmazonMWAA`, `AWS/MWAA`, `AWS/Prometheus` and `AWS/Logs`
 (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
@@ -648,7 +710,9 @@ operations.
 | `GetLabels` | `/api/v1/label/<label_name>/values` | GET | `cloudwatch:ListMetrics` |
 
 Requests are signed with Signature Version 4 under the `monitoring` service name and read the metrics
-of the account and Region in their credential scope. With IAM enforcement on, an unsigned request
+of the account and Region in their credential scope. Each action is checked on that account's dataset in
+that Region, `arn:aws:cloudwatch:<region>:<account>:dataset/default`, which the CloudWatch user guide logs
+PromQL requests on. With IAM enforcement on, an unsigned request
 returns HTTP 403 `MissingAuthenticationTokenException`, as on the OTLP endpoint. The parameters
 (`query`, `time`, `match[]`, `start`, `end`, `step` and `limit`) go in the URL query string of a GET or as
 form fields in the body of a POST; where a POST gives one in both, its body's comes first, as Prometheus reads them. As
@@ -1103,6 +1167,28 @@ configuration already deleted with its replication group is taken as deleted. Th
 model validation also fails with `InvalidRequest` before anything is configured: a `MetricSelections`
 the template gives holds exactly one selection (`Model validation failed (#/MetricSelections: expected
 maximum item count: 1, found: 2)`), and its `IncludeMetrics` 1 to 500 names.
+
+### Anomaly detectors {#anomaly-detectors}
+
+A metric and statistic, or a metric math expression, has one anomaly detector at most. Putting it again replaces its configuration and keeps its ID. No model is trained: a detector stays in `PENDING_TRAINING`, and the metric math function `ANOMALY_DETECTION_BAND` is not supported. `DescribeAnomalyDetectors` lists the detectors of metrics, and those of expressions when `AnomalyDetectorTypes` names `METRIC_MATH`. A request that gives a metric's `AccountId` keeps it, without a check that the account is linked to yours.
+
+### Contributor Insights {#contributor-insights}
+
+`PutInsightRule` keeps a rule of your own, up to 100 in a Region, after checking its definition against the [rule syntax](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContributorInsights-RuleSyntax.html). These rules can be listed, enabled, disabled, tagged and deleted. They do not read log events, so `GetInsightRuleReport` has no report for them and refuses their names. `DescribeInsightRules` does not list the rules DynamoDB creates.
+
+`GetInsightRuleReport` answers which partition keys of a DynamoDB table or global secondary index are hot. The rules are the ones DynamoDB creates for [Contributor Insights](dynamodb.md#contributor-insights), and `DescribeContributorInsights` lists their names. The metric math function `INSIGHT_RULE_METRIC` is not supported.
+
+```bash
+aws cloudwatch get-insight-rule-report --endpoint-url $AWS_ENDPOINT_URL \
+  --rule-name DynamoDBContributorInsights-PKC-Users-1767225600000 \
+  --start-time "$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)" \
+  --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --period 60 --max-contributor-count 25 --order-by Sum
+```
+
+`OrderBy` decides more than the order. `Sum` adds up the minutes of a key, `Maximum`, the default, takes its highest minute, both for the value of a contributor and for its data points when `Period` is longer than a minute. Periods start at the minute of `StartTime`. With `Metrics`, every period with data has a data point. An empty period has one only for `UniqueContributors` and `SampleCount`, which are 0. As a limit of Floci, that covers the first 21,600 periods of the range, which is 15 days of minutes.
+
+Only the rule for accessed partition keys (`PKC`) has data. The rules for sort keys (`SKC`) and for throttled keys (`PKT`, `SKT`) report no contributors, where AWS counts each pair of partition and sort key under `SKC`. Counts are in memory for 180 minutes, at most 100 keys per minute and table or index, and are gone after a restart. When a minute has more keys, a new key replaces the quietest one and takes over its count, so the value of a key can be too high by up to 1% of the units of that minute, and `UniqueContributors` and `ApproximateUniqueCount` count only the keys that are kept.
 
 ### Composite alarm evaluation
 

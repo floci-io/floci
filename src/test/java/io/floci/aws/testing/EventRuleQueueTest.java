@@ -4,7 +4,9 @@ import io.restassured.RestAssured;
 import io.restassured.builder.ResponseBuilder;
 import io.restassured.filter.Filter;
 import io.restassured.response.Response;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -16,13 +18,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ResourceLock(ParallelLocks.PORTS)
 class EventRuleQueueTest {
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @ParameterizedTest
     @ValueSource(strings = {"AmazonSQS.GetQueueAttributes", "AWSEvents.PutRule", "AWSEvents.PutTargets"})
     void setupFailureStillDeletesTheCreatedQueue(String failingAction) {
         List<String> actions = new ArrayList<>();
-        List<Filter> original = RestAssured.filters();
+        List<Filter> original = List.copyOf(RestAssured.filters());
         RestAssured.replaceFiltersWith((request, response, context) -> {
             String action = request.getHeaders().getValue("X-Amz-Target");
             actions.add(action);
@@ -43,7 +51,7 @@ class EventRuleQueueTest {
     void failingTargetRemovalStillDeletesTheRuleAndQueue() {
         List<String> actions = new ArrayList<>();
         AtomicBoolean closing = new AtomicBoolean();
-        List<Filter> original = RestAssured.filters();
+        List<Filter> original = List.copyOf(RestAssured.filters());
         RestAssured.replaceFiltersWith((request, response, context) -> {
             String action = request.getHeaders().getValue("X-Amz-Target");
             actions.add(action);
@@ -63,7 +71,7 @@ class EventRuleQueueTest {
     @Test
     void queueAttributesAndMessageGroupReachTheRequests() {
         Map<String, String> bodies = new HashMap<>();
-        List<Filter> original = RestAssured.filters();
+        List<Filter> original = List.copyOf(RestAssured.filters());
         RestAssured.replaceFiltersWith((request, response, context) -> {
             Object body = request.getBody();
             bodies.put(request.getHeaders().getValue("X-Amz-Target"), String.valueOf(body));

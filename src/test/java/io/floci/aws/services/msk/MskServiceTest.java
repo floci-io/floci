@@ -22,6 +22,7 @@ import io.floci.aws.services.msk.model.EncryptionInfo;
 import io.floci.aws.services.msk.model.JmxExporter;
 import io.floci.aws.services.msk.model.LoggingInfo;
 import io.floci.aws.services.msk.model.MskCluster;
+import io.floci.aws.services.msk.model.MskClusterPolicy;
 import io.floci.aws.services.msk.model.MskConfiguration;
 import io.floci.aws.services.msk.model.OpenMonitoring;
 import io.floci.aws.services.msk.model.Prometheus;
@@ -65,6 +66,11 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class MskServiceTest {
 
+    private static final String POLICY = """
+            {"Version": "2012-10-17", "Statement": [{"Sid": "read", "Effect": "Allow",
+              "Principal": {"AWS": "arn:aws:iam::000000000000:role/reader"},
+              "Action": "kafka:DescribeClusterV2", "Resource": "*"}]}""";
+
     private MskService mskService;
     private StorageFactory storageFactory;
     private EmulatorConfig config;
@@ -76,6 +82,7 @@ class MskServiceTest {
     // second; captured here so tests can seed raw entries directly into the configuration store
     // (e.g. to simulate a pre-revision-history persisted entry) without exposing it from MskService.
     private StorageBackend<String, MskConfiguration> configurationStorage;
+    private StorageBackend<String, MskClusterPolicy> policyStorage;
 
     @BeforeEach
     void setUp() {
@@ -89,6 +96,9 @@ class MskServiceTest {
                     AccountAwareStorageBackend<?> backend = AccountAwareStorageBackend.inMemory("000000000000");
                     if ("msk-configurations.json".equals(invocation.getArgument(1))) {
                         configurationStorage = (StorageBackend<String, MskConfiguration>) backend;
+                    }
+                    if ("msk-cluster-policies.json".equals(invocation.getArgument(1))) {
+                        policyStorage = (StorageBackend<String, MskClusterPolicy>) backend;
                     }
                     return backend;
                 });
@@ -223,11 +233,9 @@ class MskServiceTest {
 
     @Test
     void createClusterStaysCreatingWhileBrokerStarts() {
-        when(config.services().msk().mock()).thenReturn(false);
-        when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
+        MskCluster cluster = startingCluster("docker-cluster");
 
-        MskCluster cluster = mskService.createCluster("docker-cluster");
-
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(cluster.getClusterArn()));
         assertEquals(ClusterState.CREATING, cluster.getState());
         assertEquals(ClusterState.CREATING,
                 mskService.describeCluster(cluster.getClusterArn()).getState());
@@ -1122,13 +1130,17 @@ class MskServiceTest {
                 mskService.describeCluster(cluster.getClusterArn()).getState());
     }
 
-    private MskCluster runningCluster(String name) {
+    private MskCluster startingCluster(String name) {
         when(config.services().msk().mock()).thenReturn(false);
         Mockito.doAnswer(invocation -> {
             invocation.getArgument(0, MskCluster.class).setBootstrapBrokers("localhost:9092");
             return true;
         }).when(redpandaManager).tryStartContainer(Mockito.any());
-        MskCluster cluster = mskService.createCluster(name);
+        return mskService.createCluster(name);
+    }
+
+    private MskCluster runningCluster(String name) {
+        MskCluster cluster = startingCluster(name);
         cluster.setState(ClusterState.ACTIVE);
         return cluster;
     }
@@ -1156,6 +1168,7 @@ class MskServiceTest {
     @Test
     void restoreTriesEveryClusterAndFailsTheOnesWhoseBrokerDoesNotStart() {
         MskCluster broken = runningCluster("broken");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(broken.getClusterArn()));
         MskCluster healthy = runningCluster("healthy");
         Mockito.doAnswer(invocation -> {
             if ("broken".equals(invocation.getArgument(0, MskCluster.class).getClusterName())) {
@@ -1168,6 +1181,8 @@ class MskServiceTest {
 
         assertEquals(ClusterState.FAILED, mskService.describeCluster(broken.getClusterArn()).getState());
         assertEquals(ClusterState.REBOOTING_BROKER, mskService.describeCluster(healthy.getClusterArn()).getState());
+        assertNoBootstrapBrokers(broken, "FAILED");
+        assertEquals("localhost:9092", mskService.getBootstrapBrokers(healthy.getClusterArn()));
     }
 
     @Test
@@ -1426,6 +1441,147 @@ class MskServiceTest {
         Mockito.verify(brokerAddresses, Mockito.never()).serve(Mockito.any(), Mockito.anyString());
     }
 
+    /**
+     * A cluster's policy is kept under a version, and replaced only by a put naming that version: a put without one or
+     * with one no longer current is refused, so it cannot drop a change made since the policy was read.
+     */
+    @Test
+    void aClusterPolicyIsReplacedOnlyByAPutNamingItsCurrentVersion() {
+        String clusterArn = mskService.createCluster("with-policy").getClusterArn();
+        assertEquals("BadRequestException",
+                assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, "", POLICY))
+                        .getErrorCode());
+        assertTrue(policyStorage.get(clusterArn).isEmpty());
+        String first = mskService.putClusterPolicy(clusterArn, null, POLICY);
+
+        assertTrue(first.matches("K[A-Z0-9]{13}"), first);
+        MskClusterPolicy kept = mskService.getClusterPolicy(clusterArn);
+        assertEquals(POLICY, kept.getPolicy());
+        assertEquals(first, kept.getCurrentVersion());
+        assertEquals("BadRequestException",
+                assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, null, POLICY))
+                        .getErrorCode());
+        assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, "K0000000000000", POLICY));
+
+        String second = mskService.putClusterPolicy(clusterArn, first, POLICY);
+        assertNotEquals(first, second);
+        assertEquals(second, mskService.getClusterPolicy(clusterArn).getCurrentVersion());
+        assertEquals(second, mskService.clusterPolicyForAccount("000000000000", clusterArn).orElseThrow()
+                .getCurrentVersion());
+        assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, first, POLICY));
+    }
+
+    /** A put naming the version of a policy deleted since it was read is refused, and leaves the cluster without one. */
+    @Test
+    void aPutNamingTheVersionOfADeletedPolicyIsRefused() {
+        String clusterArn = mskService.createCluster("policy-deleted-under-a-put").getClusterArn();
+        String read = mskService.putClusterPolicy(clusterArn, null, POLICY);
+        mskService.deleteClusterPolicy(clusterArn);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> mskService.putClusterPolicy(clusterArn, read, POLICY));
+
+        assertEquals("BadRequestException", error.getErrorCode());
+        assertTrue(policyStorage.get(clusterArn).isEmpty());
+    }
+
+    // Catches: a serverless cluster keeping a policy with kafka-cluster actions, which the AMP user guide says it does
+    // not accept, or a provisioned cluster or one of other actions refused alike.
+    @Test
+    void aServerlessClusterDoesNotAcceptAPolicyWithKafkaClusterActions() {
+        Serverless serverless = new Serverless();
+        serverless.setVpcConfigs(List.of(new VpcConfig()));
+        CreateClusterV2Request request = new CreateClusterV2Request();
+        request.setClusterName("serverless-policy");
+        request.setServerless(serverless);
+        String serverlessArn = mskService.createCluster(request).getClusterArn();
+        String provisionedArn = mskService.createCluster("provisioned-policy").getClusterArn();
+        String connect = POLICY.replace("\"kafka:DescribeClusterV2\"",
+                "[\"kafka:DescribeClusterV2\", \"kafka-cluster:Connect\"]");
+        String everything = POLICY.replace("\"Action\": \"kafka:DescribeClusterV2\"",
+                "\"NotAction\": \"kafka:*\"");
+        // IAM reads an action whatever the case of its letters.
+        String capitalized = POLICY.replace("\"kafka:DescribeClusterV2\"", "\"Kafka-Cluster:Connect\"");
+
+        for (String policy : List.of(connect, everything, capitalized)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> mskService.putClusterPolicy(serverlessArn, null, policy), policy);
+            assertEquals("BadRequestException", error.getErrorCode());
+            assertTrue(error.getMessage().contains("kafka-cluster"), error.getMessage());
+        }
+        assertTrue(policyStorage.get(serverlessArn).isEmpty());
+        mskService.putClusterPolicy(serverlessArn, null, POLICY);
+        mskService.putClusterPolicy(provisionedArn, null, connect);
+    }
+
+    @Test
+    void aClusterWithoutAPolicyAnswersNotFoundAndADeleteRemovesIt() {
+        String clusterArn = mskService.createCluster("policy-deleted").getClusterArn();
+        assertEquals("NotFoundException",
+                assertThrows(AwsException.class, () -> mskService.getClusterPolicy(clusterArn)).getErrorCode());
+        assertEquals("NotFoundException",
+                assertThrows(AwsException.class, () -> mskService.deleteClusterPolicy(clusterArn)).getErrorCode());
+
+        mskService.putClusterPolicy(clusterArn, null, POLICY);
+        mskService.deleteClusterPolicy(clusterArn);
+        assertThrows(AwsException.class, () -> mskService.getClusterPolicy(clusterArn));
+        mskService.putClusterPolicy(clusterArn, null, POLICY);
+        assertEquals("NotFoundException", assertThrows(AwsException.class,
+                () -> mskService.putClusterPolicy("arn:aws:kafka:us-east-1:000000000000:cluster/none/x", null, POLICY))
+                .getErrorCode());
+    }
+
+    @Test
+    void deletingAClusterDeletesItsPolicy() {
+        String clusterArn = mskService.createCluster("policy-with-cluster").getClusterArn();
+        mskService.putClusterPolicy(clusterArn, null, POLICY);
+
+        mskService.deleteCluster(clusterArn);
+
+        assertTrue(policyStorage.get(clusterArn).isEmpty());
+    }
+
+    /**
+     * A policy MSK keeps is a policy document of at most 20 KB whose statements each have an effect, an action element
+     * and a principal element, with no role ARN holding a wildcard as a principal, which it refuses as not valid. The
+     * AMP guide's policy granting every scraper of the account, a wildcard principal with the conditions that narrow
+     * it, is kept.
+     */
+    @Test
+    void aClusterPolicyIsRefusedWhenNotValidOrOver20Kb() {
+        String clusterArn = mskService.createCluster("policy-refused").getClusterArn();
+        String wildcardRole = POLICY.replace("\"arn:aws:iam::000000000000:role/reader\"",
+                "\"arn:aws:iam::000000000000:role/aws-service-role/scraper.aps.amazonaws.com/Scraper_*\"");
+        List<String> notPolicies = List.of("{\"Statement\": {}}", "{\"Statement\": [1]}", "{\"Statement\": [null]}",
+                POLICY + " {}",
+                "{\"Statement\": [\"not-a-statement\"]}", POLICY.replace("\"Effect\": \"Allow\",", ""),
+                POLICY.replace("\"Allow\"", "\"Maybe\""), POLICY.replace("\"Action\"", "\"Actions\""),
+                POLICY.replace("\"Principal\"", "\"Principals\""));
+        List<String> refusals = new ArrayList<>(List.of("not json", "[]", "{}", "{\"Statement\": []}", wildcardRole));
+        refusals.addAll(notPolicies);
+        for (String refused : refusals) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> mskService.putClusterPolicy(clusterArn, null, refused), refused);
+            assertEquals("BadRequestException", error.getErrorCode(), refused);
+            assertEquals(MskClusterPolicies.NOT_VALID, error.getMessage(), refused);
+        }
+        String large = POLICY.replace("\"Sid\": \"read\"",
+                "\"Sid\": \"" + "r".repeat(MskClusterPolicies.MAX_BYTES) + "\"");
+        assertEquals("BadRequestException", assertThrows(AwsException.class,
+                () -> mskService.putClusterPolicy(clusterArn, null, large)).getErrorCode());
+        assertThrows(AwsException.class, () -> mskService.putClusterPolicy(clusterArn, null, null));
+
+        String everyScraper = """
+                {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"AWS": "*"},
+                  "Action": "kafka-cluster:Connect", "Resource": "%s",
+                  "Condition": {"StringEquals": {"aws:PrincipalAccount": "000000000000"},
+                    "ArnLike": {"aws:PrincipalArn": "arn:aws:iam::000000000000:role/aws-service-role/\
+                scraper.aps.amazonaws.com/AWSServiceRoleForAmazonPrometheusScraper_*"}}}]}""".formatted(clusterArn);
+        assertEquals(mskService.putClusterPolicy(clusterArn, null, everyScraper),
+                mskService.getClusterPolicy(clusterArn).getCurrentVersion());
+        assertEquals(everyScraper, mskService.getClusterPolicy(clusterArn).getPolicy());
+    }
+
     private void brokersRun() {
         when(mskConfig.mock()).thenReturn(false);
         when(redpandaManager.tryStartContainer(Mockito.any())).thenReturn(true);
@@ -1448,17 +1604,21 @@ class MskServiceTest {
     void createAnswersWhileTheBrokerImageIsDownloadedAndADeleteMeanwhileStartsNoBroker() throws Exception {
         CountDownLatch downloaded = new CountDownLatch(1);
         CompletableFuture<Thread> background = new CompletableFuture<>();
+        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         MskCluster cluster = createWhileImageIsDownloaded("pulled", () -> {
             background.complete(Thread.currentThread());
             assertTrue(downloaded.await(10, TimeUnit.SECONDS), "the download was never released");
         });
 
         assertEquals(ClusterState.CREATING, cluster.getState());
-        when(redpandaManager.isReady(Mockito.any())).thenReturn(true);
         mskService.checkReadiness(cluster);
         assertEquals(ClusterState.CREATING, cluster.getState(), "nothing runs for it yet");
-        mskService.deleteCluster(cluster.getClusterArn());
-        downloaded.countDown();
+        try {
+            assertNoBootstrapBrokers(cluster, "CREATING");
+            mskService.deleteCluster(cluster.getClusterArn());
+        } finally {
+            downloaded.countDown();
+        }
 
         assertTrue(background.get(10, TimeUnit.SECONDS).join(Duration.ofSeconds(10)), "the start never ended");
         assertTrue(mskService.listClusters().isEmpty());
@@ -1480,6 +1640,15 @@ class MskServiceTest {
 
         await().atMost(10, TimeUnit.SECONDS).until(() -> mskService.describeCluster(cluster.getClusterArn())
                 .getState() == ClusterState.FAILED);
+        assertNoBootstrapBrokers(cluster, "FAILED");
+    }
+
+    private void assertNoBootstrapBrokers(MskCluster cluster, String state) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> mskService.getBootstrapBrokers(cluster.getClusterArn()));
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("BadRequestException", error.getErrorCode());
+        assertEquals("You can't get bootstrap broker nodes for a cluster in " + state + " state.", error.getMessage());
     }
 
     private interface Download {

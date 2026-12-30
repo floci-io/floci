@@ -1,0 +1,93 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_wafv2_api_key_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateAPIKey": "CreateAPIKeyRequest",
+    "DeleteAPIKey": "DeleteAPIKeyRequest",
+    "GetDecryptedAPIKey": "GetDecryptedAPIKeyRequest",
+    "ListAPIKeys": "ListAPIKeysRequest"
+  },
+  "shapes": {
+    "APIKey": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": ".*\\S.*"
+    },
+    "APIKeyTokenDomains": {
+      "type": "list",
+      "min": 1,
+      "member": "TokenDomain"
+    },
+    "CreateAPIKeyRequest": {
+      "type": "structure",
+      "required": [
+        "Scope",
+        "TokenDomains"
+      ],
+      "members": {
+        "Scope": "Scope",
+        "TokenDomains": "APIKeyTokenDomains"
+      }
+    },
+    "DeleteAPIKeyRequest": {
+      "type": "structure",
+      "required": [
+        "Scope",
+        "APIKey"
+      ],
+      "members": {
+        "Scope": "Scope",
+        "APIKey": "APIKey"
+      }
+    },
+    "GetDecryptedAPIKeyRequest": {
+      "type": "structure",
+      "required": [
+        "Scope",
+        "APIKey"
+      ],
+      "members": {
+        "Scope": "Scope",
+        "APIKey": "APIKey"
+      }
+    },
+    "ListAPIKeysRequest": {
+      "type": "structure",
+      "required": [
+        "Scope"
+      ],
+      "members": {
+        "Scope": "Scope",
+        "NextMarker": "NextMarker",
+        "Limit": "PaginationLimit"
+      }
+    },
+    "NextMarker": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": ".*\\S.*"
+    },
+    "PaginationLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "Scope": {
+      "type": "string",
+      "enum": [
+        "CLOUDFRONT",
+        "REGIONAL"
+      ]
+    },
+    "TokenDomain": {
+      "type": "string",
+      "min": 1,
+      "max": 253,
+      "pattern": "^[\\w\\.\\-/]+$"
+    }
+  }
+}

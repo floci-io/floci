@@ -22,8 +22,26 @@ PAGE = """<div id="main-col-body">
 </div>"""
 
 
-def pages(page: str = PAGE) -> dict[str, str]:
-    return {f.PAGE: page}
+INTRODUCTION = "<p>Your execution role must have permissions for the destination:</p>"
+QUEUE_ITEM = """<li class="listitem">
+<p><b>For an SQS destination:</b> <a href="https://docs.aws.amazon.com/API_SendMessage.html">sqs:SendMessage</a></p>
+</li>"""
+BUCKET_ITEM = """<li class="listitem">
+<p><b>For an S3 destination:</b> <a href="https://docs.aws.amazon.com/API_PutObject.html"> s3:PutObject</a> and
+   <a href="https://docs.aws.amazon.com/ListObjectsV2.html">s3:ListBucket</a></p>
+</li>"""
+DESTINATION_PAGE = f"""<h2 id="on-failure-destination-console">Configuring destinations for failed invocations</h2>
+<ul><li><p>For an SNS destination: sns:Subscribe</p></li></ul>
+{INTRODUCTION}
+<div class="itemizedlist">
+<ul class="itemizedlist">{QUEUE_ITEM}{BUCKET_ITEM}</ul></div>
+<p>If you've enabled encryption with your own KMS key for an S3 destination, your function's execution role must also
+   have permission to call kms:GenerateDataKey.</p>
+<ul><li><p>For an SNS destination: sns:Publish</p></li></ul>"""
+
+
+def pages(page: str = PAGE, kinesis: str = DESTINATION_PAGE, dynamodb: str = DESTINATION_PAGE) -> dict[str, str]:
+    return dict(zip(f.PAGES, (page, kinesis, dynamodb), strict=True))
 
 
 def test_copies_the_sentence_naming_the_policy_with_the_policy_service_and_resource_it_reads():
@@ -56,3 +74,50 @@ def test_the_vendored_file_names_the_sqs_queue_execution_policy():
     vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
     assert vendored["executionRole"]["policy"] == "AWSLambdaSQSQueueExecutionRole"
     assert vendored["executionRole"]["resource"] == "queue"
+
+
+def test_copies_each_item_of_the_list_under_its_sentence_with_its_destination_and_actions():
+    document = f.build(pages().__getitem__)
+    assert document["destinations"] == [
+        {"text": "For an SQS destination: sqs:SendMessage", "destination": "SQS", "actions": ["sqs:SendMessage"]},
+        {"text": "For an S3 destination: s3:PutObject and s3:ListBucket", "destination": "S3",
+         "actions": ["s3:PutObject", "s3:ListBucket"]}]
+    assert not f.stale(document, pages())
+    changed = DESTINATION_PAGE.replace("s3:ListBucket", "s3:GetBucketLocation")
+    assert f.stale(document, pages(kinesis=changed, dynamodb=changed))
+
+
+@pytest.mark.parametrize("page", [
+    DESTINATION_PAGE.replace("must have permissions for the destination:", "needs permissions for the destination:"),
+    DESTINATION_PAGE + DESTINATION_PAGE,
+])
+def test_refuses_a_page_that_does_not_give_one_destination_list(page):
+    with pytest.raises(ValueError, match="times, not once: its layout changed"):
+        f.build(pages(kinesis=page, dynamodb=page).__getitem__)
+
+
+def test_refuses_an_empty_list():
+    with pytest.raises(ValueError, match="lists no destination"):
+        f.read_destinations(f.DESTINATION_PAGES[0], DESTINATION_PAGE.replace(QUEUE_ITEM + BUCKET_ITEM, ""))
+
+
+@pytest.mark.parametrize("item", [
+    "For an SQS destination: SendMessage",
+    "For an SQS destination: sqs:SendMessage on the queue",
+    "For an SQS destination:",
+    "SQS: sqs:SendMessage",
+])
+def test_refuses_an_item_worded_otherwise(item):
+    with pytest.raises(ValueError, match="its wording changed"):
+        f.read_destinations(f.DESTINATION_PAGES[0], DESTINATION_PAGE.replace(QUEUE_ITEM, f"<li><p>{item}</p></li>"))
+
+
+def test_refuses_pages_that_give_different_lists():
+    with pytest.raises(ValueError, match="services-dynamodb-errors.html gives other permissions"):
+        f.build(pages(dynamodb=DESTINATION_PAGE.replace(QUEUE_ITEM, "")).__getitem__)
+
+
+def test_the_vendored_file_gives_the_actions_on_a_bucket():
+    vendored = json.loads(f.OUTPUT.read_text(encoding="utf-8"))
+    assert {each["destination"]: each["actions"] for each in vendored["destinations"]}["S3"] == [
+        "s3:PutObject", "s3:ListBucket"]

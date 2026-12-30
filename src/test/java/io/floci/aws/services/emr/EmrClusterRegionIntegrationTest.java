@@ -74,7 +74,7 @@ class EmrClusterRegionIntegrationTest {
                 .body("SecurityConfigurations.Name", not(hasItem(name)));
             emr(OTHER, "DescribeSecurityConfiguration", byName).then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"))
-                .body("message", equalTo("Security configuration does not exist: " + name));
+                .body("message", equalTo("Security configuration with name \"" + name + "\" does not exist."));
             emr(OTHER, "DeleteSecurityConfiguration", byName).then().statusCode(400)
                 .body("__type", equalTo("InvalidRequestException"));
             emr(OTHER, "RunJobFlow", "{\"Name\":\"secured\",\"ReleaseLabel\":\"emr-7.5.0\",\"SecurityConfiguration\":\""

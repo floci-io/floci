@@ -14,7 +14,7 @@ import java.util.Base64;
  * SHA-256 of the host id and those bytes.
  */
 final class WebhookTokens {
-    private static final int HOST_ID_LENGTH = 38;
+    static final int HOST_ID_LENGTH = 38;
     private static final String TOKEN_PREFIX = "k1";
 
     private static final String HOST_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";

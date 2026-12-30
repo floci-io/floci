@@ -214,7 +214,8 @@ class KinesisServiceTest {
         kinesisService.deleteStream("cfn-owned", REGION);
 
         assertTrue(kinesisService.listStreamDetails(REGION).isEmpty());
-        assertTrue(kinesisService.listStreamConsumers(stream.getStreamArn(), REGION).isEmpty());
+        KinesisStream recreated = kinesisService.createStream("cfn-owned", 1, REGION);
+        assertTrue(kinesisService.listStreamConsumers(recreated.getStreamArn(), REGION).isEmpty());
     }
 
     @Test
@@ -260,7 +261,6 @@ class KinesisServiceTest {
         kinesisService.deleteStream("with-consumer", true, REGION);
 
         assertTrue(kinesisService.listStreamDetails(REGION).isEmpty());
-        assertTrue(kinesisService.listStreamConsumers(stream.getStreamArn(), REGION).isEmpty());
         KinesisStream recreated = kinesisService.createStream("with-consumer", 1, REGION);
         assertTrue(kinesisService.listStreamConsumers(recreated.getStreamArn(), REGION).isEmpty());
     }

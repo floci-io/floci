@@ -1,13 +1,11 @@
-"""The IAM namespaces Floci serves, read from its service catalog rather than listed by hand.
+"""The credential scopes Floci's service catalog serves, and every IAM namespace AWS's Service Reference has.
 
 Each `descriptor(...)` call in `ResolvedServiceCatalog` names the credential scopes the service's requests are signed
-with (its `credentialScopes` argument, the second `Set.of(...)` of the call, after its target prefixes). Each scope is
-read as the namespace the vendored `scopeNamespaces` of iam-authorized-actions.json authorizes it under, as
-`ResolvedServiceCatalog.canonicalCredentialScope` reads it at run time (`IamAuthorizedActions.namespaceOf`):
-CloudWatch's `monitoring` as `cloudwatch`, the IoT data plane's `iotdata` as `iot`.
+with (its `credentialScopes` argument, the second `Set.of(...)` of the call, after its target prefixes), which
+`credential_scopes` reads rather than a list by hand (regen_sdk_models).
 
-The IAM tables that read the namespaces Floci serves (tag-on-create, passed roles, request resources) read these, so a
-service Floci adds is read as soon as the tables are regenerated, and their `--check` fails until they are.
+The IAM tables of passed roles, tag on create and request resources read every namespace AWS has, served by Floci or
+not (`reference_namespaces`), so a service Floci adds finds its data already there.
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CATALOG = REPO_ROOT / "src/main/java/io/floci/aws/core/common/ResolvedServiceCatalog.java"
-AUTHORIZED_ACTIONS = REPO_ROOT / "src/main/resources/aws/iam-authorized-actions.json"
+REFERENCE_NAMESPACES = REPO_ROOT / "src/main/resources/aws/iam-service-namespaces.json"
 
 # A `descriptor(` call: not the method's own declaration, `ServiceDescriptor descriptor(`.
 DESCRIPTOR_CALL_RE = re.compile(r"(?<!ServiceDescriptor )\bdescriptor\(")
@@ -48,9 +46,6 @@ def credential_scopes(java_source: str) -> list[set[str]]:
     return found
 
 
-def served_namespaces(catalog: Path = CATALOG, authorized: Path = AUTHORIZED_ACTIONS) -> tuple[str, ...]:
-    """The namespaces Floci serves, sorted: every descriptor's credential scopes, each as the namespace the vendored
-    `scopeNamespaces` authorizes it under, or as itself."""
-    scopes = json.loads(authorized.read_text(encoding="utf-8")).get("scopeNamespaces") or {}
-    return tuple(sorted({scopes.get(scope, scope)
-                         for named in credential_scopes(catalog.read_text(encoding="utf-8")) for scope in named}))
+def reference_namespaces(path: Path = REFERENCE_NAMESPACES) -> tuple[str, ...]:
+    """Every namespace the Service Reference has, served by Floci or not, from its vendored index."""
+    return tuple(json.loads(path.read_text(encoding="utf-8"))["serviceNamespaces"])

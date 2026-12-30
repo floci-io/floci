@@ -159,9 +159,10 @@ class Ec2VolumeDryRunIntegrationTest {
     /** A request for {@code action} that would succeed against the fixture. */
     private RequestSpecification dryRunnable(String action) {
         return switch (action) {
-            // Like the EBS CSI driver's IOPS limit probe, which tags its 4 GiB volume this way.
+            // Tagged as the EBS CSI driver tags its 4 GiB IOPS limit probe, with the most IOPS a 4 GiB io2 volume
+            // takes: the probe's own IOPS are refused, as AWS refuses them (Ec2CreateVolumeIopsThroughputTest).
             case "CreateVolume" -> request(action, "AvailabilityZone", zone, "VolumeType", "io2", "Size", "4",
-                    "Iops", "64000", "TagSpecification.1.ResourceType", "volume",
+                    "Iops", "4000", "TagSpecification.1.ResourceType", "volume",
                     "TagSpecification.1.Tag.1.Key", "CSIVolumeName",
                     "TagSpecification.1.Tag.1.Value", "IopsLimitDryRun");
             case "DeleteVolume" -> request(action, "VolumeId", availableVolumeId);

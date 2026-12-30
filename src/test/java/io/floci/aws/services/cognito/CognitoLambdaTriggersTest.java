@@ -21,11 +21,13 @@ import io.floci.aws.services.ses.SesService;
 import io.floci.aws.services.ses.model.EmailContent;
 import io.floci.aws.services.ses.model.SendEmailRequest;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.AwsRefusals;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -892,6 +894,71 @@ class CognitoLambdaTriggersTest {
                 any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
+    /** The first creation has stored no user while its trigger runs, but the sub it gives is taken. */
+    @Test
+    void aCreationThatOverlapsAnotherCannotGiveTheSameSub() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        Map<String, String> attributes = Map.of("sub", "one-user");
+        List<Throwable> refusals = new CopyOnWriteArrayList<>();
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    for (Callable<CognitoUser> creation : List.<Callable<CognitoUser>>of(
+                            () -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"),
+                            () -> {
+                                service.adminCreateMigratedUser(pool.getId(), "carol", "Passw0rd!", attributes, null);
+                                return null;
+                            })) {
+                        refusals.add(assertThrows(ExecutionException.class, () -> callFromFunction(creation))
+                                .getCause());
+                    }
+                    return lambdaError("Unhandled", "Refused");
+                })
+                .thenReturn(ok(Map.of()));
+
+        assertThrows(AwsException.class,
+                () -> service.adminCreateUser(pool.getId(), "alice", attributes, null, "SUPPRESS"));
+        assertEquals(List.of("Cannot modify the non-mutable attribute sub",
+                "Cannot modify the non-mutable attribute sub"), refusals.stream().map(Throwable::getMessage).toList());
+        assertEquals(0, service.listUsers(pool.getId(), null).size());
+
+        // The creation that failed gives the sub back.
+        assertEquals("one-user", CognitoService.subjectOf(
+                service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS")));
+    }
+
+    /** The identity is free when the creation begins, and another user's when its trigger has run. */
+    @Test
+    void anIdentityLinkedWhileTheTriggerOfACreationRunsIsNotGivenTwice() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()))
+                .thenAnswer(invocation -> {
+                    callFromFunction(() -> {
+                        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+                        return null;
+                    });
+                    return ok(Map.of());
+                });
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), null, "SUPPRESS");
+        Map<String, String> attributes = Map.of("identities",
+                "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]");
+
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+        // The second request is refused before its trigger sees it.
+        assertIdentitiesRefused(() -> service.adminCreateUser(pool.getId(), "bob", attributes, null, "SUPPRESS"));
+
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    private static void assertIdentitiesRefused(Executable creation) {
+        AwsRefusals.assertRefused("InvalidParameterException", "Cannot modify the non-mutable attribute identities",
+                creation);
+    }
+
     @Test
     void overlappingAdminCreateUserForTheSameUsernameInvokesPreSignUpOnce() throws Exception {
         UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
@@ -1536,7 +1603,7 @@ class CognitoLambdaTriggersTest {
         UserPoolClient client = createClient(pool);
         when(lambdaService.invoke(anyString(), anyString(), any(byte[].class), any())).thenReturn(ok(Map.of()));
 
-        CognitoUser user = service.authenticateManagedLogin(client, "alice", "Perm1234!");
+        CognitoUser user = (CognitoUser) service.authenticateManagedLogin(client, "alice", "Perm1234!").get("User");
 
         assertEquals("alice", user.getUsername());
         verify(lambdaService).invoke(anyString(), eq("arn:aws:lambda:::pre"), any(byte[].class), any());
@@ -1896,7 +1963,7 @@ class CognitoLambdaTriggersTest {
                 .thenReturn(ok(Map.of("userAttributes", Map.of("email", "newcomer@example.com"),
                         "finalUserStatus", "CONFIRMED")));
 
-        CognitoUser user = service.authenticateManagedLogin(client, "newcomer", "MyPassword1!");
+        CognitoUser user = (CognitoUser) service.authenticateManagedLogin(client, "newcomer", "MyPassword1!").get("User");
 
         assertEquals("newcomer", user.getUsername());
         assertEquals("newcomer@example.com", service.adminGetUser(pool.getId(), "newcomer").getAttributes().get("email"));
@@ -1913,7 +1980,7 @@ class CognitoLambdaTriggersTest {
 
         assertThrows(AwsException.class, () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
                 Map.of("USERNAME", "alice", "PASSWORD", "Perm1234!")));
-        assertEquals("alice", service.authenticateManagedLogin(client, "alice", "Perm1234!").getUsername());
+        assertEquals("alice", ((CognitoUser) service.authenticateManagedLogin(client, "alice", "Perm1234!").get("User")).getUsername());
     }
 
     @Test
@@ -1959,6 +2026,23 @@ class CognitoLambdaTriggersTest {
         assertEquals("newcomer@example.com", user.getAttributes().get("email"));
         assertEquals("CONFIRMED", user.getUserStatus());
         assertTrue(user.isEnabled());
+    }
+
+    /** The sign-in is answered as one of a user the function does not know. */
+    @Test
+    void userMigrationStoresNoUserWithAnIdentityOfAnother() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("UserMigration", "arn:aws:lambda:::migrate"));
+        UserPoolClient client = createClient(pool);
+        service.adminCreateUser(pool.getId(), "alice", Map.of(), "Temp1234!", "SUPPRESS");
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "one-subject");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::migrate"), any(byte[].class), any()))
+                .thenReturn(ok(Map.of("userAttributes", Map.of("identities",
+                        "[{\"providerName\":\"Google\",\"userId\":\"one-subject\"}]"))));
+
+        AwsRefusals.assertRefused("UserNotFoundException", "User does not exist.",
+                () -> service.initiateAuth(client.getClientId(), "USER_PASSWORD_AUTH",
+                        Map.of("USERNAME", "newcomer", "PASSWORD", "MyPassword1!")));
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
     }
 
     @ParameterizedTest
@@ -2571,6 +2655,7 @@ class CognitoLambdaTriggersTest {
         VerificationCodeService verificationCodeService = inlineMock(VerificationCodeService.class);
         if (purpose != null) {
             when(verificationCodeService.issue(any(), any(), eq(purpose), any())).thenReturn(code);
+            when(verificationCodeService.issueTo(any(), any(), eq(purpose), any(), any())).thenReturn(code);
             when(verificationCodeService.issueTracked(any(), any(), eq(purpose), any()))
                     .thenReturn(new VerificationCodeService.IssuedCode(code, "test-hash"));
         }
@@ -3045,7 +3130,7 @@ class CognitoLambdaTriggersTest {
     @Test
     void customMessageResendAndForgotPasswordOmitMissingClientMetadata() throws Exception {
         VerificationCodeService codes = inlineMock(VerificationCodeService.class);
-        when(codes.issue(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any()))
+        when(codes.issueTo(any(), any(), eq(VerificationCode.Purpose.SIGNUP_CONFIRMATION), any(), any()))
                 .thenReturn("111222");
         when(codes.issue(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
                 .thenReturn("333444");

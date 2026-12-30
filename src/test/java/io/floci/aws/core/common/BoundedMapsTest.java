@@ -19,4 +19,15 @@ class BoundedMapsTest {
 
         assertEquals(List.of("a", "c"), List.copyOf(map.keySet()));
     }
+
+    @Test
+    void anEntryPastTheLimitEvictsTheOneAddedFirst() {
+        Map<String, Integer> map = BoundedMaps.firstInFirstOut(2);
+        map.put("a", 1);
+        map.put("b", 2);
+        map.get("a");
+        map.put("c", 3);
+
+        assertEquals(List.of("b", "c"), List.copyOf(map.keySet()));
+    }
 }

@@ -15,11 +15,16 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.DomainStatus;
+import software.amazon.awssdk.services.opensearch.model.PackageType;
+import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.sts.model.Credentials;
 import tools.jackson.core.type.TypeReference;
@@ -51,13 +56,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too. An
  * IAM master role's signed requests reach the plugin as that role, at an endpoint the restart keeps.
  *
+ * <p>An Elasticsearch domain and an OpenSearch 1.0 one also keep their documents across an upgrade to OpenSearch 1.3.
+ *
  * <p>A nightly check: it runs a real OpenSearch node, which the shared test configuration mocks, with the domain
  * records on disk, which it keeps in memory.
  */
 @QuarkusTest
 @TestProfile(OpenSearchDomainRestartNightlyIntegrationTest.Profile.class)
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
-// Bounded waits: the OpenSearch image's pull, then the node starting twice.
+// Bounded waits, for each test: the pulls of its images, two for an upgrade, then the node starting two or three times.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 class OpenSearchDomainRestartNightlyIntegrationTest {
 
@@ -124,21 +131,28 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
 
                 String restored = awaitReady(client, name);
                 assertNotEquals(container, openSearchService.describeDomain(name, REGION).getContainerId());
-                HttpResponse<String> document = send(restored, "GET", DOCUMENT, null);
-                assertEquals(200, document.statusCode());
-                assertTrue(document.body().contains("\"kept\":true"), document.body());
+                assertDocumentKept(restored);
+                HttpResponse<String> settings = send(restored, "GET", "/_nodes/settings", null);
+                assertTrue(settings.body().contains("\"flood_stage\":\"100%\""),
+                        "the node judges no domain by the Docker host's disk: " + settings.body());
             } finally {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
     }
 
-    @Test
-    void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart() throws Exception {
+    /**
+     * On 1.x too, whose images keep the plugin's configuration in another directory, and on 1.0, whose node runs
+     * without its image's entrypoint.
+     */
+    @ParameterizedTest
+    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "OpenSearch_1.3", "OpenSearch_1.0"})
+    void anOptedInFineGrainedDomainEnforcesItsMasterUserAndKeepsItsRolesAcrossARestart(String engineVersion)
+            throws Exception {
         String name = "fgac-" + UUID.randomUUID().toString().substring(0, 8);
         String master = basic(MASTER, MASTER_PASSWORD);
         try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
-            client.createDomain(request -> request.domainName(name).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+            client.createDomain(request -> request.domainName(name).engineVersion(engineVersion)
                     .advancedSecurityOptions(options -> options.enabled(true).internalUserDatabaseEnabled(true)
                             .masterUserOptions(user -> user.masterUserName(MASTER)
                                     .masterUserPassword(MASTER_PASSWORD))));
@@ -154,11 +168,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                         .statusCode());
                 assertEquals(201, send(endpoint, "PUT", ROLE_MAPPING, "{\"users\":[\"reader\"]}", master).statusCode());
 
-                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
-                        .withForce(true).exec();
-                storageFactory.create("opensearch", "opensearch-domains.json",
-                        new TypeReference<Map<String, Domain>>() {}).load();
-                openSearchService.restorePersistedRuntime().join();
+                restart(name);
 
                 String restored = awaitReady(client, name);
                 assertEquals(401, send(restored, "GET", ROLE, null, null).statusCode());
@@ -209,11 +219,7 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 assertEquals(403, refused.statusCode(), refused.body());
                 assertTrue(refused.body().contains("security_exception"), refused.body());
 
-                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
-                        .withForce(true).exec();
-                storageFactory.create("opensearch", "opensearch-domains.json",
-                        new TypeReference<Map<String, Domain>>() {}).load();
-                openSearchService.restorePersistedRuntime().join();
+                restart(name);
 
                 assertEquals(endpoint, awaitReady(client, name), "the front keeps its port");
                 HttpResponse<String> kept = signedSend(endpoint, master, "GET", ROLE, null);
@@ -223,6 +229,124 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
+    }
+
+    /**
+     * An Elasticsearch domain keeps its documents too, as does an OpenSearch 1.0 one, whose node runs without its
+     * image's entrypoint, and an upgrade to OpenSearch 1.3 opens them.
+     */
+    @ParameterizedTest
+    @CsvSource({"Elasticsearch_7.10, 7.10.", "OpenSearch_1.0, 1.0."})
+    void aDomainKeepsItsDocumentsAcrossARestartAndAnUpgrade(String engineVersion, String nodeVersion)
+            throws Exception {
+        String name = "upgrade-" + UUID.randomUUID().toString().substring(0, 8);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION))) {
+            client.createDomain(request -> request.domainName(name).engineVersion(engineVersion));
+            try {
+                String endpoint = awaitReady(client, name);
+                assertNodeRuns(endpoint, nodeVersion);
+                assertEquals(201, send(endpoint, "PUT", DOCUMENT + "?refresh=true", "{\"kept\":true}").statusCode());
+
+                restart(name);
+
+                assertDocumentKept(awaitReady(client, name));
+
+                client.upgradeDomain(request -> request.domainName(name).targetVersion("OpenSearch_1.3"));
+                restart(name);
+
+                String upgraded = awaitReady(client, name);
+                assertNodeRuns(upgraded, "1.3.");
+                assertDocumentKept(upgraded);
+            } finally {
+                client.deleteDomain(request -> request.domainName(name));
+            }
+        }
+    }
+
+    /** An associated dictionary is a file an analyzer reads, in the version the domain uses, after a restart too. */
+    @ParameterizedTest
+    @CsvSource({OpenSearchVersions.DEFAULT_VERSION, "Elasticsearch_7.10"})
+    void anAnalyzerReadsAnAssociatedDictionaryAcrossARestart(String engineVersion) throws Exception {
+        String name = "package-" + UUID.randomUUID().toString().substring(0, 8);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION));
+             S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), ACCOUNT,
+                     Region.of(REGION))) {
+            try {
+                s3.createBucket(request -> request.bucket(name));
+                s3.putObject(request -> request.bucket(name).key("synonyms.txt"),
+                        RequestBody.fromString("ice cream, gelato\n"));
+                String id = client.createPackage(request -> request.packageName(name)
+                        .packageType(PackageType.TXT_DICTIONARY)
+                        .packageSource(source -> source.s3BucketName(name).s3Key("synonyms.txt"))).packageDetails()
+                        .packageID();
+                client.createDomain(request -> request.domainName(name).engineVersion(engineVersion));
+                String endpoint = awaitReady(client, name);
+                client.associatePackage(request -> request.packageID(id).domainName(name));
+                HttpResponse<String> index = send(endpoint, "PUT", "/desserts", """
+                        {"settings":{"analysis":{"analyzer":{"dessert":{"type":"custom","tokenizer":"standard",
+                        "filter":["synonyms"]}},"filter":{"synonyms":{"type":"synonym","updateable":true,
+                        "synonyms_path":"analyzers/%s"}}}},"mappings":{"properties":{"name":{"type":"text",
+                        "analyzer":"standard","search_analyzer":"dessert"}}}}""".formatted(id));
+                assertEquals(200, index.statusCode(), index.body());
+                assertEquals(201, send(endpoint, "PUT", "/desserts/_doc/1?refresh=true",
+                        "{\"name\":\"ice cream\"}").statusCode());
+                assertFinds(endpoint, "gelato");
+
+                restart(name);
+
+                String restored = awaitReady(client, name);
+                assertFinds(restored, "gelato");
+                if (engineVersion.startsWith("OpenSearch")) {
+                    s3.putObject(request -> request.bucket(name).key("synonyms.txt"),
+                            RequestBody.fromString("ice cream, sorbet\n"));
+                    client.updatePackage(request -> request.packageID(id)
+                            .packageSource(source -> source.s3BucketName(name).s3Key("synonyms.txt")));
+                    client.associatePackage(request -> request.packageID(id).domainName(name));
+                    assertFinds(restored, "sorbet");
+                }
+            } finally {
+                deletePackageAndDomain(client, name);
+                s3.deleteObject(request -> request.bucket(name).key("synonyms.txt"));
+                s3.deleteBucket(request -> request.bucket(name));
+            }
+        }
+    }
+
+    /** What the test got to create: the domain first, which ends the package's association. */
+    private static void deletePackageAndDomain(OpenSearchClient client, String name) {
+        client.listDomainNames(request -> { }).domainNames().stream()
+                .filter(domain -> name.equals(domain.domainName()))
+                .forEach(domain -> client.deleteDomain(request -> request.domainName(name)));
+        client.describePackages(request -> { }).packageDetailsList().stream()
+                .filter(details -> name.equals(details.packageName()))
+                .forEach(details -> client.deletePackage(request -> request.packageID(details.packageID())));
+    }
+
+    private void assertFinds(String endpoint, String word) throws Exception {
+        HttpResponse<String> found = send(endpoint, "GET", "/desserts/_search?q=name:" + word, null);
+        assertEquals(200, found.statusCode(), found.body());
+        assertTrue(found.body().contains("ice cream"), found.body());
+    }
+
+    private void assertNodeRuns(String endpoint, String versionPrefix) throws Exception {
+        HttpResponse<String> node = send(endpoint, "GET", "/", null);
+        assertEquals(200, node.statusCode(), node.body());
+        assertTrue(node.body().contains("\"number\" : \"" + versionPrefix), node.body());
+    }
+
+    private void assertDocumentKept(String endpoint) throws Exception {
+        HttpResponse<String> document = send(endpoint, "GET", DOCUMENT, null);
+        assertEquals(200, document.statusCode(), document.body());
+        assertTrue(document.body().contains("\"kept\":true"), document.body());
+    }
+
+    /** Removes the domain's container, reads the records back from disk and runs the restore, as a restart does. */
+    private void restart(String name) {
+        dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
+                .withForce(true).exec();
+        storageFactory.create("opensearch", "opensearch-domains.json",
+                new TypeReference<Map<String, Domain>>() {}).load();
+        openSearchService.restorePersistedRuntime().join();
     }
 
     private HttpResponse<String> signedSend(String endpoint, AwsRequestSigner signer, String method, String path,

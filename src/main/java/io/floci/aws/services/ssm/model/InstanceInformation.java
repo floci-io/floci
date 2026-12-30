@@ -4,6 +4,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -22,6 +24,10 @@ public class InstanceInformation {
     private String resourceType = "EC2Instance";
     private Instant registrationDate;
     private String region;
+    private String associationStatus;
+    private Instant lastAssociationExecutionDate;
+    private Instant lastSuccessfulAssociationExecutionDate;
+    private Map<String, Integer> associationOverview;
 
     public InstanceInformation() {}
 
@@ -63,4 +69,22 @@ public class InstanceInformation {
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+
+    public String getAssociationStatus() { return associationStatus; }
+    public void setAssociationStatus(String associationStatus) { this.associationStatus = associationStatus; }
+
+    public Instant getLastAssociationExecutionDate() { return lastAssociationExecutionDate; }
+    public void setLastAssociationExecutionDate(Instant lastAssociationExecutionDate) {
+        this.lastAssociationExecutionDate = lastAssociationExecutionDate;
+    }
+
+    public Instant getLastSuccessfulAssociationExecutionDate() { return lastSuccessfulAssociationExecutionDate; }
+    public void setLastSuccessfulAssociationExecutionDate(Instant lastSuccessfulAssociationExecutionDate) {
+        this.lastSuccessfulAssociationExecutionDate = lastSuccessfulAssociationExecutionDate;
+    }
+
+    public Map<String, Integer> getAssociationOverview() { return associationOverview; }
+    public void setAssociationOverview(Map<String, Integer> associationOverview) {
+        this.associationOverview = associationOverview == null ? null : new LinkedHashMap<>(associationOverview);
+    }
 }

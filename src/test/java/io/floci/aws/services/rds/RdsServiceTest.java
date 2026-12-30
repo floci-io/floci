@@ -404,7 +404,7 @@ class RdsServiceTest {
         InOrder teardown = inOrder(proxyManager, containerManager, storage);
         teardown.verify(proxyManager).stopAllForReset();
         teardown.verify(containerManager).stopAllForReset();
-        teardown.verify(storage).clearAll();
+        teardown.verify(storage).clearAll(Set.of());
     }
 
     @Test
@@ -415,10 +415,10 @@ class RdsServiceTest {
         doThrow(failure).doNothing().when(containerManager).stopAllForReset();
 
         assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
-        verify(storage, never()).clearAll();
+        verifyNoInteractions(storage);
 
         controller.reset();
-        verify(storage).clearAll();
+        verify(storage).clearAll(Set.of());
         verify(containerManager, times(2)).stopAllForReset();
     }
 
@@ -428,7 +428,7 @@ class RdsServiceTest {
         when(resettables.iterator()).thenAnswer(call -> services.iterator());
         Instance<ContainerTeardown> teardowns = mock();
         when(teardowns.iterator()).thenAnswer(call -> List.of(otherContainers, rdsService).iterator());
-        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null);
+        return new EmulatorInfoController(null, null, storage, resettables, teardowns, null, config, null, Set::of);
     }
 
     @Test
@@ -561,7 +561,11 @@ class RdsServiceTest {
     }
 
     private static PointInTimeRestoreRequest restoreLatestBackup(String target, DbInstance source) {
-        return new PointInTimeRestoreRequest(target, null, source.getDbiResourceId(), null, null, true,
+        return restoreLatest(target, null, source.getDbiResourceId());
+    }
+
+    private static PointInTimeRestoreRequest restoreLatest(String target, String identifier, String resourceId) {
+        return new PointInTimeRestoreRequest(target, identifier, resourceId, null, null, true,
                 null, null, null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, Map.of());
     }
@@ -1070,6 +1074,9 @@ class RdsServiceTest {
                 service.findStoredArn("target-group", List.of("one", "default"), "us-east-1"));
         assertEquals(Optional.of(two.getTargetGroupArn()),
                 service.findStoredArn("target-group", List.of("two", "default"), "us-east-1"));
+        assertEquals(Optional.of(one.getTargetGroupArn()),
+                service.findStoredArn("target-group", List.of("one"), "us-east-1"));
+        assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("one", "other"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("target-group", List.of("default"), "us-east-1"));
         assertEquals(Optional.empty(), service.findStoredArn("proxy", List.of("one"), "us-west-2"));
         assertEquals(Map.of("Owner", "team-a"), service.storedTags(proxy.getDbProxyArn()));
@@ -5863,6 +5870,52 @@ class RdsServiceTest {
                 List.of(instance.getDbiResourceId().toLowerCase())).isEmpty());
     }
 
+    /**
+     * A point-in-time restore carrying a blank SourceDBInstanceIdentifier names a source by it, as IAM reads the
+     * request: beside a SourceDbiResourceId it names two and is refused, not restored from the instance of that
+     * resource ID, and alone it names no instance.
+     */
+    @Test
+    void aBlankSourceIdentifierOfAPointInTimeRestoreNamesASource() {
+        DbInstance source = rdsService.createDbInstance("pitr-blank", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ",
+                        source.getDbiResourceId()), "us-east-1")).getErrorCode());
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", " ", null), "us-east-1"))
+                .getErrorCode());
+        assertEquals("InvalidParameterCombination", assertThrows(AwsException.class,
+                () -> rdsService.restoreDbInstanceToPointInTime(restoreLatest("restored", null, null), "us-east-1"))
+                .getErrorCode());
+    }
+
+    /**
+     * A DB instance named by its resource ID is the caller's instance of the Region holding it, live or kept by the
+     * automated backup retained after its deletion, as a point-in-time restore reads its source; none for an ID no
+     * instance holds, nor for one held in another Region.
+     */
+    @Test
+    void aDbInstanceNamedByItsResourceIdIsTheOneHoldingItLiveOrRetained() {
+        DbInstance live = rdsService.createDbInstance("live-db", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String resourceId = live.getDbiResourceId();
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId.toLowerCase(), "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("db-NONE", "us-east-1"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId(resourceId, "us-west-2"));
+        assertEquals(Optional.empty(), rdsService.storedInstanceArnByResourceId("", "us-east-1"));
+        rdsService.deleteDbInstance("live-db", "us-east-1", false);
+        assertEquals("DBInstanceNotFound", assertThrows(AwsException.class,
+                () -> rdsService.getDbInstance("live-db")).getErrorCode());
+        assertEquals(Optional.of(live.getDbInstanceArn()),
+                rdsService.storedInstanceArnByResourceId(resourceId, "us-east-1"));
+    }
+
     @ParameterizedTest
     @CsvSource({"aurora-postgresql,false", "aurora-postgresql,true", "aurora-mysql,false", "aurora-mysql,true"})
     void memberPasswordModificationPreservesClusterPasswordAndOtherChanges(String engine, boolean mockMode) {
@@ -6128,7 +6181,7 @@ class RdsServiceTest {
 
     @Test
     void aLegacySubnetGroupKeepsTheTagsAppliedUnderItsOldArnWhenItIsRenamed() {
-        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
+        ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null, regionResolver);
         String oldArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:CaseGroup");
         String newArn = regionResolver.buildArn("rds", "us-east-1", "subgrp:casegroup");
         tagging.tagResources(List.of(oldArn), Map.of("k", "v"), "us-east-1");

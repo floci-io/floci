@@ -56,6 +56,9 @@ public class PricingService {
 
     private static final Logger LOG = Logger.getLogger(PricingService.class);
 
+    /** The directory under the persistent path that caches downloaded AWS price lists. */
+    public static final String AWS_PRICE_LIST_DIRECTORY = "pricing";
+
     static final String DEFAULT_FORMAT_VERSION = "aws_v1";
     private static final String SERVICES_FILE = "services.json";
     private static final String ATTRIBUTE_VALUES_DIR = "attribute-values";
@@ -76,7 +79,7 @@ public class PricingService {
         this(objectMapper, new SnapshotLoader(config.services().pricing().snapshotPath().orElse(null)),
                 config.services().pricing().awsPriceList()
                         ? new AwsPriceListFiles(objectMapper, URI.create(config.services().pricing().awsPriceListUrl()),
-                                Path.of(config.storage().persistentPath(), "pricing"))
+                                Path.of(config.storage().persistentPath(), AWS_PRICE_LIST_DIRECTORY))
                         : null);
     }
 
@@ -428,8 +431,8 @@ public class PricingService {
                 return parts;
             }
         } catch (IllegalArgumentException e) {
-            LOG.debugv("NextToken {0} was not written by a page of AWS's price list files: {1}", token,
-                    e.getMessage());
+            LOG.debugv("NextToken {0} was not written by a page of AWS''s price list files: {1}", token,
+                    e.getClass().getSimpleName());
         }
         throw invalidNextToken();
     }

@@ -1,6 +1,6 @@
 {
   "source": "https://servicereference.us-east-1.amazonaws.com/v1/dynamodb/dynamodb.json",
-  "botocore": "botocore 1.45.5 (local/aws/botocore)",
+  "botocore": "botocore 1.45.9 (local/aws/botocore)",
   "actions": {
     "dynamodb:AssociateTableReplica": [
       "aws:ResourceTag/${TagKey}"
@@ -522,905 +522,866 @@
       "table"
     ]
   },
-  "members": {
-    "BatchExecuteStatement": {
-      "dynamodb:Attributes": [
-        "Statements.*.Statement"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "Statements.*.Statement"
-      ],
-      "dynamodb:LeadingKeys": [
-        "Statements.*.Statement"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "Statements.*.Statement"
-      ]
-    },
+  "exampleKeys": {
+    "dynamodb:ConditionCheckItem": [
+      "dynamodb:EnclosingOperation"
+    ],
+    "dynamodb:GetItem": [
+      "dynamodb:ReturnValues"
+    ]
+  },
+  "requestValues": {
     "BatchGetItem": {
-      "dynamodb:Attributes": [
-        "RequestItems.*.AttributesToGet",
-        "RequestItems.*.ExpressionAttributeNames",
-        "RequestItems.*.Keys",
-        "RequestItems.*.ProjectionExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "RequestItems.*.Keys"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "RequestItems.*.AttributesToGet",
-        "RequestItems.*.ProjectionExpression"
-      ]
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
     },
     "BatchWriteItem": {
-      "dynamodb:Attributes": [
-        "RequestItems.*.*.DeleteRequest.Key",
-        "RequestItems.*.*.PutRequest.Item"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "RequestItems.*.*.DeleteRequest.Key",
-        "RequestItems.*.*.PutRequest.Item"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "CancelBulkOperation": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "CreateBackup": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "CreateGlobalTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "CreateTable": {
-      "dynamodb:Attributes": [
-        "Tags.*.Key"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Tags.*.Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexes.*.IndexName",
-        "LocalSecondaryIndexes.*.IndexName",
-        "VectorIndexes.*.IndexName"
-      ]
-    },
-    "DeleteBackup": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
     },
     "DeleteItem": {
-      "dynamodb:Attributes": [
-        "ConditionExpression",
-        "Expected",
-        "ExpressionAttributeNames",
-        "Key"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [
-        "ReturnValues"
-      ],
-      "dynamodb:Select": []
-    },
-    "DeleteResourcePolicy": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DeleteTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeBackup": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeBulkOperation": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeContinuousBackups": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeContributorInsights": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName"
-      ]
-    },
-    "DescribeEndpoints": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeExport": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeGlobalTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeGlobalTableSettings": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeImport": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeKinesisStreamingDestination": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeLimits": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeTableReplicaAutoScaling": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DescribeTimeToLive": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "DisableKinesisStreamingDestination": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "EnableKinesisStreamingDestination": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ExecuteStatement": {
-      "dynamodb:Attributes": [
-        "Statement"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "Statement"
-      ],
-      "dynamodb:LeadingKeys": [
-        "Statement"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "Statement"
-      ]
-    },
-    "ExecuteTransaction": {
-      "dynamodb:Attributes": [
-        "TransactStatements.*.Statement"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [
-        "TransactStatements.*.Statement"
-      ],
-      "dynamodb:LeadingKeys": [
-        "TransactStatements.*.Statement"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TransactStatements.*.Statement"
-      ]
-    },
-    "ExportTableToPointInTime": {
-      "dynamodb:Attributes": [
-        "FilterSpecification.ExpressionAttributeNames",
-        "FilterSpecification.FilterExpression",
-        "FilterSpecification.KeyConditionExpression",
-        "FilterSpecification.ProjectionExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "FilterSpecification.KeyConditionExpression"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "FilterSpecification.ProjectionExpression"
-      ]
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
     },
     "GetItem": {
-      "dynamodb:Attributes": [
-        "AttributesToGet",
-        "ExpressionAttributeNames",
-        "Key",
-        "ProjectionExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "AttributesToGet",
-        "ProjectionExpression"
-      ]
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
     },
-    "GetResourcePolicy": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+    "PartiQLDelete": {
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValuesOnConditionCheckFailure",
+        "default": "NONE"
+      }
     },
-    "ImportTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TableCreationParameters.GlobalSecondaryIndexes.*.IndexName",
-        "TableCreationParameters.VectorIndexes.*.IndexName"
-      ]
-    },
-    "ListBackups": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListBulkOperations": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListContributorInsights": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListExports": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListGlobalTables": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListImports": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListTables": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "ListTagsOfResource": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+    "PartiQLUpdate": {
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValuesOnConditionCheckFailure",
+        "default": "NONE"
+      }
     },
     "PutItem": {
-      "dynamodb:Attributes": [
-        "ConditionExpression",
-        "Expected",
-        "ExpressionAttributeNames",
-        "Item"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Item"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [
-        "ReturnValues"
-      ],
-      "dynamodb:Select": []
-    },
-    "PutResourcePolicy": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
     },
     "Query": {
-      "dynamodb:Attributes": [
-        "AttributesToGet",
-        "ExpressionAttributeNames",
-        "FilterExpression",
-        "KeyConditionExpression",
-        "KeyConditions",
-        "ProjectionExpression",
-        "QueryFilter"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "KeyConditionExpression",
-        "KeyConditions"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "AttributesToGet",
-        "IndexName",
-        "ProjectionExpression",
-        "Select"
-      ]
-    },
-    "RestoreTableFromBackup": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexOverride.*.IndexName",
-        "LocalSecondaryIndexOverride.*.IndexName",
-        "VectorIndexOverride.*.IndexName"
-      ]
-    },
-    "RestoreTableToPointInTime": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexOverride.*.IndexName",
-        "LocalSecondaryIndexOverride.*.IndexName",
-        "VectorIndexOverride.*.IndexName"
-      ]
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
     },
     "Scan": {
-      "dynamodb:Attributes": [
-        "AttributesToGet",
-        "ExpressionAttributeNames",
-        "FilterExpression",
-        "ProjectionExpression",
-        "ScanFilter"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "AttributesToGet",
-        "IndexName",
-        "ProjectionExpression",
-        "Select"
-      ]
-    },
-    "SearchVectors": {
-      "dynamodb:Attributes": [
-        "ExpressionAttributeNames",
-        "ProjectionExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName",
-        "ProjectionExpression"
-      ]
-    },
-    "StartBulkPutItems": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "TagResource": {
-      "dynamodb:Attributes": [
-        "Tags.*.Key"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Tags.*.Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "TransactGetItems": {
-      "dynamodb:Attributes": [
-        "TransactItems.*.Get.ExpressionAttributeNames",
-        "TransactItems.*.Get.Key",
-        "TransactItems.*.Get.ProjectionExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "TransactItems.*.Get.Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "TransactItems.*.Get.ProjectionExpression"
-      ]
-    },
-    "TransactWriteItems": {
-      "dynamodb:Attributes": [
-        "TransactItems.*.ConditionCheck.ConditionExpression",
-        "TransactItems.*.ConditionCheck.ExpressionAttributeNames",
-        "TransactItems.*.ConditionCheck.Key",
-        "TransactItems.*.Delete.ConditionExpression",
-        "TransactItems.*.Delete.ExpressionAttributeNames",
-        "TransactItems.*.Delete.Key",
-        "TransactItems.*.Put.ConditionExpression",
-        "TransactItems.*.Put.ExpressionAttributeNames",
-        "TransactItems.*.Put.Item",
-        "TransactItems.*.Update.ConditionExpression",
-        "TransactItems.*.Update.ExpressionAttributeNames",
-        "TransactItems.*.Update.Key",
-        "TransactItems.*.Update.UpdateExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "TransactItems.*.ConditionCheck.Key",
-        "TransactItems.*.Delete.Key",
-        "TransactItems.*.Put.Item",
-        "TransactItems.*.Update.Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "UntagResource": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "UpdateContinuousBackups": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "UpdateContributorInsights": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "IndexName"
-      ]
-    },
-    "UpdateGlobalTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
-    },
-    "UpdateGlobalTableSettings": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalTableGlobalSecondaryIndexSettingsUpdate.*.IndexName",
-        "ReplicaSettingsUpdate.*.ReplicaGlobalSecondaryIndexSettingsUpdate.*.IndexName"
-      ]
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      }
     },
     "UpdateItem": {
-      "dynamodb:Attributes": [
-        "AttributeUpdates",
-        "ConditionExpression",
-        "Expected",
-        "ExpressionAttributeNames",
-        "Key",
-        "UpdateExpression"
-      ],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [
-        "Key"
-      ],
-      "dynamodb:ReturnConsumedCapacity": [
-        "ReturnConsumedCapacity"
-      ],
-      "dynamodb:ReturnValues": [
-        "ReturnValues"
-      ],
-      "dynamodb:Select": []
+      "dynamodb:ReturnConsumedCapacity": {
+        "member": "ReturnConsumedCapacity"
+      },
+      "dynamodb:ReturnValues": {
+        "member": "ReturnValues",
+        "default": "NONE"
+      }
+    }
+  },
+  "parts": {
+    "BatchExecuteStatement": {
+      "dynamodb:PartiQLDelete": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PartiQLInsert": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          }
+        }
+      },
+      "dynamodb:PartiQLSelect": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          }
+        }
+      },
+      "dynamodb:PartiQLUpdate": {
+        "members": [
+          "ConsistentRead",
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "BatchExecuteStatement"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      }
     },
-    "UpdateKinesisStreamingDestination": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+    "ExecuteTransaction": {
+      "dynamodb:PartiQLDelete": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PartiQLInsert": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          }
+        }
+      },
+      "dynamodb:PartiQLSelect": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          }
+        }
+      },
+      "dynamodb:PartiQLUpdate": {
+        "members": [
+          "Parameters",
+          "ReturnValuesOnConditionCheckFailure",
+          "Statement"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "ExecuteTransaction"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      }
     },
-    "UpdateTable": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexUpdates.*.Create.IndexName",
-        "GlobalSecondaryIndexUpdates.*.Delete.IndexName",
-        "GlobalSecondaryIndexUpdates.*.Update.IndexName",
-        "ReplicaUpdates.*.Create.GlobalSecondaryIndexes.*.IndexName",
-        "ReplicaUpdates.*.Update.GlobalSecondaryIndexes.*.IndexName",
-        "VectorIndexUpdates.*.Create.IndexName",
-        "VectorIndexUpdates.*.Delete.IndexName"
+    "TransactGetItems": {
+      "dynamodb:GetItem": {
+        "members": [
+          "ExpressionAttributeNames",
+          "Key",
+          "ProjectionExpression",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactGetItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:Select": {
+            "rules": [
+              {
+                "members": [
+                  "ProjectionExpression"
+                ],
+                "value": "SPECIFIC_ATTRIBUTES"
+              },
+              {
+                "value": "ALL_ATTRIBUTES"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "TransactWriteItems": {
+      "dynamodb:ConditionCheckItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:DeleteItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:PutItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Item",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      },
+      "dynamodb:UpdateItem": {
+        "members": [
+          "ConditionExpression",
+          "ExpressionAttributeNames",
+          "ExpressionAttributeValues",
+          "Key",
+          "ReturnValuesOnConditionCheckFailure",
+          "TableName",
+          "UpdateExpression"
+        ],
+        "keys": {
+          "dynamodb:EnclosingOperation": {
+            "value": "TransactWriteItems"
+          },
+          "dynamodb:ReturnConsumedCapacity": {
+            "requestMember": "ReturnConsumedCapacity"
+          },
+          "dynamodb:ReturnValues": {
+            "member": "ReturnValuesOnConditionCheckFailure",
+            "default": "NONE"
+          }
+        }
+      }
+    }
+  },
+  "select": {
+    "key": "dynamodb:Select",
+    "operations": {
+      "BatchGetItem": [
+        {
+          "members": [
+            "RequestItems.*.AttributesToGet",
+            "RequestItems.*.ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "GetItem": [
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "Query": [
+        {
+          "members": [
+            "Select"
+          ]
+        },
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "members": [
+            "IndexName"
+          ],
+          "value": "ALL_PROJECTED_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
+      ],
+      "Scan": [
+        {
+          "members": [
+            "Select"
+          ]
+        },
+        {
+          "members": [
+            "AttributesToGet",
+            "ProjectionExpression"
+          ],
+          "value": "SPECIFIC_ATTRIBUTES"
+        },
+        {
+          "members": [
+            "IndexName"
+          ],
+          "value": "ALL_PROJECTED_ATTRIBUTES"
+        },
+        {
+          "value": "ALL_ATTRIBUTES"
+        }
       ]
+    }
+  },
+  "leadingKeys": {
+    "key": "dynamodb:LeadingKeys",
+    "texts": {
+      "B": "aws_smithy_types::base64::encode",
+      "N": "canonical_number_text",
+      "S": "clone"
     },
-    "UpdateTableReplicaAutoScaling": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": [
-        "GlobalSecondaryIndexUpdates.*.IndexName",
-        "ReplicaUpdates.*.ReplicaGlobalSecondaryIndexUpdates.*.IndexName"
-      ]
+    "actions": {
+      "dynamodb:BatchGetItem": {
+        "maps": [
+          "RequestItems.*.Keys.*"
+        ]
+      },
+      "dynamodb:BatchWriteItem": {
+        "maps": [
+          "RequestItems.*.*.DeleteRequest.Key",
+          "RequestItems.*.*.PutRequest.Item"
+        ]
+      },
+      "dynamodb:ConditionCheckItem": {
+        "maps": [
+          "Key"
+        ]
+      },
+      "dynamodb:DeleteItem": {
+        "maps": [
+          "Key"
+        ]
+      },
+      "dynamodb:GetItem": {
+        "maps": [
+          "Key"
+        ]
+      },
+      "dynamodb:PartiQLDelete": {
+        "statement": "Statement",
+        "parameters": "Parameters",
+        "statements": {
+          "Delete": {
+            "filter": "filter",
+            "unpinned": "unknown"
+          }
+        }
+      },
+      "dynamodb:PartiQLInsert": {
+        "statement": "Statement",
+        "parameters": "Parameters",
+        "statements": {
+          "Insert": {
+            "map": "item"
+          }
+        }
+      },
+      "dynamodb:PartiQLSelect": {
+        "statement": "Statement",
+        "parameters": "Parameters",
+        "statements": {
+          "Exists": {
+            "filter": "filter",
+            "unpinned": "unknown",
+            "unfiltered": "none"
+          },
+          "Select": {
+            "filter": "filter",
+            "unpinned": "none",
+            "unfiltered": "none"
+          }
+        }
+      },
+      "dynamodb:PartiQLUpdate": {
+        "statement": "Statement",
+        "parameters": "Parameters",
+        "statements": {
+          "Update": {
+            "filter": "filter",
+            "unpinned": "unknown"
+          }
+        }
+      },
+      "dynamodb:PutItem": {
+        "maps": [
+          "Item"
+        ]
+      },
+      "dynamodb:Query": {
+        "keyCondition": {
+          "expression": "KeyConditionExpression",
+          "arguments": [
+            "ExpressionAttributeNames",
+            "ExpressionAttributeValues"
+          ],
+          "legacy": "KeyConditions",
+          "comparison": {
+            "operator": "ComparisonOperator",
+            "equal": "EQ",
+            "operands": "AttributeValueList"
+          },
+          "index": "IndexName"
+        }
+      },
+      "dynamodb:UpdateItem": {
+        "maps": [
+          "Key"
+        ]
+      }
+    }
+  },
+  "partitionKeyType": "HASH",
+  "fullTableScan": {
+    "key": "dynamodb:FullTableScan",
+    "texts": {
+      "true": "true",
+      "false": "false"
     },
-    "UpdateTimeToLive": {
-      "dynamodb:Attributes": [],
-      "dynamodb:EnclosingOperation": [],
-      "dynamodb:FisActionId": [],
-      "dynamodb:FisTargetArns": [],
-      "dynamodb:FullTableScan": [],
-      "dynamodb:LeadingKeys": [],
-      "dynamodb:ReturnConsumedCapacity": [],
-      "dynamodb:ReturnValues": [],
-      "dynamodb:Select": []
+    "actions": {
+      "dynamodb:PartiQLSelect": {
+        "Exists": {
+          "scans": "unpinned",
+          "filter": "filter",
+          "index": "index"
+        },
+        "Select": {
+          "scans": "unpinned",
+          "filter": "filter",
+          "index": "index"
+        }
+      }
+    }
+  },
+  "attributes": {
+    "key": "dynamodb:Attributes",
+    "tokens": "ExpressionAttributeNames",
+    "actions": {
+      "dynamodb:BatchGetItem": {
+        "names": [
+          {
+            "path": "RequestItems.*.AttributesToGet",
+            "form": "members"
+          },
+          {
+            "path": "RequestItems.*.ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "RequestItems.*.Keys.*",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "projection": [
+            "RequestItems.*.ProjectionExpression"
+          ]
+        }
+      },
+      "dynamodb:BatchWriteItem": {
+        "names": [
+          {
+            "path": "RequestItems.*.*.DeleteRequest.Key",
+            "form": "keys"
+          },
+          {
+            "path": "RequestItems.*.*.PutRequest.Item",
+            "form": "keys"
+          }
+        ],
+        "expressions": {}
+      },
+      "dynamodb:DeleteItem": {
+        "names": [
+          {
+            "path": "Expected",
+            "form": "keys"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "Key",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "condition": [
+            "ConditionExpression"
+          ]
+        }
+      },
+      "dynamodb:GetItem": {
+        "names": [
+          {
+            "path": "AttributesToGet",
+            "form": "members"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "Key",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "projection": [
+            "ProjectionExpression"
+          ]
+        }
+      },
+      "dynamodb:PartiQLDelete": {
+        "statement": "Statement",
+        "parameters": "Parameters"
+      },
+      "dynamodb:PartiQLInsert": {
+        "statement": "Statement",
+        "parameters": "Parameters"
+      },
+      "dynamodb:PartiQLSelect": {
+        "statement": "Statement",
+        "parameters": "Parameters"
+      },
+      "dynamodb:PartiQLUpdate": {
+        "statement": "Statement",
+        "parameters": "Parameters"
+      },
+      "dynamodb:PutItem": {
+        "names": [
+          {
+            "path": "Expected",
+            "form": "keys"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "Item",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "condition": [
+            "ConditionExpression"
+          ]
+        }
+      },
+      "dynamodb:Query": {
+        "names": [
+          {
+            "path": "AttributesToGet",
+            "form": "members"
+          },
+          {
+            "path": "ExclusiveStartKey",
+            "form": "keys"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "KeyConditions",
+            "form": "keys"
+          },
+          {
+            "path": "QueryFilter",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "condition": [
+            "FilterExpression"
+          ],
+          "keyCondition": [
+            "KeyConditionExpression"
+          ],
+          "projection": [
+            "ProjectionExpression"
+          ]
+        }
+      },
+      "dynamodb:Scan": {
+        "names": [
+          {
+            "path": "AttributesToGet",
+            "form": "members"
+          },
+          {
+            "path": "ExclusiveStartKey",
+            "form": "keys"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "ScanFilter",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "condition": [
+            "FilterExpression"
+          ],
+          "projection": [
+            "ProjectionExpression"
+          ]
+        }
+      },
+      "dynamodb:UpdateItem": {
+        "names": [
+          {
+            "path": "AttributeUpdates",
+            "form": "keys"
+          },
+          {
+            "path": "Expected",
+            "form": "keys"
+          },
+          {
+            "path": "ExpressionAttributeNames",
+            "form": "values"
+          },
+          {
+            "path": "Key",
+            "form": "keys"
+          }
+        ],
+        "expressions": {
+          "condition": [
+            "ConditionExpression"
+          ],
+          "update": [
+            "UpdateExpression"
+          ]
+        }
+      }
+    },
+    "parts": {
+      "BatchExecuteStatement": {
+        "dynamodb:PartiQLDelete": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLInsert": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLSelect": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLUpdate": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        }
+      },
+      "ExecuteTransaction": {
+        "dynamodb:PartiQLDelete": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLInsert": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLSelect": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        },
+        "dynamodb:PartiQLUpdate": {
+          "statement": "Statement",
+          "parameters": "Parameters"
+        }
+      },
+      "TransactGetItems": {
+        "dynamodb:GetItem": {
+          "names": [
+            {
+              "path": "ExpressionAttributeNames",
+              "form": "values"
+            },
+            {
+              "path": "Key",
+              "form": "keys"
+            }
+          ],
+          "expressions": {
+            "projection": [
+              "ProjectionExpression"
+            ]
+          }
+        }
+      },
+      "TransactWriteItems": {
+        "dynamodb:ConditionCheckItem": {
+          "names": [
+            {
+              "path": "ExpressionAttributeNames",
+              "form": "values"
+            },
+            {
+              "path": "Key",
+              "form": "keys"
+            }
+          ],
+          "expressions": {
+            "condition": [
+              "ConditionExpression"
+            ]
+          }
+        },
+        "dynamodb:DeleteItem": {
+          "names": [
+            {
+              "path": "ExpressionAttributeNames",
+              "form": "values"
+            },
+            {
+              "path": "Key",
+              "form": "keys"
+            }
+          ],
+          "expressions": {
+            "condition": [
+              "ConditionExpression"
+            ]
+          }
+        },
+        "dynamodb:PutItem": {
+          "names": [
+            {
+              "path": "ExpressionAttributeNames",
+              "form": "values"
+            },
+            {
+              "path": "Item",
+              "form": "keys"
+            }
+          ],
+          "expressions": {
+            "condition": [
+              "ConditionExpression"
+            ]
+          }
+        },
+        "dynamodb:UpdateItem": {
+          "names": [
+            {
+              "path": "ExpressionAttributeNames",
+              "form": "values"
+            },
+            {
+              "path": "Key",
+              "form": "keys"
+            }
+          ],
+          "expressions": {
+            "condition": [
+              "ConditionExpression"
+            ],
+            "update": [
+              "UpdateExpression"
+            ]
+          }
+        }
+      }
     }
   },
   "attributesToGetMinimum": 1

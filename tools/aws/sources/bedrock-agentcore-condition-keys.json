@@ -1,0 +1,46 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_bedrock-agentcore.html",
+      "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/specify-long-term-memory-organization.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_agentcore_conditions.py",
+    "retrieved": "2026-12-24",
+    "note": "Each AgentCore memory key the developer guide's page on namespaces gives the request member of, under another name than the key's, with the operations the page names it in, where it names them, the sentence it comes from and the key's row of the Service Authorization Reference's table of condition keys, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "bedrock-agentcore:namespace",
+      "member": "namespaces",
+      "operations": [
+        "BatchCreateMemoryRecords",
+        "BatchUpdateMemoryRecords"
+      ],
+      "row": "Filters access by namespace",
+      "sentence": "The `namespaces` of each record in `BatchCreateMemoryRecords` and `BatchUpdateMemoryRecords`, and `sourceNamespaces` in `BatchUpdateMemoryRecords`.",
+      "policySentence": "The values for condition keys such as `bedrock-agentcore:namespace` and `bedrock-agentcore:namespacePath`. Use the same normalized value that your application sends"
+    },
+    {
+      "key": "bedrock-agentcore:namespaceVariable/${VariableName}",
+      "path": "extractionConfig.namespaceVariables",
+      "row": "Filters access by the value of a custom namespace variable in the request",
+      "sentence": "supply their values at runtime through the `extractionConfig.namespaceVariables` field in the CreateEvent operation."
+    },
+    {
+      "key": "bedrock-agentcore:sourceNamespace",
+      "member": "sourceNamespaces",
+      "operations": [
+        "BatchUpdateMemoryRecords"
+      ],
+      "row": "Filters access by the source namespace of the memory records in the request",
+      "sentence": "The `namespaces` of each record in `BatchCreateMemoryRecords` and `BatchUpdateMemoryRecords`, and `sourceNamespaces` in `BatchUpdateMemoryRecords`.",
+      "policySentence": "The values for condition keys such as `bedrock-agentcore:namespace` and `bedrock-agentcore:namespacePath`. Use the same normalized value that your application sends"
+    },
+    {
+      "key": "bedrock-agentcore:strategyId",
+      "member": "memoryStrategyId",
+      "row": "Filters access by Memory Strategy Id",
+      "sentence": "In addition to the built-in variables (`actorId`, `sessionId`, `memoryStrategyId`), you can define custom namespace variables"
+    }
+  ]
+}

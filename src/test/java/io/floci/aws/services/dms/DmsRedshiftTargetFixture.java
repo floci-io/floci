@@ -175,12 +175,18 @@ final class DmsRedshiftTargetFixture {
 
     /** Creates a full-load task from the source to Redshift and starts it, returning its ARN. */
     String createAndStartTask(String taskId, String mappings, String prepMode) {
+        return createAndStartTask(taskId, "full-load", mappings, prepMode);
+    }
+
+    /** Creates a task of {@code migrationType} from the source to Redshift and starts it, returning its ARN. */
+    String createAndStartTask(String taskId, String migrationType, String mappings, String prepMode) {
         String settings = "{\"FullLoadSettings\":{\"TargetTablePrepMode\":\"" + prepMode + "\"}}";
         String taskArn = dms("CreateReplicationTask", """
                 {"ReplicationTaskIdentifier":"%s","SourceEndpointArn":"%s","TargetEndpointArn":"%s",
-                "ReplicationInstanceArn":"%s","MigrationType":"full-load",
+                "ReplicationInstanceArn":"%s","MigrationType":"%s",
                 "TableMappings":%s,"ReplicationTaskSettings":%s}"""
-                .formatted(taskId, sourceArn, targetArn, instanceArn, quoteJson(mappings), quoteJson(settings)))
+                .formatted(taskId, sourceArn, targetArn, instanceArn, migrationType, quoteJson(mappings),
+                        quoteJson(settings)))
                 .then().statusCode(200)
                 .extract().path("ReplicationTask.ReplicationTaskArn");
         dms("StartReplicationTask", """
@@ -196,6 +202,17 @@ final class DmsRedshiftTargetFixture {
             return "stopped".equals(status) || "failed".equals(status);
         });
         return describeTask(taskArn);
+    }
+
+    /** Waits until the task reports {@code status}, and returns its description. */
+    Response awaitTaskStatus(String taskArn, String status) {
+        Awaitility.await().atMost(TASK_WAIT).pollInterval(Duration.ofMillis(500))
+                .until(() -> status.equals(describeTask(taskArn).path("ReplicationTasks[0].Status")));
+        return describeTask(taskArn);
+    }
+
+    void stopTask(String taskArn) {
+        dms("StopReplicationTask", "{\"ReplicationTaskArn\":\"" + taskArn + "\"}").then().statusCode(200);
     }
 
     void deleteTask(String taskArn) {

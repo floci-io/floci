@@ -124,7 +124,7 @@ class ExternalTableMaterializerTest {
         when(config.defaultRegion()).thenReturn("us-east-1");
         when(duck.query(anyString(), any(), anyString())).thenReturn(List.of());
         backend = new RecordingBackend();
-        materializer = new ExternalTableMaterializer(duck, glue, s3, iam, config, lakeFormation);
+        materializer = new ExternalTableMaterializer(duck, UncheckedGlueCatalog.of(glue), s3, iam, config, lakeFormation);
         when(s3.openObjectStream(eq(ExternalTableMaterializer.SCRATCH_BUCKET), anyString(), isNull()))
                 .thenReturn(new ByteArrayInputStream("id,name\n1,Alice\n2,Bob\n".getBytes(StandardCharsets.UTF_8)));
         S3Object icebergMetadata = new S3Object("bucket", "events/metadata/v1.json",
@@ -160,6 +160,20 @@ class ExternalTableMaterializerTest {
         when(lakeFormation.canSelect(ACCOUNT, BINDING.iamRoleArn(), "lake", "events")).thenReturn(true);
         assertEquals(ExternalTableMaterializer.Outcome.LOADED,
                 materializer.ensureCurrent(backend, session(false), BINDING, "events"));
+    }
+
+    @Test
+    void lakeFormationChecksTheCatalogRole() {
+        String catalogRole = "arn:aws:iam::" + ACCOUNT + ":role/Catalog";
+        ExternalSchemaBinding binding = new ExternalSchemaBinding(BINDING.accountId(), BINDING.clusterKey(),
+                BINDING.databaseName(), BINDING.schemaName(), BINDING.glueDatabase(), BINDING.iamRoleArn(),
+                catalogRole);
+        when(config.services().redshift().spectrumLakeFormationEnforcement()).thenReturn(true);
+        when(glue.getTable("lake", "events")).thenReturn(csvTable());
+        when(lakeFormation.canSelect(ACCOUNT, catalogRole, "lake", "events")).thenReturn(true);
+        assertEquals(ExternalTableMaterializer.Outcome.LOADED,
+                materializer.ensureCurrent(backend, session(false), binding, "events"));
+        verify(lakeFormation, never()).canSelect(ACCOUNT, BINDING.iamRoleArn(), "lake", "events");
     }
 
     @Test
@@ -1152,7 +1166,7 @@ class ExternalTableMaterializerTest {
         ExternalCatalogRegistry registry = mock(ExternalCatalogRegistry.class);
         when(registry.list(ACCOUNT, BINDING.clusterKey(), "dev")).thenReturn(List.of(BINDING));
         SpectrumQueryPreparation preparation = new SpectrumQueryPreparation(registry, materializer,
-                new ExternalStatementParser(), glue, mock(ExternalMetadataWriter.class), materializer.catalogLocks());
+                new ExternalStatementParser(), UncheckedGlueCatalog.of(glue), mock(ExternalMetadataWriter.class), materializer.catalogLocks());
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<ExternalTableMaterializer.Outcome> load = executor.submit(
                     () -> materializer.ensureCurrent(backend, session(false), BINDING, "events"));

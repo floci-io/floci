@@ -2,7 +2,6 @@ package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
-import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
@@ -23,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -53,9 +51,6 @@ public class CortexSidecarClient {
     static final List<String> FORWARDED_REQUEST_HEADERS = List.of("Content-Type", "Content-Encoding", "Accept",
             "X-Prometheus-Remote-Write-Version", "User-Agent", DASHBOARD_UID_HEADER, PANEL_ID_HEADER);
     static final List<String> FORWARDED_RESPONSE_HEADERS = List.of("Content-Type", "Content-Encoding");
-    /** The query parameters a presigned request carries its signature in: Floci's to read, never Cortex's. */
-    static final Set<String> SIGNING_PARAMETERS = Stream.concat(SigV4SignedRequest.PRESIGN_PARAMETERS.stream(),
-            Stream.of(SigV4aSignature.REGION_SET)).collect(Collectors.toUnmodifiableSet());
 
     private static final Logger LOG = Logger.getLogger(CortexSidecarClient.class);
     private static final String REMOTE_WRITE = "api/v1/remote_write";
@@ -96,15 +91,15 @@ public class CortexSidecarClient {
     }
 
     /**
-     * The raw query without a presigned request's signing parameters, every other parameter left as it was
-     * encoded; null when nothing is left.
+     * The raw query without a presigned request's signing parameters, which are Floci's to read and never Cortex's,
+     * every other parameter left as it was encoded; null when nothing is left.
      */
     static String withoutSigningParameters(String rawQuery) {
         if (rawQuery == null) {
             return null;
         }
         String kept = Stream.of(rawQuery.split("&", -1))
-                .filter(parameter -> !SIGNING_PARAMETERS.contains(name(parameter)))
+                .filter(parameter -> !SigV4SignedRequest.SIGNING_PARAMETERS.contains(name(parameter)))
                 .collect(Collectors.joining("&"));
         return kept.isEmpty() ? null : kept;
     }

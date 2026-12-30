@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import io.floci.aws.core.common.AppUiRoute;
-import io.floci.aws.core.common.AppUiRoutes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -15,9 +13,7 @@ import java.time.Clock;
  * waits for the server to answer.
  */
 @ApplicationScoped
-public class EmrFlinkRoutes implements AppUiRoutes {
-
-    private final EmrClusterHostRoutes routes;
+public class EmrFlinkRoutes extends EmrClusterHostRoutes {
 
     @Inject
     public EmrFlinkRoutes(EmrService clusters) {
@@ -25,22 +21,7 @@ public class EmrFlinkRoutes implements AppUiRoutes {
     }
 
     EmrFlinkRoutes(EmrService clusters, Clock clock) {
-        this.routes = new EmrClusterHostRoutes(EmrFlink.HOST_LABEL, EmrFlink.APPLICATION, clusters::flinkCluster,
+        super(EmrFlink.HOST_LABEL, EmrFlink.APPLICATION, clusters::flinkCluster,
                 clusters::webInterface, clusters::startPrimaryNode, clock);
-    }
-
-    @Override
-    public String hostLabel() {
-        return routes.hostLabel();
-    }
-
-    @Override
-    public String service() {
-        return routes.service();
-    }
-
-    @Override
-    public AppUiRoute route(String hostHeader, String scheme) {
-        return routes.route(hostHeader, scheme);
     }
 }

@@ -8,25 +8,16 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Clock;
-import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** Validates and caches REST Lambda authorizer policies, then evaluates each requested method. */
 @ApplicationScoped
 public class RestLambdaAuthorizer {
-    static final int MAX_ENTRIES = 1_000;
-
     private final ObjectMapper objectMapper;
     private final AuthorizerPolicyEvaluator policyEvaluator;
-    private final Clock clock;
-    private final ConcurrentHashMap<CacheKey, Entry> cache = new ConcurrentHashMap<>();
-    private final Set<Invocation> pendingInvocations = new HashSet<>();
+    private final AuthorizerResultCache<CacheKey, Result> cache;
 
     @Inject
     public RestLambdaAuthorizer(ObjectMapper objectMapper, AuthorizerPolicyEvaluator policyEvaluator) {
@@ -36,11 +27,12 @@ public class RestLambdaAuthorizer {
     RestLambdaAuthorizer(ObjectMapper objectMapper, AuthorizerPolicyEvaluator policyEvaluator, Clock clock) {
         this.objectMapper = objectMapper;
         this.policyEvaluator = policyEvaluator;
-        this.clock = clock;
+        this.cache = new AuthorizerResultCache<>(clock);
     }
 
     record CacheKey(StageScope scope, String deploymentId, String authorizerId, String uri,
-                    String type, String identitySource, int ttlSeconds, List<String> identityValues) {
+                    String type, String identitySource, int ttlSeconds, List<String> identityValues)
+            implements AuthorizerResultCache.Key {
         CacheKey {
             identityValues = List.copyOf(identityValues);
         }
@@ -61,8 +53,6 @@ public class RestLambdaAuthorizer {
             this(principalId, policyDocument, context, null);
         }
     }
-
-    private record Entry(Result result, Instant expiresAt) { }
 
     Result parse(byte[] payload) throws IOException {
         JsonNode output = objectMapper.readTree(payload);
@@ -100,65 +90,14 @@ public class RestLambdaAuthorizer {
     }
 
     Result get(CacheKey key) {
-        if (key.ttlSeconds() <= 0) {
-            return null;
-        }
-        Entry entry = cache.get(key);
-        if (entry == null) {
-            return null;
-        }
-        if (!entry.expiresAt().isAfter(clock.instant())) {
-            cache.remove(key, entry);
-            return null;
-        }
-        return entry.result();
+        return cache.get(key);
     }
 
-    synchronized Invocation beginInvocation(CacheKey key) {
-        Invocation invocation = new Invocation(key);
-        if (key.ttlSeconds() > 0) {
-            pendingInvocations.add(invocation);
-        }
-        return invocation;
+    AuthorizerResultCache.Invocation<Result> beginInvocation(CacheKey key) {
+        return cache.beginInvocation(key);
     }
 
-    final class Invocation implements AutoCloseable {
-        private final CacheKey key;
-
-        private Invocation(CacheKey key) {
-            this.key = key;
-        }
-
-        void cache(Result result) {
-            synchronized (RestLambdaAuthorizer.this) {
-                // Flush removes pending invocations too, so a pre-flush result cannot refill the cache.
-                if (pendingInvocations.remove(this)) {
-                    put(key, result);
-                }
-            }
-        }
-
-        @Override
-        public void close() {
-            synchronized (RestLambdaAuthorizer.this) {
-                pendingInvocations.remove(this);
-            }
-        }
-    }
-
-    // Called under the same lock as invocation registration and stage invalidation.
-    private void put(CacheKey key, Result result) {
-        Instant now = clock.instant();
-        cache.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
-        if (!cache.containsKey(key) && cache.size() >= MAX_ENTRIES) {
-            cache.entrySet().stream().min(Comparator.comparing(entry -> entry.getValue().expiresAt()))
-                    .ifPresent(entry -> cache.remove(entry.getKey(), entry.getValue()));
-        }
-        cache.put(key, new Entry(result, now.plusSeconds(key.ttlSeconds())));
-    }
-
-    synchronized void flush(StageScope scope) {
-        pendingInvocations.removeIf(invocation -> invocation.key.scope().equals(scope));
-        cache.keySet().removeIf(key -> key.scope().equals(scope));
+    void flush(StageScope scope) {
+        cache.flush(scope);
     }
 }

@@ -1,0 +1,43 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "oam", "signingName": "oam"},
+ "operations": {
+  "createLink": {"method": "POST", "uri": "/CreateLink", "input": "CreateLinkInput"},
+  "createSink": {"method": "POST", "uri": "/CreateSink", "input": "CreateSinkInput"},
+  "deleteLink": {"method": "POST", "uri": "/DeleteLink", "input": "DeleteLinkInput"},
+  "deleteSink": {"method": "POST", "uri": "/DeleteSink", "input": "DeleteSinkInput"},
+  "getLink": {"method": "POST", "uri": "/GetLink", "input": "GetLinkInput"},
+  "getSink": {"method": "POST", "uri": "/GetSink", "input": "GetSinkInput"},
+  "getSinkPolicy": {"method": "POST", "uri": "/GetSinkPolicy", "input": "GetSinkPolicyInput"},
+  "listAttachedLinks": {"method": "POST", "uri": "/ListAttachedLinks", "input": "ListAttachedLinksInput"},
+  "listLinks": {"method": "POST", "uri": "/ListLinks", "input": "ListLinksInput"},
+  "listSinks": {"method": "POST", "uri": "/ListSinks", "input": "ListSinksInput"},
+  "listTagsForResource": {"method": "GET", "uri": "/tags/{ResourceArn}", "input": "ListTagsForResourceInput"},
+  "putSinkPolicy": {"method": "POST", "uri": "/PutSinkPolicy", "input": "PutSinkPolicyInput"},
+  "tagResource": {"method": "PUT", "uri": "/tags/{ResourceArn}", "input": "TagResourceInput"},
+  "untagResource": {"method": "DELETE", "uri": "/tags/{ResourceArn}", "input": "UntagResourceInput"},
+  "updateLink": {"method": "POST", "uri": "/UpdateLink", "input": "UpdateLinkInput"}
+ },
+ "shapes": {
+  "CreateLinkInput": {"type": "structure", "members": {"LabelTemplate": {"shape": "string"}, "LinkConfiguration": {"shape": "LinkConfiguration"}, "ResourceTypes": {"shape": "ResourceTypesInput"}, "SinkIdentifier": {"shape": "string"}, "Tags": {"shape": "TagMapInput"}}},
+  "CreateSinkInput": {"type": "structure", "members": {"Name": {"shape": "string"}, "Tags": {"shape": "TagMapInput"}}},
+  "DeleteLinkInput": {"type": "structure", "members": {"Identifier": {"shape": "string"}}},
+  "DeleteSinkInput": {"type": "structure", "members": {"Identifier": {"shape": "string"}}},
+  "GetLinkInput": {"type": "structure", "members": {"Identifier": {"shape": "string"}, "IncludeTags": {"shape": "boolean"}}},
+  "GetSinkInput": {"type": "structure", "members": {"Identifier": {"shape": "string"}, "IncludeTags": {"shape": "boolean"}}},
+  "GetSinkPolicyInput": {"type": "structure", "members": {"SinkIdentifier": {"shape": "string"}}},
+  "LinkConfiguration": {"type": "structure", "members": {"LogGroupConfiguration": {"shape": "LogGroupConfiguration"}, "MetricConfiguration": {"shape": "MetricConfiguration"}}},
+  "ListAttachedLinksInput": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}, "SinkIdentifier": {"shape": "string"}}},
+  "ListLinksInput": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "ListSinksInput": {"type": "structure", "members": {"MaxResults": {"shape": "integer"}, "NextToken": {"shape": "string"}}},
+  "ListTagsForResourceInput": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "ResourceArn"}}},
+  "LogGroupConfiguration": {"type": "structure", "members": {"Filter": {"shape": "string"}}},
+  "MetricConfiguration": {"type": "structure", "members": {"Filter": {"shape": "string"}}},
+  "PutSinkPolicyInput": {"type": "structure", "members": {"Policy": {"shape": "string"}, "SinkIdentifier": {"shape": "string"}}},
+  "ResourceTypesInput": {"type": "list", "member": "string"},
+  "TagKeys": {"type": "list", "member": "string"},
+  "TagMapInput": {"type": "map", "value": "string"},
+  "TagResourceInput": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "ResourceArn"}, "Tags": {"shape": "TagMapInput"}}},
+  "UntagResourceInput": {"type": "structure", "members": {"ResourceArn": {"shape": "string", "location": "uri", "locationName": "ResourceArn"}, "TagKeys": {"shape": "TagKeys", "location": "querystring", "locationName": "tagKeys"}}},
+  "UpdateLinkInput": {"type": "structure", "members": {"Identifier": {"shape": "string"}, "IncludeTags": {"shape": "boolean"}, "LinkConfiguration": {"shape": "LinkConfiguration"}, "ResourceTypes": {"shape": "ResourceTypesInput"}}}
+ }
+}

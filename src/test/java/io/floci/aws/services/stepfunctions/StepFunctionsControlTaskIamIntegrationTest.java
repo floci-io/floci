@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -107,6 +108,12 @@ class StepFunctionsControlTaskIamIntegrationTest {
     @BeforeEach
     void resetEndpoint() {
         HTTP_CALLS.set(0);
+    }
+
+    @BeforeEach
+    void createTheRoleSchedulesName() {
+        EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "scheduler",
+                EnforcementFixtures.serviceTrust("scheduler.amazonaws.com"), READ_ONLY);
     }
 
     static Stream<String> everyApi() {

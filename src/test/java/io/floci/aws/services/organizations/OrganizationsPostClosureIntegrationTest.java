@@ -32,15 +32,18 @@ import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
 import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.Credentials;
 import software.amazon.awssdk.services.sts.model.StsException;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
@@ -64,7 +67,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OrganizationsPostClosureIntegrationTest {
 
     private static final String MANAGEMENT_ACCOUNT = "868686868686";
-    private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String SECRET = "test";
     private static final Duration POST_CLOSURE_PERIOD = Duration.ofDays(90);
     private static final List<List<String>> STORES = List.of(
@@ -133,9 +135,7 @@ class OrganizationsPostClosureIntegrationTest {
                 .post("/").then().statusCode(200)
                 .body("Accounts.Id", containsInAnyOrder(MANAGEMENT_ACCOUNT, open));
         for (AwsCredentials key : List.of(AwsBasicCredentials.create(closed, SECRET), sessionKey)) {
-            StsException refused = assertThrows(StsException.class, () -> callerAccount(key));
-            assertEquals(403, refused.statusCode());
-            assertEquals("InvalidClientTokenId", refused.awsErrorDetails().errorCode());
+            assertRefused(key);
         }
         assertEquals(open, callerAccount(AwsBasicCredentials.create(open, SECRET)));
         assertEquals(MANAGEMENT_ACCOUNT, callerAccount(AwsBasicCredentials.create(MANAGEMENT_ACCOUNT, SECRET)));
@@ -182,19 +182,30 @@ class OrganizationsPostClosureIntegrationTest {
         }
     }
 
-    /** The key is deleted with the account's IAM data, so from then on Floci treats it as any key it does not know. */
+    /** The keys are deleted with the account's IAM data, and none becomes a key of the default account. */
     @Test
-    void anAccessKeyOfTheAccountsIamUserIsAnUnknownKeyOnceTheAccountIsPurged() {
+    void theAccessKeysOfTheAccountsIamUserStayRefused() {
         UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), auth(closed, "iam"),
                 "post-closure");
         AwsCredentials userKey = AwsBasicCredentials.create(user.accessKeyId(), user.secretAccessKey());
+        AwsCredentials userSessionKey = sessionKeyOf(userKey);
         assertEquals(closed, callerAccount(userKey));
+        assertEquals(closed, callerAccount(userSessionKey));
+        // Unsigned, so it is the default account's, as an unknown key's POST would be.
+        String bucket = "post-closure-" + UUID.randomUUID();
+        given().put("/" + bucket).then().statusCode(200);
         closeAccount(closed);
-        assertThrows(StsException.class, () -> callerAccount(userKey));
 
         scheduler.tick(Instant.now().plus(POST_CLOSURE_PERIOD));
 
-        assertEquals(DEFAULT_ACCOUNT, callerAccount(userKey), "IAM enforcement is off in this test");
+        assertFalse(accountsStoringIn(List.of("iam", "iam-access-keys.json")).contains(closed));
+        assertRefused(userKey);
+        assertRefused(userSessionKey);
+        given().multiPart("key", "object")
+                .multiPart("x-amz-credential", user.accessKeyId() + "/20261222/us-east-1/s3/aws4_request")
+                .multiPart("file", "object", "body".getBytes(StandardCharsets.UTF_8), "text/plain")
+                .post("/" + bucket).then().statusCode(403)
+                .body("Error.Code", equalTo("InvalidAccessKeyId"));
     }
 
     @Test
@@ -286,6 +297,20 @@ class OrganizationsPostClosureIntegrationTest {
     private void closeAccount(String accountId) {
         organizations.request(MANAGEMENT_ACCOUNT, "CloseAccount", "{\"AccountId\":\"" + accountId + "\"}")
                 .post("/").then().statusCode(200);
+    }
+
+    private void assertRefused(AwsCredentials credentials) {
+        StsException refused = assertThrows(StsException.class, () -> callerAccount(credentials));
+        assertEquals(403, refused.statusCode());
+        assertEquals("InvalidClientTokenId", refused.awsErrorDetails().errorCode());
+    }
+
+    private AwsCredentials sessionKeyOf(AwsCredentials userKey) {
+        try (StsClient sts = AwsTestClients.create(StsClient.builder(), userKey, Region.US_EAST_1, endpoint)) {
+            Credentials session = sts.getSessionToken().credentials();
+            return AwsSessionCredentials.create(session.accessKeyId(), session.secretAccessKey(),
+                    session.sessionToken());
+        }
     }
 
     private String callerAccount(AwsCredentials credentials) {

@@ -1,0 +1,473 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_ce_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateCostCategoryDefinition": "CreateCostCategoryDefinitionRequest",
+    "DeleteCostCategoryDefinition": "DeleteCostCategoryDefinitionRequest",
+    "DescribeCostCategoryDefinition": "DescribeCostCategoryDefinitionRequest",
+    "ListCostAllocationTags": "ListCostAllocationTagsRequest",
+    "ListCostCategoryDefinitions": "ListCostCategoryDefinitionsRequest",
+    "ListCostCategoryResourceAssociations": "ListCostCategoryResourceAssociationsRequest",
+    "UpdateCostAllocationTagsStatus": "UpdateCostAllocationTagsStatusRequest",
+    "UpdateCostCategoryDefinition": "UpdateCostCategoryDefinitionRequest"
+  },
+  "shapes": {
+    "Arn": {
+      "type": "string",
+      "min": 20,
+      "max": 2048,
+      "pattern": "arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+"
+    },
+    "CostAllocationTagKeyList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "TagKey"
+    },
+    "CostAllocationTagStatus": {
+      "type": "string",
+      "enum": [
+        "Active",
+        "Inactive"
+      ]
+    },
+    "CostAllocationTagStatusEntry": {
+      "type": "structure",
+      "required": [
+        "TagKey",
+        "Status"
+      ],
+      "members": {
+        "TagKey": "TagKey",
+        "Status": "CostAllocationTagStatus"
+      }
+    },
+    "CostAllocationTagStatusList": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "CostAllocationTagStatusEntry"
+    },
+    "CostAllocationTagType": {
+      "type": "string",
+      "enum": [
+        "AWSGenerated",
+        "UserDefined"
+      ]
+    },
+    "CostAllocationTagsMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "CostCategoryInheritedValueDimension": {
+      "type": "structure",
+      "members": {
+        "DimensionName": "CostCategoryInheritedValueDimensionName",
+        "DimensionKey": "GenericString"
+      }
+    },
+    "CostCategoryInheritedValueDimensionName": {
+      "type": "string",
+      "enum": [
+        "LINKED_ACCOUNT_NAME",
+        "TAG"
+      ]
+    },
+    "CostCategoryMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 100
+    },
+    "CostCategoryName": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": "^(?! )[\\p{L}\\p{N}\\p{Z}-_]*(?<! )$"
+    },
+    "CostCategoryRule": {
+      "type": "structure",
+      "members": {
+        "Value": "CostCategoryValue",
+        "Rule": "Expression",
+        "InheritedValue": "CostCategoryInheritedValueDimension",
+        "Type": "CostCategoryRuleType"
+      }
+    },
+    "CostCategoryRuleType": {
+      "type": "string",
+      "enum": [
+        "REGULAR",
+        "INHERITED_VALUE"
+      ]
+    },
+    "CostCategoryRuleVersion": {
+      "type": "string",
+      "enum": [
+        "CostCategoryExpression.v1"
+      ]
+    },
+    "CostCategoryRulesList": {
+      "type": "list",
+      "min": 1,
+      "max": 500,
+      "member": "CostCategoryRule"
+    },
+    "CostCategorySplitChargeMethod": {
+      "type": "string",
+      "enum": [
+        "FIXED",
+        "PROPORTIONAL",
+        "EVEN"
+      ]
+    },
+    "CostCategorySplitChargeRule": {
+      "type": "structure",
+      "required": [
+        "Source",
+        "Targets",
+        "Method"
+      ],
+      "members": {
+        "Source": "GenericString",
+        "Targets": "CostCategorySplitChargeRuleTargetsList",
+        "Method": "CostCategorySplitChargeMethod",
+        "Parameters": "CostCategorySplitChargeRuleParametersList"
+      }
+    },
+    "CostCategorySplitChargeRuleParameter": {
+      "type": "structure",
+      "required": [
+        "Type",
+        "Values"
+      ],
+      "members": {
+        "Type": "CostCategorySplitChargeRuleParameterType",
+        "Values": "CostCategorySplitChargeRuleParameterValuesList"
+      }
+    },
+    "CostCategorySplitChargeRuleParameterType": {
+      "type": "string",
+      "enum": [
+        "ALLOCATION_PERCENTAGES"
+      ]
+    },
+    "CostCategorySplitChargeRuleParameterValuesList": {
+      "type": "list",
+      "min": 1,
+      "max": 500,
+      "member": "GenericString"
+    },
+    "CostCategorySplitChargeRuleParametersList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "CostCategorySplitChargeRuleParameter"
+    },
+    "CostCategorySplitChargeRuleTargetsList": {
+      "type": "list",
+      "min": 1,
+      "max": 500,
+      "member": "GenericString"
+    },
+    "CostCategorySplitChargeRulesList": {
+      "type": "list",
+      "min": 1,
+      "max": 10,
+      "member": "CostCategorySplitChargeRule"
+    },
+    "CostCategoryValue": {
+      "type": "string",
+      "min": 1,
+      "max": 50,
+      "pattern": "^(?! )[\\p{L}\\p{N}\\p{Z}-_]*(?<! )$"
+    },
+    "CostCategoryValues": {
+      "type": "structure",
+      "members": {
+        "Key": "CostCategoryName",
+        "Values": "Values",
+        "MatchOptions": "MatchOptions"
+      }
+    },
+    "CreateCostCategoryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "RuleVersion",
+        "Rules"
+      ],
+      "members": {
+        "Name": "CostCategoryName",
+        "EffectiveStart": "ZonedDateTime",
+        "RuleVersion": "CostCategoryRuleVersion",
+        "Rules": "CostCategoryRulesList",
+        "DefaultValue": "CostCategoryValue",
+        "SplitChargeRules": "CostCategorySplitChargeRulesList",
+        "ResourceTags": "ResourceTagList"
+      }
+    },
+    "DeleteCostCategoryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "CostCategoryArn"
+      ],
+      "members": {
+        "CostCategoryArn": "Arn"
+      }
+    },
+    "DescribeCostCategoryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "CostCategoryArn"
+      ],
+      "members": {
+        "CostCategoryArn": "Arn",
+        "EffectiveOn": "ZonedDateTime"
+      }
+    },
+    "Dimension": {
+      "type": "string",
+      "enum": [
+        "AZ",
+        "INSTANCE_TYPE",
+        "LINKED_ACCOUNT",
+        "PAYER_ACCOUNT",
+        "LINKED_ACCOUNT_NAME",
+        "OPERATION",
+        "PURCHASE_TYPE",
+        "REGION",
+        "SERVICE",
+        "SERVICE_CODE",
+        "USAGE_TYPE",
+        "USAGE_TYPE_GROUP",
+        "RECORD_TYPE",
+        "OPERATING_SYSTEM",
+        "TENANCY",
+        "SCOPE",
+        "PLATFORM",
+        "SUBSCRIPTION_ID",
+        "LEGAL_ENTITY_NAME",
+        "DEPLOYMENT_OPTION",
+        "DATABASE_ENGINE",
+        "CACHE_ENGINE",
+        "INSTANCE_TYPE_FAMILY",
+        "BILLING_ENTITY",
+        "RESERVATION_ID",
+        "RESOURCE_ID",
+        "RIGHTSIZING_TYPE",
+        "SAVINGS_PLANS_TYPE",
+        "SAVINGS_PLAN_ARN",
+        "PAYMENT_OPTION",
+        "AGREEMENT_END_DATE_TIME_AFTER",
+        "AGREEMENT_END_DATE_TIME_BEFORE",
+        "INVOICING_ENTITY",
+        "ANOMALY_TOTAL_IMPACT_ABSOLUTE",
+        "ANOMALY_TOTAL_IMPACT_PERCENTAGE",
+        "PRODUCT_ATTRIBUTE",
+        "IDENTITY_CENTER_USER",
+        "IAM_PRINCIPAL",
+        "IDENTITY_CENTER_GROUP"
+      ]
+    },
+    "DimensionValues": {
+      "type": "structure",
+      "members": {
+        "Key": "Dimension",
+        "Values": "Values",
+        "MatchOptions": "MatchOptions"
+      }
+    },
+    "Expression": {
+      "type": "structure",
+      "members": {
+        "Or": "Expressions",
+        "And": "Expressions",
+        "Not": "Expression",
+        "Dimensions": "DimensionValues",
+        "Tags": "TagValues",
+        "CostCategories": "CostCategoryValues",
+        "ProductAttributes": "ProductAttributeValues"
+      }
+    },
+    "Expressions": {
+      "type": "list",
+      "member": "Expression"
+    },
+    "GenericString": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "ListCostAllocationTagsRequest": {
+      "type": "structure",
+      "members": {
+        "Status": "CostAllocationTagStatus",
+        "TagKeys": "CostAllocationTagKeyList",
+        "Type": "CostAllocationTagType",
+        "NextToken": "NextPageToken",
+        "MaxResults": "CostAllocationTagsMaxResults"
+      }
+    },
+    "ListCostCategoryDefinitionsRequest": {
+      "type": "structure",
+      "members": {
+        "EffectiveOn": "ZonedDateTime",
+        "NextToken": "NextPageToken",
+        "MaxResults": "CostCategoryMaxResults",
+        "SupportedResourceTypes": "ResourceTypesFilterInput"
+      }
+    },
+    "ListCostCategoryResourceAssociationsRequest": {
+      "type": "structure",
+      "members": {
+        "CostCategoryArn": "Arn",
+        "NextToken": "NextPageToken",
+        "MaxResults": "CostCategoryMaxResults"
+      }
+    },
+    "MatchOption": {
+      "type": "string",
+      "enum": [
+        "EQUALS",
+        "ABSENT",
+        "STARTS_WITH",
+        "ENDS_WITH",
+        "CONTAINS",
+        "CASE_SENSITIVE",
+        "CASE_INSENSITIVE",
+        "GREATER_THAN_OR_EQUAL"
+      ]
+    },
+    "MatchOptions": {
+      "type": "list",
+      "member": "MatchOption"
+    },
+    "NextPageToken": {
+      "type": "string",
+      "min": 0,
+      "max": 8192,
+      "pattern": "[\\S\\s]*"
+    },
+    "ProductAttributeName": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "^([a-zA-Z][a-zA-Z0-9]*)?$"
+    },
+    "ProductAttributeValueList": {
+      "type": "list",
+      "min": 1,
+      "max": 6000,
+      "member": "Value"
+    },
+    "ProductAttributeValues": {
+      "type": "structure",
+      "required": [
+        "Key"
+      ],
+      "members": {
+        "Key": "ProductAttributeName",
+        "Values": "ProductAttributeValueList",
+        "MatchOptions": "MatchOptions"
+      }
+    },
+    "ResourceTag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "ResourceTagKey",
+        "Value": "ResourceTagValue"
+      }
+    },
+    "ResourceTagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "ResourceTagList": {
+      "type": "list",
+      "min": 0,
+      "max": 200,
+      "member": "ResourceTag"
+    },
+    "ResourceTagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "ResourceType": {
+      "type": "string",
+      "pattern": "^[-a-zA-Z0-9/_]+:[-a-zA-Z0-9/_]+"
+    },
+    "ResourceTypesFilterInput": {
+      "type": "list",
+      "min": 0,
+      "max": 5,
+      "member": "ResourceType"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "TagValues": {
+      "type": "structure",
+      "members": {
+        "Key": "TagKey",
+        "Values": "Values",
+        "MatchOptions": "MatchOptions"
+      }
+    },
+    "UpdateCostAllocationTagsStatusRequest": {
+      "type": "structure",
+      "required": [
+        "CostAllocationTagsStatus"
+      ],
+      "members": {
+        "CostAllocationTagsStatus": "CostAllocationTagStatusList"
+      }
+    },
+    "UpdateCostCategoryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "CostCategoryArn",
+        "RuleVersion",
+        "Rules"
+      ],
+      "members": {
+        "CostCategoryArn": "Arn",
+        "EffectiveStart": "ZonedDateTime",
+        "RuleVersion": "CostCategoryRuleVersion",
+        "Rules": "CostCategoryRulesList",
+        "DefaultValue": "CostCategoryValue",
+        "SplitChargeRules": "CostCategorySplitChargeRulesList"
+      }
+    },
+    "Value": {
+      "type": "string",
+      "min": 0,
+      "max": 1024,
+      "pattern": "[\\S\\s]*"
+    },
+    "Values": {
+      "type": "list",
+      "member": "Value"
+    },
+    "ZonedDateTime": {
+      "type": "string",
+      "min": 20,
+      "max": 25,
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(([+-]\\d\\d:\\d\\d)|Z)$"
+    }
+  }
+}

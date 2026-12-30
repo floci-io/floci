@@ -2,15 +2,22 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.Method;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -33,7 +40,7 @@ class SchedulerIntegrationTest {
                 """.formatted(validTarget);
         given().contentType("application/json").body(invalidExpression)
                 .when().post("/schedules/invalid-expression")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
 
         String invalidRole = """
                 {"ScheduleExpression":"rate(1 hour)",
@@ -43,7 +50,7 @@ class SchedulerIntegrationTest {
                 """;
         given().contentType("application/json").body(invalidRole)
                 .when().post("/schedules/invalid-role")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
 
         String valid = """
                 {"ScheduleExpression":"rate(1 hour)",
@@ -54,9 +61,92 @@ class SchedulerIntegrationTest {
                 .then().statusCode(200);
         given().contentType("application/json").body(invalidExpression)
                 .when().put("/schedules/validation-update")
-                .then().statusCode(400).body("__type", containsString("ValidationException"));
+                .then().statusCode(400).header("x-amzn-ErrorType", containsString("ValidationException"));
         given().when().get("/schedules/validation-update")
                 .then().statusCode(200).body("ScheduleExpression", equalTo("rate(1 hour)"));
+    }
+
+    @Test
+    @Order(48)
+    void aRoleOfAnotherAccountIsRefusedOnCreateAndUpdate() {
+        String ownRole = """
+                {"ScheduleExpression":"rate(1 hour)",
+                 "FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:queue",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"}}
+                """;
+        String otherRole = ownRole.replace("iam::000000000000", "iam::111122223333");
+        given().contentType("application/json").body(otherRole)
+                .when().post("/schedules/cross-account-role")
+                .then().statusCode(403)
+                .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                .body("Message", equalTo("Cross-account pass role is not allowed."));
+        given().when().get("/schedules/cross-account-role").then().statusCode(404);
+
+        given().contentType("application/json").body(ownRole)
+                .when().post("/schedules/cross-account-role")
+                .then().statusCode(200);
+        try {
+            given().contentType("application/json").body(otherRole)
+                    .when().put("/schedules/cross-account-role")
+                    .then().statusCode(403)
+                    .header("x-amzn-ErrorType", startsWith("AccessDeniedException:"))
+                    .body("Message", equalTo("Cross-account pass role is not allowed."));
+            given().when().get("/schedules/cross-account-role")
+                    .then().statusCode(200)
+                    .body("Target.RoleArn", equalTo("arn:aws:iam::000000000000:role/scheduler-role"));
+        } finally {
+            given().when().delete("/schedules/cross-account-role");
+        }
+    }
+
+    @Test
+    @Order(50)
+    void anErrorNamesItsTypeInAHeaderAndItsTextInMessage() {
+        given().when().get("/schedules/no-such-schedule")
+                .then().statusCode(404)
+                .header("x-amzn-ErrorType",
+                        equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body(equalTo("{\"Message\":\"Schedule no-such-schedule does not exist.\"}"));
+
+        for (String route : List.of("/schedules/no-such-schedule?groupName=no-such-group",
+                "/schedules?ScheduleGroup=no-such-group")) {
+            given().when().get(route)
+                    .then().statusCode(404)
+                    .body(equalTo("{\"Message\":\"Schedule group no-such-group does not exist.\"}"));
+        }
+
+        given().contentType("application/json").body("""
+                        {"ScheduleExpression":"rate(1 hour)",
+                         "FlexibleTimeWindow":{"Mode":"OFF"},
+                         "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:queue",
+                                   "RoleArn":"arn:aws:iam::111122223333:role/scheduler-role"}}
+                        """)
+                .when().post("/schedules/error-body")
+                .then().statusCode(403)
+                .header("x-amzn-ErrorType",
+                        equalTo("AccessDeniedException:http://internal.amazon.com/coral/com.amazon.coral.service/"))
+                .body(equalTo("{\"Context\":null,\"Message\":\"Cross-account pass role is not allowed.\"}"));
+    }
+
+    @Test
+    @Order(50)
+    void aTagRequestWritesItsErrorTheSameWay() {
+        given().urlEncodingEnabled(false)
+                .when().get(tagsPath("arn:aws:scheduler:us-east-1:000000000000:schedule-group/no-such-group"))
+                .then().statusCode(404)
+                .header("x-amzn-ErrorType",
+                        equalTo("ResourceNotFoundException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body(equalTo("{\"Message\":\"Schedule group no-such-group does not exist.\"}"));
+
+        given().urlEncodingEnabled(false).contentType("application/json")
+                .body("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+                .when().post(tagsPath("arn:aws:scheduler:us-east-1:000000000000:schedule/default/some-schedule"))
+                .then().statusCode(400)
+                .header("x-amzn-ErrorType",
+                        equalTo("ValidationException:http://internal.amazon.com/coral/com.amazonaws.chronos/"))
+                .body("$", not(hasKey("__type")))
+                .body("Message", containsString("schedule groups"));
     }
 
     @Test
@@ -103,19 +193,22 @@ class SchedulerIntegrationTest {
         .when()
             .post("/schedule-groups/my-group")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule group my-group already exists."));
     }
 
     @Test
     @Order(4)
-    void createScheduleGroupReservedDefaultNameReturns409() {
+    void createScheduleGroupReservedDefaultNameReturns400() {
         given()
             .contentType("application/json")
             .body("{}")
         .when()
             .post("/schedule-groups/default")
         .then()
-            .statusCode(409);
+            .statusCode(400)
+            .header("x-amzn-ErrorType", startsWith("ValidationException:"))
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -142,7 +235,10 @@ class SchedulerIntegrationTest {
         .then()
             .statusCode(200)
             .body("Name", equalTo("default"))
-            .body("State", equalTo("ACTIVE"));
+            .body("State", equalTo("ACTIVE"))
+            .body("$", not(hasKey("Arn")))
+            .body("$", not(hasKey("CreationDate")))
+            .body("$", not(hasKey("LastModificationDate")));
     }
 
     @Test
@@ -165,7 +261,11 @@ class SchedulerIntegrationTest {
             .statusCode(200)
             .body("ScheduleGroups.Name", hasItem("default"))
             .body("ScheduleGroups.Name", hasItem("my-group"))
-            .body("ScheduleGroups.Name", hasItem("tagged-group"));
+            .body("ScheduleGroups.Name", hasItem("tagged-group"))
+            .body("ScheduleGroups.find { it.Name == 'default' }.Arn", endsWith(":schedule-group/default"))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("CreationDate")))
+            .body("ScheduleGroups.find { it.Name == 'default' }", not(hasKey("LastModificationDate")))
+            .body("ScheduleGroups.find { it.Name == 'my-group' }.CreationDate", notNullValue());
     }
 
     @Test
@@ -185,11 +285,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(10)
     void deleteScheduleGroup() {
-        given()
-        .when()
-            .delete("/schedule-groups/my-group")
-        .then()
-            .statusCode(200);
+        assertEmptyObject(given().when().delete("/schedule-groups/my-group").then());
 
         given()
         .when()
@@ -205,7 +301,8 @@ class SchedulerIntegrationTest {
         .when()
             .delete("/schedule-groups/default")
         .then()
-            .statusCode(400);
+            .statusCode(400)
+            .body("Message", equalTo("This operation cannot be performed on schedule group default."));
     }
 
     @Test
@@ -231,6 +328,12 @@ class SchedulerIntegrationTest {
         return "/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
     }
 
+    private static void assertEmptyObject(ValidatableResponse response) {
+        response.statusCode(200)
+                .header("Content-Type", containsString("application/json"))
+                .body(equalTo("{}"));
+    }
+
     @Test
     @Order(13)
     void listTagsReturnsTagsFromCreate() {
@@ -253,7 +356,7 @@ class SchedulerIntegrationTest {
         // a system whose clock granularity collides with the test class's startup speed.
         Thread.sleep(2);
 
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .contentType("application/json")
             .body("""
                 {
@@ -265,8 +368,7 @@ class SchedulerIntegrationTest {
                 """)
         .when()
             .post(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(204);
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -301,13 +403,12 @@ class SchedulerIntegrationTest {
     @Test
     @Order(15)
     void untagResourceRemovesKeys() {
-        given().urlEncodingEnabled(false)
+        assertEmptyObject(given().urlEncodingEnabled(false)
             .queryParam("TagKeys", "owner")
             .queryParam("TagKeys", "env")
         .when()
             .delete(tagsPath(TAGGED_GROUP_ARN))
-        .then()
-            .statusCode(204);
+        .then());
 
         given().urlEncodingEnabled(false)
         .when()
@@ -492,6 +593,35 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(20)
+    void createScheduleWithKinesisParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:kinesis:us-east-1:000000000000:stream/orders",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "KinesisParameters":%s}}
+                """;
+        given().contentType("application/json").body(body.formatted("{\"PartitionKey\":\"order-1\"}"))
+                .when().post("/schedules/kinesis-schedule")
+                .then().statusCode(200);
+        try {
+            given().when().get("/schedules/kinesis-schedule")
+                    .then().statusCode(200)
+                    .body("Target.KinesisParameters", equalTo(Map.of("PartitionKey", "order-1")));
+        } finally {
+            given().when().delete("/schedules/kinesis-schedule").then().statusCode(200);
+        }
+
+        given().contentType("application/json").body(body.formatted("{}"))
+                .when().post("/schedules/kinesis-schedule")
+                .then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("1 validation error detected: Value null at "
+                        + "'target.kinesisParameters.partitionKey' failed to satisfy constraint: Member must not be null"));
+        given().when().get("/schedules/kinesis-schedule").then().statusCode(404);
+    }
+
+    @Test
     @Order(39)
     void createScheduleWithEventBridgeParametersRoundTrips() {
         given()
@@ -652,7 +782,7 @@ class SchedulerIntegrationTest {
             .post("/schedules/lambda-text-input")
         .then()
             .statusCode(400)
-            .body("__type", containsString("ValidationException"));
+            .header("x-amzn-ErrorType", containsString("ValidationException"));
     }
 
     @Test
@@ -669,19 +799,19 @@ class SchedulerIntegrationTest {
                         "Arn": "arn:aws:ecs:us-east-1:000000000000:cluster/proof",
                         "RoleArn": "arn:aws:iam::000000000000:role/scheduler-role",
                         "EcsParameters": {
-                            "CapacityProviderStrategy": [{"CapacityProvider": "FARGATE", "Weight": 1, "Base": 0}],
+                            "CapacityProviderStrategy": [{"capacityProvider": "FARGATE", "weight": 1, "base": 0}],
                             "EnableECSManagedTags": true,
                             "EnableExecuteCommand": true,
                             "Group": "batch-group",
                             "TaskDefinitionArn": "arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1",
                             "LaunchType": "FARGATE",
-                            "PlacementConstraints": [{"Type": "distinctInstance"}],
-                            "PlacementStrategy": [{"Type": "spread", "Field": "attribute:ecs.availability-zone"}],
+                            "PlacementConstraints": [{"type": "distinctInstance"}],
+                            "PlacementStrategy": [{"type": "spread", "field": "attribute:ecs.availability-zone"}],
                             "TaskCount": 1,
                             "PlatformVersion": "1.4.0",
                             "PropagateTags": "TASK_DEFINITION",
                             "ReferenceId": "ref-123",
-                            "Tags": [{"Key": "env", "Value": "test"}],
+                            "Tags": [{"key": "env", "value": "test"}],
                             "NetworkConfiguration": {
                                 "awsvpcConfiguration": {
                                     "Subnets": ["subnet-a"],
@@ -704,20 +834,20 @@ class SchedulerIntegrationTest {
         .then()
             .statusCode(200)
             .body("State", equalTo("DISABLED"))
-            .body("Target.EcsParameters.CapacityProviderStrategy[0].CapacityProvider", equalTo("FARGATE"))
-            .body("Target.EcsParameters.CapacityProviderStrategy[0].Weight", equalTo(1))
+            .body("Target.EcsParameters.CapacityProviderStrategy[0].capacityProvider", equalTo("FARGATE"))
+            .body("Target.EcsParameters.CapacityProviderStrategy[0].weight", equalTo(1))
             .body("Target.EcsParameters.EnableECSManagedTags", equalTo(true))
             .body("Target.EcsParameters.EnableExecuteCommand", equalTo(true))
             .body("Target.EcsParameters.Group", equalTo("batch-group"))
             .body("Target.EcsParameters.TaskDefinitionArn", equalTo("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1"))
             .body("Target.EcsParameters.LaunchType", equalTo("FARGATE"))
-            .body("Target.EcsParameters.PlacementConstraints[0].Type", equalTo("distinctInstance"))
-            .body("Target.EcsParameters.PlacementStrategy[0].Type", equalTo("spread"))
+            .body("Target.EcsParameters.PlacementConstraints[0].type", equalTo("distinctInstance"))
+            .body("Target.EcsParameters.PlacementStrategy[0].type", equalTo("spread"))
             .body("Target.EcsParameters.TaskCount", equalTo(1))
             .body("Target.EcsParameters.PlatformVersion", equalTo("1.4.0"))
             .body("Target.EcsParameters.PropagateTags", equalTo("TASK_DEFINITION"))
             .body("Target.EcsParameters.ReferenceId", equalTo("ref-123"))
-            .body("Target.EcsParameters.Tags[0].Key", equalTo("env"))
+            .body("Target.EcsParameters.Tags[0].key", equalTo("env"))
             .body("Target.EcsParameters.NetworkConfiguration.awsvpcConfiguration.Subnets", contains("subnet-a"))
             .body("Target.EcsParameters.NetworkConfiguration.awsvpcConfiguration.SecurityGroups", contains("sg-a"))
             .body("Target.EcsParameters.NetworkConfiguration.awsvpcConfiguration.AssignPublicIp", equalTo("DISABLED"));
@@ -773,13 +903,14 @@ class SchedulerIntegrationTest {
                 {
                     "ScheduleExpression": "rate(1 hour)",
                     "FlexibleTimeWindow": {"Mode": "OFF"},
-                    "Target": {"Arn": "arn:t", "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                    "Target": {"Arn": "arn:aws:sqs:us-east-1:000000000000:queue", "RoleArn": "arn:aws:iam::000000000000:role/r"}
                 }
                 """)
         .when()
             .post("/schedules/my-schedule")
         .then()
-            .statusCode(409);
+            .statusCode(409)
+            .body("Message", equalTo("Schedule my-schedule already exists."));
     }
 
     @Test
@@ -932,6 +1063,101 @@ class SchedulerIntegrationTest {
     }
 
     @Test
+    @Order(51)
+    void getScheduleFillsTheMembersARequestLeftOut() {
+        String request = """
+                {
+                    "ScheduleExpression": "rate(10 minutes)",
+                    "FlexibleTimeWindow": {"Mode": "OFF"},
+                    "Target": {
+                        "Arn": "arn:aws:sqs:us-east-1:000000000000:defaults-queue",
+                        "RoleArn": "arn:aws:iam::000000000000:role/r"%s
+                    }
+                }
+                """;
+        try {
+            given()
+                .contentType("application/json")
+                .body(request.formatted(", \"RetryPolicy\": {\"MaximumRetryAttempts\": 0}"))
+            .when()
+                .post("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200)
+                .body("ScheduleExpressionTimezone", equalTo("UTC"))
+                .body("ActionAfterCompletion", equalTo("NONE"))
+                .body("Target.RetryPolicy.MaximumEventAgeInSeconds", equalTo(86400))
+                .body("Target.RetryPolicy.MaximumRetryAttempts", equalTo(0));
+
+            given()
+                .contentType("application/json")
+                .body(request.formatted(""))
+            .when()
+                .put("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200);
+
+            given()
+            .when()
+                .get("/schedules/defaults-schedule")
+            .then()
+                .statusCode(200)
+                .body("Target.RetryPolicy.MaximumEventAgeInSeconds", equalTo(86400))
+                .body("Target.RetryPolicy.MaximumRetryAttempts", equalTo(185));
+        } finally {
+            given()
+            .when()
+                .delete("/schedules/defaults-schedule");
+        }
+    }
+
+    @Test
+    @Order(52)
+    void datesAreWrittenToTheMillisecond() {
+        try {
+            long before = Instant.now().toEpochMilli();
+            given()
+                .contentType("application/json")
+                .body("""
+                    {
+                        "ScheduleExpression": "rate(1 hour)",
+                        "FlexibleTimeWindow": {"Mode": "OFF"},
+                        "Target": {
+                            "Arn": "arn:aws:sqs:us-east-1:000000000000:millis-queue",
+                            "RoleArn": "arn:aws:iam::000000000000:role/r"
+                        }
+                    }
+                    """)
+            .when()
+                .post("/schedules/millis-schedule")
+            .then()
+                .statusCode(200);
+            long after = Instant.now().toEpochMilli();
+
+            String body = given()
+            .when()
+                .get("/schedules/millis-schedule")
+            .then()
+                .statusCode(200)
+                .body(matchesPattern(".*\"CreationDate\":1\\.\\d{1,12}E9[,}].*"))
+                .body(matchesPattern(".*\"LastModificationDate\":1\\.\\d{1,12}E9[,}].*"))
+                .extract().asString();
+            // A date cut to the second would fall before the request.
+            long created = Math.round(JacksonConfig.jsonMapper().readTree(body).get("CreationDate").asDouble() * 1000);
+            assertThat(created, allOf(greaterThanOrEqualTo(before), lessThanOrEqualTo(after)));
+        } finally {
+            given()
+            .when()
+                .delete("/schedules/millis-schedule");
+        }
+    }
+
+    @Test
     @Order(31)
     void createScheduleWithStartAndEndDate() {
         given()
@@ -1014,7 +1240,7 @@ class SchedulerIntegrationTest {
                 {
                     "ScheduleExpression": "rate(1 hour)",
                     "FlexibleTimeWindow": {"Mode": "OFF"},
-                    "Target": {"Arn": "arn:t", "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                    "Target": {"Arn": "arn:aws:sqs:us-east-1:000000000000:queue", "RoleArn": "arn:aws:iam::000000000000:role/r"}
                 }
                 """)
         .when()
@@ -1026,11 +1252,7 @@ class SchedulerIntegrationTest {
     @Test
     @Order(34)
     void deleteSchedule() {
-        given()
-        .when()
-            .delete("/schedules/my-schedule")
-        .then()
-            .statusCode(200);
+        assertEmptyObject(given().when().delete("/schedules/my-schedule").then());
 
         given()
         .when()
@@ -1197,7 +1419,7 @@ class SchedulerIntegrationTest {
                 .post("/schedules/ecs-scalar-subnet-" + element)
             .then()
                 .statusCode(400)
-                .body("__type", containsString("SerializationException"));
+                .header("x-amzn-ErrorType", containsString("SerializationException"));
         }
     }
 
@@ -1238,7 +1460,7 @@ class SchedulerIntegrationTest {
                 .post("/schedules/ecs-non-list-" + field.path())
             .then()
                 .statusCode(400)
-                .body("__type", containsString("SerializationException"));
+                .header("x-amzn-ErrorType", containsString("SerializationException"));
         }
     }
 
@@ -1304,14 +1526,263 @@ class SchedulerIntegrationTest {
                 given().queryParam("MaxResults", maxResults)
                         .when().get(path)
                         .then().statusCode(400)
-                        .body("__type", containsString("ValidationException"));
+                        .header("x-amzn-ErrorType", containsString("ValidationException"));
             }
             for (String nextToken : List.of("bogus-token", "")) {
                 given().queryParam("NextToken", nextToken)
                         .when().get(path)
                         .then().statusCode(400)
-                        .body("__type", containsString("ValidationException"));
+                        .header("x-amzn-ErrorType", containsString("ValidationException"));
             }
+        }
+    }
+
+    @Test
+    @Order(49)
+    void aUniversalTargetThatStartsASynchronousExecutionIsRefused() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)",
+                 "FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:scheduler:::aws-sdk:sfn:%s",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "Input":"{\\"StateMachineArn\\":\\"arn:aws:states:us-east-1:000000000000:stateMachine:m\\"}"}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted("startSyncExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("ValidationException"))
+                    .body("Message", equalTo(
+                            "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
+            given().when().get("/schedules/sync-execution").then().statusCode(404);
+
+            given().contentType("application/json").body(body.formatted("startExecution"))
+                    .when().post("/schedules/sync-execution")
+                    .then().statusCode(200);
+            given().contentType("application/json").body(body.formatted("startSyncExecution"))
+                    .when().put("/schedules/sync-execution")
+                    .then().statusCode(400)
+                    .body("Message", equalTo(
+                            "Invalid RequestJson provided. Reason StartSyncExecution API is not supported."));
+            given().when().get("/schedules/sync-execution")
+                    .then().statusCode(200)
+                    .body("Target.Arn", equalTo("arn:aws:scheduler:::aws-sdk:sfn:startExecution"));
+        } finally {
+            given().when().delete("/schedules/sync-execution");
+        }
+    }
+
+    @Test
+    @Order(53)
+    void createScheduleWithATargetOfAnotherRegionReturns400() {
+        given()
+            .contentType("application/json")
+            .body("""
+                {
+                    "ScheduleExpression": "rate(1 hour)",
+                    "FlexibleTimeWindow": {"Mode": "OFF"},
+                    "Target": {"Arn": "arn:aws:sqs:eu-west-1:000000000000:queue",
+                               "RoleArn": "arn:aws:iam::000000000000:role/r"}
+                }
+                """)
+        .when()
+            .post("/schedules/other-region-target")
+        .then()
+            .statusCode(400)
+            .header("x-amzn-ErrorType", containsString("ValidationException"))
+            .body("Message", equalTo("The target ARN provided does not match the current region us-east-1."));
+    }
+
+    @Test
+    @Order(54)
+    void createScheduleWithEventBridgeV2ParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(
+                            ",\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"run\",\"Source\":\"my.app\"}"))
+                    .when().post("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutEventsV2Parameters", equalTo(Map.of("DetailType", "run", "Source", "my.app")))
+                    .body("Target.EventBridgePutRawEventsParameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"shop\"}}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of("app", "shop")))
+                    .body("Target.EventBridgePutEventsV2Parameters", nullValue());
+
+            given().contentType("application/json").body(body.formatted(
+                            ",\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{}"))
+                    .when().put("/schedules/v2-bus").then().statusCode(200);
+            given().when().get("/schedules/v2-bus").then().statusCode(200)
+                    .body("Target.EventBridgePutRawEventsParameters.Metadata", equalTo(Map.of()));
+        } finally {
+            given().when().delete("/schedules/v2-bus");
+        }
+    }
+
+    @ParameterizedTest
+    @Order(55)
+    @CsvSource(delimiter = '|', value = {
+            "'' | Parameters not valid due to the following reason: Parameters EventBridgePutEventsV2Parameters or "
+                    + "EventBridgePutRawEventsParameters must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{}' | Parameters not valid due to the following reason: "
+                    + "Parameters Input must be specified.",
+            "',\"EventBridgePutRawEventsParameters\":{},\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\","
+                    + "\"Source\":\"s\"}' | Exactly one set of target API parameters should be provided. 2 targets were "
+                    + "provided.",
+            "',\"EventBridgePutEventsV2Parameters\":{\"DetailType\":\"d\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.source' failed to satisfy constraint: Member must not "
+                    + "be null",
+            "',\"EventBridgePutEventsV2Parameters\":{\"Source\":\"s\"}' | 1 validation error detected: Value null at "
+                    + "'target.eventBridgePutEventsV2Parameters.detailType' failed to satisfy constraint: Member must "
+                    + "not be null",
+            "',\"Input\":\"{}\",\"EventBridgePutRawEventsParameters\":{\"Metadata\":{\"app\":\"\"}}' | 1 validation "
+                    + "error detected: Value '{app=}' at 'target.eventBridgePutRawEventsParameters.metadata' failed to "
+                    + "satisfy constraint: Map value must satisfy constraint: [Member must have length greater than or "
+                    + "equal to 1]"})
+    void createScheduleForAnEventBridgeV2BusWithoutWhatItNeedsReturns400(String parameters, String message) {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:events:us-east-1:000000000000:event-busv2/b/a1b2c3d4e5f6g7h8i9j0k1l2m",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """.formatted(parameters))
+                .when().post("/schedules/v2-bus-missing").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo(message));
+        given().when().get("/schedules/v2-bus-missing").then().statusCode(404);
+    }
+
+    @Test
+    @Order(56)
+    void createScheduleWithSageMakerPipelineParametersRoundTrips() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role"%s}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted(""))
+                    .when().post("/schedules/pipeline").then().statusCode(400)
+                    .body("Message", equalTo("Parameters not valid due to the following reason: Parameters "
+                            + "SageMakerPipelineParameters must be specified."));
+            given().contentType("application/json").body(body.formatted(",\"SageMakerPipelineParameters\":"
+                            + "{\"PipelineParameterList\":[{\"Name\":\"day\",\"Value\":\"mon\"}]}"))
+                    .when().post("/schedules/pipeline").then().statusCode(200);
+            given().when().get("/schedules/pipeline").then().statusCode(200)
+                    .body("Target.SageMakerPipelineParameters",
+                            equalTo(Map.of("PipelineParameterList", List.of(Map.of("Name", "day", "Value", "mon")))));
+
+            for (String none : List.of("{}", "{\"PipelineParameterList\":[]}", "{\"PipelineParameterList\":null}")) {
+                given().contentType("application/json").body(body.formatted(",\"SageMakerPipelineParameters\":" + none))
+                        .when().put("/schedules/pipeline").then().statusCode(200);
+                given().when().get("/schedules/pipeline").then().statusCode(200)
+                        .body("Target.SageMakerPipelineParameters", equalTo(Map.of("PipelineParameterList", List.of())));
+            }
+        } finally {
+            given().when().delete("/schedules/pipeline");
+        }
+    }
+
+    @Test
+    @Order(57)
+    void createScheduleWithParametersOfAnotherTargetReturns400() {
+        given().contentType("application/json").body("""
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sqs:us-east-1:000000000000:q",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SqsParameters":null,"SageMakerPipelineParameters":{}}}
+                """)
+                .when().post("/schedules/other-parameters").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("Parameters SageMakerPipelineParameters not supported for the target."));
+        given().when().get("/schedules/other-parameters").then().statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(58)
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"bad\" | Expected null",
+            "[] | Start of list found where not expected",
+            "{\"PipelineParameterList\":\"bad\"} | Expected list or null",
+            "{\"PipelineParameterList\":{}} | Start of structure or map found where not expected.",
+            "{\"PipelineParameterList\":[\"bad\"]} | Expected null",
+            "{\"PipelineParameterList\":[{\"Name\":\"n\",\"Value\":1}]} | NUMBER_VALUE can not be converted to a String",
+            "{\"PipelineParameterList\":[{\"Name\":true,\"Value\":\"v\"}]} | TRUE_VALUE can not be converted to a String"})
+    void pipelineParametersOfTheWrongTypeReturnSerializationException(String parameters, String message) {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"OFF"},
+                 "Target":{"Arn":"arn:aws:sagemaker:us-east-1:000000000000:pipeline/p",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "SageMakerPipelineParameters":%s}}
+                """.formatted(parameters);
+        for (Method method : List.of(Method.POST, Method.PUT)) {
+            given().contentType("application/json").body(body)
+                    .when().request(method, "/schedules/pipeline-types").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("Message", equalTo(message));
+        }
+        given().when().get("/schedules/pipeline-types").then().statusCode(404);
+    }
+
+    @ParameterizedTest
+    @Order(59)
+    @ValueSource(strings = {"nope", "{", "{} {}", "null", "1", "\"text\""})
+    void aBodyThatIsNotOneJsonObjectReturnsSerializationExceptionWithoutAMessage(String body) {
+        for (Method method : List.of(Method.POST, Method.PUT)) {
+            given().contentType("application/json").body(body)
+                    .when().request(method, "/schedules/bad-body").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("$", hasKey("Message"))
+                    .body("Message", nullValue());
+        }
+    }
+
+    @Test
+    @Order(60)
+    void anEmptyBodyMissesEveryRequiredMember() {
+        given().contentType("application/json")
+                .when().post("/schedules/no-body").then().statusCode(400)
+                .header("x-amzn-ErrorType", containsString("ValidationException"))
+                .body("Message", equalTo("3 validation errors detected: Value null at 'scheduleExpression' failed to "
+                        + "satisfy constraint: Member must not be null; Value null at 'flexibleTimeWindow' failed to "
+                        + "satisfy constraint: Member must not be null; Value null at 'target' failed to satisfy "
+                        + "constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(61)
+    void numbersAndBooleansAreReadAsAwsReadsThem() {
+        String body = """
+                {"ScheduleExpression":"rate(1 hour)","FlexibleTimeWindow":{"Mode":"FLEXIBLE","MaximumWindowInMinutes":%s},
+                 "Target":{"Arn":"arn:aws:ecs:us-east-1:000000000000:cluster/c",
+                           "RoleArn":"arn:aws:iam::000000000000:role/scheduler-role",
+                           "EcsParameters":{"TaskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/t:1",
+                                            "EnableExecuteCommand":%s}}}
+                """;
+        try {
+            given().contentType("application/json").body(body.formatted("5.9", "\"yes\""))
+                    .when().post("/schedules/coerced").then().statusCode(200);
+            given().when().get("/schedules/coerced").then().statusCode(200)
+                    .body("FlexibleTimeWindow.MaximumWindowInMinutes", equalTo(5))
+                    .body("Target.EcsParameters.EnableExecuteCommand", equalTo(true));
+
+            given().contentType("application/json").body(body.formatted("99999999999", "true"))
+                    .when().put("/schedules/coerced").then().statusCode(400)
+                    .body("Message", equalTo("1 validation error detected: Value '2147483647' at "
+                            + "'flexibleTimeWindow.maximumWindowInMinutes' failed to satisfy constraint: Member must "
+                            + "have value less than or equal to 1440"));
+            given().contentType("application/json").body(body.formatted("5", "1"))
+                    .when().put("/schedules/coerced").then().statusCode(400)
+                    .header("x-amzn-ErrorType", containsString("SerializationException"))
+                    .body("Message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+        } finally {
+            given().when().delete("/schedules/coerced");
         }
     }
 }

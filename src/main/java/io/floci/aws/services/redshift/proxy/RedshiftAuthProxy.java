@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift.proxy;
 
 import io.floci.aws.core.common.ListenBacklog;
+import io.floci.aws.core.common.ProxyAcceptLoop;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.rds.proxy.PasswordValidator;
 import io.floci.aws.services.rds.proxy.PostgresProtocolHandler;
@@ -57,6 +58,7 @@ public class RedshiftAuthProxy {
     private final RedshiftCredentialBroker credentialBroker;
     private final RedshiftDbIdentityProvisioner identityProvisioner;
     private final String clusterAccountId;
+    private final String resourceArn;
     private volatile RoleConfiguration roleConfiguration;
 
     record RoleConfiguration(List<String> iamRoleArns, String defaultIamRoleArn) {
@@ -71,6 +73,7 @@ public class RedshiftAuthProxy {
 
     private volatile boolean running;
     private ServerSocket serverSocket;
+    private Thread acceptThread;
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
                              String masterUsername, String masterPassword, String dbName,
@@ -126,7 +129,7 @@ public class RedshiftAuthProxy {
         this(clusterKey, backendHost, backendPort, masterUsername, masterPassword, dbName, sigV4,
                 tlsCertificates, passwordValidator, s3Service, iamService, clusterAccountId, iamRoleArns,
                 handshakeTimeoutMillis, backendConnectTimeoutMillis, maxConnections, spectrumInterceptor,
-                auditLogPublisher, parquetWriter, null, null);
+                auditLogPublisher, parquetWriter, null, null, null);
     }
 
     public RedshiftAuthProxy(String clusterKey, String backendHost, int backendPort,
@@ -140,7 +143,7 @@ public class RedshiftAuthProxy {
                              int maxConnections, SpectrumInterceptor spectrumInterceptor,
                              RedshiftAuditLogPublisher auditLogPublisher, RedshiftParquetWriter parquetWriter,
                              RedshiftCredentialBroker credentialBroker,
-                             RedshiftDbIdentityProvisioner identityProvisioner) {
+                             RedshiftDbIdentityProvisioner identityProvisioner, String resourceArn) {
         this.clusterKey = clusterKey;
         this.backendHost = backendHost;
         this.backendPort = backendPort;
@@ -158,6 +161,7 @@ public class RedshiftAuthProxy {
         this.credentialBroker = credentialBroker;
         this.identityProvisioner = identityProvisioner;
         this.clusterAccountId = clusterAccountId;
+        this.resourceArn = resourceArn;
         this.roleConfiguration = new RoleConfiguration(iamRoleArns, null);
         this.handshakeTimeoutMillis = handshakeTimeoutMillis;
         this.backendConnectTimeoutMillis = backendConnectTimeoutMillis;
@@ -173,7 +177,8 @@ public class RedshiftAuthProxy {
     public void start(int proxyPort) throws IOException {
         serverSocket = bindListener(proxyPort);
         running = true;
-        Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).start(this::acceptLoop);
+        acceptThread = Thread.ofVirtual().name("redshift-proxy-accept-" + clusterKey).unstarted(this::acceptLoop);
+        acceptThread.start();
         LOG.infov("Redshift proxy started for cluster {0} on port {1} -> {2}:{3}",
                 clusterKey, String.valueOf(proxyPort), backendHost, String.valueOf(backendPort));
     }
@@ -181,10 +186,8 @@ public class RedshiftAuthProxy {
     /**
      * Bind the listener, retrying briefly on {@link BindException}. A reboot keeps the
      * cluster's proxy port fixed so the advertised endpoint is stable, which means the
-     * old listener is closed and the same port rebound milliseconds later; under load
-     * the kernel may not have released it yet and {@code SO_REUSEADDR} does not help
-     * while the previous accept loop is still tearing down. ~1s of retry absorbs that
-     * window; any other {@link IOException} propagates immediately.
+     * same port must be rebound. Retry transient bind conflicts for up to a second.
+     * Any other {@link IOException} propagates immediately.
      */
     private ServerSocket bindListener(int proxyPort) throws IOException {
         BindException lastFailure = null;
@@ -248,6 +251,8 @@ public class RedshiftAuthProxy {
             LOG.warnv(e, "Error closing Redshift proxy server socket for cluster {0}", clusterKey);
             throw new RuntimeException("Failed to stop Redshift proxy for cluster " + clusterKey, e);
         }
+        ProxyAcceptLoop.awaitExit(acceptThread, ProxyAcceptLoop.DEFAULT_STOP_TIMEOUT,
+                "Redshift proxy", "cluster " + clusterKey);
     }
 
     private void acceptLoop() {
@@ -295,7 +300,7 @@ public class RedshiftAuthProxy {
                 backendSocket.setTcpNoDelay(true);
                 return backendSocket;
             };
-            PostgresProtocolHandler.SessionRoleHandover roleHandover = buildRoleHandover(leaseCloser);
+            PostgresProtocolHandler.SessionRoleHandover roleHandover = buildRoleHandover(leaseCloser, login);
             // iamEnabled = false: the SigV4 branch inside authenticate is never taken, so no
             // token binding is needed.
             session = PostgresProtocolHandler.authenticate(
@@ -304,6 +309,7 @@ public class RedshiftAuthProxy {
                             forLogin(passwordValidator, masterUsername, () -> login.dataApi),
                             handshakeTimeoutMillis, false, true, (user, database, params) -> {
                                 login.username = user;
+                                login.databaseUser = user;
                                 login.database = database;
                                 login.dataApi = RedshiftInternalAuth.consumeDataApiToken(params.get("application_name"));
                             }, roleHandover);
@@ -316,7 +322,7 @@ public class RedshiftAuthProxy {
                 SpectrumInterceptor bridgeSpectrum = login.dataApi ? null : spectrumInterceptor;
                 RedshiftInterceptingBridge bridge = new RedshiftInterceptingBridge(session.client(), session.backend(), s3Service, iamService,
                         clusterAccountId, roles.iamRoleArns(), bridgeSpectrum, clusterKey, login.database,
-                        roles.defaultIamRoleArn(), bridgeAudit, login.username, parquetWriter);
+                        roles.defaultIamRoleArn(), bridgeAudit, login.databaseUser, resourceArn, parquetWriter);
                 try (CopyLoadErrorLog loadErrors = new CopyLoadErrorLog(() -> openAdminConnection(login.database))) {
                     bridge.loadErrorSink(loadErrors);
                     bridge.run();
@@ -346,7 +352,8 @@ public class RedshiftAuthProxy {
         }
     }
 
-    private PostgresProtocolHandler.SessionRoleHandover buildRoleHandover(AtomicReference<Runnable> leaseCloser) {
+    private PostgresProtocolHandler.SessionRoleHandover buildRoleHandover(AtomicReference<Runnable> leaseCloser,
+                                                                          LoginAttempt login) {
         if (credentialBroker == null || identityProvisioner == null) {
             return null;
         }
@@ -369,6 +376,7 @@ public class RedshiftAuthProxy {
                         admin, clusterKey, cred.databaseRole(), cred.autoCreate(), cred.dbGroups(),
                         () -> openAdminConnection(database));
                 leaseCloser.set(prepared.releaseLease());
+                login.databaseUser = prepared.databaseRole();
                 return new PostgresProtocolHandler.HandoverOutcome(
                         prepared.databaseRole(), prepared.backendPassword(),
                         prepared.restorePassword(), prepared.releaseLease());
@@ -408,6 +416,8 @@ public class RedshiftAuthProxy {
 
     private static final class LoginAttempt {
         private String username;
+        /** The database role the session runs as, which temporary credentials name apart from the login. */
+        private String databaseUser;
         private String database;
         private boolean backendUnavailable;
         private boolean dataApi;

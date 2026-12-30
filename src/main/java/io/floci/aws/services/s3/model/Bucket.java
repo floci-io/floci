@@ -22,6 +22,8 @@ public class Bucket {
     private boolean objectLockEnabled;
     private ObjectLockRetention defaultRetention; // null if no default rule
     private String policy;
+    /** The unique id each role or user the policy names was kept by when it was put, by its ARN. */
+    private Map<String, String> policyPrincipalIds;
     private String corsConfiguration;
     private String lifecycleConfiguration;
     private String transitionDefaultMinimumObjectSize; // x-amz-transition-default-minimum-object-size header value
@@ -33,10 +35,14 @@ public class Bucket {
     private String ownershipControlsConfiguration; // XML string
     @JsonIgnore
     private boolean ownershipEnforced;
+    /** Set once the purge of the owning account has deleted the bucket, for a request that still holds it. */
+    @JsonIgnore
+    private boolean purged;
     private String requestPaymentPayer; // "BucketOwner" (default) or "Requester"; null until first PUT
     private String accelerateStatus; // "Enabled" or "Suspended"; null until first PUT
     private String abacStatus; // "Enabled" or "Disabled"; null until the first PutBucketAbac, read as "Disabled"
     private String region;
+    private String locationConstraint; // legacy "EU" creation constraint reported by GetBucketLocation
     private boolean serviceOwned;
     private WebsiteConfiguration websiteConfiguration;
     /** CloudWatch request metrics configurations, keyed by the id they were stored under. */
@@ -57,6 +63,11 @@ public class Bucket {
         this.creationDate = Instant.now();
         this.tags = new HashMap<>();
     }
+
+    @JsonIgnore
+    public boolean isPurged() { return purged; }
+    @JsonIgnore
+    public void setPurged(boolean purged) { this.purged = purged; }
 
     public boolean isServiceOwned() { return serviceOwned; }
     public void setServiceOwned(boolean serviceOwned) { this.serviceOwned = serviceOwned; }
@@ -97,6 +108,11 @@ public class Bucket {
 
     public String getPolicy() { return policy; }
     public void setPolicy(String policy) { this.policy = policy; }
+
+    public Map<String, String> getPolicyPrincipalIds() { return policyPrincipalIds; }
+    public void setPolicyPrincipalIds(Map<String, String> policyPrincipalIds) {
+        this.policyPrincipalIds = policyPrincipalIds;
+    }
 
     public String getCorsConfiguration() { return corsConfiguration; }
     public void setCorsConfiguration(String corsConfiguration) { this.corsConfiguration = corsConfiguration; }
@@ -152,6 +168,9 @@ public class Bucket {
 
     public String getRegion() { return region; }
     public void setRegion(String region) { this.region = region; }
+
+    public String getLocationConstraint() { return locationConstraint; }
+    public void setLocationConstraint(String locationConstraint) { this.locationConstraint = locationConstraint; }
 
     public WebsiteConfiguration getWebsiteConfiguration() { return websiteConfiguration; }
     public void setWebsiteConfiguration(WebsiteConfiguration websiteConfiguration) { this.websiteConfiguration = websiteConfiguration; }

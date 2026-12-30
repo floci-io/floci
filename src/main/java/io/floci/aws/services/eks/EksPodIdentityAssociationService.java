@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -239,10 +240,7 @@ public class EksPodIdentityAssociationService {
     public synchronized Page list(Cluster cluster, String namespace, String serviceAccount,
                                   Integer maxResults, String nextToken) {
         requireActiveCluster(cluster);
-        int limit = maxResults == null ? 100 : maxResults;
-        if (limit < 1 || limit > 100) {
-            throw invalid("maxResults must be between 1 and 100");
-        }
+        int limit = Pagination.validatePageSize(maxResults, 100, 100, "InvalidParameterException");
         String prefix = prefix(cluster);
         String after = "";
         if (nextToken != null && !nextToken.isBlank()) {

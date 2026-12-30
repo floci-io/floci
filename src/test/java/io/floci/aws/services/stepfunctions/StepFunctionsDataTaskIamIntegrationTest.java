@@ -26,6 +26,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,6 +41,7 @@ import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static io.floci.aws.testing.StepFunctionsTestClient.trusting;
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -284,6 +286,114 @@ class StepFunctionsDataTaskIamIntegrationTest {
 
         assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
         assertFailed(refused, "DynamoDB.AccessDeniedException");
+    }
+
+    /**
+     * A task reading a table under a customer managed key needs what DynamoDB asks AWS KMS for as its role, the key's
+     * {@code kms:Decrypt} through DynamoDB, as the same read made directly does: without it the task fails with the
+     * integration's access denied error, naming the key.
+     */
+    @ParameterizedTest
+    @CsvSource({"dynamodb:getItem,DynamoDB.AccessDeniedException",
+            "aws-sdk:dynamodb:getItem,DynamoDb.AccessDeniedException"})
+    void aTaskOnATableUnderACustomerManagedKeyNeedsTheRolesDecryptThroughDynamoDb(String integration, String error)
+            throws Exception {
+        String key = customerManagedKey();
+        String table = table(Map.of("Enabled", true, "SSEType", "KMS", "KMSMasterKeyId", key));
+        Map<String, Object> task = getItemTask(integration, table);
+
+        Response refused = terminal(start(machine(task, role(STATES_TRUST, policy(List.of(reads(table))))), "{}"));
+        Response allowed = terminal(start(machine(task, role(STATES_TRUST,
+                policy(List.of(reads(table), decryptThroughDynamoDb(key))))), "{}"));
+
+        assertFailed(refused, error);
+        assertTrue(refused.jsonPath().getString("cause").contains("kms:Decrypt on resource: " + key),
+                refused.asString());
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
+    /** A table under the AWS managed key needs nothing of the role's own: the key's policy lets the account use it. */
+    @Test
+    void aTaskOnATableUnderTheAwsManagedKeyNeedsNoDecryptOfItsRole() throws Exception {
+        String table = table(Map.of("Enabled", true, "SSEType", "KMS"));
+
+        Response completed = terminal(start(machine(getItemTask("dynamodb:getItem", table),
+                role(STATES_TRUST, policy(List.of(reads(table))))), "{}"));
+
+        assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
+    }
+
+    /** A key KMS no longer uses refuses the task whatever its role may do, as DynamoDB refuses the same read. */
+    @Test
+    void aDisabledTableKeyRefusesTheTaskWhateverItsRoleMayDo() throws Exception {
+        String key = customerManagedKey();
+        String table = table(Map.of("Enabled", true, "SSEType", "KMS", "KMSMasterKeyId", key));
+        String machine = machine(getItemTask("dynamodb:getItem", table), role(STATES_TRUST,
+                policy(List.of(reads(table), Map.of("Effect", "Allow", "Action", "kms:*", "Resource", "*")))));
+        assertEquals("SUCCEEDED", terminal(start(machine, "{}")).jsonPath().getString("status"));
+
+        sfn().json(ACCOUNT, "kms", "TrentService.DisableKey", "application/x-amz-json-1.1", Map.of("KeyId", key))
+                .then().statusCode(200);
+
+        assertFailed(terminal(start(machine, "{}")), "DynamoDB.AccessDeniedException");
+    }
+
+    /**
+     * The request to KMS is made as the role the task's {@code Credentials} name, which makes the task's call: an
+     * execution role allowed the key does not stand in for it.
+     */
+    @Test
+    void theTableKeyIsDecidedForTheRoleTheTasksCredentialsName() throws Exception {
+        String key = customerManagedKey();
+        String table = table(Map.of("Enabled", true, "SSEType", "KMS", "KMSMasterKeyId", key));
+        Map<String, Object> assume = Map.of("Effect", "Allow", "Action", "sts:AssumeRole", "Resource", "*");
+        String executionRole = role(STATES_TRUST, policy(List.of(assume, reads(table), decryptThroughDynamoDb(key))));
+        Map<String, Object> task = new LinkedHashMap<>(getItemTask("dynamodb:getItem", table));
+
+        task.put("Credentials", Map.of("RoleArn", role(trusting(executionRole), policy(List.of(reads(table))))));
+        Response refused = terminal(start(machine(task, executionRole), "{}"));
+        task.put("Credentials", Map.of("RoleArn", role(trusting(executionRole),
+                policy(List.of(reads(table), decryptThroughDynamoDb(key))))));
+        Response allowed = terminal(start(machine(task, executionRole), "{}"));
+
+        assertFailed(refused, "DynamoDB.AccessDeniedException");
+        assertTrue(refused.jsonPath().getString("cause").contains("kms:Decrypt on resource: " + key),
+                refused.asString());
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+    }
+
+    /**
+     * An export a task's role starts writes its files as that role, as an export started directly writes them as its
+     * caller: the task starts it, and a role refused the writes of its bucket has the export fail, naming the role.
+     */
+    @Test
+    void anExportATaskStartsWritesItsFilesAsTheTasksRole() throws Exception {
+        String table = table();
+        dynamoDb("UpdateContinuousBackups", Map.of("TableName", table,
+                "PointInTimeRecoverySpecification", Map.of("PointInTimeRecoveryEnabled", true)));
+        dynamoDb("PutItem", Map.of("TableName", table, "Item", Map.of("pk", Map.of("S", "a"))));
+        Map<String, Object> task = Map.of("Type", "Task",
+                "Resource", "arn:aws:states:::aws-sdk:dynamodb:exportTableToPointInTime",
+                "Parameters", Map.of("TableArn", tableArn(table), "S3Bucket", bucket(ACCOUNT, REGION),
+                        "S3Prefix", "out"), "End", true);
+        String role = role(STATES_TRUST, policy(List.of(Map.of("Effect", "Allow",
+                "Action", "dynamodb:ExportTableToPointInTime", "Resource", tableArn(table)))));
+
+        Response started = terminal(start(machine(task, role), "{}"));
+
+        assertEquals("SUCCEEDED", started.jsonPath().getString("status"), started.asString());
+        String export = JacksonConfig.jsonMapper().readTree(started.jsonPath().getString("output"))
+                .path("ExportDescription").path("ExportArn").asString();
+        JsonNode ended = await().alias("DescribeExport for " + export)
+                .pollDelay(Duration.ZERO).atMost(Duration.ofSeconds(10))
+                .until(() -> JacksonConfig.jsonMapper().readTree(dynamoDb("DescribeExport",
+                                Map.of("ExportArn", export)).asString()).path("ExportDescription"),
+                        description -> !"IN_PROGRESS".equals(description.path("ExportStatus").asString()));
+        assertEquals("FAILED", ended.path("ExportStatus").asString(), ended.toString());
+        assertEquals("S3AccessDenied", ended.path("FailureCode").asString(), ended.toString());
+        assertTrue(ended.path("FailureMessage").asString().startsWith("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + role.substring(role.lastIndexOf('/') + 1) + " is not authorized to perform: s3:"),
+                ended.toString());
     }
 
     @Test
@@ -819,12 +929,48 @@ class StepFunctionsDataTaskIamIntegrationTest {
     }
 
     private String table() {
+        return table(null);
+    }
+
+    /** A table encrypted as {@code sse}, an {@code SSESpecification}, gives it; DynamoDB's own key where null. */
+    private String table(Map<String, Object> sse) {
         String name = "sfn-iam-" + UUID.randomUUID();
-        dynamoDb("CreateTable", Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
+        Map<String, Object> request = new LinkedHashMap<>(Map.of("TableName", name, "BillingMode", "PAY_PER_REQUEST",
                 "AttributeDefinitions", List.of(Map.of("AttributeName", "pk", "AttributeType", "S")),
                 "KeySchema", List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
+        if (sse != null) {
+            request.put("SSESpecification", sse);
+        }
+        dynamoDb("CreateTable", request);
         cleanup.register(() -> dynamoDb("DeleteTable", Map.of("TableName", name)));
         return name;
+    }
+
+    /** A customer managed KMS key of the state machine's account, by its ARN, scheduled for deletion afterwards. */
+    private String customerManagedKey() {
+        Response created = sfn().json(ACCOUNT, "kms", "TrentService.CreateKey", "application/x-amz-json-1.1", Map.of());
+        created.then().statusCode(200);
+        String key = created.jsonPath().getString("KeyMetadata.Arn");
+        cleanup.register(() -> sfn().json(ACCOUNT, "kms", "TrentService.ScheduleKeyDeletion",
+                "application/x-amz-json-1.1", Map.of("KeyId", key, "PendingWindowInDays", 7)));
+        return key;
+    }
+
+    /** A statement allowing {@code dynamodb:GetItem} on {@code table}. */
+    private static Map<String, Object> reads(String table) {
+        return Map.of("Effect", "Allow", "Action", "dynamodb:GetItem", "Resource", tableArn(table));
+    }
+
+    /** A statement allowing {@code kms:Decrypt} on {@code key} when DynamoDB asks for it. */
+    private static Map<String, Object> decryptThroughDynamoDb(String key) {
+        return Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key, "Condition",
+                Map.of("StringEquals", Map.of("kms:ViaService", "dynamodb." + REGION + ".amazonaws.com")));
+    }
+
+    /** A task getting an item of {@code table} through {@code integration}. */
+    private static Map<String, Object> getItemTask(String integration, String table) {
+        return Map.of("Type", "Task", "Resource", "arn:aws:states:::" + integration,
+                "Parameters", Map.of("TableName", table, "Key", Map.of("pk", Map.of("S", "a"))), "End", true);
     }
 
     private static String tableArn(String table) {

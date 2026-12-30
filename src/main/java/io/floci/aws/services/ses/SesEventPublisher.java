@@ -2,15 +2,12 @@ package io.floci.aws.services.ses;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
-import io.floci.aws.services.iam.IamAuthorizedActions;
-import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.ses.model.CloudWatchDestination;
 import io.floci.aws.services.ses.model.CloudWatchDimensionConfiguration;
 import io.floci.aws.services.ses.model.ConfigurationSet;
@@ -37,11 +34,13 @@ import java.util.Map;
  * {@code CloudWatchDestination} are delivered live; Pinpoint destinations are
  * logged and skipped.
  *
- * <p>SES publishes to an SNS topic as {@code ses.amazonaws.com}, so the topic's policy decides
- * whether it may, through {@link ServiceCallAuthorizer}, with the resource whose configuration names
- * the topic as {@code aws:SourceArn}: the configuration set for an event destination, the identity
- * for an identity notification (SES Developer Guide, "Set up an Amazon SNS event destination for
- * event publishing" and "Configuring Amazon SNS notifications for Amazon SES").
+ * <p>SES publishes to an SNS topic as {@code ses.amazonaws.com}, so the topic's policy, and the policy of the
+ * key an encrypted topic is under, decide whether it may, through {@link SesServiceAccess}, with the resource
+ * whose configuration names the topic as {@code aws:SourceArn}: the configuration set for an event destination,
+ * the identity for an identity notification (SES Developer Guide, "Set up an Amazon SNS event destination for
+ * event publishing" and "Configuring Amazon SNS notifications for Amazon SES"). It delivers to a Firehose stream
+ * through the destination's role, which must trust SES for the configuration set and may put records to the
+ * stream.
  */
 @ApplicationScoped
 public class SesEventPublisher {
@@ -54,19 +53,19 @@ public class SesEventPublisher {
     private final FirehoseService firehoseService;
     private final EventBridgeService eventBridgeService;
     private final CloudWatchMetricsService cloudWatchMetricsService;
-    private final ServiceCallAuthorizer serviceCallAuthorizer;
+    private final SesServiceAccess serviceAccess;
     private final ObjectMapper objectMapper;
 
     @Inject
     public SesEventPublisher(SnsService snsService, FirehoseService firehoseService,
                              EventBridgeService eventBridgeService,
                              CloudWatchMetricsService cloudWatchMetricsService,
-                             ServiceCallAuthorizer serviceCallAuthorizer, ObjectMapper objectMapper) {
+                             SesServiceAccess serviceAccess, ObjectMapper objectMapper) {
         this.snsService = snsService;
         this.firehoseService = firehoseService;
         this.eventBridgeService = eventBridgeService;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
-        this.serviceCallAuthorizer = serviceCallAuthorizer;
+        this.serviceAccess = serviceAccess;
         this.objectMapper = objectMapper;
     }
 
@@ -114,8 +113,8 @@ public class SesEventPublisher {
      *
      * @param identityArn the identity the topic is configured on, the sender's own or its domain's,
      *                    which SES names as {@code aws:SourceArn}
-     * @return false when SES may not publish to the topic, because it no longer exists or its policy
-     *         does not let SES publish for {@code identityArn}, so nothing was sent; true otherwise,
+     * @return false when SES may not publish to the topic, because it no longer exists or its policy, or
+     *         its key's, does not let SES publish for {@code identityArn}, so nothing was sent; true otherwise,
      *         including when the publish itself failed for another reason
      */
     public boolean publishIdentityNotification(String topicArn, String identityArn, boolean includeHeaders,
@@ -179,6 +178,14 @@ public class SesEventPublisher {
                         ed.getName(), eventType);
                 return;
             }
+            String roleArn = ed.getKinesisFirehoseDestination().getIamRoleArn();
+            if (serviceAccess.roleAccess(roleArn, sendingAccountId,
+                    configurationSetArn(configurationSetName, sendingAccountId, defaultRegion), streamArn)
+                    != SesServiceAccess.DeliveryAccess.USABLE) {
+                LOG.warnv("SES Firehose destination {0}: event {1} not delivered (role {2} does not let SES put "
+                        + "records to {3}).", ed.getName(), eventType, roleArn, streamArn);
+                return;
+            }
             publishFirehose(streamArn, payloadJson, ed.getName(), eventType);
             return;
         }
@@ -212,21 +219,36 @@ public class SesEventPublisher {
         return snsService.topicExists(topicArn, region) && sesMayPublish(topicArn, identityArn, identityAccountId);
     }
 
-    /** What SES finds when it looks at the topic an event destination names. */
-    public enum TopicAccess { PUBLISHABLE, NOT_FOUND, DENIED }
-
     /**
      * How the topic of an event destination on {@code configurationSetName} answers SES: whether
-     * it exists in {@code region}, and whether its policy lets SES publish for that configuration
-     * set. Probed: the event destination actions refuse both cases when the destination is set.
+     * it exists in {@code region}, whether its policy lets SES publish for that configuration
+     * set, and whether the key it is encrypted under lets SES use it. Probed: the event destination
+     * actions refuse each case when the destination is set.
      */
-    public TopicAccess eventDestinationTopicAccess(String topicArn, String configurationSetName,
+    public SesServiceAccess.TopicAccess eventDestinationTopicAccess(String topicArn, String configurationSetName,
                                                    String accountId, String region) {
         if (!snsService.topicExists(topicArn, region)) {
-            return TopicAccess.NOT_FOUND;
+            return SesServiceAccess.TopicAccess.NOT_FOUND;
         }
-        return sesMayPublish(topicArn, configurationSetArn(configurationSetName, accountId, region), accountId)
-                ? TopicAccess.PUBLISHABLE : TopicAccess.DENIED;
+        return serviceAccess.topicAccess(topicArn, configurationSetArn(configurationSetName, accountId, region),
+                accountId);
+    }
+
+    /**
+     * How the role and stream of a Firehose event destination on {@code configurationSetName} answer SES, in the order
+     * SES checks them (probed): whether the role trusts SES for that configuration set, whether its policies let it
+     * put records to the stream, and whether the stream exists.
+     */
+    public SesServiceAccess.DeliveryAccess eventDestinationStreamAccess(String roleArn, String streamArn,
+                                                                        String configurationSetName,
+                                                                        String accountId, String region) {
+        SesServiceAccess.DeliveryAccess role = serviceAccess.roleAccess(roleArn, accountId,
+                configurationSetArn(configurationSetName, accountId, region), streamArn);
+        if (role != SesServiceAccess.DeliveryAccess.USABLE) {
+            return role;
+        }
+        return firehoseService.streamExists(streamArn)
+                ? SesServiceAccess.DeliveryAccess.USABLE : SesServiceAccess.DeliveryAccess.NOT_FOUND;
     }
 
     private static String configurationSetArn(String configurationSetName, String accountId, String region) {
@@ -234,13 +256,12 @@ public class SesEventPublisher {
     }
 
     /**
-     * Whether the topic's policy lets SES publish to it for {@code sourceArn}, owned by {@code sourceAccount}: allows
-     * SES every action the SES developer guide's topic policy does ({@link IamAuthorizedActions#grantedTo}).
+     * Whether the topic's policy, and its key's where it is encrypted, let SES publish to it for {@code sourceArn},
+     * owned by {@code sourceAccount} ({@link SesServiceAccess#topicAccess}).
      */
     private boolean sesMayPublish(String topicArn, String sourceArn, String sourceAccount) {
-        List<String> actions = IamAuthorizedActions.grantedTo("ses", "sns");
-        return !actions.isEmpty() && actions.stream().allMatch(action ->
-                serviceCallAuthorizer.authorize("ses", action, topicArn, sourceArn, sourceAccount) == Decision.ALLOW);
+        return serviceAccess.topicAccess(topicArn, sourceArn, sourceAccount)
+                == SesServiceAccess.TopicAccess.PUBLISHABLE;
     }
 
     private void publishSns(String topicArn, String payload, String defaultRegion) {

@@ -118,7 +118,7 @@ class RedshiftDataResourceResolver {
         String backendKey = accountId + ":" + RedshiftServerlessRuntime.backendId(region, workgroup.workgroupName());
         SpectrumSession spectrum = new SpectrumSession(accountId,
                 backendKey, database,
-                workgroup.iamRoleArns(), false);
+                workgroup.iamRoleArns(), false, workgroup.arn(), null);
         if (!database.equals(workgroup.database())) {
             throw validation("Database " + database + " does not exist in workgroup " + workgroup.workgroupName()
                     + "; the only database is " + workgroup.database() + ".");
@@ -131,7 +131,7 @@ class RedshiftDataResourceResolver {
             String iamUser = resolveIamDbUser(principal);
             DbIdentity identity = new DbIdentity(iamUser, true, List.of());
             return new DatabaseTarget(workgroup.arn(), host, port, database,
-                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum, null,
+                    workgroup.masterUsername(), workgroup.masterPassword(), spectrum.withDatabaseUser(iamUser), null,
                     iamUser, workgroup.workgroupName(), identity, backendKey);
         }
         String secretArn = JsonNodes.asText(request.get("SecretArn"));
@@ -141,7 +141,7 @@ class RedshiftDataResourceResolver {
             user = workgroup.masterUsername();
         }
         return new DatabaseTarget(workgroup.arn(), host, port, database,
-                user, creds.password(), spectrum, null, user, workgroup.workgroupName(), null, backendKey);
+                user, creds.password(), spectrum.withDatabaseUser(user), null, user, workgroup.workgroupName(), null, backendKey);
     }
 
     private String resolveIamDbUser(String principal) {
@@ -237,7 +237,7 @@ class RedshiftDataResourceResolver {
                 cluster.getMasterUsername(), cluster.getMasterPassword(), needsProxy);
         String backendKey = regionResolver.getAccountId() + ":" + clusterId;
         return new DatabaseTarget(backend.arn(), backend.host(), backend.port(), backend.database(), backend.user(),
-                backend.password(), backend.spectrum(), cluster, auditUser, null, identity, backendKey);
+                backend.password(), backend.spectrum().withDatabaseUser(identity.role()), cluster, auditUser, null, identity, backendKey);
     }
 
     private Cluster cluster(String clusterId) {
@@ -259,7 +259,7 @@ class RedshiftDataResourceResolver {
         }
         String accountId = AwsArnUtils.parse(arn).accountId();
         SpectrumSession spectrum = new SpectrumSession(accountId, accountId + ":" + cluster.getClusterIdentifier(),
-                database, cluster.getIamRoleArns(), false);
+                database, cluster.getIamRoleArns(), false, arn, user);
         return new DatabaseTarget(arn, host, port, database, user, password, spectrum, cluster);
     }
 

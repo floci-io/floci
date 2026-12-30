@@ -5,14 +5,247 @@
       "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-launch-template-permissions.html"
     ],
     "fetcher": "tools/aws/fetch_ec2_conditions.py",
-    "retrieved": "2026-12-19",
-    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, on whether users are able to override resources a thing specifies, with the thing, or on one of a few aliases or an AWS account ID, with the aliases, each with the row; and each action whose description in the page's table of actions says the resources a thing specifies are checked under another action's statement, with the thing and that action, each with the description; and each sentence of the second page listing the resources a thing specifies, with the thing and the resources, each with the sentence; copied as they stand."
+    "retrieved": "2026-12-28",
+    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, on whether users are able to override resources a thing specifies, with the thing, on one of a few aliases or an AWS account ID, with the aliases, on one of a few values, with the values, or on what it describes, with that past the article, each with the row; and each action whose description in the page's table of actions says the resources a thing specifies are checked under another action's statement, with the thing and that action, each with the description; and each sentence of the second page listing the resources a thing specifies, with the thing and the resources, each with the sentence; copied as they stand."
   },
   "keys": [
+    {
+      "key": "ec2:AccepterVpc",
+      "describes": "ARN of an accepter VPC in a VPC peering connection",
+      "row": "Filters access by the ARN of an accepter VPC in a VPC peering connection"
+    },
+    {
+      "key": "ec2:Add/group",
+      "describes": "group being added to a snapshot",
+      "row": "Filters access by the group being added to a snapshot"
+    },
+    {
+      "key": "ec2:Add/userId",
+      "describes": "account id being added to a snapshot",
+      "row": "Filters access by the account id being added to a snapshot"
+    },
+    {
+      "key": "ec2:AllocationId",
+      "describes": "allocation ID of the Elastic IP address",
+      "row": "Filters access by the allocation ID of the Elastic IP address"
+    },
+    {
+      "key": "ec2:AuthenticationType",
+      "describes": "authentication type for the VPN tunnel endpoints",
+      "row": "Filters access by the authentication type for the VPN tunnel endpoints"
+    },
+    {
+      "key": "ec2:AuthorizedService",
+      "describes": "AWS service that has permission to use a resource",
+      "row": "Filters access by the AWS service that has permission to use a resource"
+    },
+    {
+      "key": "ec2:AutoPlacement",
+      "describes": "Auto Placement properties of a Dedicated Host",
+      "row": "Filters access by the Auto Placement properties of a Dedicated Host"
+    },
+    {
+      "key": "ec2:AvailabilityZone",
+      "describes": "name of an Availability Zone in an AWS Region",
+      "row": "Filters access by the name of an Availability Zone in an AWS Region"
+    },
+    {
+      "key": "ec2:AvailabilityZoneId",
+      "describes": "ID of an Availability Zone in an AWS Region",
+      "row": "Filters access by the ID of an Availability Zone in an AWS Region"
+    },
+    {
+      "key": "ec2:BootModeOverride",
+      "describes": "boot mode override",
+      "row": "Filters access by the boot mode override"
+    },
+    {
+      "key": "ec2:CapacityReservationFleet",
+      "describes": "ARN of the Capacity Reservation Fleet",
+      "row": "Filters access by the ARN of the Capacity Reservation Fleet"
+    },
+    {
+      "key": "ec2:ClientRootCertificateChainArn",
+      "describes": "ARN of the client root certificate chain",
+      "row": "Filters access by the ARN of the client root certificate chain"
+    },
+    {
+      "key": "ec2:CloudwatchLogGroupArn",
+      "describes": "ARN of the CloudWatch Logs log group",
+      "row": "Filters access by the ARN of the CloudWatch Logs log group"
+    },
+    {
+      "key": "ec2:CloudwatchLogStreamArn",
+      "describes": "ARN of the CloudWatch Logs log stream",
+      "row": "Filters access by the ARN of the CloudWatch Logs log stream"
+    },
+    {
+      "key": "ec2:CpuOptionsAmdSevSnp",
+      "describes": "state of AMD SEV-SNP CPU Options. Currently, only US East (Ohio) and Europe (Ireland) are supported",
+      "row": "Filters access by the state of AMD SEV-SNP CPU Options. Currently, only US East (Ohio) and Europe (Ireland) are supported"
+    },
+    {
+      "key": "ec2:CreateAction",
+      "describes": "name of a resource-creating API action",
+      "row": "Filters access by the name of a resource-creating API action"
+    },
+    {
+      "key": "ec2:CreateDate",
+      "describes": "date and time at which the Capacity Reservation was created",
+      "row": "Filters access by the date and time at which the Capacity Reservation was created"
+    },
+    {
+      "key": "ec2:DPDTimeoutSeconds",
+      "describes": "duration after which DPD timeout occurs on a VPN tunnel",
+      "row": "Filters access by the duration after which DPD timeout occurs on a VPN tunnel"
+    },
+    {
+      "key": "ec2:DestinationCapacityReservationId",
+      "describes": "ID of the Capacity Reservation that you want to move capacity into",
+      "row": "Filters access by the ID of the Capacity Reservation that you want to move capacity into"
+    },
+    {
+      "key": "ec2:DhcpOptionsID",
+      "describes": "ID of a dynamic host configuration protocol (DHCP) options set",
+      "row": "Filters access by the ID of a dynamic host configuration protocol (DHCP) options set"
+    },
+    {
+      "key": "ec2:DirectoryArn",
+      "describes": "ARN of the directory",
+      "row": "Filters access by the ARN of the directory"
+    },
+    {
+      "key": "ec2:Domain",
+      "describes": "domain of the Elastic IP address",
+      "row": "Filters access by the domain of the Elastic IP address"
+    },
+    {
+      "key": "ec2:ElasticGpuType",
+      "describes": "type of Elastic Graphics accelerator",
+      "row": "Filters access by the type of Elastic Graphics accelerator"
+    },
+    {
+      "key": "ec2:EndDate",
+      "describes": "date and time at which the Capacity Reservation ends",
+      "row": "Filters access by the date and time at which the Capacity Reservation ends"
+    },
+    {
+      "key": "ec2:EndDateType",
+      "describes": "way in which the Capacity Reservation ends",
+      "row": "Filters access by the way in which the Capacity Reservation ends"
+    },
+    {
+      "key": "ec2:FisActionId",
+      "describes": "ID of an AWS FIS action",
+      "row": "Filters access by the ID of an AWS FIS action"
+    },
+    {
+      "key": "ec2:FisTargetArns",
+      "describes": "ARN of an AWS FIS target",
+      "row": "Filters access by the ARN of an AWS FIS target"
+    },
+    {
+      "key": "ec2:FutureCapacitySpecification",
+      "describes": "ARN of the Future Capacity Specification",
+      "row": "Filters access by the ARN of the Future Capacity Specification"
+    },
+    {
+      "key": "ec2:GatewayType",
+      "describes": "gateway type for a VPN endpoint on the AWS side of a VPN connection",
+      "row": "Filters access by the gateway type for a VPN endpoint on the AWS side of a VPN connection"
+    },
+    {
+      "key": "ec2:IKEVersions",
+      "describes": "internet key exchange (IKE) versions that are permitted for a VPN tunnel",
+      "row": "Filters access by the internet key exchange (IKE) versions that are permitted for a VPN tunnel"
+    },
+    {
+      "key": "ec2:ImageID",
+      "describes": "ID of an image",
+      "row": "Filters access by the ID of an image"
+    },
+    {
+      "key": "ec2:ImageType",
+      "values": [
+        "machine",
+        "aki",
+        "ari"
+      ],
+      "row": "Filters access by the type of image (machine, aki, or ari)"
+    },
+    {
+      "key": "ec2:ImageWatermarkKeys",
+      "describes": "watermark keys of an image",
+      "row": "Filters access by the watermark keys of an image"
+    },
+    {
+      "key": "ec2:InsideTunnelCidr",
+      "describes": "range of inside IP addresses for a VPN tunnel",
+      "row": "Filters access by the range of inside IP addresses for a VPN tunnel"
+    },
+    {
+      "key": "ec2:InstanceBandwidthWeighting",
+      "describes": "bandwidth weighting of an instance",
+      "row": "Filters access by the bandwidth weighting of an instance"
+    },
+    {
+      "key": "ec2:InstanceCount",
+      "describes": "number of instances",
+      "row": "Filters access by the number of instances"
+    },
+    {
+      "key": "ec2:InstanceID",
+      "describes": "ID of an instance",
+      "row": "Filters access by the ID of an instance"
+    },
+    {
+      "key": "ec2:InstanceMarketType",
+      "values": [
+        "capacity-block",
+        "on-demand",
+        "spot"
+      ],
+      "row": "Filters access by the market or purchasing option of an instance (capacity-block, on-demand, or spot)"
+    },
+    {
+      "key": "ec2:InstanceMatchCriteria",
+      "describes": "type of instance launches that the Capacity Reservation accepts",
+      "row": "Filters access by the type of instance launches that the Capacity Reservation accepts"
+    },
+    {
+      "key": "ec2:InstancePlatform",
+      "describes": "type of operating system for which the Capacity Reservation reserves capacity",
+      "row": "Filters access by the type of operating system for which the Capacity Reservation reserves capacity"
+    },
     {
       "key": "ec2:InstanceProfile",
       "arnOf": "instance profile",
       "row": "Filters access by the ARN of an instance profile"
+    },
+    {
+      "key": "ec2:InstanceType",
+      "describes": "type of instance",
+      "row": "Filters access by the type of instance"
+    },
+    {
+      "key": "ec2:InternetGatewayID",
+      "describes": "ID of an internet gateway",
+      "row": "Filters access by the ID of an internet gateway"
+    },
+    {
+      "key": "ec2:InterruptibleCapacityReservationId",
+      "describes": "ID of an interruptible Capacity Reservation",
+      "row": "Filters access by the ID of an interruptible Capacity Reservation"
+    },
+    {
+      "key": "ec2:InterruptionType",
+      "describes": "type of interruption",
+      "row": "Filters access by the type of interruption"
+    },
+    {
+      "key": "ec2:IpamPrefixListResolverTargetId",
+      "describes": "IPAM prefix list resolver target ID that is syncing CIDRs to a managed prefix list",
+      "row": "Filters access by the IPAM prefix list resolver target ID that is syncing CIDRs to a managed prefix list"
     },
     {
       "key": "ec2:IsLaunchTemplateResource",
@@ -20,9 +253,67 @@
       "row": "Filters access by whether users are able to override resources that are specified in the launch template"
     },
     {
+      "key": "ec2:KeyPairName",
+      "describes": "name of a key pair",
+      "row": "Filters access by the name of a key pair"
+    },
+    {
+      "key": "ec2:KeyPairType",
+      "describes": "type of a key pair",
+      "row": "Filters access by the type of a key pair"
+    },
+    {
+      "key": "ec2:KmsKeyId",
+      "describes": "ID of an AWS KMS key provided in the request",
+      "row": "Filters access by the ID of an AWS KMS key provided in the request"
+    },
+    {
       "key": "ec2:LaunchTemplate",
       "arnOf": "launch template",
       "row": "Filters access by the ARN of a launch template"
+    },
+    {
+      "key": "ec2:Location",
+      "describes": "destination for the snapshot copy",
+      "row": "Filters access by the destination for the snapshot copy"
+    },
+    {
+      "key": "ec2:ManagedResourceOperator",
+      "describes": "presence of an EC2 operator provisioning a managed resource",
+      "row": "Filters access by the presence of an EC2 operator provisioning a managed resource"
+    },
+    {
+      "key": "ec2:MetadataHttpPutResponseHopLimit",
+      "describes": "allowed number of hops when calling the instance metadata service",
+      "row": "Filters access by the allowed number of hops when calling the instance metadata service"
+    },
+    {
+      "key": "ec2:MetadataHttpTokens",
+      "values": [
+        "optional",
+        "required"
+      ],
+      "row": "Filters access by whether tokens are required when calling the instance metadata service (optional or required)"
+    },
+    {
+      "key": "ec2:NetworkAclID",
+      "describes": "ID of a network access control list (ACL)",
+      "row": "Filters access by the ID of a network access control list (ACL)"
+    },
+    {
+      "key": "ec2:NetworkInterfaceID",
+      "describes": "ID of an elastic network interface",
+      "row": "Filters access by the ID of an elastic network interface"
+    },
+    {
+      "key": "ec2:NewInstanceProfile",
+      "describes": "ARN of the instance profile being attached",
+      "row": "Filters access by the ARN of the instance profile being attached"
+    },
+    {
+      "key": "ec2:OutpostArn",
+      "describes": "ARN of the Outpost",
+      "row": "Filters access by the ARN of the Outpost"
     },
     {
       "key": "ec2:Owner",
@@ -33,12 +324,328 @@
       "row": "Filters access by the owner of the resource (amazon, aws-marketplace, or an AWS account ID)"
     },
     {
+      "key": "ec2:ParentSnapshot",
+      "describes": "ARN of the parent snapshot",
+      "row": "Filters access by the ARN of the parent snapshot"
+    },
+    {
+      "key": "ec2:ParentVolume",
+      "describes": "ARN of the parent volume from which the snapshot was created",
+      "row": "Filters access by the ARN of the parent volume from which the snapshot was created"
+    },
+    {
+      "key": "ec2:Permission",
+      "values": [
+        "INSTANCE-ATTACH",
+        "EIP-ASSOCIATE"
+      ],
+      "row": "Filters access by the type of permission for a resource (INSTANCE-ATTACH or EIP-ASSOCIATE)"
+    },
+    {
+      "key": "ec2:PlacementGroup",
+      "describes": "ARN of the placement group",
+      "row": "Filters access by the ARN of the placement group"
+    },
+    {
+      "key": "ec2:PlacementGroupName",
+      "describes": "name of a placement group",
+      "row": "Filters access by the name of a placement group"
+    },
+    {
+      "key": "ec2:PlacementGroupStrategy",
+      "values": [
+        "cluster",
+        "spread",
+        "partition"
+      ],
+      "row": "Filters access by the instance placement strategy used by the placement group (cluster, spread, or partition)"
+    },
+    {
+      "key": "ec2:ProductCode",
+      "describes": "product code that is associated with the AMI",
+      "row": "Filters access by the product code that is associated with the AMI"
+    },
+    {
+      "key": "ec2:Quantity",
+      "describes": "number of Dedicated Hosts in a request",
+      "row": "Filters access by the number of Dedicated Hosts in a request"
+    },
+    {
+      "key": "ec2:Region",
+      "describes": "name of the AWS Region",
+      "row": "Filters access by the name of the AWS Region"
+    },
+    {
+      "key": "ec2:RekeyFuzzPercentage",
+      "describes": "percentage of increase of the rekey window (determined by the rekey margin time) within which the rekey time is randomly selected for a VPN tunnel",
+      "row": "Filters access by the percentage of increase of the rekey window (determined by the rekey margin time) within which the rekey time is randomly selected for a VPN tunnel"
+    },
+    {
+      "key": "ec2:RekeyMarginTimeSeconds",
+      "describes": "margin time before the phase 2 lifetime expires for a VPN tunnel",
+      "row": "Filters access by the margin time before the phase 2 lifetime expires for a VPN tunnel"
+    },
+    {
+      "key": "ec2:Remove/group",
+      "describes": "group being removed from a snapshot",
+      "row": "Filters access by the group being removed from a snapshot"
+    },
+    {
+      "key": "ec2:Remove/userId",
+      "describes": "account id being removed from a snapshot",
+      "row": "Filters access by the account id being removed from a snapshot"
+    },
+    {
+      "key": "ec2:ReplayWindowSizePackets",
+      "describes": "number of packets in an IKE replay window",
+      "row": "Filters access by the number of packets in an IKE replay window"
+    },
+    {
+      "key": "ec2:RequesterVpc",
+      "describes": "ARN of a requester VPC in a VPC peering connection",
+      "row": "Filters access by the ARN of a requester VPC in a VPC peering connection"
+    },
+    {
+      "key": "ec2:ReservedInstancesOfferingType",
+      "values": [
+        "No Upfront",
+        "Partial Upfront",
+        "All Upfront"
+      ],
+      "row": "Filters access by the payment option of the Reserved Instance offering (No Upfront, Partial Upfront, or All Upfront)"
+    },
+    {
+      "key": "ec2:RoleDelivery",
+      "describes": "version of the instance metadata service for retrieving IAM role credentials for EC2",
+      "row": "Filters access by the version of the instance metadata service for retrieving IAM role credentials for EC2"
+    },
+    {
+      "key": "ec2:RootDeviceType",
+      "values": [
+        "ebs",
+        "instance-store"
+      ],
+      "row": "Filters access by the root device type of the instance (ebs or instance-store)"
+    },
+    {
+      "key": "ec2:RouteTableID",
+      "describes": "ID of a route table",
+      "row": "Filters access by the ID of a route table"
+    },
+    {
+      "key": "ec2:RoutingType",
+      "describes": "routing type for the VPN connection",
+      "row": "Filters access by the routing type for the VPN connection"
+    },
+    {
+      "key": "ec2:SamlProviderArn",
+      "describes": "ARN of the IAM SAML identity provider",
+      "row": "Filters access by the ARN of the IAM SAML identity provider"
+    },
+    {
+      "key": "ec2:SecurityGroupID",
+      "describes": "ID of a security group",
+      "row": "Filters access by the ID of a security group"
+    },
+    {
+      "key": "ec2:ServerCertificateArn",
+      "describes": "ARN of the server certificate",
+      "row": "Filters access by the ARN of the server certificate"
+    },
+    {
+      "key": "ec2:SnapshotCoolOffPeriod",
+      "describes": "compliance mode cooling-off period",
+      "row": "Filters access by the compliance mode cooling-off period"
+    },
+    {
+      "key": "ec2:SnapshotID",
+      "describes": "ID of a snapshot",
+      "row": "Filters access by the ID of a snapshot"
+    },
+    {
+      "key": "ec2:SnapshotLockDuration",
+      "describes": "snapshot lock duration",
+      "row": "Filters access by the snapshot lock duration"
+    },
+    {
+      "key": "ec2:SnapshotTime",
+      "describes": "initiation time of a snapshot",
+      "row": "Filters access by the initiation time of a snapshot"
+    },
+    {
+      "key": "ec2:SourceAvailabilityZone",
+      "describes": "name of the Availability Zone from which the request originated",
+      "row": "Filters access by the name of the Availability Zone from which the request originated"
+    },
+    {
+      "key": "ec2:SourceCapacityReservationId",
+      "describes": "ID of the Capacity Reservation from which you want to move capacity",
+      "row": "Filters access by the ID of the Capacity Reservation from which you want to move capacity"
+    },
+    {
+      "key": "ec2:SourceInstanceARN",
+      "describes": "ARN of the instance from which the request originated",
+      "row": "Filters access by the ARN of the instance from which the request originated"
+    },
+    {
+      "key": "ec2:SourceOutpostArn",
+      "describes": "ARN of the Outpost from which the request originated",
+      "row": "Filters access by the ARN of the Outpost from which the request originated"
+    },
+    {
+      "key": "ec2:Subnet",
+      "describes": "ARN of the subnet",
+      "row": "Filters access by the ARN of the subnet"
+    },
+    {
+      "key": "ec2:SubnetID",
+      "describes": "ID of a subnet",
+      "row": "Filters access by the ID of a subnet"
+    },
+    {
+      "key": "ec2:TargetInstanceCount",
+      "describes": "number of instances the interruptible Capacity Reservation is assigned",
+      "row": "Filters access by the number of instances the interruptible Capacity Reservation is assigned"
+    },
+    {
+      "key": "ec2:Tenancy",
+      "values": [
+        "default",
+        "dedicated",
+        "host"
+      ],
+      "row": "Filters access by the tenancy of the VPC or instance (default, dedicated, or host)"
+    },
+    {
+      "key": "ec2:VolumeID",
+      "describes": "ID of a volume",
+      "row": "Filters access by the ID of a volume"
+    },
+    {
+      "key": "ec2:VolumeInitializationRate",
+      "describes": "initialization rate of the volume, in MiBps",
+      "row": "Filters access by the initialization rate of the volume, in MiBps"
+    },
+    {
+      "key": "ec2:VolumeIops",
+      "describes": "number of input/output operations per second (IOPS) provisioned for the volume",
+      "row": "Filters access by the the number of input/output operations per second (IOPS) provisioned for the volume"
+    },
+    {
+      "key": "ec2:VolumeSize",
+      "describes": "size of the volume, in GiB",
+      "row": "Filters access by the size of the volume, in GiB"
+    },
+    {
+      "key": "ec2:VolumeThroughput",
+      "describes": "throughput of the volume, in MiBps",
+      "row": "Filters access by the throughput of the volume, in MiBps"
+    },
+    {
+      "key": "ec2:VolumeType",
+      "values": [
+        "gp2",
+        "gp3",
+        "io1",
+        "io2",
+        "st1",
+        "sc1",
+        "standard"
+      ],
+      "row": "Filters access by the type of volume (gp2, gp3, io1, io2, st1, sc1, or standard)"
+    },
+    {
+      "key": "ec2:Vpc",
+      "describes": "ARN of the VPC",
+      "row": "Filters access by the ARN of the VPC"
+    },
+    {
+      "key": "ec2:VpcID",
+      "describes": "ID of a virtual private cloud (VPC)",
+      "row": "Filters access by the ID of a virtual private cloud (VPC)"
+    },
+    {
+      "key": "ec2:VpcPeeringConnectionID",
+      "describes": "ID of a VPC peering connection",
+      "row": "Filters access by the ID of a VPC peering connection"
+    },
+    {
+      "key": "ec2:VpcePrivateDnsPreference",
+      "describes": "private DNS preference",
+      "row": "Filters access by the private DNS preference"
+    },
+    {
+      "key": "ec2:VpcePrivateDnsSpecifiedDomains",
+      "describes": "private DNS domains",
+      "row": "Filters access by the private DNS domains"
+    },
+    {
+      "key": "ec2:VpceServiceName",
+      "describes": "name of the VPC endpoint service",
+      "row": "Filters access by the name of the VPC endpoint service"
+    },
+    {
       "key": "ec2:VpceServiceOwner",
       "aliases": [
         "amazon",
         "aws-marketplace"
       ],
       "row": "Filters access by the service owner of the VPC endpoint service (amazon, aws-marketplace, or an AWS account ID)"
+    },
+    {
+      "key": "ec2:VpceServicePrivateDnsName",
+      "describes": "private DNS name of the VPC endpoint service",
+      "row": "Filters access by the private DNS name of the VPC endpoint service"
+    },
+    {
+      "key": "ec2:VpceServiceRegion",
+      "describes": "region of the VPC endpoint service",
+      "row": "Filters access by the region of the VPC endpoint service"
+    },
+    {
+      "key": "ec2:VpceSupportedRegion",
+      "describes": "supported region of the VPC endpoint service",
+      "row": "Filters access by the supported region of the VPC endpoint service"
+    },
+    {
+      "key": "ec2:transitGatewayAttachmentId",
+      "describes": "ID of a transit gateway attachment",
+      "row": "Filters access by the ID of a transit gateway attachment"
+    },
+    {
+      "key": "ec2:transitGatewayConnectPeerId",
+      "describes": "ID of a transit gateway connect peer",
+      "row": "Filters access by the ID of a transit gateway connect peer"
+    },
+    {
+      "key": "ec2:transitGatewayId",
+      "describes": "ID of a transit gateway",
+      "row": "Filters access by the ID of a transit gateway"
+    },
+    {
+      "key": "ec2:transitGatewayMeteringPolicyId",
+      "describes": "ID of a metering policy id",
+      "row": "Filters access by the ID of a metering policy id"
+    },
+    {
+      "key": "ec2:transitGatewayMulticastDomainId",
+      "describes": "ID of a transit gateway multicast domain",
+      "row": "Filters access by the ID of a transit gateway multicast domain"
+    },
+    {
+      "key": "ec2:transitGatewayPolicyTableId",
+      "describes": "ID of a transit gateway policy table",
+      "row": "Filters access by the ID of a transit gateway policy table"
+    },
+    {
+      "key": "ec2:transitGatewayRouteTableAnnouncementId",
+      "describes": "ID of a transit gateway route table announcement",
+      "row": "Filters access by the ID of a transit gateway route table announcement"
+    },
+    {
+      "key": "ec2:transitGatewayRouteTableId",
+      "describes": "ID of a transit gateway route table",
+      "row": "Filters access by the ID of a transit gateway route table"
     }
   ],
   "actions": [

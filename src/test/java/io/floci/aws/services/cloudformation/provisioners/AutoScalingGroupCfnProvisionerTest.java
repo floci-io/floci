@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.autoscaling.AutoScalingNotifications;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
@@ -61,8 +62,9 @@ class AutoScalingGroupCfnProvisionerTest {
             "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:uuid:autoScalingGroupName/my-asg";
 
     private final AutoScalingService autoScaling = mock(AutoScalingService.class);
+    private final AutoScalingNotifications notifications = mock(AutoScalingNotifications.class);
     private final AutoScalingGroupCfnProvisioner provisioner =
-            new AutoScalingGroupCfnProvisioner(autoScaling);
+            new AutoScalingGroupCfnProvisioner(autoScaling, notifications);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -155,6 +157,21 @@ class AutoScalingGroupCfnProvisionerTest {
         assertEquals(Boolean.TRUE, optional.capacityRebalance());
         assertEquals(86400, optional.maxInstanceLifetime());
         assertEquals(300, optional.defaultInstanceWarmup());
+    }
+
+    @Test
+    void aGroupWithoutACooldownGetsTheDefaultOfTheApi() {
+        when(autoScaling.createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), anyInt(), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any()))
+                .thenReturn(group("my-asg"));
+
+        provisioner.provision(resource(GROUP, "Asg", null),
+                mapper.createObjectNode().put("AutoScalingGroupName", "my-asg"), ctx());
+
+        verify(autoScaling).createAutoScalingGroup(eq(REGION), eq("my-asg"), any(), any(), any(), any(),
+                any(), anyInt(), anyInt(), anyInt(), eq(300), anyList(), anyList(), anyList(), anyList(),
+                any(), anyInt(), anyList(), anyMap(), anyMap(), any());
     }
 
     @Test
@@ -304,6 +321,44 @@ class AutoScalingGroupCfnProvisionerTest {
 
         verify(autoScaling).disableMetricsCollection(REGION, "my-asg", List.of());
         verify(autoScaling).enableMetricsCollection(REGION, "my-asg", List.of("GroupTotalInstances"), "1Minute");
+    }
+
+    @Test
+    void groupTopicsFollowTheTemplate() {
+        when(autoScaling.describeAutoScalingGroups(REGION, List.of("my-asg")))
+                .thenReturn(List.of(group("my-asg")));
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        ObjectNode configuration = props.putArray("NotificationConfigurations").addObject().put("TopicARN", "topic");
+        configuration.putArray("NotificationTypes").add("autoscaling:EC2_INSTANCE_LAUNCH");
+        ProvisionContext update = ctx("my-asg");
+
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), props, update);
+        verify(notifications).replace(REGION, "my-asg", Map.of("topic", List.of("autoscaling:EC2_INSTANCE_LAUNCH")));
+
+        ObjectNode without = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), without, update);
+        ObjectNode noValue = without.deepCopy().putNull("NotificationConfigurations");
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), without, new ProvisionContext(update.engine(), REGION,
+                update.accountId(), update.stackName(), "my-asg", update.progress(), noValue, update.changes(), null));
+        verify(notifications, never()).replace(REGION, "my-asg", Map.of());
+
+        provisioner.provision(resource(GROUP, "Asg", "my-asg"), without, new ProvisionContext(update.engine(), REGION,
+                update.accountId(), update.stackName(), "my-asg", update.progress(), props, update.changes(), null));
+        verify(notifications).replace(REGION, "my-asg", Map.of());
+    }
+
+    @Test
+    void groupIsNotCreatedWhenATopicIsRefused() {
+        doThrow(new AwsException("ValidationError", "Invalid TopicARN: topic", 400))
+                .when(notifications).validate(any(), any());
+        ObjectNode props = mapper.createObjectNode().put("AutoScalingGroupName", "my-asg");
+        props.putArray("NotificationConfigurations").addObject().put("TopicARN", "topic");
+
+        assertThrows(AwsException.class, () -> provisioner.provision(resource(GROUP, "Asg", null), props, ctx()));
+
+        verify(autoScaling, never()).createAutoScalingGroup(any(), any(), any(), any(), any(), any(), any(),
+                anyInt(), anyInt(), anyInt(), anyInt(), any(), any(), any(), any(), any(), anyInt(), any(), any(),
+                any(), any());
     }
 
     @Test

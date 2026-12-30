@@ -494,7 +494,7 @@ class CognitoSignUpTriggerReentrancyTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void deliveryFailureRollsBackOriginalUserEvenWhenCallbackChangesSub(boolean deleteSub) throws Exception {
+    void deliveryFailureRollsBackOriginalUserEvenWhenCallbackChangesAttributes(boolean delete) throws Exception {
         service = serviceWithSns(failingSms());
         UserPool pool = pool(Map.of("CustomMessage", FUNCTION));
         UserPoolClient client = client(pool);
@@ -504,17 +504,17 @@ class CognitoSignUpTriggerReentrancyTest {
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     callback(() -> {
                         service.adminAddUserToGroup(pool.getId(), "members", "alice");
-                        if (deleteSub) {
-                            service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("sub"));
+                        if (delete) {
+                            service.adminDeleteUserAttributes(pool.getId(), "alice", List.of("name"));
                         } else {
-                            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("sub", "changed"));
+                            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("name", "changed"));
                         }
                     }, callbackFailure);
                     return response(Map.of());
                 });
 
         AwsException failure = assertThrows(AwsException.class, () -> service.signUp(client.getClientId(),
-                "alice", "Perm1234!", Map.of("phone_number", PHONE), Map.of(), Map.of()));
+                "alice", "Perm1234!", Map.of("phone_number", PHONE, "name", "first"), Map.of(), Map.of()));
 
         assertEquals("CodeDeliveryFailureException", failure.getErrorCode());
         assertNull(callbackFailure.get());

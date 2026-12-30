@@ -45,7 +45,11 @@ call `LeaveOrganization`. An account in no organization gets
   is not validated against a per-type schema, and these policies do not configure the backing AWS services.
 - The AWS-managed `p-FullAWSAccess` SCP is created with the organization and attached to the
   root, every new OU and every new account. Detaching the last service control policy from a
-  target is rejected with `ConstraintViolationException`, as on AWS.
+  target is rejected with `ConstraintViolationException`, as on AWS. Its ARN is AWS's own,
+  `arn:aws:organizations::aws:policy/service_control_policy/p-FullAWSAccess`, which names no
+  organization: with IAM enforcement on, a member account's request on it needs the delegation
+  policy of its own organization to allow it, as for the organization's own policies. An
+  organization stored by an earlier version keeps the ARN it was stored with.
 - A new root has no policy types enabled, whatever the feature set; `ListRoots` reports an
   empty `PolicyTypes` until `EnablePolicyType` is called, and `CreatePolicy` / `AttachPolicy`
   for a type that is not enabled fail with `PolicyTypeNotEnabledException`. SCPs only apply to
@@ -87,22 +91,27 @@ call `LeaveOrganization`. An account in no organization gets
   starts its period at the first check.
 - When the period ends, the account is permanently closed and leaves its organization:
   `DescribeAccount` answers `AccountNotFoundException`, and an organization left with only its
-  management account can be deleted. Requests signed with its 12-digit access key id, or with a
-  session another account opened in it, stay refused, and `CreateAccount` never hands its id out
-  again. `POST /_floci/state/reset` forgets permanently closed accounts with everything else, and
-  so does a restart when Organizations does not store its data on disk.
-- Everything the account stored is deleted from every service's storage at the same time, and EC2
-  gives it no default VPC again. The other accounts keep what they stored, across restarts too.
-  AWS keeps the account's CloudTrail trails; Floci deletes them with the rest.
-- Not deleted yet at that point: what a service keeps outside its storage, such as running
-  containers, state held in memory until Floci restarts, and files written straight to the data
-  directory, like S3 object data. A service can still store records for the account from such
-  state; those are deleted after the next restart.
-- The account's IAM users, their access keys and the sessions they opened are deleted with its
-  other data. From then on such a credential is one Floci does not know: refused when IAM
-  enforcement is on, and treated as the default account when it is off.
+  management account can be deleted. Its 12-digit access key id, the access keys its IAM users had and
+  unexpired sessions in it stay refused, and `CreateAccount` never hands its id out again. Its Amazon
+  Bedrock API keys become keys Floci does not know. `POST /_floci/state/reset` forgets permanently
+  closed accounts with everything else, and so does a restart when Organizations does not store its
+  data on disk.
+- Everything the account stored is deleted from every service's storage at the same time, and so are
+  its S3 object data and multipart uploads, the messages in its SQS queues, its SQS message move
+  tasks, and its SNS delivery retries and captured mobile pushes. EC2 gives it no default VPC again.
+  The other accounts keep what they stored, across restarts too. AWS keeps the account's CloudTrail
+  trails; Floci deletes them with the rest.
+- If a service cannot delete what it keeps outside its storage, Floci logs the failure, the account
+  stays a closed member of its organization with its stored data, and the next check tries again.
+- Not deleted yet at that point: IAM Identity Center users and groups, and what the other services keep
+  outside their storage, such as running containers and state held in memory until Floci restarts. A
+  service can still store records for the account from such state; those are deleted after the next
+  restart.
 - `DescribeEffectivePolicy` merges every policy of the requested type down the
-  root → OU → target chain, with the closest ancestor winning on conflicting keys. As on AWS,
+  root → OU → target chain. It applies `@@assign`, `@@append` and `@@remove` as far as
+  `@@operators_allowed_for_child_policies` of the policies above allows, and returns the result
+  without operators. When two policies of one target assign the same setting, the one attached
+  first counts. A member written without an operator is read as assigned. As on AWS,
   the access-control types (`SERVICE_CONTROL_POLICY`, `RESOURCE_CONTROL_POLICY`) are rejected.
 - A request member of the wrong JSON type, such as a `Tags` that is not a list or a string
   `MaxResults`, fails with `SerializationException` before the operation runs, worded as DynamoDB's
@@ -203,8 +212,8 @@ policy.
 | `FLOCI_SERVICES_ORGANIZATIONS_SCP_ENFORCEMENT_ENABLED` | `false` | When `true` (and IAM enforcement is enabled), attached service control policies participate in IAM policy evaluation |
 | `FLOCI_SERVICES_ORGANIZATIONS_MANAGEMENT_ACCOUNT_EMAIL` | unset | Email reported for the organization's management account (`DescribeOrganization` master account, `ListAccounts`). Unset falls back to the built-in default |
 | `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS` | `90` | Days a closed account stays in its organization before it is permanently closed and its resources are deleted. `0` ends the period at the next check, which runs once a minute |
-| `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_MODE` | inherits `FLOCI_STORAGE_MODE` | Storage mode override |
-| `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_FLUSH_INTERVAL_MS` | `5000` | Hybrid/WAL flush interval |
+
+Organizations has no storage override of its own: its state follows `FLOCI_STORAGE_MODE`.
 
 ## SCP enforcement
 

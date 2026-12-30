@@ -18,8 +18,9 @@ not say it either. The EC2 user guide's section on the key does:
 
 This script copies those sentences as they stand, with what each names: the property an `AttributeValue` object holds
 its value in, the object it names as one taking multiple properties, and each example's key, the property it reads and
-whether that property is primitive or such an object. Nothing in the output is written by hand;
-regen_request_condition_keys.py reads it.
+whether that property is primitive or such an object, with the example's policy as the page gives it (the second
+compares `ec2:Attribute` to `Description`, "The condition key denies all requests that attempt to modify an image's
+description"). Nothing in the output is written by hand; regen_request_condition_keys.py reads it.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_ec2_attribute_key.py           # rewrite the vendored file from the page
@@ -32,9 +33,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url
 
 PAGE = "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/iam-policies-for-amazon-ec2.html"
 SECTION = "attribute-key"
@@ -62,13 +64,59 @@ def text(fragment: str) -> str:
     return re.sub(r" (?=[.,;)])", "", re.sub(r"\( ", "(", collapsed))
 
 
-def section(page: str) -> str:
-    """The section the key's heading opens, as text, up to the next heading of the page."""
+def section_html(page: str) -> str:
+    """The section the key's heading opens, as the page's HTML, up to the next heading of the page."""
     match = re.search(r'<h[1-6][^>]*\bid="' + SECTION + r'"[^>]*>.*?</h[1-6]>(?P<body>.*?)(?=<h[1-6][^>]*\bid=|$)',
                       page, re.S)
     if match is None:
         raise ValueError(f"{PAGE} has no section #{SECTION}: its layout changed")
-    return text(match.group("body"))
+    return match.group("body")
+
+
+def section(page: str) -> str:
+    """The section the key's heading opens, as text, up to the next heading of the page."""
+    return text(section_html(page))
+
+
+def policies(page: str) -> list[dict]:
+    """The policies the section gives in its code blocks, in its order, each as the page writes it."""
+    blocks = re.findall(r"<pre[^>]*>(.*?)</pre>", section_html(page), re.S)
+    try:
+        return [json.loads(html.unescape(re.sub(r"<[^>]+>", "", block))) for block in blocks]
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{PAGE}#{SECTION} gives a policy that is no JSON document: its layout changed ({e})") from e
+
+
+def statements(policy: dict) -> list[dict]:
+    """The statements of `policy`, given as one object or as a list. regen_request_condition_keys.py reads the policies
+    AWS gives through it too, so the two read a policy alike."""
+    given = policy.get("Statement")
+    return [statement for statement in (given if isinstance(given, list) else [given]) if isinstance(statement, dict)]
+
+
+def compared(statement: dict) -> dict[str, list[str]]:
+    """The keys `statement` compares, under any operator, each with the values it compares it to that are strings."""
+    conditions = statement.get("Condition")
+    found: dict[str, list[str]] = {}
+    for keys in (conditions.values() if isinstance(conditions, dict) else []):
+        for key, given in (keys.items() if isinstance(keys, dict) else []):
+            found.setdefault(key, []).extend(
+                value for value in (given if isinstance(given, list) else [given]) if isinstance(value, str))
+    return found
+
+
+def compared_keys(policy: dict) -> set[str]:
+    """The keys the statements of `policy` compare, under any operator."""
+    return {key for statement in statements(policy) for key in compared(statement)}
+
+
+def example_policy(key: str, given: list[dict]) -> dict:
+    """The one policy of `given` comparing `key`, the example the sentence naming `key` introduces."""
+    found = [policy for policy in given if key in compared_keys(policy)]
+    if len(found) != 1:
+        raise ValueError(f"{PAGE}#{SECTION} gives {len(found)} policies comparing {key}, not the one its example "
+                         f"sentence introduces: its layout changed")
+    return found[0]
 
 
 def _sentence(pattern: re.Pattern, where: str, what: str) -> re.Match:
@@ -79,7 +127,9 @@ def _sentence(pattern: re.Pattern, where: str, what: str) -> re.Match:
 
 
 def build(fetch) -> dict:
-    whole = section(fetch(PAGE))
+    page = fetch(PAGE)
+    whole = section(page)
+    given = policies(page)
     definition = _sentence(DEFINITION_RE, whole, "what the ec2:Attribute key filters by")
     supports = _sentence(SUPPORTS_RE, whole, "which properties the key supports")
     excludes = _sentence(EXCLUDES_RE, whole, "which objects the key cannot be used with")
@@ -95,7 +145,7 @@ def build(fetch) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The section's sentences on the ec2:Attribute key, copied as they stand, with what each names: the "
                     "property an object the key supports holds its value in, the object it cannot be used with, and "
-                    "each example's key and the property it reads.",
+                    "each example's key, the property it reads and its policy, as the page gives it.",
         },
         "key": definition.group("key"),
         "definition": definition.group(0),
@@ -105,17 +155,12 @@ def build(fetch) -> dict:
                      "sentence": excludes.group(0)},
         "examples": [
             {"key": named.group("key"), "property": named.group("property"), "action": named.group("action"),
-             "kind": "object", "sentence": named.group(0)},
+             "kind": "object", "sentence": named.group(0), "policy": example_policy(named.group("key"), given)},
             {"key": primitive.group("key"), "property": primitive.group("property"),
-             "action": primitive.group("action"), "kind": "primitive", "sentence": primitive.group(0)},
+             "action": primitive.group("action"), "kind": "primitive", "sentence": primitive.group(0),
+             "policy": example_policy(primitive.group("key"), given)},
         ],
     }
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read().decode("utf-8")
 
 
 def stale(vendored: dict, page: str) -> bool:

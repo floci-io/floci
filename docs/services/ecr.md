@@ -38,6 +38,7 @@
 | `BatchGetRepositoryScanningConfiguration` | Report each repository's `scanOnPush` setting with a derived `scanFrequency` (`SCAN_ON_PUSH` or `MANUAL`); a missing repository fails the whole batch instead of appearing in `failures` |
 | `TagResource` / `UntagResource` / `ListTagsForResource` | Resource tagging |
 | `PutLifecyclePolicy` / `GetLifecyclePolicy` / `DeleteLifecyclePolicy` | Lifecycle policies, applied by a background sweep (see [Lifecycle policies](#lifecycle-policies)) |
+| `StartLifecyclePolicyPreview` / `GetLifecyclePolicyPreview` | Preview which images a lifecycle policy expires, without applying it (see [Lifecycle policy previews](#lifecycle-policy-previews)) |
 | `SetRepositoryPolicy` / `GetRepositoryPolicy` / `DeleteRepositoryPolicy` | Repository policy round-trip (stored, not enforced) |
 | `PutRegistryPolicy` / `GetRegistryPolicy` / `DeleteRegistryPolicy` | Registry policy round-trip (stored, not enforced) |
 | `PutReplicationConfiguration` / `DescribeRegistry` | Store the registry's replication rules and return them with the registry ID (stored, not acted on) |
@@ -159,6 +160,30 @@ Blobs of expired images stay on disk until garbage collection runs; see
 [Troubleshooting](#troubleshooting). Set `FLOCI_SERVICES_ECR_LIFECYCLE_SWEEP_ENABLED=false` to keep
 policies without applying them.
 
+## Lifecycle policy previews
+
+`StartLifecyclePolicyPreview` evaluates the policy text it is given, or the repository's own policy
+when it is given none, against the repository's images by the same rules the sweep applies, and
+changes nothing. The text is checked as `PutLifecyclePolicy` checks it. With no text and no policy on
+the repository it answers `LifecyclePolicyNotFoundException`. The preview needs the backing
+registry, as `DescribeImages` does. Like the sweep, it reads the images without holding up pushes;
+when a write lands while it reads, it reads them again, so a preview never mixes two states of the
+repository.
+
+The evaluation finishes before `StartLifecyclePolicyPreview` answers. It answers `IN_PROGRESS`, as
+the AWS example does, and `GetLifecyclePolicyPreview` then answers `COMPLETE`, so the
+`LifecyclePolicyPreviewComplete` waiter returns on its first poll. A repository keeps its last
+preview, in memory, until the next one, its deletion, or a restart. `GetLifecyclePolicyPreview`
+before any preview answers `LifecyclePolicyPreviewNotFoundException`.
+
+- `previewResults` lists the images a rule expires, by digest, each with its tags, push time,
+  `EXPIRE` action, `appliedRulePriority` and `STANDARD` storage class. An artifact the sweep removes
+  only because the image it names is gone is not listed, as no rule applies to it.
+- `filter.tagStatus` and `imageIds` narrow the results. `maxResults` and `nextToken` page them, and
+  cannot be combined with `imageIds`. A `nextToken` belongs to the preview it came from: once a new
+  preview replaces it, the token is refused as invalid.
+- `summary.expiringImageTotalCount` counts the whole preview, whatever the request narrows.
+
 ## Pull-time update exclusions
 
 Exclusions are stored per account and Region, with up to 100 registered IAM role or
@@ -168,6 +193,28 @@ a duplicate is `ExclusionAlreadyExistsException`, and removing an unknown ARN is
 and returns a scoped `nextToken` when more results remain. Registry settings and
 exclusions survive storage reloads together. Floci records this metadata without
 changing image pull-time tracking.
+
+## CloudFormation
+
+`AWS::ECR::Repository` and three types for the registry itself are provisioned. As the settings are stored and
+not acted on, so are those that a stack makes: no image is replicated or scanned.
+
+| Type | `Ref` | `Fn::GetAtt` | Delete |
+|---|---|---|---|
+| `AWS::ECR::RegistryScanningConfiguration` | the registry ID | `RegistryId` | puts `BASIC` with no rules back |
+| `AWS::ECR::ReplicationConfiguration` | the registry ID | `RegistryId` | clears the rules |
+| `AWS::ECR::PullTimeUpdateExclusion` | the principal's ARN | none | removes the principal from the list |
+
+`RegistryId` is read-only: a template that sets it is refused before the registry changes.
+
+A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
+handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
+somebody removed them meanwhile. A scanning configuration takes the place of what the registry has. An update changes
+the setting in place. A create or an update that is rolled back puts back what the registry had. A scanning
+configuration under another logical ID stays: the last resource that declares it resets the registry. Replication rules
+under another logical ID fail the update, as the registry has some already. Another `PrincipalArn` replaces an
+exclusion, and a principal the registry excludes already fails the resource. AWS finds such a
+principal before it creates anything, in the validation of the stack; Floci finds it when the resource is created.
 
 ## Configuration
 

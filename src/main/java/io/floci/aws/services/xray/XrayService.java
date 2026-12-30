@@ -10,6 +10,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
+import io.floci.aws.services.xray.model.XrayGroup;
 import io.floci.core.lifecycle.Resettable;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -59,6 +60,7 @@ public class XrayService implements Resettable {
 
     private final AccountAwareStorageBackend<Trace> traces;
     private final AccountAwareStorageBackend<SamplingRule> rules;
+    private final XrayGroupService groups;
     /**
      * A monitor per Region. The stores are read-modify-write over a documented-heap backend, so two
      * services posting segments of the same trace would otherwise drop one, and two creates of the
@@ -69,14 +71,16 @@ public class XrayService implements Resettable {
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Inject
-    public XrayService(StorageFactory storageFactory) {
+    public XrayService(StorageFactory storageFactory, XrayGroupService groups) {
         this(storageFactory.create(SERVICE, "xray-traces.json",
                         new TypeReference<Map<String, Trace>>() {}),
                 storageFactory.create(SERVICE, "xray-sampling-rules.json",
-                        new TypeReference<Map<String, SamplingRule>>() {}));
+                        new TypeReference<Map<String, SamplingRule>>() {}), groups);
     }
 
-    XrayService(AccountAwareStorageBackend<Trace> traces, AccountAwareStorageBackend<SamplingRule> rules) {
+    XrayService(AccountAwareStorageBackend<Trace> traces, AccountAwareStorageBackend<SamplingRule> rules,
+                XrayGroupService groups) {
+        this.groups = groups;
         this.traces = traces;
         this.rules = rules;
     }
@@ -257,7 +261,8 @@ public class XrayService implements Resettable {
     public SummaryPage traceSummaries(double startTime, double endTime, String filterExpression,
                                       Integer maxResults, String nextToken, String region) {
         requireWindow(startTime, endTime);
-        Predicate<XrayFilterExpression.Facts> filter = XrayFilterExpression.compile(filterExpression);
+        Predicate<XrayFilterExpression.Facts> filter = XrayFilterExpression.compile(filterExpression,
+                (identifier, byArn) -> groups.membership(identifier, byArn, region));
         List<TraceSummary> matching = new ArrayList<>();
         int processed = 0;
         for (Trace trace : traces(region)) {
@@ -265,7 +270,7 @@ public class XrayService implements Resettable {
                 continue;
             }
             processed++;
-            TraceSummary summary = summarize(trace);
+            TraceSummary summary = summarize(trace, nodesOf(trace));
             if (filter.test(factsOf(summary))) {
                 matching.add(summary);
             }
@@ -277,14 +282,18 @@ public class XrayService implements Resettable {
     }
 
     /** The service graph over a window, the operation a console draws. */
-    public List<XrayGraph.Node> serviceGraph(double startTime, double endTime, String region) {
+    public List<XrayGraph.Node> serviceGraph(double startTime, double endTime, JsonNode group, String region) {
         requireWindow(startTime, endTime);
+        Predicate<XrayFilterExpression.Facts> members = groups.membership(group, region);
         List<List<XraySegments.Node>> perTrace = new ArrayList<>();
         for (Trace trace : traces(region)) {
             if (trace.getEndTime() < startTime || trace.getStartTime() > endTime) {
                 continue;
             }
-            perTrace.add(nodesOf(trace));
+            List<XraySegments.Node> nodes = nodesOf(trace);
+            if (members.test(factsOf(summarize(trace, nodes)))) {
+                perTrace.add(nodes);
+            }
         }
         return XrayGraph.build(perTrace);
     }
@@ -304,8 +313,7 @@ public class XrayService implements Resettable {
         return XrayGraph.build(perTrace);
     }
 
-    private TraceSummary summarize(Trace trace) {
-        List<XraySegments.Node> nodes = nodesOf(trace);
+    private TraceSummary summarize(Trace trace, List<XraySegments.Node> nodes) {
         Set<String> services = new LinkedHashSet<>();
         Integer httpStatus = null;
         String httpMethod = null;
@@ -378,7 +386,7 @@ public class XrayService implements Resettable {
     /** The daemon asks for targets every 10 seconds, so that is the quota's lifetime. */
     private static final int SAMPLING_INTERVAL_SECONDS = 10;
     /** AWS allows fifty user tags on a sampling rule. */
-    private static final int MAX_TAGS = 50;
+    static final int MAX_TAGS = 50;
     /** A tag call lists at most two hundred tags or tag keys. */
     private static final int MAX_TAGS_PER_CALL = 200;
 
@@ -575,36 +583,35 @@ public class XrayService implements Resettable {
 
     public Map<String, String> tagsForResource(JsonNode request, String region) {
         requireObject(request, "Request payload");
-        return taggedRule(request, region).getTags();
+        return groups.tagged(requiredText(request, "ResourceARN"), region).map(XrayGroup::tags)
+                .orElseGet(() -> taggedRule(request, region).getTags());
     }
 
     public void tagResource(JsonNode request, String region) {
         requireObject(request, "Request payload");
+        String arn = requiredText(request, "ResourceARN");
+        if (groups.tagged(arn, region).isPresent()) {
+            groups.setTags(arn, tags(request.path("Tags")), List.of(), region);
+            return;
+        }
         synchronized (lockFor(region)) {
             SamplingRule rule = taggedRule(request, region).copy();
             rule.getTags().putAll(tags(request.path("Tags")));
-            if (rule.getTags().size() > MAX_TAGS) {
-                throw new AwsException("TooManyTagsException",
-                        "A sampling rule takes at most " + MAX_TAGS + " tags.", 400);
-            }
+            requireTagsWithinLimit(rule.getTags(), "sampling rule");
             rules.put(storageKey(region, rule.getRuleName()), rule);
         }
     }
 
     public void untagResource(JsonNode request, String region) {
         requireObject(request, "Request payload");
+        String arn = requiredText(request, "ResourceARN");
+        if (groups.tagged(arn, region).isPresent()) {
+            groups.setTags(arn, Map.of(), tagKeys(request), region);
+            return;
+        }
         synchronized (lockFor(region)) {
             SamplingRule rule = taggedRule(request, region).copy();
-            JsonNode keys = request.path("TagKeys");
-            if (!keys.isArray() || keys.size() > MAX_TAGS_PER_CALL) {
-                throw validation("TagKeys must be a list of at most " + MAX_TAGS_PER_CALL + " keys.");
-            }
-            for (JsonNode key : keys) {
-                if (!isString(key, 1, 128)) {
-                    throw validation("Each TagKeys entry is a key of 1 to 128 characters.");
-                }
-                rule.getTags().remove(key.stringValue());
-            }
+            tagKeys(request).forEach(rule.getTags()::remove);
             rules.put(storageKey(region, rule.getRuleName()), rule);
         }
     }
@@ -616,7 +623,7 @@ public class XrayService implements Resettable {
         }
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!parsed.resource().startsWith("sampling-rule/")) {
-            return Map.of();
+            return groups.storedTags(parsed);
         }
         return AccountAwareStorageBackend.readInAccount(rules, parsed.accountId(),
                         storageKey(parsed.region(), parsed.resource().substring("sampling-rule/".length())))
@@ -626,8 +633,8 @@ public class XrayService implements Resettable {
     }
 
     /**
-     * The stored rule a tag call's ResourceARN names. Groups are not served and the Default rule is
-     * synthesised, never stored, so neither is found.
+     * The stored rule a tag call's ResourceARN names. The Default rule is served but
+     * synthesised, never stored, so it is not found.
      */
     private SamplingRule taggedRule(JsonNode request, String region) {
         String arn = requiredText(request, "ResourceARN");
@@ -638,8 +645,15 @@ public class XrayService implements Resettable {
                         "Resource " + arn + " not found", 404));
     }
 
+    static void requireTagsWithinLimit(Map<String, String> tags, String resource) {
+        if (tags.size() > MAX_TAGS) {
+            throw new AwsException("TooManyTagsException",
+                    "A " + resource + " takes at most " + MAX_TAGS + " tags.", 400);
+        }
+    }
+
     /** The tags a request lists, refused whole when one breaks the limits AWS documents for them. */
-    private static Map<String, String> tags(JsonNode list) {
+    static Map<String, String> tags(JsonNode list) {
         if (!list.isArray() || list.size() > MAX_TAGS_PER_CALL) {
             throw validation("Tags must be a list of at most " + MAX_TAGS_PER_CALL + " tags.");
         }
@@ -654,6 +668,21 @@ public class XrayService implements Resettable {
             tags.put(key.stringValue(), value.stringValue());
         }
         return tags;
+    }
+
+    private static List<String> tagKeys(JsonNode request) {
+        JsonNode keys = request.path("TagKeys");
+        if (!keys.isArray() || keys.size() > MAX_TAGS_PER_CALL) {
+            throw validation("TagKeys must be a list of at most " + MAX_TAGS_PER_CALL + " keys.");
+        }
+        List<String> named = new ArrayList<>();
+        for (JsonNode key : keys) {
+            if (!isString(key, 1, 128)) {
+                throw validation("Each TagKeys entry is a key of 1 to 128 characters.");
+            }
+            named.add(key.stringValue());
+        }
+        return named;
     }
 
     /** Whether a node is a string of min to max characters, counted by code point as AWS counts them. */
@@ -769,8 +798,8 @@ public class XrayService implements Resettable {
         return regionLocks.computeIfAbsent(region, ignored -> new Object());
     }
 
-    private static String storageKey(String region, String traceId) {
-        return region + "::" + traceId;
+    static String storageKey(String region, String name) {
+        return region + "::" + name;
     }
 
     /** A segment document as a node, for the readers that need to walk it. */
@@ -811,7 +840,7 @@ public class XrayService implements Resettable {
         return values;
     }
 
-    private static AwsException validation(String message) {
+    static AwsException validation(String message) {
         return new AwsException("InvalidRequestException", message, 400);
     }
 }

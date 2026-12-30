@@ -36,6 +36,10 @@ public class Volume {
     private String clientToken;
     private List<String> requestParameters = new ArrayList<>();
     private Map<String, String> requestTags = new LinkedHashMap<>();
+    // The snapshot whose data is still to be copied into the volume's backing file; null once it is, and for a
+    // volume made from none or from a snapshot that holds no data.
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String restoreSnapshotId;
 
     public Volume() {}
 
@@ -86,6 +90,9 @@ public class Volume {
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    public String getRestoreSnapshotId() { return restoreSnapshotId; }
+    public void setRestoreSnapshotId(String restoreSnapshotId) { this.restoreSnapshotId = restoreSnapshotId; }
 
     public List<String> getRequestParameters() { return requestParameters; }
     public void setRequestParameters(List<String> value) { requestParameters = new ArrayList<>(value); }

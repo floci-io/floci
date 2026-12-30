@@ -95,6 +95,8 @@ quarkus:
         - pricing-snapshots/**
         - ui/*.html
         - appsync/*.mjs
+        - amplifygen3/*
+        - amplifyuibuilder/*.js
         - lambdaweb/*.mjs
         - emr/*.py
         - ec2/*.yaml
@@ -104,15 +106,19 @@ quarkus:
         - bedrock/*.yaml
         - eks/*.json
         - aws/*.json
+        - aws/sdk-models.zip
         - ssm/*.json
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
         - iam/service-linked-role-refusals.json
         - cloudformation/*.json
         - cloudformation/*.tsv
+        - mwaa/*.tsv
+        - mwaa/*.py
         - redshift/*.sql
         - dsql/*.sql
         - i18n/*.properties
+        - text/snowball/*
         - floci/version.properties
         - org/apache/velocity/runtime/defaults/*.properties
         # DriverManager finds the JDBC drivers through ServiceLoader, and the MySQL
@@ -129,36 +135,46 @@ quarkus:
         # JNA's dispatch library, which docker-java's named-pipe transport (Docker Desktop on
         # Windows) loads. Only the Windows build includes it, with -Dfloci.native.windows-jni-include=*.
         - com/sun/jna/win32-x86-64/${floci.native.windows-jni-include:none}
-      # snappy-java registers 27 JNI libraries, one per platform. Only the one
-      # for the running platform loads, so the others are dropped. Linux x86_64 and
-      # aarch64 cover the published images, Mac covers the macOS binaries. The
-      # Windows x86_64 library is kept only by the Windows build, which passes
-      # -Dfloci.native.windows-jni-exclude=none; every other build still excludes it.
-      excludes:
-        - org/xerial/snappy/native/AIX/**
-        - org/xerial/snappy/native/FreeBSD/**
-        - org/xerial/snappy/native/SunOS/**
-        - org/xerial/snappy/native/Windows/aarch64/**
-        - org/xerial/snappy/native/Windows/x86/**
-        - org/xerial/snappy/native/Windows/x86_64/${floci.native.windows-jni-exclude:**}
-        - org/xerial/snappy/native/Linux/android-aarch64/**
-        - org/xerial/snappy/native/Linux/android-arm/**
-        - org/xerial/snappy/native/Linux/arm/**
-        - org/xerial/snappy/native/Linux/armv6/**
-        - org/xerial/snappy/native/Linux/armv7/**
-        - org/xerial/snappy/native/Linux/loongarch64/**
-        - org/xerial/snappy/native/Linux/ppc/**
-        - org/xerial/snappy/native/Linux/ppc64/**
-        - org/xerial/snappy/native/Linux/ppc64le/**
-        - org/xerial/snappy/native/Linux/riscv64/**
-        - org/xerial/snappy/native/Linux/s390x/**
-        - org/xerial/snappy/native/Linux/x86/**
-        - org/xerial/snappy/native/Linux/x86_64-musl/**
     # No --allow-incomplete-classpath and no --report-unsupported-elements-at-runtime: both have
     # been no-ops since GraalVM 22.1 (incomplete classpaths are the default, and Quarkus passes
     # --link-at-build-time itself, so a reachable class missing from the classpath fails the build).
     additional-build-args:
       - --enable-url-protocols=http,https
+      # Vendored tables parsed only by a static initializer. Quarkus runs every static initializer
+      # while the image is built, so the parsed table is already in the image heap and the file would
+      # be a second copy nothing reads (the reason the managed-policy catalog is not in the includes).
+      # They are dropped here and not under quarkus.native.resources.excludes, which Quarkus no longer
+      # passes to native-image. Only tables of 50 KB or more are listed. A table read after startup
+      # must stay in the image: NativeImageResourceExcludesTest fails when a listed one is read
+      # anywhere but a static initializer. The option is experimental, hence the unlock around it.
+      - -H:+UnlockExperimentalVMOptions
+      - -H:ExcludeResources=aws/amplifygen3-request-shapes\.json
+      - -H:ExcludeResources=aws/bcm-data-exports-tables\.json
+      - -H:ExcludeResources=aws/cfn-handler-permissions\.json
+      - -H:ExcludeResources=aws/cfn-property-types\.json
+      - -H:ExcludeResources=aws/cloudwatch-otel-enrichment\.json
+      - -H:ExcludeResources=aws/config-request-shapes\.json
+      - -H:ExcludeResources=aws/control-catalog\.json
+      - -H:ExcludeResources=aws/dynamodb-request-shapes\.json
+      - -H:ExcludeResources=aws/ecs-request-shapes\.json
+      - -H:ExcludeResources=aws/firehose-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-access-denied-forms\.json
+      - -H:ExcludeResources=aws/iam-authorized-actions\.json
+      - -H:ExcludeResources=aws/iam-condition-keys\.json
+      - -H:ExcludeResources=aws/iam-passed-roles\.json
+      - -H:ExcludeResources=aws/iam-request-resources\.json
+      - -H:ExcludeResources=aws/iam-request-shapes\.json
+      - -H:ExcludeResources=aws/iam-tag-on-create\.json
+      - -H:ExcludeResources=aws/iam-tagging-api-actions\.json
+      - -H:ExcludeResources=aws/kms-request-shapes\.json
+      - -H:ExcludeResources=aws/query-services\.json
+      - -H:ExcludeResources=aws/redshift-role-trust\.json
+      - -H:ExcludeResources=aws/request-condition-keys\.json
+      - -H:ExcludeResources=aws/rest-routes\.json
+      - -H:ExcludeResources=aws/rpcv2-cbor-shapes\.json
+      - -H:ExcludeResources=aws/s3-policy-refusals\.json
+      - -H:ExcludeResources=aws/tag-policy-resource-types\.json
+      - -H:-UnlockExperimentalVMOptions
       - --initialize-at-run-time=io.vertx.ext.mail.impl.sasl.NTLMEngineImpl
       # JNA, which docker-java's named-pipe socket loads on Windows, binds its native dispatch
       # library in Native's static initializer. Initialized at build time (the Quarkus default),
@@ -192,11 +208,40 @@ quarkus:
       - --initialize-at-run-time=io.floci.aws.services.ecs.exec.EcsExecSessionRegistry
       - --initialize-at-run-time=io.floci.aws.core.common.auth.LocalAwsSigningSession
       # Read on first use, so the 1 MB universal target index is not also kept parsed in the image heap.
-      - --initialize-at-run-time=io.floci.aws.services.eventbridgev2.UniversalTargets
+      - --initialize-at-run-time=io.floci.aws.core.common.AwsSdkActions
       # snappy-java (Firehose Snappy/HADOOP_SNAPPY delivery) extracts and loads a
       # bundled JNI library from the static initializers of these two classes.
       - --initialize-at-run-time=org.xerial.snappy.Snappy
       - --initialize-at-run-time=org.xerial.snappy.SnappyLoader
+      # snappy-java ships a JNI library per platform. Only the one for the running platform
+      # loads, so the others are dropped. Linux x86_64 and aarch64 cover the published images, Mac
+      # covers the macOS binaries. The Windows x86_64 library is kept only by the Windows build, which
+      # passes -Dfloci.native.windows-jni-exclude=none. They are dropped here and not under
+      # quarkus.native.resources.excludes, which Quarkus no longer passes to native-image. The option
+      # is experimental, hence the unlock around it. NativeImageSnappyResourcesTest checks what is kept.
+      # One pattern per directory: the Windows build runs native-image.cmd, where an unquoted | in a
+      # pattern would be read by cmd.exe as a pipe.
+      - -H:+UnlockExperimentalVMOptions
+      - -H:ExcludeResources=org/xerial/snappy/native/AIX/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/FreeBSD/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/SunOS/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/aarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/x86/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Windows/x86_64/${floci.native.windows-jni-exclude:.*}
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/android-aarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/android-arm/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/arm/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/armv6/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/armv7/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/loongarch64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/ppc64le/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/riscv64/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/s390x/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/x86/.*
+      - -H:ExcludeResources=org/xerial/snappy/native/Linux/x86_64-musl/.*
+      - -H:-UnlockExperimentalVMOptions
       - --initialize-at-run-time=org.postgresql.util.PasswordUtil$SecureRandomHolder
       - --initialize-at-run-time=org.postgresql.util.LazyCleanerImpl
       # Build-time property. The MySQL driver's AbandonedConnectionCleanupThread starts an
@@ -226,6 +271,7 @@ floci:
   # Shared mock-response config for Textract/Comprehend/Rekognition/Translate. See AiMockConfigLoader.
   ai-mock-config-file: ${AI_MOCK_CONFIG:}
   storage:
+    # region-migration-file: /path/to/region-mappings.json  # FLOCI_STORAGE_REGION_MIGRATION_FILE
     # Supported modes: memory, persistent, hybrid, wal
     mode: memory
     persistent-path: ./data
@@ -474,10 +520,13 @@ floci:
     breaker-failure-threshold: 3
     breaker-probe-interval-seconds: 5
     # FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES: most container creates and starts sent to the daemon at
-    # once; more wait up to connection-request-timeout-seconds for one to finish. 0 = twice the CPUs
+    # once; more wait up to launch-slot-timeout-seconds for one to finish. 0 = twice the CPUs
     # Floci sees, at least 4. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.maxConcurrentLaunches: a value set here WINS over the annotation.
     max-concurrent-launches: 0
+    # FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS: how long a create or start waits for one of them to
+    # finish before it fails. Unset = as long as connection-request-timeout-seconds.
+    # launch-slot-timeout-seconds:
     # FLOCI_DOCKER_EVENTS_EXIT_DETECTION: see Lambda containers exit through one Docker events
     # subscription instead of a wait stream per container. Keep in step with the @WithDefault on
     # EmulatorConfig.DockerConfig.eventsExitDetection: a value set here WINS over the annotation.
@@ -550,7 +599,7 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
       vector-index-backfill-seconds: 10    # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_BACKFILL_SECONDS. Backfilling phase that follows it.
-      table-creating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS. Milliseconds CreateTable keeps a table CREATING.
+      table-creating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS. Milliseconds CreateTable or a restore keeps a table CREATING.
       table-deleting-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS. Milliseconds DeleteTable keeps a table DELETING.
       table-updating-ms: 0                 # FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS. Milliseconds UpdateTable keeps a table UPDATING.
       gsi-allocation-ms: 0                 # FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS. Milliseconds a new index stays in resource allocation.
@@ -565,6 +614,7 @@ floci:
       transaction-conflicts-enabled: false # FLOCI_SERVICES_DYNAMODB_TRANSACTION_CONFLICTS_ENABLED. Busy items cancel overlapping transactions (native engine).
       randomize-attribute-order: true      # FLOCI_SERVICES_DYNAMODB_RANDOMIZE_ATTRIBUTE_ORDER. Shuffle attributes and map keys where AWS does (native engine).
       backend: native                      # FLOCI_SERVICES_DYNAMODB_BACKEND: native or local
+      native-engine: v1                    # FLOCI_SERVICES_DYNAMODB_NATIVE_ENGINE: v1 or v2. How the native backend keeps items in memory.
       # local-endpoint: http://dynamodb-local:8000   # FLOCI_SERVICES_DYNAMODB_LOCAL_ENDPOINT
       local-connect-timeout-seconds: 2     # FLOCI_SERVICES_DYNAMODB_LOCAL_CONNECT_TIMEOUT_SECONDS
       local-request-timeout-seconds: 10    # FLOCI_SERVICES_DYNAMODB_LOCAL_REQUEST_TIMEOUT_SECONDS
@@ -749,6 +799,8 @@ floci:
       proxy-max-connections: 100                  # Max concurrent proxy connections before new ones are refused
       aurora-auto-pause-enabled: true             # FLOCI_SERVICES_RDS_AURORA_AUTO_PAUSE_ENABLED; pause a MinCapacity=0 Aurora cluster after SecondsUntilAutoPause without connections
       aurora-resume-delay-millis: 0               # FLOCI_SERVICES_RDS_AURORA_RESUME_DELAY_MILLIS; hold the first connection this long while a paused cluster resumes (Aurora takes about 15000)
+    pi:
+      enabled: true                               # FLOCI_SERVICES_PI_ENABLED; requires RDS
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
@@ -837,6 +889,24 @@ floci:
         enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
         # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
         # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
+      zeppelin:
+        enabled: false                      # true = run Apache Zeppelin's server on a docker cluster that installs Zeppelin
+        # urls: https://archive.apache.org/dist/zeppelin/zeppelin-0.11.1/zeppelin-0.11.1-bin-netinst.tgz
+        # sha512: b4f40e2702c901ab69465e6f3a0ef37bd8148960162de46822d51fabf2a0883e09302bb2b6aa0d91145fdc2228aaca1918757eb15473a2a99d447fa6c317015b
+      oozie:
+        enabled: false                      # true = run Apache Oozie's server on a docker cluster that installs Oozie
+        # urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-5.2.1-2.el8.noarch.rpm
+        # sha512: 85f86241345f3a83d1f4f9ffa23928908d93d7cb9a87e0aa85cae784c9975bb7f4c18d8553cbc9b1dc441cf9f2000cc2129fd9fd9ca56763b77b9d3c0297b873
+        # client-urls: https://s3.amazonaws.com/repos.bigtop.apache.org/releases/3.2.1/rockylinux/8/x86_64/oozie/noarch/oozie-client-5.2.1-2.el8.noarch.rpm
+        # client-sha512: 47df2f0b4346bf5ab91749027f608112586a7bd12ca5bd1cdae238581a7fee14fb41e62e59ef802340fa023ddca96a55b35837b58b7ef2ebf7f3f719e566becc
+      hue:
+        enabled: false                      # true = run Hue beside the primary node of a docker cluster with Hue
+        # image: gethue/hue:%s              # %s = the release's Hue version
+        # memory-mb: 1024                   # its container's memory
+      jupyterhub:
+        enabled: false                      # true = run JupyterHub beside a docker cluster's primary node
+        # image: jupyter/scipy-notebook:hub-%s  # %s = the release's JupyterHub version
+        # memory-mb: 2048                   # its container's memory, its users' notebook servers and kernels included
       flink:
         enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
         # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
@@ -857,6 +927,7 @@ floci:
     cloudwatchlogs:
       enabled: true
       max-events-per-query: 10000
+      cloudwatch-metrics-enabled: true
       max-stored-events: 20000
     cloudwatchmetrics:
       enabled: true
@@ -884,6 +955,9 @@ floci:
       xks:
         allowed-private-proxy-hosts: []
         credential-encryption-key: ${FLOCI_SERVICES_KMS_XKS_CREDENTIAL_ENCRYPTION_KEY:}
+      attestation:
+        trusted-root-certificates-path: ${FLOCI_SERVICES_KMS_ATTESTATION_TRUSTED_ROOT_CERTIFICATES_PATH:}
+        pcr8-service-names: {}
     cognito:
       enabled: true
       google-issuer: https://accounts.google.com
@@ -931,7 +1005,7 @@ floci:
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
       crawler-run-duration-seconds: 0   # 0 = crawls finish as soon as they start
       runner-mode: immediate   # docker = run a glueetl job's script in a container of the image below
-      image: public.ecr.aws/glue/aws-glue-libs:5
+      image: amazon/aws-glue-libs:5
       # docker-network: floci_default
     ses:
       enabled: true
@@ -1001,7 +1075,8 @@ floci:
       max-published-ports-per-instance: 20
       socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: true
-      volume-helper-image: alpine:3.21
+      # Floci builds its own (alpine and zstd, for snapshot data); another image is used as it is.
+      volume-helper-image: floci/ec2-volume-helper:local
       mock: false
       # Automatic public IPv4 address of a mock instance: none, documentation (203.0.113.0/24,
       # routed nowhere) or fixed (mock-public-address, default 127.0.0.1). Instances with
@@ -1119,6 +1194,11 @@ floci:
     bedrock-runtime:
       enabled: true
       backend: stub
+      # backend-routes:                # Optional ordered model-prefix routes; first match wins, unmatched models use backend above
+      #   - model-prefix: anthropic.claude-   # (FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND_ROUTES_0__MODEL_PREFIX / _0__BACKEND)
+      #     backend: cli
+      #   - model-prefix: meta.llama
+      #     backend: proxy
       proxy:
         passthrough: false
         error-body-timeout-millis: 1000
@@ -1127,7 +1207,9 @@ floci:
         # default-model: llama3
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
       guardrails:
-        enabled: false   # apply a Converse or ConverseStream request's guardrailConfig
+        enabled: false   # apply Converse's guardrailConfig and InvokeModel's guardrail headers
+        semantic-checks: none   # none, or cli: cli.command's model checks topics, filters, grounding, context PII
+        # semantic-checks-model-id: my-classifier-model   # required, and not an ARN, when semantic-checks is cli
       cli:
         request-timeout-seconds: 300
         max-concurrency: 4     # commands running at once; more requests wait in order
@@ -1177,6 +1259,7 @@ floci:
       keep-running-on-shutdown: false
       dag-sync-interval-seconds: 30
       install-requirements: true
+      cloudwatch-metrics-enabled: true     # FLOCI_SERVICES_MWAA_CLOUDWATCH_METRICS_ENABLED - publish AmazonMWAA and AWS/MWAA metrics once a minute
     elb:
       enabled: true
       mock: false
@@ -1286,8 +1369,8 @@ floci:
       enabled: true
     cloudcontrol:
       enabled: true
-      create-worker-threads: 4             # Threads that run CreateResource provisioning
-      create-queue-capacity: 64            # Creates that may wait for a thread before ThrottlingException
+      create-worker-threads: 4             # Threads that run creates and updates
+      create-queue-capacity: 64            # Creates and updates that may wait for a thread before ThrottlingException
     resourceexplorer2:
       enabled: true
     cloudfront:
@@ -1295,6 +1378,7 @@ floci:
       allowed-private-origin-hosts: []
     appsync:
       enabled: true
+      # trusted-cognito-pools-file: /etc/floci/appsync-pools.json
       schema-worker-threads: 4
       schema-worker-shutdown-timeout-seconds: 30
       vtl-max-loops: 10000                 # Maximum #foreach iterations a VTL resolver template may execute (truncates the loop, does not fail the template)
@@ -1309,6 +1393,8 @@ floci:
         image: "node:22-alpine"
     s3vectors:
       enabled: true
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for vector buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3VECTORS_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     s3tables:
       enabled: true
     iot:
@@ -1403,6 +1489,25 @@ floci:
       enabled: true
     signer:
       enabled: true
+    amplify:
+      enabled: true
+      # docker-network: floci-network
+      default-build-image: "node:22"           # FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE
+    amplifybackend:
+      enabled: true
+    amplifygen3:
+      enabled: true
+      build-image: "node:24"                   # FLOCI_SERVICES_AMPLIFYGEN3_BUILD_IMAGE
+      database-image: "postgres:17-alpine"     # FLOCI_SERVICES_AMPLIFYGEN3_DATABASE_IMAGE
+      data-api-image: "postgrest/postgrest:v14.18" # FLOCI_SERVICES_AMPLIFYGEN3_DATA_API_IMAGE
+      # auth-url: http://floci-better-auth:3000 # set to skip the container that runs the sign-in of backends
+      auth-image: "node:24-alpine"             # FLOCI_SERVICES_AMPLIFYGEN3_AUTH_IMAGE
+    amplifyuibuilder:
+      enabled: true
+      # docker-network: floci-network
+      codegen-image: "node:22-alpine"          # FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE
+    rolesanywhere:
+      enabled: true
     xray:
       enabled: true
     cognitoidentity:
@@ -1413,15 +1518,18 @@ floci:
       enabled: true
     aps:
       enabled: true
+      cloudwatch-metrics-enabled: true   # FLOCI_SERVICES_APS_CLOUDWATCH_METRICS_ENABLED - publish AMP's AWS/Prometheus metrics (anomaly detectors, Cortex) to CloudWatch once a minute
       # cortex-url: http://floci-cortex:9009  # set to skip Cortex container management; run with -auth.enabled=true
       # Exact version on purpose: a cached :latest is never re-pulled.
       cortex-image: "quay.io/cortexproject/cortex:v1.22.0"
       # The Prometheus each scraper's collector runs in agent mode; exact version for the same reason.
       scraper-image: "prom/prometheus:v3.17.0"   # FLOCI_SERVICES_APS_SCRAPER_IMAGE
       # The OpenTelemetry collector (AWS's ADOT build) of a scraper writing to a CloudWatch dataset; exact version too.
-      cloudwatch-collector-image: "public.ecr.aws/aws-observability/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
+      cloudwatch-collector-image: "amazon/aws-otel-collector:v0.51.0"   # FLOCI_SERVICES_APS_CLOUDWATCH_COLLECTOR_IMAGE
       # The kafka_exporter a scraper's managed Kafka exporter runs; exact version too.
       kafka-exporter-image: "danielqsj/kafka-exporter:v1.12.0"   # FLOCI_SERVICES_APS_KAFKA_EXPORTER_IMAGE
+      # The elasticsearch_exporter a scraper's managed OpenSearch exporter runs; exact version too.
+      opensearch-exporter-image: "prometheuscommunity/elasticsearch-exporter:v1.11.0"   # FLOCI_SERVICES_APS_OPENSEARCH_EXPORTER_IMAGE
       # rcf-url: http://floci-rcf:8182  # set to skip Random Cut Forest sidecar container management
       # The Random Cut Forest sidecar that scores anomaly detectors; exact version for the same reason.
       rcf-image: "floci/floci-sidecar-rcf:0.2.0"   # FLOCI_SERVICES_APS_RCF_IMAGE

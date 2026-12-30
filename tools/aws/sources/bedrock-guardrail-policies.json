@@ -1,0 +1,27 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-resource-based-policies.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_guardrail_policies.py",
+    "retrieved": "2026-12-27",
+    "note": "The actions the guide says the resource-based policy of a guardrail and of a guardrail profile may allow, each with its sentence."
+  },
+  "policies": [
+    {
+      "type": "guardrail",
+      "actions": [
+        "bedrock:ApplyGuardrail",
+        "bedrock:GetGuardrail"
+      ],
+      "sentence": "Guardrails only supports the bedrock:ApplyGuardrail and bedrock:GetGuardrail actions in RBPs."
+    },
+    {
+      "type": "guardrail-profile",
+      "actions": [
+        "bedrock:ApplyGuardrail"
+      ],
+      "sentence": "For guardrail-profile resources, only ApplyGuardrail is supported."
+    }
+  ]
+}

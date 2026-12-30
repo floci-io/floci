@@ -13,7 +13,7 @@ import java.util.stream.Collectors;
  * violation is a {@code ValidationException} in the Smithy wording, which leaves the value out: the model marks an
  * Airflow configuration option's value as sensitive.
  */
-final class MwaaRequestShapes {
+public final class MwaaRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.load(
             "aws/mwaa-request-shapes.json", "Amazon MWAA request shapes", new RequestConstraintCheck.SmithyMessages() {
@@ -27,7 +27,7 @@ final class MwaaRequestShapes {
     }
 
     /** Checks {@code request}, the members of {@code operation} its path, query string and body carry together. */
-    static void check(String operation, JsonNode request) {
+    public static void check(String operation, JsonNode request) {
         CHECK.check(operation, request);
     }
 

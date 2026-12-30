@@ -31,8 +31,7 @@ import java.util.Map;
 public class WebIdentityTrustPolicyEvaluator {
 
     private static final Logger LOG = Logger.getLogger(WebIdentityTrustPolicyEvaluator.class);
-    private static final String WEB_IDENTITY_ACTION = "sts:assumerolewithwebidentity";
-    private static final String ROLE_SESSION_NAME_KEY = "sts:RoleSessionName";
+    private static final String WEB_IDENTITY_ACTION = IamAuthorizedActions.actionFor("sts", "AssumeRoleWithWebIdentity");
 
     private final ObjectMapper objectMapper;
     private final IamPolicyEvaluator policyEvaluator;
@@ -50,19 +49,21 @@ public class WebIdentityTrustPolicyEvaluator {
      * <p>{@code claims} holds the OIDC condition context keyed <em>without</em> the provider
      * prefix — {@code sub}, {@code aud} — which this evaluator resolves against policy keys of the
      * form {@code <provider-host-and-path>:sub}. {@code roleSessionName} is the request's
-     * {@code RoleSessionName}, which a policy reads as {@code sts:RoleSessionName}. {@code roleTags} holds
-     * the tags of the role being assumed under the keys the generated table gives its type
+     * {@code RoleSessionName}, which a policy reads as {@code sts:RoleSessionName}. {@code requestKeys} holds
+     * every other key of the request under its full name: its global keys and its connection's, none of them
+     * a signer's, the tags of the role being assumed under the keys the generated table gives its type
      * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it as on the
-     * resource of the request, as AWS includes them when the resource already has tags, beside the
-     * source identity the token sets, as {@code sts:SourceIdentity}, and whether the token's roles claim
-     * lists the role, as {@code sts:RoleAuthorizedByIdp}. An explicit {@code Deny} wins over any
-     * {@code Allow}, per AWS precedence.
+     * resource of the request, as AWS includes them when the resource already has tags, the session tags the
+     * token passes, as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, the source identity it sets, as
+     * {@code sts:SourceIdentity}, and whether its roles claim lists the role, as
+     * {@code sts:RoleAuthorizedByIdp}. An explicit {@code Deny} wins over any {@code Allow}, per AWS
+     * precedence.
      */
     public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName,
-                          Map<String, List<String>> roleTags) {
+                          Map<String, List<String>> requestKeys) {
         return allows(WEB_IDENTITY_ACTION, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims,
-                roleSessionName, roleTags);
+                roleSessionName, requestKeys);
     }
 
     /**
@@ -73,15 +74,15 @@ public class WebIdentityTrustPolicyEvaluator {
      */
     public boolean allowsCompanion(String action, String trustPolicyDocument, String oidcProviderArn,
                                    String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
-                                   Map<String, List<String>> roleTags) {
+                                   Map<String, List<String>> requestKeys) {
         return allows(action, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
-                roleTags);
+                requestKeys);
     }
 
 
     private boolean allows(String action, String trustPolicyDocument, String oidcProviderArn,
                            String issuerKeyPrefix, Map<String, List<String>> claims,
-                           String roleSessionName, Map<String, List<String>> roleTags) {
+                           String roleSessionName, Map<String, List<String>> requestKeys) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
@@ -96,7 +97,7 @@ public class WebIdentityTrustPolicyEvaluator {
         if (!TrustPolicyStatements.wellFormed(statements)) {
             return false;
         }
-        Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, roleTags);
+        Map<String, List<String>> context = context(issuerKeyPrefix, claims, roleSessionName, requestKeys);
         String version = JsonNodes.asText(root.path("Version"), null);
 
         boolean allow = false;
@@ -199,18 +200,14 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     /**
-     * The request context the trust policy is read with: the keys given in full ({@code roleTags}: the role's tags,
-     * the token's request tags and source identity, and {@code sts:RoleAuthorizedByIdp}), each claim under the issuer's
-     * key prefix
-     * ({@code <provider-host-and-path>:sub}), and the session name as {@code sts:RoleSessionName}.
+     * The request context the trust policy is read with: {@code requestKeys} as given, each claim under the
+     * issuer's key prefix ({@code <provider-host-and-path>:sub}), and the session name as
+     * {@code sts:RoleSessionName}.
      */
     private static Map<String, List<String>> context(String issuerKeyPrefix, Map<String, List<String>> claims,
-                                                     String roleSessionName, Map<String, List<String>> roleTags) {
-        Map<String, List<String>> context = new HashMap<>(roleTags);
+                                                     String roleSessionName, Map<String, List<String>> requestKeys) {
+        Map<String, List<String>> context = new HashMap<>(requestKeys);
         claims.forEach((name, values) -> context.put(issuerKeyPrefix + ":" + name, values));
-        if (roleSessionName != null) {
-            context.put(ROLE_SESSION_NAME_KEY, List.of(roleSessionName));
-        }
-        return context;
+        return TrustPolicyStatements.withRoleSessionName(context, roleSessionName);
     }
 }

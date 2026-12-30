@@ -16,18 +16,9 @@ MODEL = Path("lambda-microvms/2025-09-09")
 OPERATIONS = ("CreateMicrovmImage", "UpdateMicrovmImage", "RunMicrovm")
 
 
-def body_members(model: dict) -> dict:
-    for operation in OPERATIONS:
-        shape = model["shapes"][model["operations"][operation]["input"]["shape"]]
-        shape["members"] = {name: member for name, member in shape["members"].items()
-                            if "location" not in member}
-        shape["required"] = [name for name in shape.get("required", []) if name in shape["members"]]
-    return model
-
-
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT, description=__doc__,
-                               operations=OPERATIONS, prepare=body_members)
+                               operations=OPERATIONS, prepare=request_shapes.body_members(OPERATIONS))
 
 
 if __name__ == "__main__":

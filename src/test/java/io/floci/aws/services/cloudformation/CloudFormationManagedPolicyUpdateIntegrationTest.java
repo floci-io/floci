@@ -5,6 +5,7 @@ import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.services.iam.model.PolicyVersion;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.arc.ClientProxy;
@@ -16,7 +17,10 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -74,10 +78,6 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException("Stack not found: " + stackName));
         return stack.getResources().get(logicalId);
-    }
-
-    private void forgetPolicyId(String stackName, String logicalId) throws ReflectiveOperationException {
-        stackResource(stackName, logicalId).getAttributes().remove("PolicyId");
     }
 
     @SuppressWarnings("unchecked")
@@ -391,8 +391,9 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
     }
 
+    /** Targets go by the names the template gave: a user or group renamed since keeps the policy. */
     @Test
-    void updateDetachesRenamedUsersAndGroupsByIdentity() {
+    void updateLeavesTheUsersAndGroupsRenamedSinceTheyWereAttached() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-renamed-update-" + suffix;
         String policyName = "mp-renamed-update-" + suffix;
@@ -413,8 +414,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
-        assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
+        assertTrue(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
+        assertTrue(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
     }
 
     @Test
@@ -450,8 +451,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", oldGroup).contains(arn));
         assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
         assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
-        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v1</DefaultVersionId>"));
-        assertEquals("v1", stackResource(stackName, "SessionPolicy")
+        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v3</DefaultVersionId>"));
+        assertEquals("v3", stackResource(stackName, "SessionPolicy")
                 .getAttributes().get("DefaultVersionId"));
     }
 
@@ -487,11 +488,12 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         assertTrue(iam("ListAttachedGroupPolicies", "GroupName", oldGroup).contains(arn));
         assertFalse(iam("ListAttachedUserPolicies", "UserName", newUser).contains(arn));
         assertFalse(iam("ListAttachedGroupPolicies", "GroupName", newGroup).contains(arn));
-        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v1</DefaultVersionId>"));
+        assertTrue(iam("GetPolicy", "PolicyArn", arn).contains("<DefaultVersionId>v3</DefaultVersionId>"));
     }
 
+    /** The update goes to the policy its ARN names, the type's primaryIdentifier, whatever its PolicyId. */
     @Test
-    void updateRefusesToAdoptAPolicyRecreatedUnderTheStackOwnedName() throws ReflectiveOperationException {
+    void updateGoesToThePolicyRecreatedUnderTheStackOwnedArn() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-recreate-" + suffix;
         String policyName = "mp-recreate-" + suffix;
@@ -509,9 +511,6 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         createStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:GetObject", roleName));
         assertStackStatus(stackName, "CREATE_COMPLETE");
 
-        // Simulate a stack resource persisted before PolicyId tracking existed.
-        forgetPolicyId(stackName, "SessionPolicy");
-
         // An unrelated actor deletes and recreates the policy under the same name: same ARN,
         // different PolicyId, attached to a role this stack has never heard of.
         iam("DetachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
@@ -523,11 +522,11 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
                 + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
         iam("AttachRolePolicy", "RoleName", otherRole, "PolicyArn", policyArn);
 
-        // The stack's next pass must not silently mutate the policy it no longer owns.
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject", roleName));
-        assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        // The recreated policy is untouched: still v1, still only attached to its own owner's role.
+        // The policy at the ARN got the new document and the template's role; the role the stack never
+        // listed keeps it.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -537,7 +536,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v2</DefaultVersionId>"));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -549,7 +548,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString(otherRole))
-            .body(not(containsString(roleName)));
+            .body(containsString(roleName));
     }
 
     private static String literalRoleManagedPolicyTemplate(String policyName, String action, String... roleNames) {
@@ -597,7 +596,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void failedRoleAttachOnUpdateRestoresThePriorVersionAndDetachedRoles() {
+    void failedRoleAttachOnUpdateRestoresThePriorDocumentAndDetachedRoles() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-partial-" + suffix;
         String policyName = "mp-partial-" + suffix;
@@ -623,8 +622,8 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject", badRole));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
-        // The default version reverted to the original document (v1), not left on the stray v2
-        // that was published before the attach failure.
+        // The original document is published again as v3 rather than the policy being left on the
+        // v2 that was published before the attach failure.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -634,7 +633,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v3</DefaultVersionId>"));
 
         // The old role, detached mid-update as "obsolete", is reattached rather than left orphaned.
         given()
@@ -650,7 +649,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void nonNoSuchEntityDetachFailureDuringUpdateStillRestoresThePriorVersion()
+    void nonNoSuchEntityDetachFailureDuringUpdateStillRestoresThePriorDocument()
             throws ReflectiveOperationException {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-detachfail-" + suffix;
@@ -674,9 +673,10 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
         // tries to detach the now-obsolete oldRole and hits the non-NoSuchEntity failure above.
         updateStack(stackName, literalRoleManagedPolicyTemplate(policyName, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        assertTrue(iamService.getPolicyVersion(policyArn(policyName), "v3").getDocument().contains("s3:GetObject"));
 
-        // The default version reverted to the original document (v1), not left on the stray v2
-        // published before the detach failure escaped the version/attachment restore.
+        // The original document is published again as v3 rather than the policy being left on the
+        // v2 published before the detach failure.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -686,7 +686,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v1</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v3</DefaultVersionId>"));
     }
 
     @Test
@@ -720,7 +720,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
     }
 
     @Test
-    void prunedPolicyVersionContentSurvivesRollbackAfterUpdateFailure() {
+    void failedUpdateAtTheVersionLimitPublishesThePriorDocumentWithinIt() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-mp-prunefail-" + suffix;
         String policyName = "mp-prunefail-" + suffix;
@@ -752,7 +752,7 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
                 literalRoleManagedPolicyTemplate(policyName, "s3:AbortMultipartUpload", badRole));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
-        // The default version correctly reverted to v5, the version active before this attempt.
+        // The document of v5, the version active before this attempt, is the new default.
         given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -762,16 +762,12 @@ class CloudFormationManagedPolicyUpdateIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<DefaultVersionId>v5</DefaultVersionId>"));
+            .body(containsString("<DefaultVersionId>v7</DefaultVersionId>"));
 
-        // v1's content ("s3:GetObject") — pruned to make room for v6 before the failure — must
-        // still be recoverable as some surviving version. A rollback that reports
-        // UPDATE_ROLLBACK_COMPLETE while having permanently destroyed it is exactly the bug
-        // under test: the stack claims a clean restore of state that predates this update, but
-        // that state is gone.
-        boolean prunedContentSurvives = iamService.listPolicyVersions(policyArn(policyName)).stream()
-                .anyMatch(v -> v.getDocument().contains("s3:GetObject"));
-        assertTrue(prunedContentSurvives,
-                "pruned v1 content (s3:GetObject) was permanently lost despite UPDATE_ROLLBACK_COMPLETE");
+        List<PolicyVersion> versions = iamService.listPolicyVersions(policyArn(policyName));
+        assertEquals(Set.of("v3", "v4", "v5", "v6", "v7"),
+                versions.stream().map(PolicyVersion::getVersionId).collect(Collectors.toSet()));
+        assertTrue(iamService.getPolicyVersion(policyArn(policyName), "v7").getDocument()
+                .contains("s3:GetBucketLocation"));
     }
 }

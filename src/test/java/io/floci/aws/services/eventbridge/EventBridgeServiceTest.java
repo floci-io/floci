@@ -97,7 +97,7 @@ class EventBridgeServiceTest {
                 null,
                 dispatcherMock,
                 replayDispatcherMock,
-                new ResourceGroupsTaggingService(null),
+                new ResourceGroupsTaggingService(null, new RegionResolver("us-east-1", "000000000000")),
                 mock(AppSyncTargetValidator.class),
                 v2Service
         );
@@ -2087,6 +2087,122 @@ class EventBridgeServiceTest {
         assertFalse(service.matchesPattern(event, "{\"detail\":{\"other\":[{\"wildcard\":\"*\"}]}}"));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "10.0.0.0/24, 10.0.0.0, true",
+            "10.0.0.0/24, 10.0.0.255, true",
+            "10.0.0.0/24, 10.0.1.0, false",
+            "10.0.0.0/24, 9.255.255.255, false",
+            "10.0.0.5/24, 10.0.0.9, true",
+            "10.8.0.0/16, 10.008.3.4, true",
+            "10.0.0.0/8/, 10.0.0.1, true",
+            "10.0.0.0/8/, 11.0.0.1, false",
+            "010.0.0.0/8, 10.0.0.1, true",
+            "10.0.0.1/31, 10.0.0.0, true",
+            "10.0.0.1/31, 10.0.0.2, false",
+            "2001:db8::/32, 2001:db8::1, true",
+            "2001:db8::/32, 2001:0DB8:0:0:0:0:0:1, true",
+            "2001:db8::/32, 2001:db9::1, false",
+            "2001:db8::/32, 10.0.0.1, false",
+            "10.0.0.0/8, 2001:db8::1, false",
+            "2001:db8::1/127, 2001:db8::, true",
+            "2001:db8::1/127, 2001:db8::2, false",
+            "0.0.0.0/0, 203.0.113.7, true",
+            "0.0.0.0/0, 2001:db8::1, true",
+            "::/0, 2001:db8::1, true",
+            "::/0, 203.0.113.7, true",
+            "0.0.0.0/0, localhost, false"
+    })
+    void matchesPatternByCidr_matchesOnlyAddressesInTheBlock(String cidr, String address, boolean expected) {
+        String pattern = cidrOnSourceIp("\"" + cidr + "\"");
+        assertDoesNotThrow(() -> service.validateEventPattern(pattern));
+        assertEquals(expected, service.matchesPattern(callFrom("\"" + address + "\""), pattern));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"\"", "\"localhost\"", "\"10.5\"", "\"10.0.0\"", "\"10.0.0.256\"", "\"167772165\"",
+            "\"10.0.0.5/32\"", "\"10.0.0.5:443\"", "\" 10.0.0.5\"", "\"[10.0.0.5]\"", "\"::ffff:10.0.0.5\"",
+            "167772165", "true", "null", "{\"ip\":\"10.0.0.5\"}", "[]"})
+    void matchesPatternByCidr_matchesNoValueThatIsNotAFullAddress(String value) {
+        assertFalse(service.matchesPattern(callFrom(value), cidrOnSourceIp("\"10.0.0.0/8\"")));
+    }
+
+    /** aws/event-ruler reads the hex spelling of an IPv4-mapped address as the IPv4 address. */
+    @Test
+    void matchesPatternByCidr_readsAMappedAddressInHexAsIpv4() {
+        assertTrue(service.matchesPattern(callFrom("\"::ffff:a00:5\""), cidrOnSourceIp("\"10.0.0.0/8\"")));
+    }
+
+    @Test
+    void matchesPatternByCidr_matchesAnyElementOfAList() {
+        String pattern = cidrOnSourceIp("\"10.0.0.0/8\"");
+        assertTrue(service.matchesPattern(callFrom("[\"1.1.1.1\",\"10.0.0.5\"]"), pattern));
+        assertFalse(service.matchesPattern(callFrom("[\"1.1.1.1\",\"2.2.2.2\"]"), pattern));
+    }
+
+    @Test
+    void matchesPatternByCidr_worksInsideOr() {
+        String pattern = "{\"$or\":[{\"source\":[\"other.app\"]},"
+                + "{\"detail\":{\"sourceIPAddress\":[{\"cidr\":\"10.0.0.0/24\"}]}}]}";
+        assertTrue(service.matchesPattern(callFrom("\"10.0.0.5\""), pattern));
+        assertFalse(service.matchesPattern(callFrom("\"10.0.1.5\""), pattern));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "\"10.0.0.5/32\"          | IPv4 mask bits must be < 32",
+            "\"10.0.0.0/33\"          | IPv4 mask bits must be < 32",
+            "\"2001:db8::1/128\"      | IPv6 mask bits must be < 128",
+            "\"2001:db8::/129\"       | IPv6 mask bits must be < 128",
+            "\"10.0.0.1\"             | Malformed CIDR, one '/' required",
+            "\"10.0.0.0/8/8\"         | Malformed CIDR, one '/' required",
+            "\"10.0.0.0/\"            | Malformed CIDR, one '/' required",
+            "\"10.0.0.0//\"           | Malformed CIDR, one '/' required",
+            "\"10.0.0.0//8\"          | Malformed CIDR, one '/' required",
+            "\"/\"                    | Malformed CIDR, one '/' required",
+            "\"\"                     | Malformed CIDR, one '/' required",
+            "\"10.0.0.0/ \"           | Malformed CIDR, mask bits must be an integer",
+            "\"10.0.0.0/x\"           | Malformed CIDR, mask bits must be an integer",
+            "\"10.0.0.0/-1\"          | Malformed CIDR, mask bits must not be negative",
+            "\"10.5/16\"              | Nonstandard IP address: 10.5",
+            "\"10.5/x\"               | Malformed CIDR, mask bits must be an integer",
+            "\"10.5/64\"              | Nonstandard IP address: 10.5",
+            "\"/24\"                  | `Nonstandard IP address: `",
+            "\"localhost/24\"         | Nonstandard IP address: localhost",
+            "\"2001:db8::g/64\"       | Nonstandard IP address: 2001:db8::g",
+            "\"10.0.0.256/24\"        | Invalid IP address: 10.0.0.256",
+            "\"10.0.0.256/64\"        | Invalid IP address: 10.0.0.256",
+            "\"2001:db8::1::/64\"     | Invalid IP address: 2001:db8::1::",
+            "\"2001:db8:1/64\"        | Invalid IP address: 2001:db8:1",
+            "\"::ffff:192.0.2.0/120\" | Nonstandard IP address: ::ffff:192.0.2.0",
+            "24                       | prefix match pattern must be a string",
+            "null                     | prefix match pattern must be a string",
+            "[\"10.1.0.0/16\"]        | prefix match pattern must be a string"
+    }, quoteCharacter = '`')
+    void refusedCidrBlockIsRejectedByPublicApis(String cidr, String reason) {
+        String filter = cidrOnSourceIp(cidr);
+        for (String pattern : List.of(filter, "{\"$or\":[{\"source\":[\"a\"]}," + filter + "]}")) {
+            AwsException put = assertThrows(AwsException.class, () -> service.putRule(
+                    "refused-cidr", null, pattern, null, RuleState.ENABLED, null, null, null, REGION));
+            AwsException test = assertThrows(AwsException.class,
+                    () -> service.testEventPattern(pattern, "{\"source\":\"example.test\",\"detail\":{}}"));
+            for (AwsException error : List.of(put, test)) {
+                assertEquals("InvalidEventPatternException", error.getErrorCode());
+                assertEquals("Event pattern is not valid. Reason: " + reason, error.getMessage());
+                assertEquals(400, error.getHttpStatus());
+            }
+        }
+        assertTrue(service.listRules(null, null, REGION).isEmpty());
+    }
+
+    private static Map<String, Object> callFrom(String sourceIpJson) {
+        return Map.of("Source", "my.app", "Detail", "{\"sourceIPAddress\":" + sourceIpJson + "}");
+    }
+
+    private static String cidrOnSourceIp(String cidrJson) {
+        return "{\"detail\":{\"sourceIPAddress\":[{\"cidr\":" + cidrJson + "}]}}";
+    }
+
     private static Map<String, Object> objectCreated(String key) {
         try {
             String detail = OBJECT_MAPPER.writeValueAsString(
@@ -2371,6 +2487,33 @@ class EventBridgeServiceTest {
     void matchesPatternAgainstArrayDetail(String pattern, String detail, boolean expected) {
         Map<String, Object> event = Map.of("Source", "my.app", "Detail", detail);
         assertEquals(expected, service.matchesPattern(event, pattern));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"source\":[\"my.app\"],\"detailType\":[\"OrderCreated\"]}",
+            "{\"Source\":[\"my.app\"]}",
+            "{\"metadata\":{\"id\":[\"1\"]}}",
+            "{\"$or\":[{\"source\":[\"other.app\"]},{\"status\":[\"new\"]}]}"
+    })
+    void matchesPatternByFieldTheEventDoesNotHave_noMatch(String pattern) {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "OrderCreated");
+        assertFalse(service.matchesPattern(event, pattern));
+    }
+
+    @Test
+    void matchesPatternByExistsFalseOnFieldTheEventDoesNotHave_matches() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "OrderCreated");
+        assertTrue(service.matchesPattern(event,
+                "{\"source\":[\"my.app\"],\"replay-name\":[{\"exists\":false}]}"));
+    }
+
+    @Test
+    void testEventPatternMatchesAnyTopLevelFieldOfTheEvent() {
+        String event = "{\"source\":\"my.app\",\"tenant\":\"a\",\"meta\":{\"id\":7}}";
+        assertTrue(service.testEventPattern("{\"tenant\":[\"a\"],\"meta\":{\"id\":[7]}}", event));
+        assertFalse(service.testEventPattern("{\"tenant\":[\"b\"]}", event));
+        assertFalse(service.testEventPattern("{\"tenant\":[{\"exists\":false}]}", event));
     }
 
     @Test
@@ -2859,41 +3002,23 @@ class EventBridgeServiceTest {
         assertNull(entry.get("EventId"));
     }
 
-    @Test
-    void putEventsRejectsMalformedDetailWithTrailingGarbage() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{} garbage")),
-                REGION);
-        assertMalformedDetail(result);
-    }
+    @ParameterizedTest
+    @ValueSource(strings = {"   \n\t", " {}", "{\"a\":2}", " garbage", "x", "}", "{", ",", " \"unterminated", "\u0001"})
+    void putEventsDeliversTheFirstObjectOfADetailAndIgnoresTheRest(String rest) {
+        service.putRule("my-rule", null, "{\"detail\":{\"a\":[1]}}", null, RuleState.ENABLED,
+                null, null, null, REGION);
+        Target target = new Target();
+        target.setId("t1");
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:my-queue");
+        service.putTargets("my-rule", null, List.of(target), REGION);
 
-    @Test
-    void putEventsRejectsTwoConcatenatedValidJsonObjects() {
         EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{\"a\":1}{\"b\":2}")),
-                REGION);
-        assertMalformedDetail(result);
-    }
+                List.of(Map.of("Source", "s", "DetailType", "d", "Detail", "{\"a\":1}" + rest)), REGION);
 
-    @Test
-    void putEventsRejectsTwoConcatenatedEmptyObjects() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{} {}")),
-                REGION);
-        assertMalformedDetail(result);
-    }
-
-    @Test
-    void putEventsAcceptsSingleObjectWithTrailingWhitespace() {
-        EventBridgeService.PutEventsResult result = service.putEvents(
-                List.of(Map.of("Source", "s", "DetailType", "d",
-                        "Detail", "{\"a\":1}   \n\t")),
-                REGION);
         assertEquals(0, result.failedCount());
-        assertNotNull(result.entries().getFirst().get("EventId"));
+        ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
+        verify(dispatcherMock).dispatch(anyString(), eq(target), json.capture(), eq(REGION), any());
+        assertEquals("{\"a\":1}", OBJECT_MAPPER.readTree(json.getValue()).path("detail").toString());
     }
 
     @Test
@@ -2901,6 +3026,10 @@ class EventBridgeServiceTest {
         assertMalformedDetail(service.putEvents(
                 List.of(Map.of("Source", "s", "DetailType", "d",
                         "Detail", "[1,2,3]")),
+                REGION));
+        assertMalformedDetail(service.putEvents(
+                List.of(Map.of("Source", "s", "DetailType", "d",
+                        "Detail", "[1] {}")),
                 REGION));
         assertMalformedDetail(service.putEvents(
                 List.of(Map.of("Source", "s", "DetailType", "d",
@@ -2936,7 +3065,7 @@ class EventBridgeServiceTest {
 
         Map<String, String> malformedDetail = result.entries().get(1);
         assertEquals("MalformedDetail", malformedDetail.get("ErrorCode"));
-        assertEquals("The JSON provided is not valid.", malformedDetail.get("ErrorMessage"));
+        assertEquals("Detail is malformed.", malformedDetail.get("ErrorMessage"));
         assertNull(malformedDetail.get("EventId"));
 
         Map<String, String> missingDetailType = result.entries().get(2);

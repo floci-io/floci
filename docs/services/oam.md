@@ -28,9 +28,7 @@ Floci emulates the CloudWatch Observability Access Manager control plane for cro
 
 ## Sink policies
 
-`PutSinkPolicy` accepts IAM-style JSON policies. For `CreateLink`, Floci evaluates the policy's `Effect`, `Principal`, `Action`, `Resource`, and the `oam:ResourceTypes` condition. Individual account principals, account root ARNs, wildcard principals, exact sink ARNs, and wildcard resources are supported.
-
-Organization-based conditions are not currently resolved through AWS Organizations metadata. Policies that depend on organization condition keys should use explicit account principals when testing locally.
+`PutSinkPolicy` accepts IAM-style JSON policies. `CreateLink` and `UpdateLink` are allowed only where the sink's policy allows the source account, whether or not IAM enforcement is on. Floci evaluates the policy as it does every resource-based policy, with the caller's principal, the requested types as `oam:ResourceTypes`, the tags of a new link, and the global condition keys: `aws:PrincipalOrgID` allows the accounts of an organization created with AWS Organizations.
 
 ## Resource types and filters
 

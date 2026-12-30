@@ -1,4 +1,4 @@
-"""Tests for served_namespaces: the IAM namespaces Floci serves, read from its service catalog."""
+"""Tests for served_namespaces: the scopes Floci's service catalog serves, and the namespaces AWS has."""
 from __future__ import annotations
 
 import json
@@ -31,14 +31,6 @@ def test_each_descriptor_gives_the_credential_scopes_after_its_target_prefixes()
     assert s.credential_scopes(CATALOG) == [{"sqs"}, {"s3", "s3express"}, {"monitoring"}]
 
 
-def test_a_scope_is_read_as_the_namespace_the_vendored_table_authorizes_it_under(tmp_path):
-    catalog = tmp_path / "ResolvedServiceCatalog.java"
-    catalog.write_text(CATALOG, encoding="utf-8")
-    authorized = tmp_path / "iam-authorized-actions.json"
-    authorized.write_text(json.dumps({"scopeNamespaces": {"monitoring": "cloudwatch"}}), encoding="utf-8")
-    assert s.served_namespaces(catalog, authorized) == ("cloudwatch", "s3", "s3express", "sqs")
-
-
 def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
     with pytest.raises(ValueError, match="not string literals"):
         s.credential_scopes('descriptor("x", Set.of("X."), Set.of(SCOPE), Set.of())')
@@ -49,6 +41,12 @@ def test_a_descriptor_whose_scopes_are_not_string_literals_fails():
 
 
 def test_the_catalog_floci_serves_from_is_read():
-    served = s.served_namespaces()
-    assert {"sqs", "s3", "s3express", "cloudwatch", "iot", "dynamodb"} <= set(served)
-    assert "monitoring" not in served
+    scopes = set().union(*s.credential_scopes(s.CATALOG.read_text(encoding="utf-8")))
+    assert {"sqs", "s3", "s3express", "monitoring", "dynamodb"} <= scopes
+
+
+def test_the_reference_namespaces_are_every_one_of_the_vendored_index(tmp_path):
+    index = tmp_path / "namespaces.json"
+    index.write_text(json.dumps({"serviceNamespaces": ["a2c", "s3"]}))
+    assert s.reference_namespaces(index) == ("a2c", "s3")
+    assert {"a2c", "s3", "s3-object-lambda"} <= set(s.reference_namespaces())

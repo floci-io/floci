@@ -109,6 +109,16 @@ public class RedshiftProxyManager {
                                         String masterUsername, String masterPassword, String dbName,
                                         PasswordValidator passwordValidator, List<String> iamRoleArns,
                                         String defaultIamRoleArn) {
+        startProxy(relayKey, proxyPort, backendHost, backendPort, advertisedHost, masterUsername,
+                masterPassword, dbName, passwordValidator, iamRoleArns, defaultIamRoleArn, null);
+    }
+
+    /** @param resourceArn the ARN of the cluster or workgroup, which a role's trust policy may name */
+    public synchronized void startProxy(String relayKey, int proxyPort,
+                                        String backendHost, int backendPort, String advertisedHost,
+                                        String masterUsername, String masterPassword, String dbName,
+                                        PasswordValidator passwordValidator, List<String> iamRoleArns,
+                                        String defaultIamRoleArn, String resourceArn) {
         // A prior unclosable entry for this key is left in place: its listener may still
         // be bound, and only a successful stop (never a fresh start) may drop it.
         // Make sure the self-signed proxy certificate covers the host clients will connect to,
@@ -124,7 +134,7 @@ public class RedshiftProxyManager {
                 iamRoleArns,
                 redshiftConfig.proxyHandshakeTimeoutMillis(), redshiftConfig.proxyBackendConnectTimeoutMillis(),
                 redshiftConfig.proxyMaxConnections(), spectrumInterceptor, auditLogPublisher, parquetWriter,
-                credentialBroker, identityProvisioner);
+                credentialBroker, identityProvisioner, resourceArn);
         proxy.updateIamRoles(iamRoleArns, defaultIamRoleArn);
         try {
             proxy.start(proxyPort);

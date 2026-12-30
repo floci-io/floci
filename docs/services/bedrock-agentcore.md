@@ -117,6 +117,10 @@ than a fixed answer. Behaviour measured against real AgentCore:
 - `CreateEvent` answers `201`, not `200`
 - `ListEvents` pages with `nextToken` and defaults to 20 events when a caller names no `maxResults`
 
+With IAM enforcement on, `bedrock-agentcore:actorId` and `bedrock-agentcore:sessionId` hold the actor and session each
+of these requests names, and `bedrock-agentcore:namespaceVariable/<name>` a `CreateEvent`'s custom namespace variable
+(see [IAM](iam.md)).
+
 Memory *records* (extraction and retrieval) are not emulated: they depend on an extraction engine
 rather than on stored events.
 

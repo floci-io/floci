@@ -1,6 +1,7 @@
 package io.floci.aws.services.route53resolver;
 
 import io.floci.aws.core.common.dns.DnsForwardingRule;
+import io.floci.core.dns.DnsTarget;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -55,8 +56,8 @@ class Route53ResolverDnsForwardingRulesTest {
 
         assertEquals(1, rules.size());
         assertEquals("corp.internal", rules.getFirst().domainName());
-        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53),
-                new DnsForwardingRule.Target("10.1.0.54", 5353)), rules.getFirst().targets());
+        assertEquals(List.of(new DnsTarget("10.1.0.53", 53),
+                new DnsTarget("10.1.0.54", 5353)), rules.getFirst().targets());
     }
 
     @Test

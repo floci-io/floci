@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.services.iam.IamAuthorizedActions.BrokerCheck;
 import io.floci.aws.services.iot.IotService.RegisteredDevice;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotPolicy;
@@ -509,15 +510,15 @@ class IotServiceDeviceAuthTest {
 
         IotService.ConnectionPolicies policies = service.devicePolicies(device, "sensor-1", "127.0.0.1", null);
 
-        assertTrue(service.isAllowed(policies, "iot:Publish", "topic/devices/sensor-1/telemetry"));
-        assertTrue(service.isAllowed(policies, "iot:Receive", "topic/devices/sensor-1/telemetry"));
-        assertTrue(service.isAllowed(policies, "iot:Subscribe", "topicfilter/devices/sensor-1/#"));
-        assertFalse(service.isAllowed(policies, "iot:Publish", "topic/devices/sensor-2/telemetry"));
-        assertFalse(service.isAllowed(policies, "iot:Receive", "topic/devices/sensor-2/telemetry"));
-        assertFalse(service.isAllowed(policies, "iot:Subscribe", "topicfilter/devices/sensor-2/#"));
-        assertFalse(service.isAllowed(policies, "iot:Subscribe", "topicfilter/other/sensor-1/telemetry"));
+        assertTrue(service.isAllowed(policies, BrokerCheck.PUBLISH, "devices/sensor-1/telemetry"));
+        assertTrue(service.isAllowed(policies, BrokerCheck.DELIVERY, "devices/sensor-1/telemetry"));
+        assertTrue(service.isAllowed(policies, BrokerCheck.SUBSCRIBE, "devices/sensor-1/#"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.PUBLISH, "devices/sensor-2/telemetry"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.DELIVERY, "devices/sensor-2/telemetry"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.SUBSCRIBE, "devices/sensor-2/#"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.SUBSCRIBE, "other/sensor-1/telemetry"));
         assertFalse(service.isAllowed(service.devicePolicies(device, "sensor-2", "127.0.0.1", null),
-                "iot:Publish", "topic/devices/sensor-2/telemetry"), "the thing variable resolves only for the attached thing");
+                BrokerCheck.PUBLISH, "devices/sensor-2/telemetry"), "the thing variable resolves only for the attached thing");
     }
 
     @Test
@@ -527,11 +528,11 @@ class IotServiceDeviceAuthTest {
 
         IotService.ConnectionPolicies policies = service.authorizerPolicies(List.of(policy), "browser-1", "127.0.0.1", null);
 
-        assertTrue(service.isAllowed(policies, "iot:Receive", "topic/clients/browser-1/events"));
-        assertFalse(service.isAllowed(policies, "iot:Receive", "topic/clients/browser-2/events"));
-        assertFalse(service.isAllowed(policies, "iot:Subscribe", "topicfilter/clients/browser-1/events"));
+        assertTrue(service.isAllowed(policies, BrokerCheck.DELIVERY, "clients/browser-1/events"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.DELIVERY, "clients/browser-2/events"));
+        assertFalse(service.isAllowed(policies, BrokerCheck.SUBSCRIBE, "clients/browser-1/events"));
         assertFalse(service.isAllowed(service.authorizerPolicies(List.of(), "browser-1", null, null),
-                "iot:Publish", "topic/clients/browser-1/events"), "no policy means deny");
+                BrokerCheck.PUBLISH, "clients/browser-1/events"), "no policy means deny");
     }
 
     private RegisteredDevice registeredDevice(boolean active) {

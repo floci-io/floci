@@ -15,9 +15,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * What IAM asks CloudWatch of the resources a request names: the tags it keeps on an alarm, a dashboard or a metric
- * stream, which the request-resources table's resource-tag keys for those types take as their values
- * ({@code aws:ResourceTag/<key>}).
+ * What IAM asks CloudWatch of the resources a request names: the tags it keeps on an alarm, a dashboard, a metric
+ * stream or a Contributor Insights rule, which the request-resources table's resource-tag keys for those types take as
+ * their values ({@code aws:ResourceTag/<key>}).
  */
 @ApplicationScoped
 public class CloudWatchStoredResourceArns implements StoredResourceArns {
@@ -25,14 +25,17 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     private final CloudWatchMetricsService metrics;
     private final CloudWatchDashboardsService dashboards;
     private final CloudWatchMetricStreamsService streams;
+    private final InsightRuleService insightRules;
     private final RegionResolver regionResolver;
 
     @Inject
     public CloudWatchStoredResourceArns(CloudWatchMetricsService metrics, CloudWatchDashboardsService dashboards,
-                                        CloudWatchMetricStreamsService streams, RegionResolver regionResolver) {
+                                        CloudWatchMetricStreamsService streams, InsightRuleService insightRules,
+                                        RegionResolver regionResolver) {
         this.metrics = metrics;
         this.dashboards = dashboards;
         this.streams = streams;
+        this.insightRules = insightRules;
         this.regionResolver = regionResolver;
     }
 
@@ -41,7 +44,7 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
         return "cloudwatch";
     }
 
-    /** A request names an alarm, a dashboard or a metric stream by the name its ARN ends in: nothing to find. */
+    /** A request names each of them by the name its ARN ends in: nothing to find. */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
@@ -50,8 +53,8 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
     /**
      * {@inheritDoc}
      *
-     * <p>The tags of the caller's alarm, dashboard or metric stream the ARN names, as CloudWatch's tag operations read
-     * them, each kind from the service that keeps it and as a copy taken under the monitor its tag changes hold; none
+     * <p>The tags of the caller's alarm, dashboard, metric stream or rule the ARN names, as CloudWatch's tag operations
+     * read them, each kind from the service that keeps it and as a copy taken under the monitor its tag changes hold; none
      * for an ARN of another account, whose resources CloudWatch keeps none of for the caller, or one naming no resource
      * it holds.
      */
@@ -75,6 +78,8 @@ public class CloudWatchStoredResourceArns implements StoredResourceArns {
                 tags = dashboards.listTagsForResource(arn, parsed.region());
             } else if (resource.startsWith("metric-stream/") && !parsed.region().isBlank()) {
                 tags = streams.listTagsForResource(arn, parsed.region());
+            } else if (InsightRuleService.isInsightRuleArn(arn) && !parsed.region().isBlank()) {
+                tags = insightRules.listTagsForResource(arn, parsed.region());
             } else {
                 return Map.of();
             }

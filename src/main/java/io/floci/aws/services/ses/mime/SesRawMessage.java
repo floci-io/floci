@@ -1,17 +1,12 @@
 package io.floci.aws.services.ses.mime;
 
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.model.MessageTag;
 import org.apache.james.mime4j.dom.Entity;
-import org.apache.james.mime4j.dom.Header;
 import org.apache.james.mime4j.dom.Message;
 import org.apache.james.mime4j.dom.address.Mailbox;
-import org.apache.james.mime4j.dom.address.MailboxList;
-import org.apache.james.mime4j.stream.Field;
-import org.jboss.logging.Logger;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 
 /**
@@ -20,7 +15,6 @@ import java.util.List;
  */
 public final class SesRawMessage {
 
-    private static final Logger LOG = Logger.getLogger(SesRawMessage.class);
 
     /** SES control header naming the configuration set to apply to a raw send. */
     public static final String HEADER_CONFIGURATION_SET = "X-SES-CONFIGURATION-SET";
@@ -88,12 +82,10 @@ public final class SesRawMessage {
             String subject = message.getSubject() != null ? message.getSubject() : "";
             List<String> from = message.getFrom() != null
                     ? toMailboxAddresses(message.getFrom()) : List.of();
-            List<String> to = message.getTo() != null
-                    ? toMailboxAddresses(message.getTo().flatten()) : List.of();
-            List<String> cc = message.getCc() != null
-                    ? toMailboxAddresses(message.getCc().flatten()) : List.of();
-            List<String> bcc = message.getBcc() != null
-                    ? toMailboxAddresses(message.getBcc().flatten()) : List.of();
+            // Every instance of each recipient line, as the send's ses:Recipients reads them.
+            List<String> to = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "To"));
+            List<String> cc = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "Cc"));
+            List<String> bcc = toMailboxAddresses(MimeMessages.everyMailbox(message.getHeader(), "Bcc"));
             String returnPath = extractAngleAddress(headerValue(message, HEADER_RETURN_PATH));
             String configurationSet = headerValue(message, HEADER_CONFIGURATION_SET);
             List<MessageTag> messageTags = parseMessageTagsHeader(
@@ -154,16 +146,7 @@ public final class SesRawMessage {
      * field is absent or blank.
      */
     public static String headerValue(Entity entity, String name) {
-        Header header = entity.getHeader();
-        if (header == null) {
-            return null;
-        }
-        Field field = header.getField(name);
-        if (field == null || field.getBody() == null) {
-            return null;
-        }
-        String value = field.getBody().trim();
-        return value.isEmpty() ? null : value;
+        return MimeMessages.headerValue(entity, name);
     }
 
     private static String headerValueOrEmpty(Entity entity, String name) {
@@ -188,7 +171,7 @@ public final class SesRawMessage {
         return trimmed;
     }
 
-    private static List<String> toMailboxAddresses(MailboxList list) {
+    private static List<String> toMailboxAddresses(List<Mailbox> list) {
         List<String> addresses = new ArrayList<>();
         for (Mailbox mailbox : list) {
             addresses.add(mailbox.getAddress());
@@ -196,42 +179,8 @@ public final class SesRawMessage {
         return addresses;
     }
 
-    /**
-     * Decodes the {@code RawMessage.Data} blob, which SDK callers send base64-encoded but which
-     * Floci also accepts as plain RFC 5322 text.
-     *
-     * <p>The alphabet is checked before decoding rather than relying on the decoder to reject
-     * plain text: {@link Base64#getMimeDecoder()} skips characters outside the base64 alphabet, so
-     * a plain-text message decodes into garbage whenever the remaining alphabet characters happen
-     * to form a valid length. A real RFC 5322 message always carries a header separator, which is
-     * not in the alphabet, so the check separates the two cases reliably.
-     */
+    /** Decodes the {@code RawMessage.Data} blob, base64-encoded or plain ({@link MimeMessages#decodeRaw}). */
     public static byte[] tryBase64Decode(String data) {
-        if (looksBase64Encoded(data)) {
-            try {
-                return Base64.getMimeDecoder().decode(data);
-            } catch (IllegalArgumentException e) {
-                LOG.debugv("SES raw message looked base64-encoded but did not decode, "
-                        + "treating it as plain text");
-            }
-        }
-        return data.getBytes(StandardCharsets.UTF_8);
-    }
-
-    private static boolean looksBase64Encoded(String data) {
-        boolean sawPayload = false;
-        for (int i = 0; i < data.length(); i++) {
-            char c = data.charAt(i);
-            if (c == '\r' || c == '\n' || c == ' ' || c == '\t' || c == '=') {
-                continue;
-            }
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                    || c == '+' || c == '/') {
-                sawPayload = true;
-                continue;
-            }
-            return false;
-        }
-        return sawPayload;
+        return MimeMessages.decodeRaw(data);
     }
 }

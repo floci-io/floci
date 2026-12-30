@@ -434,7 +434,8 @@ class DynamoDbVectorSearchIntegrationTest {
                      "Projection": {"ProjectionType": "ALL"},
                      "Dimensions": 3,
                      "DistanceFunction": "COSINE"}
-                ]
+                ],
+                "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}
             }
             """.formatted(REJECTED),
                 "One or more parameter values were invalid: Vector indexes are only supported "
@@ -696,7 +697,8 @@ class DynamoDbVectorSearchIntegrationTest {
     void searchVectorsOnAMissingTableIsResourceNotFound() {
         call("SearchVectors", search("VectorNoSuchTable", "cosine", 1, ""))
                 .statusCode(400)
-                .body("__type", equalTo("ResourceNotFoundException"));
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Requested resource not found"));
     }
 
     @Test
@@ -881,7 +883,8 @@ class DynamoDbVectorSearchIntegrationTest {
     @Order(35)
     void updateTableRejectsLeavingPayPerRequestWhileAVectorIndexExists() {
         expectValidation("UpdateTable", """
-            {"TableName": "%s", "BillingMode": "PROVISIONED"}
+            {"TableName": "%s", "BillingMode": "PROVISIONED",
+             "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}
             """.formatted(PLAIN),
                 "One or more parameter values were invalid: Vector indexes are only supported "
                 + "for PAY_PER_REQUEST tables");
@@ -1126,6 +1129,13 @@ class DynamoDbVectorSearchIntegrationTest {
     private static final String MANY_NAMES = "Invalid SearchConditionExpression: Invalid condition "
             + "in SearchConditionExpression: Multiple attribute names used in one condition";
 
+    private static final String IN_NEEDS_VALUES = "Invalid SearchConditionExpression: The IN operator list "
+            + "must contain only expression attribute values (:value), not attribute names";
+    private static final String BETWEEN_NEEDS_VALUES = "Invalid SearchConditionExpression: The BETWEEN operator "
+            + "bounds must be expression attribute values (:value), not attribute names";
+    private static final String TOO_MANY_CONDITIONS = "Invalid SearchConditionExpression: The expression "
+            + "contains too many conditions; number of conditions: 51, maximum: 50";
+
     private static String function(String name) {
         return "Invalid SearchConditionExpression: The function is not allowed in a search "
                 + "condition; function: " + name;
@@ -1337,7 +1347,14 @@ class DynamoDbVectorSearchIntegrationTest {
                 Arguments.of("bare", "begins_with(tenant, :t)", function("begins_with")),
                 Arguments.of("filters", "category < :c", operator("<", "category", "S")),
                 Arguments.of("filters", "tenant = :t", notInSchema("tenant")),
-                Arguments.of("filters", "price = :s", typeMismatch("price", "S", "N")));
+                Arguments.of("filters", "price = :s", typeMismatch("price", "S", "N")),
+                Arguments.of("full", "tenant = :t AND price IN (:p, category)", IN_NEEDS_VALUES),
+                Arguments.of("full", "tenant = :t AND :p IN (:p, price)", IN_NEEDS_VALUES),
+                Arguments.of("full", "tenant = :t AND price BETWEEN category AND category", BETWEEN_NEEDS_VALUES),
+                Arguments.of("full", "tenant = :t AND :p BETWEEN :p AND price", BETWEEN_NEEDS_VALUES),
+                Arguments.of("full", "tenant < :t" + " AND price = :p".repeat(50), TOO_MANY_CONDITIONS),
+                Arguments.of("full", "NOT tenant = :t" + " OR price = :p".repeat(50), TOO_MANY_CONDITIONS),
+                Arguments.of("full", "tenant = :t" + " AND price = :p".repeat(50) + " AND category.x = :c", NESTED));
     }
 
     @ParameterizedTest
@@ -1406,6 +1423,8 @@ class DynamoDbVectorSearchIntegrationTest {
                         null, null), NESTED),
                 Arguments.of(FILTERS, members("\"attribute_exists(price)\"", X_VALUES, null, null),
                         UNUSED_VALUE_X),
+                Arguments.of(MISSING_TABLE, members("\"tenant = :t" + " AND price = :t".repeat(50) + "\"",
+                        TX_VALUES, X_NAMES, null), TOO_MANY_CONDITIONS),
                 Arguments.of(FILTERS, members(TENANT_EQUALS, T_VALUES, CX_NAMES, "\"#c\""), UNUSED_NAME_X),
                 Arguments.of(FILTERS, members(TENANT_EQUALS, null, "{}", null), EMPTY_NAMES),
                 Arguments.of(FILTERS, members("\"tenant = :t AND\"", "{}", null, null), EMPTY_VALUES),

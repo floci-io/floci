@@ -29,7 +29,8 @@ public class EcsTask {
      */
     private List<ServiceConnectAlias> serviceConnectAliases;
     private LaunchType launchType;
-    private String lastStatus;
+    /** Volatile, so a reader that sees a new status also sees the cluster count written before it. */
+    private volatile String lastStatus;
     private String desiredStatus;
     private String cpu;
     private String memory;

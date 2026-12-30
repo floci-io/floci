@@ -1,8 +1,6 @@
 package io.floci.aws.config;
 
-import org.bouncycastle.cert.X509CertificateHolder;
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
-import org.bouncycastle.openssl.PEMParser;
+import io.floci.aws.core.common.Pem;
 import org.jboss.logging.Logger;
 
 import javax.net.ssl.SSLContext;
@@ -11,7 +9,6 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.StringReader;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -101,7 +98,7 @@ public final class ContainerCaBundle {
      *                                  public roots would cut containers off from public HTTPS
      */
     public static Path write(Path tlsDir, Path trustAnchorFile) throws IOException, GeneralSecurityException {
-        List<X509Certificate> anchors = parseCertificates(Files.readString(trustAnchorFile));
+        List<X509Certificate> anchors = Pem.certificatesIn(Files.readString(trustAnchorFile));
         if (anchors.isEmpty()) {
             throw new IllegalArgumentException(trustAnchorFile + " holds no certificate");
         }
@@ -178,7 +175,7 @@ public final class ContainerCaBundle {
      */
     public static String certificatePem(String pem) throws IOException, GeneralSecurityException {
         StringBuilder certificates = new StringBuilder();
-        for (X509Certificate certificate : parseCertificates(pem)) {
+        for (X509Certificate certificate : Pem.certificatesIn(pem)) {
             certificates.append(toPem(certificate));
         }
         return certificates.toString();
@@ -317,11 +314,19 @@ public final class ContainerCaBundle {
      * and a bundle that cannot be read leaves the JVM's roots in its place.
      */
     public static Optional<SSLContext> sslContext(EmulatorConfig config) {
+        return trustManagers(config).map(ContainerCaBundle::sslContext);
+    }
+
+    /**
+     * The trust managers of {@link #sslContext(EmulatorConfig)}, for a client that takes those instead of an SSL
+     * context, as a Vert.x one does. Empty when that context is.
+     */
+    public static Optional<TrustManager[]> trustManagers(EmulatorConfig config) {
         Optional<Path> bundle = hostPath(config);
         Optional<Path> extraCas = extraCaFile(config);
         if (extraCas.isPresent()) {
             try {
-                return Optional.of(sslContext(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
+                return Optional.of(trustManagers(trustStore(outboundTrustAnchors(bundle.orElse(null), extraCas.get()))));
             } catch (IOException | GeneralSecurityException e) {
                 LOG.warnv(e, "Cannot read the extra CAs in {0}; outbound HTTPS from Floci does not trust them",
                         extraCas.get());
@@ -331,7 +336,7 @@ public final class ContainerCaBundle {
             return Optional.empty();
         }
         try {
-            return Optional.of(sslContext(bundle.get()));
+            return Optional.of(trustManagers(bundle.get()));
         } catch (IOException | GeneralSecurityException e) {
             LOG.warnv(e, "Cannot read {0}; Floci''s own HTTPS clients trust the JVM''s roots only", bundle.get());
             return Optional.empty();
@@ -394,7 +399,7 @@ public final class ContainerCaBundle {
      *                              trust nothing, public endpoints included
      */
     public static SSLContext sslContext(Path bundle) throws IOException, GeneralSecurityException {
-        return sslContext(trustStore(bundle));
+        return sslContext(trustManagers(bundle));
     }
 
     /** The trust managers of {@link #sslContext(Path)}, over exactly the certificates in {@code bundle}. */
@@ -402,11 +407,15 @@ public final class ContainerCaBundle {
         return trustManagers(trustStore(bundle));
     }
 
-    /** An SSL context that trusts exactly the entries of {@code trustStore}. */
-    private static SSLContext sslContext(KeyStore trustStore) throws GeneralSecurityException {
-        SSLContext context = SSLContext.getInstance("TLS");
-        context.init(null, trustManagers(trustStore), null);
-        return context;
+    /** An SSL context over {@code trustManagers}. */
+    public static SSLContext sslContext(TrustManager[] trustManagers) {
+        try {
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, trustManagers, null);
+            return context;
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Cannot create a TLS context", e);
+        }
     }
 
     /** The trust managers over exactly the entries of {@code trustStore}. */
@@ -427,7 +436,7 @@ public final class ContainerCaBundle {
      * @throws CertificateException when {@code file} holds no certificate
      */
     static List<X509Certificate> certificates(Path file) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = parseCertificates(Files.readString(file));
+        List<X509Certificate> certificates = Pem.certificatesIn(Files.readString(file));
         if (certificates.isEmpty()) {
             throw new CertificateException(file + " holds no certificate");
         }
@@ -469,20 +478,6 @@ public final class ContainerCaBundle {
             }
         }
         return roots;
-    }
-
-    /** The certificates in a PEM text, in order; keys and any other PEM object are skipped. */
-    private static List<X509Certificate> parseCertificates(String pem) throws IOException, GeneralSecurityException {
-        List<X509Certificate> certificates = new ArrayList<>();
-        JcaX509CertificateConverter converter = new JcaX509CertificateConverter();
-        try (PEMParser parser = new PEMParser(new StringReader(pem))) {
-            for (Object object = parser.readObject(); object != null; object = parser.readObject()) {
-                if (object instanceof X509CertificateHolder holder) {
-                    certificates.add(converter.getCertificate(holder));
-                }
-            }
-        }
-        return certificates;
     }
 
     private static String toPem(X509Certificate certificate) throws CertificateEncodingException {

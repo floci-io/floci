@@ -53,9 +53,10 @@ import html
 import json
 import re
 import sys
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+from vendored_sources import fetch_url, member_lines
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "src/main/resources/aws/elasticache-otel-metrics.json"
@@ -66,7 +67,6 @@ NODE_TYPE_COLUMN = "Instance type"
 BASELINE_COLUMN = "Baseline bandwidth (Gbps)"
 NODE_TYPE_RE = re.compile(r"^cache\.[a-z0-9-]+\.[a-z0-9]+$")
 GBPS_RE = re.compile(r"^\d+(?:\.\d+)?$")
-FETCH_TIMEOUT_SECONDS = 60
 
 SCOPE_SECTION = "otel-metrics-reference.common-attributes.instrumentation-scope-attributes"
 METRICS_SECTION = "otel-metrics-reference.metrics"
@@ -327,22 +327,12 @@ def render(document: dict) -> str:
     lines.extend(f"    {json.dumps(metric)}{',' if m + 1 < len(metrics) else ''}" for m, metric in enumerate(metrics))
     lines.append("  ],")
     lines.append('  "attributeValues": {')
-    values = list(document["attributeValues"].items())
-    lines.extend(f"    {json.dumps(name)}: {json.dumps(listed)}{',' if v + 1 < len(values) else ''}"
-                 for v, (name, listed) in enumerate(values))
+    lines.extend(member_lines(document["attributeValues"], "    "))
     lines.append("  },")
     lines.append('  "baselineBandwidthGbps": {')
-    bandwidths = list(document["baselineBandwidthGbps"].items())
-    lines.extend(f"    {json.dumps(name)}: {json.dumps(gbps)}{',' if b + 1 < len(bandwidths) else ''}"
-                 for b, (name, gbps) in enumerate(bandwidths))
+    lines.extend(member_lines(document["baselineBandwidthGbps"], "    "))
     lines.extend(["  }", "}"])
     return "\n".join(lines) + "\n"
-
-
-def fetch_url(url: str) -> str:
-    request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
-        return response.read().decode("utf-8")
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:

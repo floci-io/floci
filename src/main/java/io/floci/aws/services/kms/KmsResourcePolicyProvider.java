@@ -2,6 +2,7 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.kms.model.KmsGrant;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -11,6 +12,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 /**
  * Supplies a KMS key's key policy to IAM policy evaluation, together with the account that owns the key: the one in
@@ -24,7 +26,6 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
 
     private static final String KEY_PREFIX = "key/";
     private static final String NAMESPACE = "kms:";
-    private static final String RETIRE_GRANT = "kms:RetireGrant";
 
     private final KmsService kms;
 
@@ -53,15 +54,17 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
      */
     @Override
     public List<String> grantees(String resourceArn, String action, Map<String, List<String>> context,
-                                 JsonNode request) {
+                                 Supplier<JsonNode> request) {
         if (action == null || !action.regionMatches(true, 0, NAMESPACE, 0, NAMESPACE.length())) {
             return List.of();
         }
-        if (RETIRE_GRANT.equalsIgnoreCase(action)) {
-            return retiredGrant(resourceArn, context, request).map(KmsGrantAuthorization::retirers).orElse(List.of());
+        JsonNode body = request == null ? null : request.get();
+        if (ResourcePolicyRequirements.givenByGrant(action)) {
+            return retiredGrant(resourceArn, context, body)
+                    .map(grant -> KmsGrantAuthorization.retirers(grant, action)).orElse(List.of());
         }
         return kms.findKeyGrants(resourceArn).stream()
-                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, request))
+                .filter(grant -> KmsGrantAuthorization.allows(grant, action, context, body))
                 .map(KmsGrant::getGranteePrincipal)
                 .toList();
     }

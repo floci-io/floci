@@ -1,0 +1,34 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+      "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html",
+      "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-globaltable-streamspecification.html"
+    ],
+    "fetcher": "tools/aws/fetch_dynamodb_stream_view_type.py",
+    "retrieved": "2026-12-26",
+    "note": "What a stream allows of its view type, and what a stack update that changes it does, copied as the pages say it."
+  },
+  "edit": {
+    "page": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html",
+    "sentences": [
+      "It is not possible to edit a StreamViewType once a stream has been setup.",
+      "If you need to make changes to a stream after it has been setup, you must disable the current stream and create a new one."
+    ]
+  },
+  "templateChange": {
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-table-streamspecification.html",
+    "sentences": [
+      "When you modify the StreamViewType property, DynamoDB creates a new stream and retains the old stream's resource policy.",
+      "The old stream and its resource policy are deleted after the 24-hour retention period."
+    ]
+  },
+  "globalTableChange": {
+    "page": "https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-dynamodb-globaltable-streamspecification.html",
+    "sentences": [
+      "You can only modify this value for a AWS::DynamoDB::GlobalTable resource configured for multi-Region eventual consistency (MREC, the default) if that resource contains only one entry in Replicas.",
+      "You must specify a value for this property for a AWS::DynamoDB::GlobalTable resource configured for MREC with more than one entry in Replicas.",
+      "For Multi-Region Strong Consistency (MRSC), Streams are not required and can be changed for existing tables."
+    ]
+  }
+}

@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /** Provisions {@code AWS::Kinesis::Stream}. */
 @ApplicationScoped
 public class KinesisCfnProvisioner implements CfnResourceProvisioner {
@@ -163,10 +165,6 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             throw CfnPropertyTypes.modelValidation(
                     "#/StreamEncryption/EncryptionType: failed validation constraint for keyword [enum])");
         }
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 
     /** The stream already on file under the prior name, or null when it does not exist. */

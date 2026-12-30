@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -362,7 +363,7 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private static String sourceArn(String apiId, String path) {
-        return WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, path);
+        return EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, path);
     }
 
     private static String queueUrl(String name) {

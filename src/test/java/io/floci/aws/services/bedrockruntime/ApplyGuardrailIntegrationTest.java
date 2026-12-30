@@ -273,6 +273,17 @@ class ApplyGuardrailIntegrationTest {
         assertEquals(List.of(), piiEntities(control));
     }
 
+    @Test
+    void aPiiWhoseOnlyActionIsNoneStillBlocksTheInput() {
+        String id = withPii(GuardrailPiiEntityType.EMAIL, GuardrailSensitiveInformationAction.NONE).guardrailId();
+
+        ApplyGuardrailResponse response = apply(id, "DRAFT", GuardrailContentSource.INPUT, "Mail a@example.com now.");
+
+        assertEquals(GuardrailAction.GUARDRAIL_INTERVENED, response.action());
+        assertEquals("BLOCKED", piiEntities(response).getFirst().actionAsString());
+        assertEquals(List.of(BLOCKED_INPUT), outputs(response));
+    }
+
     /** apply-guardrail-benign-input-no-intervention, for the policies Floci evaluates */
     @Test
     void benignInputPassesAGuardrailWithEveryEvaluatedPolicy() {
@@ -494,5 +505,16 @@ class ApplyGuardrailIntegrationTest {
                 .body("{\"source\": \"INPUT\", \"content\": [{\"text\": {\"text\": \"hi\"}}]} trailing")
                 .post("/guardrail/" + id + "/version/DRAFT/apply")
                 .then().statusCode(400);
+    }
+
+    @Test
+    void aContextPiiTypeIsBilledButNeverIntervenesWithTheChecksOff() {
+        String id = withPii(GuardrailPiiEntityType.NAME, GuardrailSensitiveInformationAction.BLOCK).guardrailId();
+
+        ApplyGuardrailResponse response = apply(id, "DRAFT", GuardrailContentSource.INPUT, "I am Jane Doe.");
+
+        assertEquals(GuardrailAction.NONE, response.action());
+        assertEquals(List.of(), piiEntities(response));
+        assertEquals(1, response.usage().sensitiveInformationPolicyUnits());
     }
 }

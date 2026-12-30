@@ -22,6 +22,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -62,6 +63,7 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertNotNull(publishMessageId);
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
+        assertNull(deadLetterMessages.getFirst().getDeadLetterQueueSourceArn());
         JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetterMessages.getFirst().getBody());
         assertEquals("Notification", envelope.path("Type").asString());
         assertEquals(publishMessageId, envelope.path("MessageId").asString());

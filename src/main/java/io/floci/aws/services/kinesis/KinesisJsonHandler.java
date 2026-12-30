@@ -48,16 +48,24 @@ public class KinesisJsonHandler {
     private final KinesisService service;
     private final ObjectMapper objectMapper;
     private final long nextTokenTtlMillis;
+    private final KinesisFaults faults;
 
     @Inject
-    public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config) {
-        this(service, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis());
+    public KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, EmulatorConfig config,
+                              KinesisFaults faults) {
+        this(service, objectMapper, config.services().kinesis().listShardsNextTokenTtlMillis(), faults);
     }
 
     KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis) {
+        this(service, objectMapper, nextTokenTtlMillis, (operation, region, streamArn) -> { });
+    }
+
+    private KinesisJsonHandler(KinesisService service, ObjectMapper objectMapper, long nextTokenTtlMillis,
+                               KinesisFaults faults) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.nextTokenTtlMillis = nextTokenTtlMillis;
+        this.faults = faults;
     }
 
     /**
@@ -117,6 +125,9 @@ public class KinesisJsonHandler {
         // DryRun was read above as Kinesis's deserializer reads it, a string such as "yes" included, which the
         // modeled type check would refuse.
         KinesisRequestShapes.check(action, dryRunRead(action, request));
+        faults.check(action, region, () -> "GetRecords".equals(action)
+                ? service.streamArnOfIterator(JsonNodes.asText(request.path("ShardIterator")), region)
+                : service.streamArn(resolveStreamName(request), region));
         return operation.get();
     }
 
@@ -387,17 +398,17 @@ public class KinesisJsonHandler {
     }
 
     private Response handleDeregisterStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
-        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
+        String consumerName = JsonNodes.asText(request.path("ConsumerName"), null);
+        String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
         service.deregisterStreamConsumer(streamArn, consumerName, consumerArn, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeStreamConsumer(JsonNode request, String region) {
-        String streamArn = request.has("StreamARN") ? JsonNodes.asText(request.path("StreamARN")) : null;
-        String consumerName = request.has("ConsumerName") ? JsonNodes.asText(request.path("ConsumerName")) : null;
-        String consumerArn = request.has("ConsumerARN") ? JsonNodes.asText(request.path("ConsumerARN")) : null;
+        String streamArn = JsonNodes.asText(request.path("StreamARN"), null);
+        String consumerName = JsonNodes.asText(request.path("ConsumerName"), null);
+        String consumerArn = JsonNodes.asText(request.path("ConsumerARN"), null);
         KinesisConsumer consumer = service.describeStreamConsumer(streamArn, consumerName, consumerArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConsumerDescription", consumerToNode(consumer));

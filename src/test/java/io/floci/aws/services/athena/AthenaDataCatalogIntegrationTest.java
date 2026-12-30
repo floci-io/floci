@@ -518,7 +518,8 @@ class AthenaDataCatalogIntegrationTest {
         createCatalog(ownGlue, "GLUE", "\"catalog-id\": \"000000000000\"");
         try {
             for (String catalog : new String[] {federated, foreignGlue}) {
-                for (String read : new String[] {"ListDatabases", "ListTableMetadata", "GetTableMetadata"}) {
+                for (String read : new String[] {"ListDatabases", "GetDatabase", "ListTableMetadata",
+                        "GetTableMetadata"}) {
                     metadataRead(read, catalog)
                         .statusCode(400)
                         .body("__type", equalTo("MetadataException"));

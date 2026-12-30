@@ -4,6 +4,7 @@ import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.ManagedContext;
 
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.function.Supplier;
 
@@ -14,6 +15,16 @@ import java.util.function.Supplier;
 public final class RequestScopes {
 
     private RequestScopes() {}
+
+    /** The active request scope's {@code reads}: none outside one, or outside an API request if {@code apiRequest}. */
+    public static <T> Optional<T> inScope(Class<T> reads, boolean apiRequest) {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()
+                || apiRequest && !container.instance(RequestContext.class).get().isApiRequest()) {
+            return Optional.empty();
+        }
+        return Optional.of(container.instance(reads).get());
+    }
 
     /**
      * Account-aware storage and S3 read the account from the request context, so a worker on
@@ -72,6 +83,31 @@ public final class RequestScopes {
             } finally {
                 ctx.setAccessKeyId(accessKeyId);
                 ctx.setSessionToken(sessionToken);
+            }
+        });
+    }
+
+    /**
+     * {@link #callAs} with the credentials of the request that set the work off, for a check of what its caller may do
+     * made after the request was answered. Whatever the scope held is restored afterwards.
+     */
+    public static <T> T callAsCaller(String accountId, String region, String accessKeyId, String sessionToken,
+                              Supplier<T> body) {
+        return callAs(accountId, region, () -> {
+            ArcContainer container = Arc.container();
+            if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+                return body.get();
+            }
+            RequestContext ctx = container.instance(RequestContext.class).get();
+            String previousAccessKeyId = ctx.getAccessKeyId();
+            String previousSessionToken = ctx.getSessionToken();
+            ctx.setAccessKeyId(accessKeyId);
+            ctx.setSessionToken(sessionToken);
+            try {
+                return body.get();
+            } finally {
+                ctx.setAccessKeyId(previousAccessKeyId);
+                ctx.setSessionToken(previousSessionToken);
             }
         });
     }

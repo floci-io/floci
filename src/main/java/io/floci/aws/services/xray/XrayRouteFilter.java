@@ -29,9 +29,11 @@ public class XrayRouteFilter implements ContainerRequestFilter {
     /** The literal paths this service serves, as AWS declares them for each operation. */
     private static final Set<String> SERVED_PATHS = Set.of("/TraceSegments", "/Traces",
             "/TraceSummaries", "/ServiceGraph", "/TraceGraph", "/GetSamplingRules",
-            "/CreateSamplingRule", "/UpdateSamplingRule", "/DeleteSamplingRule",
+            "/CreateSamplingRule", "/UpdateSamplingRule", "/DeleteSamplingRule", "/Groups",
             "/SamplingTargets", "/TelemetryRecords", "/TagResource", "/UntagResource",
-            "/ListTagsForResource");
+            "/ListTagsForResource", "/CreateGroup", "/GetGroup", "/UpdateGroup", "/DeleteGroup",
+            "/EncryptionConfig", "/PutEncryptionConfig", "/PutResourcePolicy", "/ListResourcePolicies",
+            "/DeleteResourcePolicy");
 
     private static final Predicate<String> PUBLIC_PATHS = SERVED_PATHS::contains;
 

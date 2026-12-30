@@ -12,7 +12,6 @@ import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.awaitility.Awaitility;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
@@ -32,14 +31,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Types;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static io.floci.aws.services.redshift.RedshiftDataStatements.awaitDataStatement;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -56,7 +54,6 @@ class RedshiftExternalFunctionDockerNightlyIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/FunctionItRole";
     private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
-    private static final Set<String> FINAL_STATUSES = Set.of("FINISHED", "FAILED", "ABORTED");
 
     @Inject
     RedshiftService redshiftService;
@@ -289,7 +286,7 @@ class RedshiftExternalFunctionDockerNightlyIntegrationTest {
         request.put("DbUser", "admin");
         request.put("Sql", sameNow);
         String statementId = redshiftDataService.executeStatement(request, "us-east-1").get("Id").asString();
-        ObjectNode described = awaitDataStatement(statementId);
+        ObjectNode described = awaitDataStatement(redshiftDataService, statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
         ObjectNode result = redshiftDataService.getStatementResult(JSON.createObjectNode().put("Id", statementId));
         assertTrue(result.get("Records").get(0).get(0).get("booleanValue").asBoolean(), result.toString());
@@ -415,19 +412,11 @@ class RedshiftExternalFunctionDockerNightlyIntegrationTest {
         params.addObject().put("name", "b").put("value", "6");
 
         String statementId = redshiftDataService.executeStatement(request, "us-east-1").get("Id").asString();
-        ObjectNode described = awaitDataStatement(statementId);
+        ObjectNode described = awaitDataStatement(redshiftDataService, statementId);
         assertEquals("FINISHED", described.get("Status").asString(), described.toString());
 
         ObjectNode resultReq = JSON.createObjectNode().put("Id", statementId);
         ObjectNode result = redshiftDataService.getStatementResult(resultReq);
         assertEquals(20L, result.get("Records").get(0).get(0).get("longValue").asLong());
-    }
-
-    private ObjectNode awaitDataStatement(String statementId) {
-        ObjectNode describeReq = JSON.createObjectNode().put("Id", statementId);
-        return Awaitility.await().atMost(Duration.ofSeconds(30)).pollDelay(Duration.ZERO)
-                .pollInterval(Duration.ofMillis(50))
-                .until(() -> redshiftDataService.describeStatement(describeReq),
-                        status -> FINAL_STATUSES.contains(status.get("Status").asString()));
     }
 }

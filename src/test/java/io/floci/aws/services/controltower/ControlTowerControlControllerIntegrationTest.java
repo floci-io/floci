@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
@@ -44,6 +45,57 @@ class ControlTowerControlControllerIntegrationTest {
                 .then().statusCode(200).extract().path("operationIdentifier");
         post("/get-control-operation", "{\"operationIdentifier\":\"" + reset + "\"}")
                 .then().statusCode(200).body("controlOperation.operationType", equalTo("RESET_ENABLED_CONTROL"));
+    }
+
+    @Test
+    void disabledControlsAreGoneAndTheirOperationsStayListed() {
+        String target = "arn:aws:organizations::000000000000:ou/o-example/ou-example-disable1";
+        String first = "arn:aws:controltower:us-east-1::control/AWS-GR_EBS_OPTIMIZED_INSTANCE";
+        String second = "arn:aws:controltower:us-east-1::control/AWS-GR_ENCRYPTED_VOLUMES";
+        String firstPair = "{\"controlIdentifier\":\"" + first + "\",\"targetIdentifier\":\"" + target + "\"}";
+        String secondPair = "{\"controlIdentifier\":\"" + second + "\",\"targetIdentifier\":\"" + target + "\"}";
+        post("/enable-control", firstPair).then().statusCode(200);
+        String secondArn = post("/enable-control", secondPair).then().statusCode(200).extract().path("arn");
+
+        String byPair = post("/disable-control", firstPair)
+                .then().statusCode(200).extract().path("operationIdentifier");
+        String byArn = post("/disable-control", "{\"enabledControlIdentifier\":\"" + secondArn + "\"}")
+                .then().statusCode(200).extract().path("operationIdentifier");
+
+        post("/list-enabled-controls", "{\"targetIdentifier\":\"" + target + "\"}")
+                .then().statusCode(200).body("enabledControls", hasSize(0));
+        post("/disable-control", firstPair)
+                .then().statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        post("/get-control-operation", "{\"operationIdentifier\":\"" + byArn + "\"}")
+                .then().statusCode(200).body("controlOperation.operationType", equalTo("DISABLE_CONTROL"))
+                .body("controlOperation.enabledControlIdentifier", equalTo(secondArn));
+
+        String targetFilter = "\"targetIdentifiers\":[\"" + target + "\"]";
+        post("/list-control-operations", "{\"filter\":{" + targetFilter + "}}")
+                .then().statusCode(200).body("controlOperations", hasSize(4))
+                .body("controlOperations[0].startTime", notNullValue());
+        String next = post("/list-control-operations", "{\"maxResults\":1,\"filter\":{" + targetFilter
+                + ",\"controlOperationTypes\":[\"DISABLE_CONTROL\"]}}")
+                .then().statusCode(200).body("controlOperations.operationIdentifier", contains(byArn))
+                .extract().path("nextToken");
+        post("/list-control-operations", "{\"maxResults\":1,\"nextToken\":\"" + next + "\",\"filter\":{"
+                + targetFilter + ",\"controlOperationTypes\":[\"DISABLE_CONTROL\"]}}")
+                .then().statusCode(200).body("controlOperations.operationIdentifier", contains(byPair))
+                .body("nextToken", nullValue());
+    }
+
+    @Test
+    void disableAndListOperationsRejectIncompleteRequests() {
+        post("/disable-control", "{\"targetIdentifier\":\"" + TARGET + "\"}")
+                .then().statusCode(400).body("__type", containsString("ValidationException"));
+        post("/list-control-operations", "{\"filter\":{\"statuses\":[\"DONE\"]}}")
+                .then().statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value 'DONE' at 'filter.statuses' failed to "
+                        + "satisfy constraint: Member must satisfy enum value set: [SUCCEEDED, FAILED, IN_PROGRESS]"));
+        post("/list-control-operations", "{\"filter\":{\"statuses\":[\"FAILED\",\"SUCCEEDED\"]}}")
+                .then().statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value at 'filter.statuses' failed to satisfy "
+                        + "constraint: Member must have length less than or equal to 1"));
     }
 
     @Test
@@ -92,6 +144,54 @@ class ControlTowerControlControllerIntegrationTest {
     void listEnabledControlsRejectsNegativeNextToken() {
         post("/list-enabled-controls", "{\"nextToken\":\"-1\"}")
                 .then().statusCode(400).body("__type", containsString("ValidationException"));
+    }
+
+    @Test
+    void listEnabledControlsPreservesPageSizeParsingAndErrors() {
+        String target = "arn:aws:organizations::000000000000:ou/o-example/ou-page-12345678";
+        for (String control : new String[] {
+                "arn:aws:controltower:us-east-1::control/AWS-GR_EBS_OPTIMIZED_INSTANCE",
+                "arn:aws:controltower:us-east-1::control/AWS-GR_RDS_STORAGE_ENCRYPTED"}) {
+            post("/enable-control", "{\"controlIdentifier\":\"" + control
+                    + "\",\"targetIdentifier\":\"" + target + "\"}")
+                    .then().statusCode(200);
+        }
+        String body = "{\"targetIdentifier\":\"" + target + "\"";
+        post("/list-enabled-controls", body + ",\"maxResults\":1}")
+                .then().statusCode(200).body("enabledControls", hasSize(1))
+                .body("nextToken", equalTo("1"));
+        for (String suffix : new String[] {"}", ",\"maxResults\":null}", ",\"maxResults\":100}",
+                ",\"maxResults\":101}", ",\"maxResults\":200}"}) {
+            post("/list-enabled-controls", body + suffix)
+                    .then().statusCode(200).body("enabledControls", hasSize(2));
+        }
+        for (String value : new String[] {"0", "201", "\"1\""}) {
+            post("/list-enabled-controls", body + ",\"maxResults\":" + value + "}")
+                    .then().statusCode(400).body("__type", containsString("ValidationException"))
+                    .body("message", equalTo("maxResults must be between 1 and 200."));
+        }
+        post("/list-control-operations", "{\"maxResults\":101}")
+                .then().statusCode(400).body("__type", containsString("ValidationException"))
+                .body("message", equalTo("maxResults must be between 1 and 100."));
+    }
+
+    @Test
+    void listEnabledControlsUsesDocumentedDefaultPageSize() {
+        String target = "arn:aws:organizations::000000000000:ou/o-example/ou-default-12345678";
+        for (int index = 0; index < 101; index++) {
+            String control = "arn:aws:controltower:us-east-1::control/AWS-GR_PAGE_SIZE_" + index;
+            post("/enable-control", "{\"controlIdentifier\":\"" + control
+                    + "\",\"targetIdentifier\":\"" + target + "\"}")
+                    .then().statusCode(200);
+        }
+
+        post("/list-enabled-controls", "{\"targetIdentifier\":\"" + target + "\"}")
+                .then().statusCode(200).body("enabledControls", hasSize(100))
+                .body("nextToken", equalTo("100"));
+        post("/list-enabled-controls", "{\"targetIdentifier\":\"" + target
+                + "\",\"maxResults\":200}")
+                .then().statusCode(200).body("enabledControls", hasSize(101))
+                .body("nextToken", nullValue());
     }
 
     @Test

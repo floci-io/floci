@@ -23,7 +23,7 @@ import static org.hamcrest.Matchers.containsString;
 /**
  * A condition on {@code aws:ResourceTag} reads the tags MemoryDB keeps on a user, a type the request-resources table
  * gives resource-tag keys: a caller allowed {@code memorydb:DeleteUser} only on users tagged {@code team=blue} deletes
- * the blue user and is refused the red one.
+ * the blue user and is refused the red one. A parameter group is decided the same way.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -60,6 +60,36 @@ class MemoryDbResourceTagIamIntegrationTest {
                 .body(containsString("AccessDenied"))
                 .body(containsString("not authorized to perform: memorydb:DeleteUser"));
         memorydb("DeleteUser", "{\"UserName\":\"" + blue + "\"}", signed).statusCode(200);
+    }
+
+    @Test
+    void aParameterGroupIsCheckedWithItsTags() {
+        String admin = auth(ACCOUNT, REGION, "memorydb");
+        String blue = parameterGroup(admin, "blue");
+        String red = parameterGroup(admin, "red");
+        String name = "tags-" + suffix();
+        String iam = auth(ACCOUNT, REGION, "iam");
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), iam, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), iam, name, "blue", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"memorydb:DescribeParameters",
+                "Resource":"arn:aws:memorydb:*:*:parametergroup/*",
+                "Condition":{"StringEquals":{"aws:ResourceTag/team":"blue"}}}]}""");
+        String signed = auth(caller.accessKeyId(), REGION, "memorydb");
+
+        memorydb("DescribeParameters", "{\"ParameterGroupName\":\"" + red + "\"}", signed).statusCode(400)
+                .body(containsString("AccessDenied"));
+        memorydb("DescribeParameters", "{\"ParameterGroupName\":\"" + blue + "\"}", signed).statusCode(200);
+    }
+
+    private String parameterGroup(String authorization, String team) {
+        String name = team + "-" + suffix();
+        memorydb("CreateParameterGroup", """
+                {"ParameterGroupName":"%s","Family":"memorydb_valkey7","Tags":[{"Key":"team","Value":"%s"}]}"""
+                .formatted(name, team), authorization).statusCode(200);
+        cleanup.register(() -> given().port(endpoint.getPort()).contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AmazonMemoryDB.DeleteParameterGroup").header("Authorization", authorization)
+                .body("{\"ParameterGroupName\":\"" + name + "\"}").when().post("/"));
+        return name;
     }
 
     private String user(String authorization, String team) {

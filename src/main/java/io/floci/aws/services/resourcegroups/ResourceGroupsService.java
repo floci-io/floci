@@ -44,6 +44,8 @@ public class ResourceGroupsService implements Resettable {
     private static final String GENERIC_TYPE = "AWS::ResourceGroups::Generic";
     private static final String TAG_QUERY_TYPE = "TAG_FILTERS_1_0";
     private static final String ALL_SUPPORTED = "AWS::AllSupported";
+    private static final String MEMBERSHIP_FAILURE = "ResourceGroupsValidationException";
+    private static final int MAX_TAGS = 50;
     private static final JsonMapper QUERY_MAPPER = JacksonConfig.jsonMapper();
     static final int MAX_PAGES = 256;
     static final long PAGE_IDLE_MILLIS = 15 * 60 * 1000L;
@@ -54,8 +56,11 @@ public class ResourceGroupsService implements Resettable {
     private final BiFunction<String, List<TagFilter>, List<String>> taggedResources;
     private final Map<String, Page> pages = new LinkedHashMap<>();
 
-    private record Page(String groupArn, String generation, List<String> filter,
+    /** What is left of a listing: {@code owner} is the ARN of the group listed, or the scope of a search. */
+    private record Page(String owner, String generation, List<String> filter,
                         List<String> remaining, long lastRead) {}
+
+    private record Slice(List<String> arns, String nextToken) {}
 
     private record TagQuery(List<String> resourceTypes, List<TagFilter> tagFilters) {}
 
@@ -91,9 +96,7 @@ public class ResourceGroupsService implements Resettable {
         }
         Map<String, String> resourceQuery = queried ? resourceQuery(request.get("ResourceQuery")) : null;
         List<Map<String, Object>> configuration = queried ? List.of() : configuration(request.get("Configuration"));
-        if (request.hasNonNull("Criticality") || request.hasNonNull("Owner") || request.hasNonNull("DisplayName")) {
-            throw bad("Unsupported parameter for this operation");
-        }
+        refuseApplicationMembers(request);
         String description = text(request, "Description", false);
         Map<String, String> tags = tags(request.get("Tags"));
         String key = key(region, name);
@@ -114,10 +117,104 @@ public class ResourceGroupsService implements Resettable {
 
     public synchronized ResourceGroup query(String region, String account, JsonNode request) {
         ResourceGroupsRequestShapes.check("GetGroupQuery", request);
-        ResourceGroup group = selected(region, account, request);
+        return requireQueried(selected(region, account, request));
+    }
+
+    private static ResourceGroup requireQueried(ResourceGroup group) {
         if (group.resourceQuery() == null) {
             throw bad("The group is not defined by a resource query.");
         }
+        return group;
+    }
+
+    /** Replaces the description; a request without one changes nothing. */
+    public synchronized ResourceGroup update(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("UpdateGroup", request);
+        ResourceGroup group = selected(region, account, request);
+        refuseApplicationMembers(request);
+        String description = text(request, "Description", false);
+        return description == null ? group : store(region, account, group.withDescription(description));
+    }
+
+    public synchronized ResourceGroup updateQuery(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("UpdateGroupQuery", request);
+        ResourceGroup group = requireQueried(selected(region, account, request));
+        return store(region, account, group.withResourceQuery(resourceQuery(request.get("ResourceQuery")),
+                UUID.randomUUID().toString()));
+    }
+
+    public synchronized ResourceGroup configured(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("GetGroupConfiguration", request);
+        return requireConfigured(selected(region, account, request));
+    }
+
+    public synchronized void putConfiguration(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("PutGroupConfiguration", request);
+        ResourceGroup group = requireConfigured(selected(region, account, request));
+        store(region, account, group.withConfiguration(configuration(request.get("Configuration"))));
+    }
+
+    private static ResourceGroup requireConfigured(ResourceGroup group) {
+        if (group.resourceQuery() != null) {
+            throw bad("The group is defined by a resource query and has no service configuration.");
+        }
+        return group;
+    }
+
+    /** The tags of the group {@code request} names by its ARN. */
+    public synchronized Map<String, String> groupTags(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("GetTags", request);
+        return tagged(region, account, request).tags();
+    }
+
+    /** Adds the request's tags, replacing the value of a key the group already has, and returns the added ones. */
+    public synchronized Map<String, String> tag(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("Tag", request);
+        ResourceGroup group = tagged(region, account, request);
+        Map<String, String> added = tags(request.get("Tags"));
+        Map<String, String> merged = new LinkedHashMap<>(group.tags());
+        merged.putAll(added);
+        if (merged.size() > MAX_TAGS) {
+            throw bad("A resource group can have at most " + MAX_TAGS + " tags.");
+        }
+        store(region, account, group.withTags(merged));
+        return added;
+    }
+
+    /** Removes the tags with the request's keys and returns those keys. */
+    public synchronized List<String> untag(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("Untag", request);
+        ResourceGroup group = tagged(region, account, request);
+        List<String> keys = strings(request.get("Keys"), "Keys");
+        Map<String, String> remaining = new LinkedHashMap<>(group.tags());
+        keys.forEach(remaining::remove);
+        store(region, account, group.withTags(remaining));
+        return keys;
+    }
+
+    private ResourceGroup tagged(String region, String account, JsonNode request) {
+        return selected(region, account, JsonNodeFactory.instance.objectNode().set("Group", request.get("Arn")));
+    }
+
+    /**
+     * Turns group lifecycle events off, which they always are here. AWS closed the feature to accounts that had not
+     * used it, so turning it on is refused.
+     */
+    public void updateAccountSettings(JsonNode request) {
+        ResourceGroupsRequestShapes.check("UpdateAccountSettings", request);
+        if ("ACTIVE".equals(text(request, "GroupLifecycleEventsDesiredStatus", false))) {
+            throw bad("Group lifecycle events are no longer open to new customers.");
+        }
+    }
+
+    private static void refuseApplicationMembers(JsonNode request) {
+        if (request.hasNonNull("Criticality") || request.hasNonNull("Owner") || request.hasNonNull("DisplayName")) {
+            throw bad("Unsupported parameter for this operation");
+        }
+    }
+
+    private ResourceGroup store(String region, String account, ResourceGroup group) {
+        groups.putForAccount(account, key(region, group.name()), group);
         return group;
     }
 
@@ -217,12 +314,14 @@ public class ResourceGroupsService implements Resettable {
         return group;
     }
 
-    public synchronized Map<String, Object> add(String region, String account, JsonNode request) {
-        ResourceGroupsRequestShapes.check("GroupResources", request);
-        ResourceGroup group = selected(region, account, request);
+    private static void requireMembership(ResourceGroup group) {
         if (group.resourceQuery() != null) {
-            throw bad("Resources cannot be added to a group that is defined by a resource query.");
+            throw bad("Resources cannot be added to or removed from a group that is defined by a resource query.");
         }
+    }
+
+    /** The distinct ARNs of a request that adds or removes members, in its order. */
+    private static Set<String> resourceArns(JsonNode request) {
         JsonNode resources = request.get("ResourceArns");
         if (resources == null || !resources.isArray() || resources.isEmpty() || resources.size() > 10) {
             throw bad("ResourceArns must contain one to ten resource ARNs.");
@@ -235,6 +334,14 @@ public class ResourceGroupsService implements Resettable {
             }
             requested.add(JsonNodes.asText(resource));
         }
+        return requested;
+    }
+
+    public synchronized Map<String, Object> add(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("GroupResources", request);
+        ResourceGroup group = selected(region, account, request);
+        requireMembership(group);
+        Set<String> requested = resourceArns(request);
         List<String> succeeded = new ArrayList<>();
         List<Map<String, String>> failed = new ArrayList<>();
         for (String resource : requested) {
@@ -249,7 +356,27 @@ public class ResourceGroupsService implements Resettable {
         // Validate every lookup before changing the stored group, including unexpected backend failures.
         Set<String> members = new LinkedHashSet<>(group.members());
         members.addAll(succeeded);
-        groups.putForAccount(account, key(region, group.name()), group.withMembers(new ArrayList<>(members)));
+        store(region, account, group.withMembers(new ArrayList<>(members)));
+        return Map.of("Succeeded", succeeded, "Failed", failed, "Pending", List.of());
+    }
+
+    /** Removes members from a group GroupResources fills; a resource that is not a member is reported as failed. */
+    public synchronized Map<String, Object> remove(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("UngroupResources", request);
+        ResourceGroup group = selected(region, account, request);
+        requireMembership(group);
+        Set<String> members = new LinkedHashSet<>(group.members());
+        List<String> succeeded = new ArrayList<>();
+        List<Map<String, String>> failed = new ArrayList<>();
+        for (String resource : resourceArns(request)) {
+            if (members.remove(resource)) {
+                succeeded.add(resource);
+            } else {
+                failed.add(Map.of("ResourceArn", resource, "ErrorCode", MEMBERSHIP_FAILURE,
+                        "ErrorMessage", "The resource is not a member of the group."));
+            }
+        }
+        store(region, account, group.withMembers(new ArrayList<>(members)));
         return Map.of("Succeeded", succeeded, "Failed", failed, "Pending", List.of());
     }
 
@@ -264,7 +391,7 @@ public class ResourceGroupsService implements Resettable {
         }
         if (!arn.accountId().equals(account)
                 || !arn.resource().matches("capacity-reservation/cr-[0-9a-f]{17}")) {
-            return "ResourceGroupsValidationException";
+            return MEMBERSHIP_FAILURE;
         }
         List<CapacityReservation> found;
         try {
@@ -272,7 +399,7 @@ public class ResourceGroupsService implements Resettable {
                     List.of(arn.resource().substring("capacity-reservation/".length())), Map.of());
         } catch (AwsException error) {
             if ("InvalidCapacityReservationId.NotFound".equals(error.getErrorCode())) {
-                return "ResourceGroupsValidationException";
+                return MEMBERSHIP_FAILURE;
             }
             throw error;
         }
@@ -280,7 +407,7 @@ public class ResourceGroupsService implements Resettable {
                 || !account.equals(found.getFirst().getOwnerId())) {
             throw new AwsException("InternalServerErrorException", "Reservation lookup returned an inconsistent identity.", 500);
         }
-        return "active".equals(found.getFirst().getState()) ? null : "ResourceGroupsValidationException";
+        return "active".equals(found.getFirst().getState()) ? null : MEMBERSHIP_FAILURE;
     }
 
     public Map<String, Object> list(String region, String account, JsonNode request) {
@@ -294,8 +421,47 @@ public class ResourceGroupsService implements Resettable {
         }
     }
 
+    /** The resources a query matches, as a group defined by that query would list them. */
+    public Map<String, Object> search(String region, String account, JsonNode request) {
+        ResourceGroupsRequestShapes.check("SearchResources", request);
+        Map<String, String> query = resourceQuery(request.get("ResourceQuery"));
+        List<String> matching = taggedResources.apply(region, tagQuery(query.get("Query")).tagFilters());
+        Slice slice;
+        synchronized (this) {
+            slice = slice("search/" + account + "/" + region, "", List.copyOf(query.values()), matching, request);
+        }
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("ResourceIdentifiers", identifiers(slice.arns(), true));
+        response.put("QueryErrors", List.of());
+        if (slice.nextToken() != null) {
+            response.put("NextToken", slice.nextToken());
+        }
+        return response;
+    }
+
     private Map<String, Object> page(ResourceGroup group, List<String> members, JsonNode request) {
         boolean queried = group.resourceQuery() != null;
+        List<String> filter = queried ? queryFilter(request.get("Filters")) : filter(request.get("Filters"));
+        Slice slice = slice(group.arn(), group.generation(), filter, members, request);
+        List<Map<String, String>> identifiers = identifiers(slice.arns(), queried);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("ResourceIdentifiers", identifiers);
+        response.put("Resources", identifiers.stream().map(identifier -> Map.of("Identifier", identifier)).toList());
+        if (slice.nextToken() != null) {
+            response.put("NextToken", slice.nextToken());
+        }
+        return response;
+    }
+
+    // Floci has no table from an ARN to its CloudFormation type, so a queried resource is named by its ARN alone.
+    private static List<Map<String, String>> identifiers(List<String> arns, boolean queried) {
+        return arns.stream().map(arn -> queried ? Map.of("ResourceArn", arn)
+                : Map.of("ResourceArn", arn, "ResourceType", RESOURCE_TYPE)).toList();
+    }
+
+    /** The page of {@code members} the request asks for; the caller holds this service's monitor. */
+    private Slice slice(String owner, String generation, List<String> filter, List<String> members,
+                        JsonNode request) {
         int maximum = 50;
         if (request.has("MaxResults")) {
             JsonNode value = request.get("MaxResults");
@@ -304,7 +470,6 @@ public class ResourceGroupsService implements Resettable {
             }
             maximum = JsonNodes.intValue(value);
         }
-        List<String> filter = queried ? queryFilter(request.get("Filters")) : filter(request.get("Filters"));
         String token = text(request, "NextToken", false);
         if (token != null) {
             requireBase64Token(token);
@@ -316,33 +481,26 @@ public class ResourceGroupsService implements Resettable {
             selected = members;
         } else {
             Page page = pages.get(token);
-            if (page == null || !page.groupArn().equals(group.arn())
-                    || !page.generation().equals(group.generation()) || !page.filter().equals(filter)) {
-                throw bad("NextToken does not match this group and filter, or has expired.");
+            if (page == null || !page.owner().equals(owner)
+                    || !page.generation().equals(generation) || !page.filter().equals(filter)) {
+                throw bad("NextToken does not match this listing, or has expired.");
             }
             pages.remove(token);
-            pages.put(token, new Page(page.groupArn(), page.generation(), page.filter(), page.remaining(), now));
+            pages.put(token, new Page(page.owner(), page.generation(), page.filter(), page.remaining(), now));
             Set<String> current = new HashSet<>(members);
             selected = page.remaining().stream().filter(current::contains).toList();
         }
-        // Floci has no table from an ARN to its CloudFormation type, so a queried member is named by its ARN alone.
-        List<Map<String, String>> identifiers = selected.stream().limit(maximum)
-                .map(arn -> queried ? Map.of("ResourceArn", arn)
-                        : Map.of("ResourceArn", arn, "ResourceType", RESOURCE_TYPE)).toList();
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("ResourceIdentifiers", identifiers);
-        response.put("Resources", identifiers.stream().map(identifier -> Map.of("Identifier", identifier)).toList());
-        if (selected.size() > maximum) {
-            if (pages.size() >= MAX_PAGES) {
-                pages.remove(pages.keySet().iterator().next());
-            }
-            String next = Base64.getEncoder().encodeToString(
-                    UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII));
-            pages.put(next, new Page(group.arn(), group.generation(), filter,
-                    List.copyOf(selected.subList(maximum, selected.size())), now));
-            response.put("NextToken", next);
+        if (selected.size() <= maximum) {
+            return new Slice(selected, null);
         }
-        return response;
+        if (pages.size() >= MAX_PAGES) {
+            pages.remove(pages.keySet().iterator().next());
+        }
+        String next = Base64.getEncoder().encodeToString(
+                UUID.randomUUID().toString().getBytes(StandardCharsets.US_ASCII));
+        pages.put(next, new Page(owner, generation, filter,
+                List.copyOf(selected.subList(maximum, selected.size())), now));
+        return new Slice(selected.subList(0, maximum), next);
     }
 
     private ResourceGroup selected(String region, String account, JsonNode request) {
@@ -498,8 +656,8 @@ public class ResourceGroupsService implements Resettable {
         if (tags == null || tags.isNull()) {
             return result;
         }
-        if (!tags.isObject() || tags.size() > 50) {
-            throw bad("Tags must be an object containing at most 50 entries.");
+        if (!tags.isObject() || tags.size() > MAX_TAGS) {
+            throw bad("Tags must be an object containing at most " + MAX_TAGS + " entries.");
         }
         tags.properties().iterator().forEachRemaining(entry -> {
             result.put(entry.getKey(), JsonNodes.asText(entry.getValue()));

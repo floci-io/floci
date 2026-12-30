@@ -45,8 +45,8 @@ class ElasticBeanstalkIntegrationTest {
                 .body("CreateApplicationResponse.CreateApplicationResult.Application.ApplicationName", equalTo(APP))
                 .body("CreateApplicationResponse.CreateApplicationResult.Application.ApplicationArn",
                         equalTo("arn:aws:elasticbeanstalk:us-east-1:000000000000:application/" + APP))
-                .body("CreateApplicationResponse.CreateApplicationResult.Application.ConfigurationTemplates.member",
-                        equalTo("default"));
+                .body("CreateApplicationResponse.CreateApplicationResult.Application.ConfigurationTemplates",
+                        equalTo(""));
     }
 
     @Test

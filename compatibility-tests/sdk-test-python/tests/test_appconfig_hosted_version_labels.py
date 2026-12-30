@@ -17,9 +17,17 @@ def hosted_profile(aws_config, client_config, unique_name):
             try:
                 yield client, {"ApplicationId": app, "ConfigurationProfileId": profile}
             finally:
-                client.delete_configuration_profile(ApplicationId=app, ConfigurationProfileId=profile)
+                delete_profile(client, {"ApplicationId": app, "ConfigurationProfileId": profile})
         finally:
             client.delete_application(ApplicationId=app)
+
+
+def delete_profile(client, profile):
+    """Deletes the profile after its versions, since AppConfig keeps a profile that still has one."""
+    for page in client.get_paginator("list_hosted_configuration_versions").paginate(**profile):
+        for version in page["Items"]:
+            client.delete_hosted_configuration_version(**profile, VersionNumber=version["VersionNumber"])
+    client.delete_configuration_profile(**profile)
 
 
 def create_version(client, profile, **options):
@@ -53,7 +61,7 @@ def test_label_headers_and_profile_uniqueness(hosted_profile):
     try:
         assert create_version(client, other_profile, VersionLabel=label)["VersionLabel"] == label
     finally:
-        client.delete_configuration_profile(**other_profile)
+        delete_profile(client, other_profile)
 
 
 def test_retry_with_stale_latest_version_and_same_label(hosted_profile):

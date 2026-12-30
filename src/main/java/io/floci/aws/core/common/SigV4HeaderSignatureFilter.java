@@ -86,6 +86,11 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  * S3 origin's OAC {@code no-override} reads take their principal from it.
  * Everything else is verified here, S3 Control included, whatever service its scope names.
  *
+ * <p>A signing key holds for one service, so a scope that names another service than the one the
+ * request goes to is refused, in either placement. The names a service may be signed under are
+ * {@link ResolvedServiceCatalog#signingNames}. A request with no single receiver, such as one on
+ * the shared tag routes, is not compared.
+ *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
  * through: whether a caller may act is IAM enforcement's decision. A nonblank Authorization
  * header takes precedence over query credentials. Query signatures expire at X-Amz-Expires;
@@ -143,6 +148,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     private final MemoizedSupplier<EmulatorConfig> config;
     private final IamService iamService;
     private final ResolvedServiceCatalog catalog;
+    private final AwsQueryServiceResolver queryServiceResolver;
     private final CurrentVertxRequest currentVertxRequest;
 
     @Context
@@ -151,10 +157,12 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     @Inject
     public SigV4HeaderSignatureFilter(jakarta.inject.Provider<EmulatorConfig> configProvider,
                                       IamService iamService, ResolvedServiceCatalog catalog,
+                                      AwsQueryServiceResolver queryServiceResolver,
                                       CurrentVertxRequest currentVertxRequest) {
         this.config = new MemoizedSupplier<>(configProvider::get);
         this.iamService = iamService;
         this.catalog = catalog;
+        this.queryServiceResolver = queryServiceResolver;
         this.currentVertxRequest = currentVertxRequest;
     }
 
@@ -180,7 +188,11 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 incompleteSignature(ctx, resource, "Presigned request requires X-Amz-Algorithm=AWS4-HMAC-SHA256.");
                 return;
             }
-            signed = new SigV4AuthorizationHeader(query.getFirst("X-Amz-Credential"),
+            String credential = query.getFirst("X-Amz-Credential");
+            // What the account and IAM enforcement read the credential from.
+            String credentialText = IamEnforcementFilter.requestAuthorization(null, query);
+            signed = new SigV4AuthorizationHeader(credentialText != null
+                    && SigV4AuthorizationHeader.namesOnly(credentialText, credential) ? credential : null,
                     query.getFirst("X-Amz-SignedHeaders"), query.getFirst("X-Amz-Signature"), false);
         } else {
             if (authorization != null && authorization.trim().startsWith(SigV4aSignature.ALGORITHM + " ")) {
@@ -225,7 +237,6 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             }
         }
         String token = ctx.getHeaderString("X-Amz-Security-Token");
-        ServiceDescriptor queryService = null;
         if (presigned) {
             if (token == null) {
                 token = RequestBodyReader.formField(ctx, "X-Amz-Security-Token");
@@ -233,7 +244,6 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                     token = query.getFirst("X-Amz-Security-Token");
                 }
             }
-            queryService = queryService(ctx, resource);
         }
         Optional<String> secretKey = resolveSecretKey(scope.accessKeyId(), token);
         if (secretKey.isEmpty()) {
@@ -275,13 +285,14 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
 
-        if (queryService != null && !queryService.credentialScopes().contains(scope.service())) {
-            // Multiple accepted scopes can include endpoint aliases, not canonical signing names.
-            String expectedService = queryService.credentialScopes().size() == 1
-                    ? queryService.credentialScopes().iterator().next() : null;
-            signatureDoesNotMatch(ctx, resource, expectedService == null
-                    ? "Credential should be scoped to the service receiving the request."
-                    : "Credential should be scoped to correct service: '" + expectedService + "'");
+        ServiceDescriptor receiver = !presigned && leftToAnotherCheck(ctx, resource, scope.service())
+                ? null : receivingService(ctx, resource, authorization);
+        Set<String> signingNames = receiver == null ? Set.of() : catalog.signingNames(receiver);
+        if (receiver != null && !signingNames.contains(scope.service())) {
+            // Multiple accepted names can include endpoint aliases, not canonical signing names.
+            signatureDoesNotMatch(ctx, resource, signingNames.size() == 1
+                    ? "Credential should be scoped to correct service: '" + signingNames.iterator().next() + "'"
+                    : "Credential should be scoped to the service receiving the request.");
             return;
         }
 
@@ -327,21 +338,43 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
                 amzDate, scope, secretKey, signature);
     }
 
-    private ServiceDescriptor queryService(ContainerRequestContext ctx, Class<?> resource) {
-        ServiceDescriptor descriptor;
+    /**
+     * Whether the service a header-signed request names is not this filter's to compare with its receiver. A viewer
+     * of a CloudFront distribution signs for the origin the request goes on to. A REST request signed for a service
+     * Floci does not serve, or for one that models the path of the other service's route it matched, is answered by
+     * {@link AwsProtocolClaimFilter} and {@link AwsRestRouteScopeFilter}, or served when the setting they read says so.
+     */
+    private boolean leftToAnotherCheck(ContainerRequestContext ctx, Class<?> resource, String signedFor) {
+        if (resource == CloudFrontServingController.class) {
+            return true;
+        }
+        return ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.protocol() == WireProtocol.REST
+                && (catalog.byCredentialScope(signedFor).isEmpty()
+                        || AwsRestRouteScopeFilter.collides(resource, ctx, signedFor));
+    }
+
+    /**
+     * The service the request goes to: a JSON or CBOR request's from its claim, a REST request's from the matched
+     * resource. A Query request names its service by host on AWS, which Floci's one endpoint cannot tell, so
+     * {@link AwsQueryServiceResolver} sends a header-signed one to the Query service it is signed for, and that
+     * service answers an action it lacks. A presigned one's is read from its action and version alone. Null where
+     * the request names no single one: a Query action no service defines, a target Floci does not know, or a
+     * resource that belongs to no service or to several, as the shared tag routes do.
+     */
+    private ServiceDescriptor receivingService(ContainerRequestContext ctx, Class<?> resource, String authorization) {
         if (resource == AwsQueryController.class) {
             String action = AwsQueryServiceResolver.action(RequestBodyReader.formField(ctx, "Action"),
                     RequestBodyReader.formField(ctx, "Operation"));
-            String target = action == null ? null
-                    : AwsQueryController.inferServiceFromAction(action, RequestBodyReader.formField(ctx, "Version"));
-            descriptor = target == null ? null : catalog.byExternalKey(target).orElse(null);
-        } else if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
-                && claim.service() != null) {
-            descriptor = claim.service();
-        } else {
-            descriptor = resource == null ? null : catalog.byResourceClass(resource).orElse(null);
+            return action == null || !AwsQueryController.definesAction(action) ? null
+                    : catalog.byExternalKey(queryServiceResolver.resolve(authorization, action,
+                            RequestBodyReader.formField(ctx, "Version"))).orElse(null);
         }
-        return descriptor;
+        if (ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                && claim.service() != null) {
+            return claim.service();
+        }
+        return resource == null ? null : catalog.byResourceClass(resource).orElse(null);
     }
 
     private static Instant parseAmzDate(String value) {

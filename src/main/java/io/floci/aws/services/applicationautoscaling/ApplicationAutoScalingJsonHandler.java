@@ -19,6 +19,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.MapperFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -45,11 +46,14 @@ public class ApplicationAutoScalingJsonHandler {
 
     private final ApplicationAutoScalingService service;
     private final ObjectMapper objectMapper;
+    /** Refuses a string where the API has a number, which a template may give. */
+    private final ObjectMapper strictMapper;
 
     @Inject
     public ApplicationAutoScalingJsonHandler(ApplicationAutoScalingService service, ObjectMapper objectMapper) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.strictMapper = objectMapper.rebuild().disable(MapperFeature.ALLOW_COERCION_OF_SCALARS).build();
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -63,6 +67,7 @@ public class ApplicationAutoScalingJsonHandler {
             case "PutScalingPolicy" -> handlePutScalingPolicy(request, region);
             case "DescribeScalingPolicies" -> handleDescribeScalingPolicies(request, region);
             case "DeleteScalingPolicy" -> handleDeleteScalingPolicy(request, region);
+            case "GetPredictiveScalingForecast" -> handleGetPredictiveScalingForecast(request, region);
             case "DescribeScalingActivities" -> handleDescribeScalingActivities(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
             case "TagResource" -> handleTagResource(request, region);
@@ -239,6 +244,8 @@ public class ApplicationAutoScalingJsonHandler {
                 text(request, "ScalableDimension"),
                 parseTargetTracking(request.path("TargetTrackingScalingPolicyConfiguration")),
                 parseStepScaling(request.path("StepScalingPolicyConfiguration")),
+                ScalingConfigurationParser.parsePredictiveScaling(
+                        request.path("PredictiveScalingPolicyConfiguration"), strictMapper),
                 region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -275,6 +282,33 @@ public class ApplicationAutoScalingJsonHandler {
                 text(request, "ScalableDimension"),
                 region);
         return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleGetPredictiveScalingForecast(JsonNode request, String region) {
+        Instant now = Instant.now();
+        PredictiveScalingForecaster.Forecast forecast = service.predictiveScalingForecast(
+                text(request, "PolicyName"),
+                text(request, "ServiceNamespace"),
+                text(request, "ResourceId"),
+                text(request, "ScalableDimension"),
+                epochSeconds(request, "StartTime"),
+                epochSeconds(request, "EndTime"),
+                region, now);
+
+        ObjectNode response = objectMapper.createObjectNode();
+        ObjectNode load = response.putArray("LoadForecast").addObject();
+        putSeries(load, forecast.timestamps(), forecast.load());
+        load.set("MetricSpecification", objectMapper.valueToTree(forecast.specification()));
+        putSeries(response.putObject("CapacityForecast"), forecast.timestamps(), forecast.capacity());
+        response.put("UpdateTime", now.toEpochMilli() / 1000.0);
+        return Response.ok(response).build();
+    }
+
+    private static void putSeries(ObjectNode node, List<Instant> timestamps, List<Double> values) {
+        ArrayNode times = node.putArray("Timestamps");
+        timestamps.forEach(timestamp -> times.add(timestamp.getEpochSecond()));
+        ArrayNode numbers = node.putArray("Values");
+        values.forEach(numbers::add);
     }
 
     private Response handleDescribeScalingActivities(JsonNode request, String region) {
@@ -350,6 +384,10 @@ public class ApplicationAutoScalingJsonHandler {
         }
         if (p.getStepScalingConfiguration() != null) {
             node.set("StepScalingPolicyConfiguration", stepScalingJson(p.getStepScalingConfiguration()));
+        }
+        if (p.getPredictiveScalingConfiguration() != null) {
+            node.set("PredictiveScalingPolicyConfiguration",
+                    objectMapper.valueToTree(p.getPredictiveScalingConfiguration()));
         }
         return node;
     }

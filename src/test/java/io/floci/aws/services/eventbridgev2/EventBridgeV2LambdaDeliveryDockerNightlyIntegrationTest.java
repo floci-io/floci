@@ -3,13 +3,12 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
@@ -77,10 +76,8 @@ class EventBridgeV2LambdaDeliveryDockerNightlyIntegrationTest {
              CloudWatchLogsClient logs = AwsTestClients.create(CloudWatchLogsClient.builder(), ACCOUNT,
                      Region.US_EAST_1);
              SqsClient sqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1)) {
-            String functionArn = lambda.createFunction(request -> request.functionName(function)
-                    .runtime(Runtime.NODEJS20_X).handler("index.handler").role(ROLE).timeout(10)
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(HANDLER)))))
-                    .functionArn();
+            String functionArn = LambdaFunctionFixtures.createNodeJsFunction(lambda, function, ROLE, HANDLER,
+                    request -> request.runtime(Runtime.NODEJS20_X).timeout(10));
             String version = lambda.publishVersion(request -> request.functionName(function)).version();
             lambda.createAlias(request -> request.functionName(function).name("live").functionVersion(version));
             String bus = events.createEventBus(request -> request.name("v2-lambda-" + suffix)).eventBusArn();

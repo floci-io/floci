@@ -21,6 +21,9 @@ Floci emulates Amazon MSK by orchestrating **Redpanda** containers. This provide
 | `BatchAssociateScramSecret` | Associate secret SCRAM credential with cluster |
 | `ListScramSecrets` | List the secret ARNs associated with a cluster |
 | `BatchDisassociateScramSecret` | Remove secret SCRAM credential associated with cluster |
+| `PutClusterPolicy` | Attach or replace the cluster's resource policy |
+| `GetClusterPolicy` | Get the cluster's policy and its version |
+| `DeleteClusterPolicy` | Remove the cluster's policy |
 | `CreateConfiguration` | Create a broker configuration (`server.properties`) |
 | `ListConfigurations` | List all configurations |
 | `DescribeConfiguration` | Get configuration metadata and latest revision |
@@ -54,8 +57,8 @@ When `mock` is set to `false` (default), Floci uses the Docker API to start a Re
     - Floci on the host: the broker has the same two listeners. `host` (9093) is published on a host port from the `kafka-host-port` range and advertised as `localhost:<port>` (or the address Docker publishes ports on, when that is one specific address), which `GetBootstrapBrokers` returns. `internal` (9092) advertises `<container-name>:9092` for sibling containers, such as an Amazon Managed Service for Prometheus scraper's managed Kafka exporter. Docker's default bridge resolves no container names, so a container there reaches it through a hosts entry, and the broker resolves its own name, so `rpk` in its container works.
     - Floci in a container: the broker has two listeners. `internal` (9092) advertises `<container-name>:9092` for containers on the same Docker network. `host` (9093) is published on a host port from the `kafka-host-port` range and advertised as `<bootstrap-hostname or localhost>:<port>` for clients on the Docker host. `GetBootstrapBrokers` returns `<container-name>:9092`, the address the internal listener advertises, so a client gets a hostname as it does from AWS rather than a container IP. When `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` is set, it returns both listeners, `<container-name>:9092,<hostname>:<port>`: a client connects through whichever entry it can reach, and the broker then advertises that listener's address. The two entries are two listeners on the same broker, not two brokers.
 - **Persistence**: Each cluster gets a named Docker volume (`floci-aws-msk-{volumeId}`). In memory mode the volume is removed on cluster delete; in persistent modes it is retained unless `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
-- **First create**: when the broker image, or the node exporter image of a cluster with open monitoring, is not on the Docker host yet, `CreateCluster` answers at once and Floci downloads it in the background. The cluster is `CREATING` meanwhile, and `FAILED` if the broker image cannot be downloaded.
-- **Restarts**: with persistent storage, each cluster's broker comes back when Floci starts again, on the volume it kept, so its topics and records are still there. The cluster reports `REBOOTING_BROKER` until the broker answers, then `ACTIVE`. The broker may get another host port, so read the address from `GetBootstrapBrokers` again. A cluster whose broker does not start is `FAILED`, and Floci tries it again at the next start.
+- **First create**: when the broker image, or the node exporter image of a cluster with open monitoring, is not on the Docker host yet, `CreateCluster` answers at once and Floci downloads it in the background. The cluster is `CREATING` meanwhile, and `FAILED` if the broker image cannot be downloaded. Until a broker address is available, `GetBootstrapBrokers` returns HTTP 400 (`BadRequestException`) with the cluster state. Once the address is available, the call succeeds even if the cluster is still `CREATING`.
+- **Restarts**: with persistent storage, each cluster's broker comes back when Floci starts again, on the volume it kept, so its topics and records are still there. The cluster reports `REBOOTING_BROKER` until the broker answers, then `ACTIVE`. The broker may get another host port, so read the address from `GetBootstrapBrokers` again. If the broker does not start, the cluster enters `FAILED`. In this state, `GetBootstrapBrokers` returns HTTP 400 (`BadRequestException`) even if the cluster still has its previous address. Floci tries to start the broker again at the next start.
 - **Readiness**: The cluster state transitions to `ACTIVE` once the Redpanda `/ready` endpoint is reachable.
 
 ## Cluster metadata
@@ -150,6 +153,41 @@ whose deletion was scheduled causes reconciliation to recreate its broker user u
 current credentials, without requiring reassociation. Permanently deleted secrets cannot
 be restored; creating a secret with the same name produces a different ARN and requires
 a new association.
+
+### Cluster policy
+
+`PutClusterPolicy` keeps the cluster's resource policy and answers a new `currentVersion`. Replacing a policy takes the
+`currentVersion` it replaces: a put without one, or with one that is no longer current, is refused with a 400 naming
+`currentVersion`, as is an empty one, which the API reference's minimum length of 1 rules out, and one given when the
+cluster has no policy, so a put naming a policy deleted since it was read does not bring it back. `GetClusterPolicy` and
+`DeleteClusterPolicy` answer `NotFoundException` when the cluster has no policy, and deleting a cluster deletes its
+policy.
+
+A policy over 20 KB, one that is not a JSON policy document, and one naming a role ARN with a wildcard as a principal
+are refused with a 400 naming `policy`. A document is a policy when each of its statements is an object with an
+`Effect` of `Allow` or `Deny`, an `Action` or `NotAction`, and a `Principal` or `NotPrincipal`, as the IAM User Guide's
+policy elements require of a resource-based policy. A role ARN with a wildcard answers AWS's `The cluster policy is
+not valid`, and so does a document that is not a policy; the other refusals' text is Floci's, as no AWS source gives
+it.
+
+With IAM enforcement on, the policy takes part in deciding a request on the cluster, read in the cluster's account,
+as other services' resource-based policies do (see [IAM](iam.md#resource-based-policies)): its explicit `Deny` refuses
+a caller of the cluster's own account. MSK's operations still find a cluster only in the caller's account, so a call
+of another account that the policy allows, such as the multi-VPC connectivity calls the MSK Developer Guide grants
+that way, answers `NotFoundException`. A topic or consumer group of the cluster,
+`topic/<cluster name>/<cluster uuid>/<topic>` or `group/<cluster name>/<cluster uuid>/<group>`, is decided by the
+cluster's policy too, where the Amazon Managed Service for Prometheus user guide has it grant a scraper's role
+`kafka-cluster` actions on them; a transactional ID gets nothing from it.
+
+Floci does not decide Kafka connections with the policy: the brokers take plaintext clients without IAM
+authentication. What an AMP scraper's managed Kafka exporter reads is decided with it, by Floci, as the
+[Amazon Managed Service for Prometheus](managed-prometheus.md#vpc-source-and-the-managed-kafka-exporter) page
+describes.
+
+A serverless cluster refuses a policy with `kafka-cluster` actions, as that guide says: "Serverless clusters do not
+accept cluster policies with kafka-cluster actions". A statement whose `Action` names or matches one, `*` included and
+whatever the case of its letters, or whose `NotAction` leaves one out, is refused with a 400 naming `policy`, whose
+text is Floci's.
 
 ## Open monitoring
 

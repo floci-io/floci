@@ -513,4 +513,48 @@ class ExternalStatementParserTest {
         assertThat(parser.parse("CREATE DATABASE dw").isPresent(), equalTo(false));
         assertThat(parser.parse("CREATE DATABASE dw WITH OWNER admin").isPresent(), equalTo(false));
     }
+
+    @Test
+    void parsesACatalogRoleBetweenTheDataRoleAndTheDatabaseClause() {
+        String dataRoles = "arn:aws:iam::000000000000:role/R,arn:aws:iam::111122223333:role/Data";
+        String catalogRoles = "arn:aws:iam::000000000000:role/C,arn:aws:iam::444455556666:role/Catalog";
+        ExternalStatement.CreateSchema schema = (ExternalStatement.CreateSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' REGION 'us-east-1'\n"
+                        + "IAM_ROLE '" + dataRoles + "'\ncatalog_role '" + catalogRoles + "'\n"
+                        + "CREATE EXTERNAL DATABASE IF NOT EXISTS;").orElseThrow();
+        assertThat(schema.iamRoleArn(), equalTo(dataRoles));
+        assertThat(schema.catalogRoleArn(), equalTo(catalogRoles));
+        assertThat(schema.createDatabaseIfNotExists(), equalTo(true));
+    }
+
+    @Test
+    void aSchemaWithoutACatalogRoleHasNone() {
+        ExternalStatement.CreateSchema schema = (ExternalStatement.CreateSchema) parser.parse(
+                "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' "
+                        + "IAM_ROLE 'arn:aws:iam::000000000000:role/R'").orElseThrow();
+        assertThat(schema.catalogRoleArn(), nullValue());
+    }
+
+    @Test
+    void rejectsTheCatalogOptionsOfAFederatedSession() {
+        String create = "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' IAM_ROLE ";
+        String role = "'arn:aws:iam::000000000000:role/R'";
+        for (String options : List.of("'SESSION'", role + " CATALOG_ROLE 'session'", role + " CATALOG_ROLE default",
+                role + " CATALOG_ROLE " + role + " CATALOG_ID '111122223333'")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                    () -> parser.parse(create + options));
+            assertThat(options, error.sqlState(), equalTo("0A000"));
+        }
+    }
+
+    @Test
+    void rejectsACatalogRoleThatIsNotAQuotedArn() {
+        for (String role : List.of("''", "' '", "catalog")) {
+            SpectrumSqlException error = assertThrows(SpectrumSqlException.class, () -> parser.parse(
+                    "CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE 'sales' "
+                            + "IAM_ROLE 'arn:aws:iam::000000000000:role/R' CATALOG_ROLE " + role));
+            assertThat(role, error.sqlState(), equalTo("42601"));
+            assertThat(error.getMessage(), equalTo("CATALOG_ROLE must be a single quoted role ARN"));
+        }
+    }
 }

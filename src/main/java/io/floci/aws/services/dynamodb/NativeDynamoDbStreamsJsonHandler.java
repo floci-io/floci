@@ -60,7 +60,11 @@ public class NativeDynamoDbStreamsJsonHandler {
     }
 
     private Response handleListStreams(JsonNode request, String region) {
-        String tableNameFilter = request.has("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+        String tableNameFilter = request.hasNonNull("TableName") ? JsonNodes.asText(request.get("TableName")) : null;
+        if (tableNameFilter != null && !DynamoDbTableNames.isValidName(tableNameFilter)) {
+            throw new AwsException("ValidationException",
+                    DynamoDbTableNames.NAME_LENGTH_REFUSAL, 400);
+        }
 
         List<StreamDescription> streams =
                 streamService.listStreams(tableNameFilter, regionResolver.getAccountId(), region);

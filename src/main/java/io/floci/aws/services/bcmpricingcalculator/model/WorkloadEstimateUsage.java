@@ -1,6 +1,9 @@
 package io.floci.aws.services.bcmpricingcalculator.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+
+import java.util.Map;
 
 @RegisterForReflection
 public class WorkloadEstimateUsage {
@@ -18,6 +21,8 @@ public class WorkloadEstimateUsage {
     private String currency;
     private String status;
     private String location;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, Object> historicalUsage;
 
     public WorkloadEstimateUsage() {}
     public String getId() { return id; }
@@ -48,4 +53,6 @@ public class WorkloadEstimateUsage {
     public void setStatus(String status) { this.status = status; }
     public String getLocation() { return location; }
     public void setLocation(String location) { this.location = location; }
+    public Map<String, Object> getHistoricalUsage() { return historicalUsage; }
+    public void setHistoricalUsage(Map<String, Object> historicalUsage) { this.historicalUsage = historicalUsage; }
 }

@@ -365,6 +365,13 @@ public final class CognitoMessageDispatcher {
         return ses.isVerifiedIdentity(identity, region);
     }
 
+    /** Whether {@code sourceArn} names an SES identity verified for the pool's account in the ARN's Region. */
+    public boolean isVerifiedSender(String sourceArn, UserPool pool) {
+        String identity = sesIdentity(sourceArn);
+        return identity != null && isVerifiedForPool(AwsArnUtils.parse(sourceArn), identity, pool,
+            AwsArnUtils.regionOrDefault(pool.getArn(), null));
+    }
+
     /** One RFC 5322 mailbox, {@code addr} or {@code Name <addr>}, or {@code null} for anything else. */
     private static Mailbox parseMailbox(String value) {
         try {
@@ -389,7 +396,7 @@ public final class CognitoMessageDispatcher {
     }
 
     /** The identity an SES {@code identity/<name>} ARN names, or {@code null} for anything else. */
-    private static String sesIdentity(String sourceArn) {
+    public static String sesIdentity(String sourceArn) {
         return AwsArnUtils.resourceIfArnFor(sourceArn, "ses")
             .filter(resource -> resource.startsWith(SES_IDENTITY_RESOURCE_PREFIX))
             .map(resource -> resource.substring(SES_IDENTITY_RESOURCE_PREFIX.length()))

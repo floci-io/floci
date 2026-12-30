@@ -2,6 +2,8 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -27,6 +29,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -37,6 +41,8 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
+    private static final int MAX_LIST_PAGE_SIZE = 1000;
+    private static final int MAX_CONTINUATION_TOKEN_LENGTH = 2048;
     private static final String SSE_AES256 = "AES256";
     private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
@@ -66,6 +72,9 @@ public class S3TablesService {
     public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
                                          Object storageClassConfiguration, Map<String, String> tags, String region) {
         validateBucketName(name);
+        if (encryptionConfiguration != null) {
+            validateEncryption(encryptionConfiguration);
+        }
         validateCreateTags(tags);
         String key = storageKey(region, name);
         String arn = bucketArn(region, name);
@@ -168,6 +177,12 @@ public class S3TablesService {
                 .toList();
     }
 
+    public synchronized PaginatedResult<TableBucket> listTableBuckets(String prefix, Integer maxBuckets,
+                                                                     String continuationToken, String region) {
+        return paginateListing("maxBuckets", maxBuckets, () -> listTableBuckets(prefix, region),
+                TableBucket::getName, continuationToken, listingScope("ListTableBuckets", region, null, prefix));
+    }
+
     public synchronized void deleteTableBucket(String tableBucketArn, String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         if (!bucket.getNamespaces().isEmpty()) {
@@ -229,6 +244,39 @@ public class S3TablesService {
                 .filter(namespace -> prefix == null || namespace.getName().startsWith(prefix))
                 .sorted(Comparator.comparing(Namespace::getName))
                 .toList();
+    }
+
+    public synchronized PaginatedResult<Namespace> listNamespaces(String tableBucketArn, String prefix,
+                                                                  Integer maxNamespaces, String continuationToken,
+                                                                  String region) {
+        return paginateListing("maxNamespaces", maxNamespaces, () -> listNamespaces(tableBucketArn, prefix, region),
+                Namespace::getName, continuationToken, listingScope("ListNamespaces", region, tableBucketArn, prefix));
+    }
+
+    /** All three list operations share the modeled page-size and cursor-length bounds. */
+    private <T> PaginatedResult<T> paginateListing(String field, Integer pageSize, Supplier<List<T>> listing,
+                                                   Function<T, String> cursorOf, String continuationToken, String scope) {
+        if (pageSize != null) {
+            String violation = SmithyValidationErrors.outOfRange(field, pageSize, 1, MAX_LIST_PAGE_SIZE);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
+        }
+        if (continuationToken != null) {
+            String violation = SmithyValidationErrors.lengthOutOfRange(
+                    "continuationToken", continuationToken, 1, MAX_CONTINUATION_TOKEN_LENGTH);
+            if (violation != null) {
+                throw SmithyValidationErrors.badRequest(violation);
+            }
+        }
+        return Pagination.paginate(listing.get(), cursorOf, pageSize == null ? Integer.MAX_VALUE : pageSize,
+                continuationToken, scope, token -> badRequest("Invalid continuationToken."));
+    }
+
+    /** Length-prefixed scope parts distinguish absent filters from a prefix with the same spelling. */
+    private String listingScope(String operation, String region, String tableBucketArn, String prefix) {
+        return Pagination.lengthPrefixedScope("s3tables:" + operation, ":",
+                regionResolver.getAccountId(), region, tableBucketArn, prefix);
     }
 
     public synchronized void deleteNamespace(String tableBucketArn, String namespaceName, String region) {
@@ -441,6 +489,32 @@ public class S3TablesService {
                 .sorted(Comparator.comparing(S3Table::getName)).toList();
         withWarehouses(bucket, listed, region);
         return listed;
+    }
+
+    /**
+     * The {@code maxTables} tables after {@code continuationToken}. Synchronized like the listing it
+     * wraps: {@link #renameTable} moves a name and a namespace inside the same {@link S3Table}, so a
+     * rename that lands between the read and the cursor cut the page from names no longer stored.
+     */
+    public synchronized PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName,
+                                                            String prefix, Integer maxTables,
+                                                            String continuationToken, String region) {
+        // Retain the existing ListTables token scope and cursor for compatibility.
+        return paginateListing("maxTables", maxTables, () -> listTables(tableBucketArn, namespaceName, prefix, region),
+                S3TablesService::cursorOf, continuationToken,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName + ":" + prefix);
+    }
+
+    /**
+     * The {@code ListTables} cursor: the name, then the namespace under the lowest character a
+     * {@code String} holds. A bucket-wide listing can carry one name in two namespaces, and a cursor
+     * that names only the table resumes past both of them, dropping a table at the page boundary.
+     * Nothing sorts below the separator, so the name keeps its plain ordering against every other name
+     * however it is spelled, which a printable separator could not promise for names holding
+     * characters below it.
+     */
+    private static String cursorOf(S3Table table) {
+        return table.getName() + '\u0000' + table.getNamespace();
     }
 
     public synchronized void deleteTable(String tableBucketArn, String namespaceName, String name, String region) {

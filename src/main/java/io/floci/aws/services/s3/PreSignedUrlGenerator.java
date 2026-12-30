@@ -148,6 +148,22 @@ public class PreSignedUrlGenerator {
 
     public String generatePresignedUrl(String baseUrl, String bucket, String key,
                                          String method, int expiresSeconds, String region, String accountId) {
+        return generatePresignedUrl(baseUrl, bucket, key, method, expiresSeconds, region, accountId, Map.of());
+    }
+
+    /**
+     * A URL that takes only the object whose SHA-256 is {@code sha256}, in base64. The upload sends it as
+     * {@code x-amz-checksum-sha256}, which is signed, and S3 refuses other content for it.
+     */
+    public String generatePresignedUploadUrl(String baseUrl, String bucket, String key, int expiresSeconds,
+                                             String region, String accountId, String sha256) {
+        return generatePresignedUrl(baseUrl, bucket, key, "PUT", expiresSeconds, region, accountId,
+                Map.of("x-amz-checksum-sha256", sha256));
+    }
+
+    /** {@code headers} are what the request sends besides its host, by their name in lower case. */
+    private String generatePresignedUrl(String baseUrl, String bucket, String key, String method, int expiresSeconds,
+                                        String region, String accountId, Map<String, String> headers) {
         int expiry = expiresSeconds > 0 ? expiresSeconds : defaultExpiry;
         if (expiry < 1 || expiry > MAX_PRESIGN_EXPIRY_SECONDS) {
             throw new IllegalArgumentException("Presigned URL expiry must be between 1 and 604800 seconds");
@@ -178,10 +194,13 @@ public class PreSignedUrlGenerator {
         queryParams.putSingle("X-Amz-Date", amzDate);
         queryParams.putSingle("X-Amz-Expires", Integer.toString(expiry));
         queryParams.putSingle("X-Amz-Security-Token", temporaryCredential.sessionToken());
-        queryParams.putSingle("X-Amz-SignedHeaders", "host");
+        String signedHeaders = Stream.concat(Stream.of("host"), headers.keySet().stream()).sorted()
+                .collect(Collectors.joining(";"));
+        queryParams.putSingle("X-Amz-SignedHeaders", signedHeaders);
         String canonicalQuery = PreSignedUrlFilter.buildCanonicalQueryString(queryParams);
         String canonicalRequest = S3PresignedCanonicalRequest.build(
-                method, path, canonicalQuery, "host", header -> authority, "UNSIGNED-PAYLOAD");
+                method, path, canonicalQuery, signedHeaders, header -> headers.getOrDefault(header, authority),
+                "UNSIGNED-PAYLOAD");
         String signature;
         try {
             String stringToSign = S3PresignedCanonicalRequest.stringToSign(
@@ -279,9 +298,10 @@ public class PreSignedUrlGenerator {
 
     private static String presignedAction(String method) {
         return switch (method) {
-            case "GET", "HEAD" -> "s3:GetObject";
-            case "PUT" -> "s3:PutObject";
-            case "DELETE" -> "s3:DeleteObject";
+            case "GET" -> S3ObjectActions.forOperation("GetObject");
+            case "HEAD" -> S3ObjectActions.forOperation("HeadObject");
+            case "PUT" -> S3ObjectActions.forOperation("PutObject");
+            case "DELETE" -> S3ObjectActions.forOperation("DeleteObject");
             default -> throw new IllegalArgumentException("Unsupported S3 presigned URL method: " + method);
         };
     }

@@ -1,16 +1,22 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
 import io.floci.aws.services.s3.model.Bucket;
+import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Since April 2023 AWS creates every bucket with all four Block Public Access settings on, so
@@ -18,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * whose configuration was deleted answers NoSuchPublicAccessBlockConfiguration.
  */
 class S3DefaultPublicAccessBlockTest {
+
+    private static final String ALL_USERS_GROUP_URI = S3AclPolicyTest.ALL_USERS_GROUP_URI;
+    private static final String OBJECT_WRITER =
+            "<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule></OwnershipControls>";
 
     @TempDir
     Path tempDir;
@@ -65,6 +75,30 @@ class S3DefaultPublicAccessBlockTest {
         Bucket bucket = s3Service.createBucket("report-only", "us-east-1");
 
         assertEquals(null, bucket.getPublicAccessBlockConfiguration());
+    }
+
+    /**
+     * "Setting BlockPublicPolicy for a bucket [...] also causes Amazon S3 to reject calls to PutAccessPointPolicy for
+     * all of the bucket's same-account access points": a bucket nobody configured blocks them for its own account's
+     * access points, not another account's, and no longer once its configuration is deleted. An access point of one
+     * account on another account's bucket reads no bucket at all, not the same-named bucket of its own account.
+     */
+    @Test
+    void aBucketBlocksPublicPoliciesOfItsOwnAccountsAccessPoints() {
+        s3Service.createBucket("pointed", "us-east-1");
+
+        assertTrue(s3Service.sameAccountBucketBlockPublicAccess("pointed", "000000000000", "000000000000")
+                .blockPublicPolicy());
+        assertFalse(s3Service.sameAccountBucketBlockPublicAccess("pointed", "000000000000", "111111111111")
+                .blockPublicPolicy());
+        assertFalse(s3Service.sameAccountBucketBlockPublicAccess("pointed", "111111111111", "000000000000")
+                .blockPublicPolicy());
+        assertFalse(s3Service.sameAccountBucketBlockPublicAccess("no-such-bucket", "000000000000", "000000000000")
+                .blockPublicPolicy());
+
+        s3Service.deletePublicAccessBlock("pointed");
+        assertFalse(s3Service.sameAccountBucketBlockPublicAccess("pointed", "000000000000", "000000000000")
+                .blockPublicPolicy());
     }
 
     @Test
@@ -134,6 +168,47 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.putBucketAcl("object-writer-open", null, "public-read", null, null, null, null, null);
     }
 
+    /** BlockPublicAcls refuses a copy carrying a public ACL, as AWS's emulator does in its CopyObject handler. */
+    @Test
+    void aPublicAclOnACopyIsRefusedOnABucketNobodyConfigured() {
+        s3Service.createBucket("copied", "us-east-1");
+        s3Service.putBucketOwnershipControls("copied", OBJECT_WRITER);
+        s3Service.putObject("copied", "source.txt", "source".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+
+        AwsException refused = assertThrows(AwsException.class, () -> s3Service.copyObject("copied", "source.txt",
+                "copied", "public.txt", new CopyObjectOptions().withAcl("public-read")));
+        assertEquals("AccessDenied", refused.getErrorCode());
+
+        s3Service.deletePublicAccessBlock("copied");
+        s3Service.copyObject("copied", "source.txt", "copied", "public.txt",
+                new CopyObjectOptions().withAcl("public-read"));
+        assertTrue(s3Service.getObjectAcl("copied", "public.txt", null).contains(ALL_USERS_GROUP_URI));
+    }
+
+    /**
+     * "Calls to GetBucketAcl and GetObjectAcl always return the effective permissions in place": while
+     * IgnorePublicAcls is on, the ACL read back leaves out the public grant S3 ignores, and shows it once it is off.
+     */
+    @Test
+    void anAclReadLeavesOutThePublicGrantsIgnorePublicAclsIgnores() {
+        s3Service.createBucket("ignored", "us-east-1");
+        s3Service.putBucketOwnershipControls("ignored", OBJECT_WRITER);
+        s3Service.deletePublicAccessBlock("ignored");
+        s3Service.putBucketAcl("ignored", null, "public-read", null, null, null, null, null);
+        s3Service.putObject("ignored", "public.txt", "public".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+        s3Service.putObjectAcl("ignored", "public.txt", null, null, "public-read", null, null, null, null, null);
+
+        s3Service.putPublicAccessBlock("ignored", "<PublicAccessBlockConfiguration><IgnorePublicAcls>true"
+                + "</IgnorePublicAcls></PublicAccessBlockConfiguration>");
+        assertFalse(s3Service.getBucketAcl("ignored").contains(ALL_USERS_GROUP_URI));
+        assertFalse(s3Service.getObjectAcl("ignored", "public.txt", null).contains(ALL_USERS_GROUP_URI));
+
+        s3Service.putPublicAccessBlock("ignored", "<PublicAccessBlockConfiguration><IgnorePublicAcls>false"
+                + "</IgnorePublicAcls></PublicAccessBlockConfiguration>");
+        assertTrue(s3Service.getBucketAcl("ignored").contains(ALL_USERS_GROUP_URI));
+        assertTrue(s3Service.getObjectAcl("ignored", "public.txt", null).contains(ALL_USERS_GROUP_URI));
+    }
+
     private static String publicPolicy(String bucket) {
         return policyFor("\"*\"", bucket);
     }
@@ -150,5 +225,12 @@ class S3DefaultPublicAccessBlockTest {
         s3Service.createBucket("again", "us-east-1");
 
         assertThrows(AwsException.class, () -> s3Service.getPublicAccessBlock("again"));
+    }
+
+    @Test
+    void everyWayTheTableRefusesACallIsOneTheRefusalsRead() {
+        PublicAccessTrustedKeys.blockPublicAccessOf("s3").forEach(setting -> setting.refuses()
+                .forEach((operation, scopes) -> assertTrue(S3BlockPublicAccessRefusals.SCOPES.containsAll(scopes),
+                        setting.name() + " refuses " + operation + " " + scopes)));
     }
 }

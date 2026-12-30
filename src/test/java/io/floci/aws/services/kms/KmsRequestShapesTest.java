@@ -97,4 +97,13 @@ class KmsRequestShapesTest {
         assertEquals("^[\\w+=,.@:/-]+$", KmsRequestShapes.pattern("CreateGrant", "RetiringPrincipal"));
         assertThrows(IllegalStateException.class, () -> KmsRequestShapes.pattern("CreateGrant", "Operations"));
     }
+
+    @Test
+    void theDefaultKeyPolicyGivesTheKeysAccountEveryAction() {
+        assertEquals("{\"Version\":\"2012-10-17\",\"Id\":\"key-default-1\",\"Statement\":["
+                + "{\"Sid\":\"Enable IAM User Permissions\",\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws-cn:iam::111122223333:root\"},"
+                + "\"Action\":\"kms:*\",\"Resource\":\"*\"}]}",
+                KmsRequestShapes.defaultKeyPolicy("aws-cn", "111122223333"));
+    }
 }

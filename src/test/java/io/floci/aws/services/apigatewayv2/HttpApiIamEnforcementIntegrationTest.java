@@ -27,6 +27,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.EnforcementFixtures.executeApiInvokePolicy;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -89,7 +90,7 @@ class HttpApiIamEnforcementIntegrationTest {
     @Test
     void aCallerWhosePoliciesAllowTheRouteReachesTheIntegration() throws Exception {
         String apiId = api();
-        String role = role("route-allowed", invoking(routeArn(apiId, "iam")));
+        String role = role("route-allowed", executeApiInvokePolicy(routeArn(apiId, "iam")));
         BACKEND_HITS.set(0);
 
         signedGet(apiId, "iam", session(role)).statusCode(200).body(equalTo("reached the integration"));
@@ -111,12 +112,30 @@ class HttpApiIamEnforcementIntegrationTest {
     @Test
     void aCallerAllowedAnotherRouteIsRefusedThisOne() throws Exception {
         String apiId = api();
-        String role = role("route-other", invoking(routeArn(apiId, "open")));
+        String role = role("route-other", executeApiInvokePolicy(routeArn(apiId, "open")));
         BACKEND_HITS.set(0);
 
         signedGet(apiId, "iam", session(role)).statusCode(403).body("message", equalTo("Forbidden"));
 
         assertEquals(0, BACKEND_HITS.get());
+    }
+
+    /**
+     * A signed {@code HEAD} of a {@code HEAD} route is verified and authorized as a {@code HEAD}: a grant on the
+     * route's ARN naming {@code HEAD} lets it through, and one on the {@code GET} beside it does not.
+     */
+    @Test
+    void aSignedHeadIsCheckedOnTheArnOfItsOwnRoute() throws Exception {
+        String apiId = api();
+        String head = role("route-head", executeApiInvokePolicy(routeArn(apiId, "HEAD", "iam")));
+        String get = role("route-get", executeApiInvokePolicy(routeArn(apiId, "GET", "iam")));
+        BACKEND_HITS.set(0);
+
+        signedHead(apiId, "iam", session(get)).statusCode(403);
+        assertEquals(0, BACKEND_HITS.get(), "a grant on the GET route must not let the HEAD through");
+
+        signedHead(apiId, "iam", session(head)).statusCode(200);
+        assertEquals(1, BACKEND_HITS.get());
     }
 
     /**
@@ -156,7 +175,10 @@ class HttpApiIamEnforcementIntegrationTest {
         assertEquals(1, BACKEND_HITS.get());
     }
 
-    /** An HTTP API of the account with {@code GET /iam} under IAM authorization and {@code GET /open} under none. */
+    /**
+     * An HTTP API of the account with {@code GET /iam} and {@code HEAD /iam} under IAM authorization and
+     * {@code GET /open} under none.
+     */
     private String api() {
         String apiId = apiGateway().body("{\"name\":\"route-iam-" + UUID.randomUUID().toString().substring(0, 8)
                 + "\",\"protocolType\":\"HTTP\"}").post("/v2/apis").then().statusCode(201).extract().path("apiId");
@@ -170,21 +192,21 @@ class HttpApiIamEnforcementIntegrationTest {
                 .post("/v2/apis/" + apiId + "/integrations").then().statusCode(201).extract().path("integrationId");
         apiGateway().body("{\"routeKey\":\"GET /iam\",\"authorizationType\":\"AWS_IAM\",\"target\":\"integrations/"
                 + integrationId + "\"}").post("/v2/apis/" + apiId + "/routes").then().statusCode(201);
+        apiGateway().body("{\"routeKey\":\"HEAD /iam\",\"authorizationType\":\"AWS_IAM\",\"target\":\"integrations/"
+                + integrationId + "\"}").post("/v2/apis/" + apiId + "/routes").then().statusCode(201);
         apiGateway().body("{\"routeKey\":\"GET /open\",\"target\":\"integrations/" + integrationId + "\"}")
                 .post("/v2/apis/" + apiId + "/routes").then().statusCode(201);
         return apiId;
     }
 
-    /** A policy allowing {@code execute-api:Invoke} on {@code resource} alone. */
-    private static String invoking(String resource) {
-        return """
-                {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"execute-api:Invoke","Resource":"%s"}]}""".formatted(resource);
-    }
-
     /** The ARN of the stage's {@code GET} route to {@code pathPart}. */
     private static String routeArn(String apiId, String pathPart) {
-        return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + STAGE + "/GET/" + pathPart;
+        return routeArn(apiId, "GET", pathPart);
+    }
+
+    /** The ARN of the stage's {@code verb} route to {@code pathPart}. */
+    private static String routeArn(String apiId, String verb, String pathPart) {
+        return EnforcementFixtures.executeApiArn(REGION, ACCOUNT, apiId, STAGE + "/" + verb + "/" + pathPart);
     }
 
     /** A role of the API's account that the account's root may assume, named apart for each test. */
@@ -201,6 +223,13 @@ class HttpApiIamEnforcementIntegrationTest {
     private static ValidatableResponse signedGet(String apiId, String pathPart, SignedSession session)
             throws Exception {
         return EnforcementFixtures.executeApiGet(RestAssured.port, executePath(apiId, pathPart), session, REGION);
+    }
+
+    /** A HEAD of the stage's {@code pathPart}, signed as one by {@code session}. */
+    private static ValidatableResponse signedHead(String apiId, String pathPart, SignedSession session)
+            throws Exception {
+        return EnforcementFixtures.executeApiHead(RestAssured.port, executePath(apiId, pathPart), "HEAD", session,
+                REGION);
     }
 
     /**

@@ -1,6 +1,7 @@
 AWS::ApiGateway::Account	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::ApiKey	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::BasePathMapping	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::ApiGateway::ClientCertificate	no create-only property: every update sets the description and the tags in place
 AWS::ApiGateway::Deployment	update not yet on the engine's changes (#6606)
 AWS::ApiGateway::DomainName	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::ApiGateway::GatewayResponse	update not yet on the engine's changes (#6606)
@@ -46,6 +47,7 @@ AWS::CloudFront::PublicKey	update not yet on the engine's changes (#6606)
 AWS::CloudFront::ResponseHeadersPolicy	update not yet on the engine's changes (#6606)
 AWS::CloudWatch::Alarm	update not yet on the engine's changes (#6606)
 AWS::CodeBuild::Project	wholesale request builder: the whole property node goes to the service
+AWS::CodeBuild::SourceCredential	imports over the credential whose ARN the stack holds, whatever the template changed
 AWS::CodePipeline::CustomActionType	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Pipeline	wholesale request builder: the whole property node goes to the service
 AWS::CodePipeline::Webhook	wholesale request builder: the whole property node goes to the service
@@ -72,9 +74,11 @@ AWS::EC2::SubnetRouteTableAssociation	update not yet on the engine's changes (#6
 AWS::EC2::VPC	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCEndpoint	update not yet on the engine's changes (#6606)
 AWS::EC2::VPCGatewayAttachment	update not yet on the engine's changes (#6606)
+AWS::ECR::PullTimeUpdateExclusion	the principal is its only property and its id: another one registers, the same one stays
+AWS::ECR::RegistryScanningConfiguration	wholesale request builder: the whole property object goes to the service
+AWS::ECR::ReplicationConfiguration	wholesale request builder: the whole property object goes to the service
 AWS::ECS::CapacityProvider	update not yet on the engine's changes (#6606)
 AWS::ECS::ClusterCapacityProviderAssociations	update not yet on the engine's changes (#6606)
-AWS::ECS::TaskDefinition	update not yet on the engine's changes (#6606)
 AWS::EFS::AccessPoint	update not yet on the engine's changes (#6606)
 AWS::EFS::FileSystem	update not yet on the engine's changes (#6606)
 AWS::EFS::MountTarget	update not yet on the engine's changes (#6606)
@@ -93,7 +97,6 @@ AWS::EventsV2::ResourcePolicy	wholesale request builder: the whole document goes
 AWS::EventsV2::Subscriber	wholesale request builder: the whole property node goes to the service
 AWS::GuardDuty::MalwareProtectionPlan	update not yet on the engine's changes (#6606)
 AWS::IAM::AccessKey	update not yet on the engine's changes (#6606)
-AWS::IAM::ManagedPolicy	update not yet on the engine's changes (#6606)
 AWS::IAM::Policy	update not yet on the engine's changes (#6606)
 AWS::IAM::Role	update not yet on the engine's changes (#6606)
 AWS::IAM::User	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
@@ -103,7 +106,6 @@ AWS::Kinesis::Stream	update not yet on the engine's changes (#6606)
 AWS::KinesisFirehose::DeliveryStream	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::Lambda::CodeSigningConfig	update not yet on the engine's changes (#6606)
 AWS::Lambda::EventInvokeConfig	update not yet on the engine's changes (#6606)
-AWS::Lambda::EventSourceMapping	update not yet on the engine's changes (#6606)
 AWS::Lambda::Function	update not yet on the engine's changes (#6606)
 AWS::Lambda::LayerVersion	update not yet on the engine's changes (#6606)
 AWS::Lambda::MicrovmImage	update not yet on the engine's changes (#6606)
@@ -138,6 +140,8 @@ AWS::Route53::HealthCheck	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSet	update not yet on the engine's changes (#6606)
 AWS::Route53::RecordSetGroup	update not yet on the engine's changes (#6606)
 AWS::S3::BucketPolicy	update not yet on the engine's changes (#6606)
+AWS::S3Tables::Namespace	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
+AWS::S3Tables::TableBucket	prior entity found by reusesPriorEntity; moves to the engine's decision with the create-only work
 AWS::S3Vectors::Index	update not yet on the engine's changes (#6606)
 AWS::S3Vectors::VectorBucket	update not yet on the engine's changes (#6606)
 AWS::SES::ConfigurationSetEventDestination	update not yet on the engine's changes (#6606)

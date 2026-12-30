@@ -16,7 +16,7 @@ import static org.hamcrest.Matchers.hasItem;
 
 /**
  * Wire-level tests for {@code CreateServiceAction}, {@code UpdateServiceAction},
- * {@code DeleteServiceAction} and {@code ListServiceActions}.
+ * {@code DescribeServiceAction}, {@code DeleteServiceAction} and {@code ListServiceActions}.
  *
  * <p>New class, not appended to an existing one, so falsifiability isolates per
  * operation (CS-001). These tests exercise the full create-update-delete-list
@@ -112,6 +112,45 @@ class ServiceCatalogServiceActionConsumerTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    // ---------- DescribeServiceAction ----------
+
+    @Test
+    void describeServiceAction_returnsSummaryAndDefinition() {
+        String id = createServiceAction("ab-describe-action");
+        call("UpdateServiceAction", "{\"Id\":\"" + id + "\",\"Description\":\"restarts it\"}")
+        .then().statusCode(200);
+
+        call("DescribeServiceAction", "{\"Id\":\"" + id + "\"}")
+        .then()
+            .statusCode(200)
+            .body("ServiceActionDetail.ServiceActionSummary.Id", equalTo(id))
+            .body("ServiceActionDetail.ServiceActionSummary.Name", equalTo("ab-describe-action"))
+            .body("ServiceActionDetail.ServiceActionSummary.Description", equalTo("restarts it"))
+            .body("ServiceActionDetail.ServiceActionSummary.DefinitionType", equalTo("SSM_AUTOMATION"))
+            .body("ServiceActionDetail.Definition.Name", equalTo("AWS-RestartEC2Instance"));
+    }
+
+    @Test
+    void describeServiceAction_deletedAction_returnsResourceNotFound() {
+        String id = createServiceAction("ab-describe-deleted");
+        call("DeleteServiceAction", "{\"Id\":\"" + id + "\"}")
+        .then().statusCode(200);
+
+        call("DescribeServiceAction", "{\"Id\":\"" + id + "\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void describeServiceAction_missingId_returnsInvalidParameters() {
+        call("DescribeServiceAction", "{}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParametersException"))
+            .body("message", equalTo("Id is required"));
     }
 
     // ---------- UpdateServiceAction ----------

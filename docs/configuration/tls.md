@@ -117,11 +117,11 @@ The generated certificate will include `floci` in its SANs, so TLS validation su
 
 ### Custom Domains Learned at Runtime
 
-A wildcard SAN matches one label only, so `*.localhost.floci.io` covers `api.localhost.floci.io` but not `api.dev.localhost.floci.io`. For names like that, Floci can add an exact hostname to the server certificate while it runs: the certificate is reissued by the local CA with the same key and the new name, and the HTTPS listener switches to it at once. No restart, no new CA, nothing new for clients to trust. Learned names are recorded in `{persistent-path}/tls/floci-server.metadata.json`, so they survive restarts and a regeneration after a `FLOCI_HOSTNAME` change; `POST /_floci/state/reset` drops them.
+A wildcard SAN matches one label only, so `*.localhost.floci.io` covers `api.localhost.floci.io` but not `api.dev.localhost.floci.io`. For names like that, Floci can add an exact hostname to the server certificate while it runs: the certificate is reissued by the local CA with the same key and the new name, and the HTTPS listener switches to it at once. No restart, no new CA, nothing new for clients to trust. Learned names are recorded in `{persistent-path}/tls/floci-server.metadata.json`, so they survive restarts and a regeneration after a `FLOCI_HOSTNAME` change; `POST /_floci/state/reset` drops them. Deleting the resource does not, so with persistent storage the certificate grows with every new domain or Amplify app until a reset. A resource made while TLS was off is not added when TLS is turned on: update it, or create it again.
 
 Only a name under a local suffix is accepted: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, the `FLOCI_BASE_URL` host, and every `FLOCI_DNS_EXTRA_SUFFIXES` entry. Any other name is refused with a warning, so a Floci certificate can never cover a public name. This only applies to the generated certificate; a user-provided one is never changed.
 
-Names are added by the custom domain operations: API Gateway `CreateDomainName`, IoT Core `CreateDomainConfiguration` with a `domainName`, and Cognito `CreateUserPoolDomain` with a `CustomDomainConfig`. EventBridge V2 `CreateEventSource` and `DescribeEventSource` add `*.c01.events-webhook.<region>.<host>`, which covers every webhook source of that Region. The AWS operation succeeds either way; a name outside the local suffixes, or a reissue that fails, is logged as a warning.
+Names are added by the custom domain operations: API Gateway `CreateDomainName`, IoT Core `CreateDomainConfiguration` with a `domainName`, Cognito `CreateUserPoolDomain` with a `CustomDomainConfig`, and Amplify `CreateDomainAssociation` and `UpdateDomainAssociation`. Amplify `CreateBranch` adds `*.<appId>.amplifyapp.localhost.floci.io` and `*.<appId>.amplifyapp.localhost`, which cover every branch of the app. Amplify Gen 3 `CreateDeployment` adds `*.amplify.localhost.floci.io` and `*.amplify.localhost`. EventBridge V2 `CreateEventSource` and `DescribeEventSource` add `*.c01.events-webhook.<region>.<host>`, which covers every webhook source of that Region. The AWS operation succeeds either way; a name outside the local suffixes, or a reissue that fails, is logged as a warning.
 
 ### Containers Floci Launches
 
@@ -157,7 +157,7 @@ When custom certificate paths are provided, `FLOCI_TLS_SELF_SIGNED` is ignored a
 
 ## Trusting Your Own CAs for Outbound Calls
 
-Some calls go out from Floci itself: an EventBridge API destination delivering an event, SNS posting to an HTTPS subscription, an API Gateway HTTP or HTTP_PROXY integration calling its backend, or Floci fetching a JWT issuer's keys. When the endpoint's certificate is issued by a private or corporate CA, Floci refuses it by default, because Floci trusts only the root CAs built into its Java runtime. Floci does not read the operating system's trust store, so adding the CA there (`update-ca-trust`, `update-ca-certificates`) has no effect.
+Some calls go out from Floci itself: an EventBridge API destination delivering an event, SNS posting to an HTTPS subscription, an API Gateway HTTP or HTTP_PROXY integration calling its backend, a Step Functions HTTP Task calling its endpoint, or Floci fetching a JWT issuer's keys. When the endpoint's certificate is issued by a private or corporate CA, Floci refuses it by default, because Floci trusts only the root CAs built into its Java runtime. Floci does not read the operating system's trust store, so adding the CA there (`update-ca-trust`, `update-ca-certificates`) has no effect.
 
 Point `FLOCI_TLS_EXTRA_CA_PATH` (config key `floci.tls.extra-ca-path`) at a PEM file holding those CA certificates:
 
@@ -174,7 +174,7 @@ services:
 
 - It works whether or not `FLOCI_TLS_ENABLED` is set. Floci does not need to serve HTTPS itself.
 - The CAs are added to what Floci already trusts: the JVM's root CAs, and Floci's own CA when TLS is enabled. Public endpoints keep working.
-- Floci's own clients that use them: EventBridge API destination delivery, SNS HTTPS subscriptions (the subscription confirmation and notification delivery), API Gateway HTTP and HTTP_PROXY integrations (REST, HTTP and WebSocket APIs), and the JWT issuer fetch for HTTP API JWT authorizers and AppSync OIDC providers.
+- Floci's own clients that use them: EventBridge API destination delivery, SNS HTTPS subscriptions (the subscription confirmation and notification delivery), API Gateway HTTP and HTTP_PROXY integrations (REST, HTTP and WebSocket APIs), Step Functions HTTP Tasks, and the JWT issuer fetch for HTTP API JWT authorizers and AppSync OIDC providers.
 - Containers Floci launches do not receive these CAs. Their injected `SSL_CERT_FILE` points to the container bundle described in [Containers Floci Launches](#containers-floci-launches); a workload that calls such an endpoint itself configures its own CAs.
 - The file may hold several certificates. A private key kept in it is ignored.
 - A file that is missing, unreadable, or holds no certificate stops Floci at startup with a message naming the path, however the setting is given.

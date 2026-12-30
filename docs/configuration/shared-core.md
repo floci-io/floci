@@ -1,6 +1,6 @@
 # Shared Core Settings
 
-This emulator uses floci-core 0.4.0. Shared settings live under `floci.*` and use the same environment-variable prefix as the emulator's other settings.
+This emulator uses floci-core 0.6.1. Shared settings live under `floci.*` and use the same environment-variable prefix as the emulator's other settings.
 
 ## Canonical settings
 
@@ -33,9 +33,9 @@ Core 0.4.0 can retain `<name>.wal.recovery-<id>` diagnostic archives while recov
 
 ## Jackson string length
 
-Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper and large-payload mappers that read this setting. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
+Set `FLOCI_JACKSON_MAX_STRING_LENGTH` before startup to change the JSON string-length limit for the Quarkus-managed request mapper. Its effective default is `100000000`. The shared core default is `100000000`; Azure's bundled configuration retains `536870912`.
 
-For example, to allow longer JSON strings on those mapper paths:
+For example, to allow longer JSON strings in requests:
 
 ```sh
 export FLOCI_JACKSON_MAX_STRING_LENGTH=600000000
@@ -49,7 +49,7 @@ floci:
     max-string-length: 600000000
 ```
 
-This setting applies to those configured mappers. AWS's ordinary `JacksonConfig.jsonMapper()` and related regular mapper builders keep the fixed `20000000` string limit; the large-payload builder reads this setting. Ordinary standalone mapper builders retain their own defaults, so it is not an emulator-wide override for every JSON reader. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
+AWS's ordinary `JacksonConfig.jsonMapper()` and related regular mapper builders keep the fixed `20000000` string limit. The large-payload builder, whose mappers read a request before its operation does, has none: the HTTP request-body limit bounds it. Ordinary standalone mapper builders retain their own defaults, so it is not an emulator-wide override for every JSON reader. HTTP request-body size limits are configured separately. Increasing it can increase memory use; choose a limit appropriate for the payloads and memory available. Restart the emulator after changing it because request mappers capture constraints when they are constructed.
 
 ## Storage flush intervals
 

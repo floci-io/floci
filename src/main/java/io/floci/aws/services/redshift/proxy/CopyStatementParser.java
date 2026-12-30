@@ -453,7 +453,7 @@ public final class CopyStatementParser {
     private static final Pattern REGION_PATTERN = Pattern.compile(
             "(?i)\\bREGION\\s+(?:AS\\s+)?(?:'((?:[^']|'')*)'|\"([^\"]*)\")");
     private static final Pattern CREDENTIALS_ROLE = Pattern.compile(
-            "(?i)(?:^|;)\\s*aws_iam_role\\s*=\\s*([^;\\s]+)");
+            "(?i)(?:^|;)\\s*aws_iam_role\\s*=\\s*([^;]+)");
     private static final Pattern CREDENTIALS_KEY_ID = Pattern.compile(
             "(?i)(?:^|;)\\s*aws_access_key_id\\s*=\\s*([^;\\s]+)");
     private static final Pattern CREDENTIALS_SECRET = Pattern.compile(
@@ -1207,7 +1207,10 @@ public final class CopyStatementParser {
         private void readCredentials(String value) {
             Matcher role = CREDENTIALS_ROLE.matcher(value);
             if (role.find()) {
-                credentialsRoleArn = role.group(1);
+                String parsedRole = role.group(1).trim();
+                if (!parsedRole.isEmpty()) {
+                    credentialsRoleArn = parsedRole;
+                }
             }
             Matcher id = CREDENTIALS_KEY_ID.matcher(value);
             Matcher secret = CREDENTIALS_SECRET.matcher(value);

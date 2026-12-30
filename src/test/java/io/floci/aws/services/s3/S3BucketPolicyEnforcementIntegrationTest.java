@@ -93,6 +93,315 @@ class S3BucketPolicyEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * A bucket policy keeps the user it names by its unique id, so a user deleted and created again under the same name
+     * is not granted what the policy granted the one deleted, the IAM User Guide saying "The policy no longer applies,
+     * even if you recreate the user".
+     */
+    @Test
+    void aUserCreatedAgainUnderADeletedOnesNameIsNotGrantedWhatThePolicyGrantedIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "kept-owner-" + suffix;
+        String readerName = "kept-reader-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName));
+        Credentials deleted = createAccountAdmin(readerName, ACCOUNT_B);
+        String bucket = "kept-principal-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        try {
+            given().filter(owner.signer()).body("owned-data").put("/" + bucket + "/object.txt")
+                    .then().statusCode(200);
+            grantRead(owner, deleted.userArn(), bucket);
+            given().filter(deleted.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+
+            EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName);
+            Credentials again = createAccountAdmin(readerName, ACCOUNT_B);
+            given().filter(again.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(403).body(containsString("AccessDenied"));
+        } finally {
+            given().filter(owner.signer()).delete("/" + bucket + "/object.txt");
+            given().filter(owner.signer()).delete("/" + bucket + "?policy");
+            given().filter(owner.signer()).delete("/" + bucket);
+        }
+    }
+
+    /**
+     * A user renamed goes on being granted what a bucket policy naming it grants, and the policy shows it under its new
+     * name, the IAM User Guide saying "resource-based policies in Amazon S3 are automatically updated to use the new
+     * name and path".
+     */
+    @Test
+    void aRenamedUserIsStillGrantedAndShownUnderItsNewName() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "renamed-owner-" + suffix;
+        String readerName = "renamed-reader-" + suffix;
+        String renamedName = "renamed-author-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), readerName));
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), renamedName));
+        Credentials reader = createAccountAdmin(readerName, ACCOUNT_B);
+        String bucket = "renamed-principal-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        try {
+            given().filter(owner.signer()).body("owned-data").put("/" + bucket + "/object.txt")
+                    .then().statusCode(200);
+            grantRead(owner, reader.userArn(), bucket);
+            given().filter(reader.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+
+            given().formParam("Action", "UpdateUser").formParam("UserName", readerName)
+                    .formParam("NewUserName", renamedName).header("Authorization", auth(ACCOUNT_B, "iam"))
+                    .when().post("/").then().statusCode(200);
+            given().filter(reader.signer()).get("/" + bucket + "/object.txt")
+                    .then().statusCode(200).body(equalTo("owned-data"));
+            given().filter(owner.signer()).get("/" + bucket + "?policy")
+                    .then().statusCode(200)
+                    .body(containsString("\"arn:aws:iam::" + ACCOUNT_B + ":user/" + renamedName + "\""));
+        } finally {
+            given().filter(owner.signer()).delete("/" + bucket + "/object.txt");
+            given().filter(owner.signer()).delete("/" + bucket + "?policy");
+            given().filter(owner.signer()).delete("/" + bucket);
+        }
+    }
+
+    private static void grantRead(Credentials owner, String principalArn, String bucket) {
+        given().filter(owner.signer()).body("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(principalArn, bucket))
+                .put("/" + bucket + "?policy").then().statusCode(200);
+    }
+
+    /**
+     * botocore's S3 model on the bucket policy operations: "the calling identity must both have the GetBucketPolicy
+     * permissions on the specified bucket and belong to the bucket owner's account", so a caller from another account
+     * is refused with 403 until the owner's policy grants it, and then with 405 Method Not Allowed ("If you have the
+     * correct permissions, but you're not using an identity that belongs to the bucket owner's account").
+     */
+    @Test
+    void aCallerFromAnotherAccountHoldingThePermissionIsToldMethodNotAllowed() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String ownerName = "policy-owner-" + suffix;
+        String callerName = "policy-caller-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createAccountAdmin(ownerName, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), callerName));
+        Credentials caller = createAccountAdmin(callerName, ACCOUNT_B);
+        String bucket = "policy-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        String grant = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},
+                  "Action":["s3:GetBucketPolicy","s3:PutBucketPolicy","s3:DeleteBucketPolicy","s3:ListBucket"],
+                  "Resource":"arn:aws:s3:::%s"}]}
+                """.formatted(caller.userArn(), bucket);
+        given().filter(caller.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        putBucketPolicyAs(bucket, grant, owner.signer());
+        given().filter(caller.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).contentType("application/json").body(grant).put("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).delete("/" + bucket + "?policy")
+                .then().statusCode(405).body(containsString("MethodNotAllowed"));
+        given().filter(caller.signer()).get("/" + bucket + "?list-type=2").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(200).body(containsString("s3:DeleteBucketPolicy"));
+        given().filter(owner.signer()).delete("/" + bucket + "?policy").then().statusCode(204);
+    }
+
+    /**
+     * The owner's root manages the bucket policy past a statement in it denying everyone, as botocore's S3 model says
+     * ("the root principal in a bucket owner's Amazon Web Services account can perform the GetBucketPolicy,
+     * PutBucketPolicy, and DeleteBucketPolicy API actions, even if their bucket policy explicitly denies the root
+     * principal's access"), while an administrator of the account is refused by it.
+     */
+    @Test
+    void theOwnersRootManagesTheBucketPolicyPastADenyInIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String adminName = "policy-lockout-admin-" + suffix;
+        String bucket = "policy-lockout-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                adminName));
+        Credentials admin = createAccountAdmin(adminName, "000000000000");
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        String lockout = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Principal":"*",
+                  "Action":["s3:GetBucketPolicy","s3:PutBucketPolicy","s3:DeleteBucketPolicy"],
+                  "Resource":"arn:aws:s3:::%s"}]}
+                """.formatted(bucket);
+        putBucketPolicy(bucket, lockout);
+
+        given().filter(admin.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(admin.signer()).delete("/" + bucket + "?policy")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(ROOT_SIGNER).get("/" + bucket + "?policy")
+                .then().statusCode(200).body(containsString("s3:DeleteBucketPolicy"));
+        putBucketPolicy(bucket, lockout);
+        given().filter(ROOT_SIGNER).delete("/" + bucket + "?policy").then().statusCode(204);
+        given().filter(admin.signer()).get("/" + bucket + "?policy")
+                .then().statusCode(404).body(containsString("NoSuchBucketPolicy"));
+    }
+
+    /**
+     * The S3 user guide's bucket policies enforcing conditional writes tell an object's creation from a part of one by
+     * {@code s3:ObjectCreationOperation}, which the guide gives true on PutObject, CopyObject and
+     * CompleteMultipartUpload and false on CreateMultipartUpload, UploadPart and UploadPartCopy: a Deny on true refuses
+     * a creation or a copy sending no If-Match header and lets the parts run, copied ones too, and an Allow on false
+     * lets the parts run while a creation or a copy needs its If-None-Match.
+     */
+    @Test
+    void theGuidesConditionalWritePoliciesTellACreationFromAPartOfOne() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userName = "conditional-writer-" + suffix;
+        String bucket = "conditional-writes-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                userName));
+        Credentials alice = createUserWithCredentials(userName);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        putObject(bucket, "source.txt", "source");
+        String source = "/" + bucket + "/source.txt";
+        String objects = "arn:aws:s3:::" + bucket + "/*";
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:GetObject","Resource":"%2$s"},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s"},
+                  {"Effect":"Deny","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Null":{"s3:if-match":"true"},"Bool":{"s3:ObjectCreationOperation":"true"}}}]}
+                """.formatted(alice.userArn(), objects));
+
+        given().filter(alice.signer()).body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("x-amz-copy-source", source).put("/" + bucket + "/copy.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        String uploadId = given().filter(alice.signer()).queryParam("uploads", "").post("/" + bucket + "/big.bin")
+                .then().statusCode(200).extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String part = given().filter(alice.signer()).queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+                .body("part").put("/" + bucket + "/big.bin").then().statusCode(200).extract().header("ETag");
+        copyPart(bucket, uploadId, source, alice.signer()).then().statusCode(200);
+        complete(bucket, uploadId, part, alice.signer(), null)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:GetObject","Resource":"%2$s"},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Null":{"s3:if-none-match":"false"}}},
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject","Resource":"%2$s",
+                   "Condition":{"Bool":{"s3:ObjectCreationOperation":"false"}}}]}
+                """.formatted(alice.userArn(), objects));
+
+        given().filter(alice.signer()).body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("If-None-Match", "*").body("plain").put("/" + bucket + "/plain.txt")
+                .then().statusCode(200);
+        given().filter(alice.signer()).header("x-amz-copy-source", source).put("/" + bucket + "/copy.txt")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(alice.signer()).header("x-amz-copy-source", source).header("If-None-Match", "*")
+                .put("/" + bucket + "/copy.txt").then().statusCode(200);
+        given().filter(alice.signer()).queryParam("partNumber", 1).queryParam("uploadId", uploadId)
+                .body("part").put("/" + bucket + "/big.bin").then().statusCode(200);
+        copyPart(bucket, uploadId, source, alice.signer()).then().statusCode(200);
+        complete(bucket, uploadId, part, alice.signer(), null)
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        complete(bucket, uploadId, part, alice.signer(), "*").then().statusCode(200);
+    }
+
+    /** An UploadPartCopy of {@code source} into part 2, which the completions leave out. */
+    private static Response copyPart(String bucket, String uploadId, String source, S3RequestSigner signer) {
+        return given().filter(signer).header("x-amz-copy-source", source).queryParam("partNumber", 2)
+                .queryParam("uploadId", uploadId).put("/" + bucket + "/big.bin");
+    }
+
+    private static Response complete(String bucket, String uploadId, String partEtag, S3RequestSigner signer,
+                                     String ifNoneMatch) {
+        RequestSpecification request = given().filter(signer);
+        if (ifNoneMatch != null) {
+            request = request.header("If-None-Match", ifNoneMatch);
+        }
+        return request.queryParam("uploadId", uploadId).contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + partEtag
+                        + "</ETag></Part></CompleteMultipartUpload>")
+                .post("/" + bucket + "/big.bin");
+    }
+
+    /**
+     * The S3 user guide's example bucket policies on {@code s3:InventoryAccessibleOptionalFields}, the optional fields
+     * an inventory configuration lists: a ForAllValues Allow admits a configuration listing only the fields it names, a
+     * ForAnyValue Deny refuses one listing any field it names and leaves the deletion alone, and, as the page warns, a
+     * ForAllValues Deny blocks the deletion, which lists no fields.
+     */
+    @Test
+    void theGuidesInventoryPoliciesReadTheOptionalFieldsAConfigurationLists() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String userName = "inventory-ana-" + suffix;
+        String bucket = "inventory-fields-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth("000000000000", "iam"),
+                userName));
+        Credentials ana = createUserWithCredentials(userName);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), ROOT_SIGNER, bucket));
+        createBucket(bucket);
+        String allow = """
+                {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s"%s}""";
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s]}""".formatted(allow.formatted(ana.userArn(), bucket, """
+                ,"Condition":{"ForAllValues:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["Size","StorageClass"]}}""")));
+        putInventory(bucket, "sized", ana.signer(), "Size", "StorageClass").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+
+        String deny = """
+                {"Effect":"Deny","Principal":{"AWS":"%s"},"Action":"s3:PutInventoryConfiguration",
+                 "Resource":"arn:aws:s3:::%s","Condition":{"%s:StringEquals":{"s3:InventoryAccessibleOptionalFields":
+                  ["ObjectOwner","ObjectAccessControlList"]}}}""";
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAnyValue")));
+        putInventory(bucket, "versioned", ana.signer(), "Size", "ETag").then().statusCode(204);
+        putInventory(bucket, "owned", ana.signer(), "ObjectAccessControlList")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        putInventory(bucket, "owned", ana.signer(), "Size", "ObjectOwner")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=versioned").then().statusCode(204);
+
+        putBucketPolicy(bucket, """
+                {"Version":"2012-10-17","Statement":[%s,%s]}""".formatted(allow.formatted(ana.userArn(), bucket, ""),
+                deny.formatted(ana.userArn(), bucket, "ForAllValues")));
+        given().filter(ana.signer()).delete("/" + bucket + "?inventory&id=sized")
+                .then().statusCode(403).body(containsString("AccessDenied"));
+    }
+
+    private static Response putInventory(String bucket, String id, S3RequestSigner signer, String... fields) {
+        StringBuilder optional = new StringBuilder("<OptionalFields>");
+        for (String field : fields) {
+            optional.append("<Field>").append(field).append("</Field>");
+        }
+        optional.append("</OptionalFields>");
+        return given().filter(signer).contentType("application/xml")
+                .body("<InventoryConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Id>" + id
+                        + "</Id><IsEnabled>true</IsEnabled><Destination><S3BucketDestination><Format>CSV</Format>"
+                        + "<Bucket>arn:aws:s3:::" + bucket + "</Bucket></S3BucketDestination></Destination>"
+                        + "<Schedule><Frequency>Daily</Frequency></Schedule>"
+                        + "<IncludedObjectVersions>All</IncludedObjectVersions>" + optional
+                        + "</InventoryConfiguration>")
+                .put("/" + bucket + "?inventory&id=" + id);
+    }
+
     /** S3 offers {@code aws:ResourceAccount}, the bucket owner's account, to the bucket policy it evaluates. */
     @Test
     void aCrossAccountGrantConditionedOnTheResourceAccountMatches() {
@@ -1313,6 +1622,82 @@ class S3BucketPolicyEnforcementIntegrationTest {
                         + "</ETag></Part></CompleteMultipartUpload>")
                 .post("/" + bucket + "/large.bin?uploadId=" + uploadId)
                 .then().statusCode(200);
+    }
+
+    /**
+     * A write naming no KMS key, nor under a bucket default naming one, is encrypted with the AWS managed key of the
+     * uploading account, which S3 asks KMS for as the caller: that key's policy lets the account's principals have
+     * S3 use it, so a user with no KMS permission writes so, and one whose policy denies {@code kms:GenerateDataKey}
+     * is refused, as on a customer managed key, but still writes with SSE-S3.
+     */
+    @Test
+    void aWriteNamingNoKeyIsCheckedOnTheUploadingAccountsAwsManagedKey() {
+        String suffix = suffix();
+        EncryptionFixture allowed = encryptionBucket("managed-key-" + suffix,
+                encryptionUser("managed-key-user-" + suffix, """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*"}]}"""),
+                suffix, false);
+        assertEncryptedPut(allowed, "named-none.txt", "aws:kms", null, 200);
+        assertEncryptedPut(allowed, "dual-layer.txt", "aws:kms:dsse", null, 200);
+
+        String denied = suffix();
+        EncryptionFixture refused = encryptionBucket("managed-key-deny-" + denied,
+                encryptionUser("managed-key-deny-user-" + denied, """
+                        {"Version":"2012-10-17","Statement":[
+                          {"Effect":"Allow","Action":"s3:*","Resource":"*"},
+                          {"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}]}"""), denied, false);
+        assertEncryptedPut(refused, "named-none.txt", "aws:kms", null, 403);
+        assertEncryptedPut(refused, "sse-s3.txt", "AES256", null, 200);
+        given().filter(refused.owner()).contentType("application/xml").body("""
+                <ServerSideEncryptionConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule>
+                  <ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm>
+                  </ApplyServerSideEncryptionByDefault>
+                </Rule></ServerSideEncryptionConfiguration>""")
+                .put("/" + refused.bucket() + "?encryption").then().statusCode(200);
+        assertEncryptedPut(refused, "bucket-default.txt", null, null, 403);
+        // A blank SSE-C header asks for no customer-provided key, as the write reads it, so the default still applies.
+        given().filter(refused.user().signer()).contentType("text/plain").body("blank")
+                .header("x-amz-server-side-encryption-customer-algorithm", "")
+                .put("/" + refused.bucket() + "/blank-customer-key.txt").then().statusCode(403);
+    }
+
+    /**
+     * The AWS managed key a write naming none is encrypted with is the uploading account's, "used for encryption and
+     * required for decryption": an object another account wrote so is refused to the bucket owner's account, whose
+     * user that key's policy does not admit, though it reads the same writer's SSE-S3 object, and the writer reads it.
+     */
+    @Test
+    void anObjectUnderTheUploadersAwsManagedKeyIsRefusedToTheBucketOwnersAccount() {
+        String suffix = suffix();
+        String bucket = "managed-key-reader-" + suffix;
+        String ownerName = "managed-key-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createUser(ownerName, ACCOUNT_A);
+        putUserPolicy(ownerName, "S3AndKms", ALLOW_S3_AND_KMS, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        String writerName = "managed-key-writer-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), writerName));
+        Credentials writer = createUser(writerName, ACCOUNT_B);
+        putUserPolicy(writerName, "WriteAndRead", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject"],"Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(bucket), ACCOUNT_B);
+        putBucketPolicyAs(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":["s3:PutObject","s3:GetObject"],
+                   "Resource":"arn:aws:s3:::%s/*"}]}
+                """.formatted(writer.userArn(), bucket), owner.signer());
+
+        given().filter(writer.signer()).header(SSE, "aws:kms").body("managed")
+                .put("/" + bucket + "/managed.txt").then().statusCode(200);
+        given().filter(writer.signer()).header(SSE, "AES256").body("sse-s3")
+                .put("/" + bucket + "/sse-s3.txt").then().statusCode(200);
+
+        given().filter(owner.signer()).get("/" + bucket + "/sse-s3.txt").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "/managed.txt").then().statusCode(403);
+        given().filter(writer.signer()).get("/" + bucket + "/managed.txt").then().statusCode(200)
+                .body(equalTo("managed"));
     }
 
     /**

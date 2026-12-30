@@ -98,9 +98,9 @@ class RedshiftTargetAuthorizerTest {
     }
 
     @Test
-    void roleOfAnotherAccountIsRefused() {
+    void roleOfAnotherAccountIsLookedUpThere() {
         assertTrue(authorizer.refusal(EVENTS, "arn:aws:iam::999999999999:role/events-redshift", ACCOUNT_ID, RULE_ARN,
-                List.of(EXECUTE)).orElseThrow().contains("belongs to another account"));
+                List.of(EXECUTE)).orElseThrow().contains("does not exist"));
     }
 
     @Test

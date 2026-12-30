@@ -1,0 +1,463 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_appintegrations_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateApplication": "CreateApplicationRequest",
+    "CreateDataIntegrationAssociation": "CreateDataIntegrationAssociationRequest",
+    "DeleteApplication": "DeleteApplicationRequest",
+    "GetApplication": "GetApplicationRequest",
+    "ListApplicationAssociations": "ListApplicationAssociationsRequest",
+    "ListApplications": "ListApplicationsRequest",
+    "ListDataIntegrationAssociations": "ListDataIntegrationAssociationsRequest",
+    "UpdateApplication": "UpdateApplicationRequest",
+    "UpdateDataIntegrationAssociation": "UpdateDataIntegrationAssociationRequest"
+  },
+  "shapes": {
+    "ApplicationApprovedOrigins": {
+      "type": "list",
+      "min": 1,
+      "max": 50,
+      "member": "ApplicationTrustedSource"
+    },
+    "ApplicationConfig": {
+      "type": "structure",
+      "members": {
+        "ContactHandling": "ContactHandling"
+      }
+    },
+    "ApplicationName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9\\/\\._ \\-]+$"
+    },
+    "ApplicationNamespace": {
+      "type": "string",
+      "min": 1,
+      "max": 211,
+      "pattern": "^[a-zA-Z0-9\\/\\._\\-]+$"
+    },
+    "ApplicationSourceConfig": {
+      "type": "structure",
+      "members": {
+        "ExternalUrlConfig": "ExternalUrlConfig"
+      }
+    },
+    "ApplicationTrustedSource": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^\\w+\\:\\/\\/.*$"
+    },
+    "ApplicationType": {
+      "type": "string",
+      "enum": [
+        "STANDARD",
+        "SERVICE",
+        "MCP_SERVER",
+        "A2A_SERVER"
+      ]
+    },
+    "Arn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "^arn:aws[a-z0-9-]*:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}$"
+    },
+    "ArnOrUUID": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "^(arn:aws[a-z0-9-]*:[A-Za-z0-9][A-Za-z0-9_/.-]{0,62}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9][A-Za-z0-9:_/+=,@.-]{0,1023}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})(:[\\w\\$]+)?$"
+    },
+    "AuthConfig": {
+      "type": "structure",
+      "members": {
+        "AuthType": "AuthType",
+        "CredentialProviderIdentifier": "Arn",
+        "AudienceOverride": "Identifier"
+      }
+    },
+    "AuthType": {
+      "type": "string",
+      "enum": [
+        "API_KEY",
+        "CONNECT_JWT"
+      ]
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "ClientAssociationMetadata": {
+      "type": "map",
+      "key": "NonBlankString",
+      "value": "NonBlankString"
+    },
+    "ClientId": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": ".*"
+    },
+    "ContactHandling": {
+      "type": "structure",
+      "members": {
+        "Scope": "ContactHandlingScope"
+      }
+    },
+    "ContactHandlingScope": {
+      "type": "string",
+      "enum": [
+        "CROSS_CONTACTS",
+        "PER_CONTACT"
+      ]
+    },
+    "CreateApplicationRequest": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Namespace",
+        "ApplicationSourceConfig"
+      ],
+      "members": {
+        "Name": "ApplicationName",
+        "Namespace": "ApplicationNamespace",
+        "Description": "Description",
+        "ApplicationSourceConfig": "ApplicationSourceConfig",
+        "Subscriptions": "SubscriptionList",
+        "Publications": "PublicationList",
+        "ClientToken": "IdempotencyToken",
+        "Tags": "TagMap",
+        "Permissions": "PermissionList",
+        "IsService": "Boolean",
+        "InitializationTimeout": "InitializationTimeout",
+        "ApplicationConfig": "ApplicationConfig",
+        "IframeConfig": "IframeConfig",
+        "ApplicationType": "ApplicationType",
+        "AuthConfig": "AuthConfig"
+      }
+    },
+    "CreateDataIntegrationAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "DataIntegrationIdentifier"
+      ],
+      "members": {
+        "DataIntegrationIdentifier": "Identifier",
+        "ClientId": "ClientId",
+        "ObjectConfiguration": "ObjectConfiguration",
+        "DestinationURI": "DestinationURI",
+        "ClientAssociationMetadata": "ClientAssociationMetadata",
+        "ClientToken": "IdempotencyToken",
+        "ExecutionConfiguration": "ExecutionConfiguration"
+      }
+    },
+    "DeleteApplicationRequest": {
+      "type": "structure",
+      "required": [
+        "Arn"
+      ],
+      "members": {
+        "Arn": "ArnOrUUID",
+        "Force": "Boolean"
+      }
+    },
+    "Description": {
+      "type": "string",
+      "min": 0,
+      "max": 1000,
+      "pattern": ".*"
+    },
+    "DestinationURI": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "^((\\w+\\:\\/\\/[\\w.-]+[\\w/!@#+=.-]+)|(\\w+\\:\\/\\/[\\w.-]+[\\w/!@#+=.-]+[\\w/!@#+=.-]+[\\w/!@#+=.,-]+))$"
+    },
+    "EventDefinitionSchema": {
+      "type": "string",
+      "min": 1,
+      "max": 10240,
+      "pattern": "^.*$"
+    },
+    "EventName": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9\\/\\._\\-]+::[a-zA-Z0-9\\/\\._\\-]+(?:\\*)?$"
+    },
+    "ExecutionConfiguration": {
+      "type": "structure",
+      "required": [
+        "ExecutionMode"
+      ],
+      "members": {
+        "ExecutionMode": "ExecutionMode",
+        "OnDemandConfiguration": "OnDemandConfiguration",
+        "ScheduleConfiguration": "ScheduleConfiguration"
+      }
+    },
+    "ExecutionMode": {
+      "type": "string",
+      "enum": [
+        "ON_DEMAND",
+        "SCHEDULED"
+      ]
+    },
+    "ExternalUrlConfig": {
+      "type": "structure",
+      "required": [
+        "AccessUrl"
+      ],
+      "members": {
+        "AccessUrl": "URL",
+        "ApprovedOrigins": "ApplicationApprovedOrigins"
+      }
+    },
+    "Fields": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9\\/\\._\\-]+$"
+    },
+    "FieldsList": {
+      "type": "list",
+      "min": 1,
+      "max": 2048,
+      "member": "Fields"
+    },
+    "FieldsMap": {
+      "type": "map",
+      "key": "NonBlankString",
+      "value": "FieldsList"
+    },
+    "GetApplicationRequest": {
+      "type": "structure",
+      "required": [
+        "Arn"
+      ],
+      "members": {
+        "Arn": "ArnOrUUID"
+      }
+    },
+    "IdempotencyToken": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": ".*"
+    },
+    "Identifier": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": ".*\\S.*"
+    },
+    "IframeConfig": {
+      "type": "structure",
+      "members": {
+        "Allow": "IframePermissionList",
+        "Sandbox": "IframePermissionList"
+      }
+    },
+    "IframePermission": {
+      "type": "string",
+      "min": 1,
+      "max": 100,
+      "pattern": "^[a-z-]+$"
+    },
+    "IframePermissionList": {
+      "type": "list",
+      "min": 0,
+      "max": 25,
+      "member": "IframePermission"
+    },
+    "InitializationTimeout": {
+      "type": "integer",
+      "min": 1,
+      "max": 600000
+    },
+    "ListApplicationAssociationsRequest": {
+      "type": "structure",
+      "required": [
+        "ApplicationId"
+      ],
+      "members": {
+        "ApplicationId": "ArnOrUUID",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "ListApplicationsRequest": {
+      "type": "structure",
+      "members": {
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults",
+        "ApplicationType": "ApplicationType"
+      }
+    },
+    "ListDataIntegrationAssociationsRequest": {
+      "type": "structure",
+      "required": [
+        "DataIntegrationIdentifier"
+      ],
+      "members": {
+        "DataIntegrationIdentifier": "Identifier",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxResults"
+      }
+    },
+    "MaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": ".*"
+    },
+    "NonBlankString": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": ".*\\S.*"
+    },
+    "Object": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9\\/\\._\\-]+$"
+    },
+    "ObjectConfiguration": {
+      "type": "map",
+      "key": "NonBlankString",
+      "value": "FieldsMap"
+    },
+    "OnDemandConfiguration": {
+      "type": "structure",
+      "required": [
+        "StartTime"
+      ],
+      "members": {
+        "StartTime": "NonBlankString",
+        "EndTime": "NonBlankString"
+      }
+    },
+    "Permission": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "^[a-zA-Z0-9\\/\\._\\-\\*]+$"
+    },
+    "PermissionList": {
+      "type": "list",
+      "min": 0,
+      "max": 150,
+      "member": "Permission"
+    },
+    "Publication": {
+      "type": "structure",
+      "required": [
+        "Event",
+        "Schema"
+      ],
+      "members": {
+        "Event": "EventName",
+        "Schema": "EventDefinitionSchema",
+        "Description": "Description"
+      }
+    },
+    "PublicationList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Publication"
+    },
+    "ScheduleConfiguration": {
+      "type": "structure",
+      "required": [
+        "ScheduleExpression"
+      ],
+      "members": {
+        "FirstExecutionFrom": "NonBlankString",
+        "Object": "Object",
+        "ScheduleExpression": "NonBlankString"
+      }
+    },
+    "Subscription": {
+      "type": "structure",
+      "required": [
+        "Event"
+      ],
+      "members": {
+        "Event": "EventName",
+        "Description": "Description"
+      }
+    },
+    "SubscriptionList": {
+      "type": "list",
+      "min": 0,
+      "max": 50,
+      "member": "Subscription"
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagMap": {
+      "type": "map",
+      "min": 1,
+      "max": 200,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TagValue": {
+      "type": "string",
+      "max": 256
+    },
+    "URL": {
+      "type": "string",
+      "min": 1,
+      "max": 1000,
+      "pattern": "^\\w+\\:\\/\\/.*$"
+    },
+    "UpdateApplicationRequest": {
+      "type": "structure",
+      "required": [
+        "Arn"
+      ],
+      "members": {
+        "Arn": "ArnOrUUID",
+        "Name": "ApplicationName",
+        "Description": "Description",
+        "ApplicationSourceConfig": "ApplicationSourceConfig",
+        "Subscriptions": "SubscriptionList",
+        "Publications": "PublicationList",
+        "Permissions": "PermissionList",
+        "IsService": "Boolean",
+        "InitializationTimeout": "InitializationTimeout",
+        "ApplicationConfig": "ApplicationConfig",
+        "IframeConfig": "IframeConfig",
+        "ApplicationType": "ApplicationType",
+        "AuthConfig": "AuthConfig"
+      }
+    },
+    "UpdateDataIntegrationAssociationRequest": {
+      "type": "structure",
+      "required": [
+        "DataIntegrationIdentifier",
+        "DataIntegrationAssociationIdentifier",
+        "ExecutionConfiguration"
+      ],
+      "members": {
+        "DataIntegrationIdentifier": "Identifier",
+        "DataIntegrationAssociationIdentifier": "Identifier",
+        "ExecutionConfiguration": "ExecutionConfiguration"
+      }
+    }
+  }
+}

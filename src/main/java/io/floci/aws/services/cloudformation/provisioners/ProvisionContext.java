@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.QueryConstraintCheck;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackEvent;
@@ -12,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
@@ -28,17 +30,50 @@ import java.util.function.UnaryOperator;
  * then. A dynamic reference, an export or another stack's output still reads its current value. A
  * context built without one uses {@code engine} there, which reads such a value as this update
  * resolves it.
+ *
+ * <p>{@code callerPrincipalArn} is the IAM user or role whose request started the stack's operation, null for another
+ * caller: CloudFormation acts for it, as the user guide says ("By default, CloudFormation uses a temporary session
+ * that it generates from your user credentials for stack operations"), so a resource that records who created it, an
+ * EKS cluster, names it.
+ *
+ * <p>{@code generatedNames} is told each name {@link #generatePhysicalName} generates, with the logical id it is for,
+ * before the provisioner uses it, and may throw to stop the provision: the stack decides there the call its create
+ * handler makes with the name. A context built without one tells no one.
  */
 public record ProvisionContext(CloudFormationTemplateEngine engine, String region,
                                String accountId, String stackName, String priorPhysicalId,
                                Consumer<StackEvent> progress, JsonNode priorProperties,
                                PropertyChanges changes, String delegatedRoleBoundaryArn,
-                               CloudFormationTemplateEngine priorEngine) {
+                               CloudFormationTemplateEngine priorEngine, String callerPrincipalArn,
+                               BiConsumer<String, String> generatedNames) {
 
     public ProvisionContext {
         if (priorEngine == null) {
             priorEngine = engine;
         }
+        if (generatedNames == null) {
+            generatedNames = (logicalId, name) -> { };
+        }
+    }
+
+    /** The context telling no one the names it generates; see the record's description. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine, String callerPrincipalArn) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, null);
+    }
+
+    /** The context for no caller CloudFormation acts for; see the record's description. */
+    public ProvisionContext(CloudFormationTemplateEngine engine, String region,
+                            String accountId, String stackName, String priorPhysicalId,
+                            Consumer<StackEvent> progress, JsonNode priorProperties,
+                            PropertyChanges changes, String delegatedRoleBoundaryArn,
+                            CloudFormationTemplateEngine priorEngine) {
+        this(engine, region, accountId, stackName, priorPhysicalId, progress, priorProperties, changes,
+                delegatedRoleBoundaryArn, priorEngine, null);
     }
 
     /** The context without the previous deployment's engine; see the record's description. */
@@ -80,7 +115,7 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      */
     public ProvisionContext withPriorPhysicalId(String priorPhysicalId) {
         return new ProvisionContext(engine, region, accountId, stackName, priorPhysicalId, progress,
-                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine, callerPrincipalArn, generatedNames);
     }
 
     /** Intermediate resource events retain the stack pipeline's event IDs and metadata. */
@@ -245,6 +280,10 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
 
     /** Resolves an optional property through the engine, or null when absent/explicitly null. */
     public String resolveOptional(JsonNode props, String name) {
+        return resolveOptional(props, name, engine);
+    }
+
+    private static String resolveOptional(JsonNode props, String name, CloudFormationTemplateEngine engine) {
         if (props == null || !props.has(name) || props.get(name).isNull()) {
             return null;
         }
@@ -259,8 +298,64 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * value is blank cannot be told apart from {@code AWS::NoValue} here, so it is null as well.
      */
     public String resolveOptionalWritten(JsonNode props, String name) {
-        String value = resolveOptional(props, name);
+        return resolveOptionalWritten(props, name, engine);
+    }
+
+    private static String resolveOptionalWritten(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        String value = resolveOptional(props, name, engine);
         return value == null || (value.isBlank() && !props.get(name).isString()) ? null : value;
+    }
+
+    /**
+     * Resolves a property the resource type requires. One that is absent, or resolves blank, is a
+     * ValidationError that names the type and the property.
+     */
+    public String resolveRequired(JsonNode props, String name, String resourceType) {
+        String value = resolveOptional(props, name);
+        if (value == null || value.isBlank()) {
+            throw new AwsException("ValidationError", resourceType + " requires " + name, 400);
+        }
+        return value;
+    }
+
+    /** The property resolved through the template, or null when it is absent, null or {@code AWS::NoValue}. */
+    public JsonNode resolvedProperty(JsonNode props, String name) {
+        if (props == null || !props.hasNonNull(name)) {
+            return null;
+        }
+        JsonNode resolved = engine.resolveNodeOmittingNoValue(props.get(name));
+        return resolved == null || resolved.isMissingNode() || resolved.isNull() ? null : resolved;
+    }
+
+    /**
+     * Resolves a map-of-strings property in template order, or null when it is absent or resolves to
+     * {@code AWS::NoValue}. A member that resolves to {@code AWS::NoValue} is left out, as
+     * CloudFormation leaves it out. A property that is not an object, or a member that is not a
+     * scalar, is a ValidationError that names the type and the property.
+     */
+    public Map<String, String> resolveStringMap(JsonNode props, String name, String resourceType) {
+        if (props == null || !props.has(name) || props.get(name).isNull()) {
+            return null;
+        }
+        JsonNode resolved = engine.resolveNodeOmittingNoValue(props.get(name));
+        if (resolved != null && resolved.isMissingNode()) {
+            return null;
+        }
+        if (resolved == null || !resolved.isObject()) {
+            throw notAStringMap(name, resourceType);
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> member : resolved.properties()) {
+            if (!member.getValue().isValueNode() || member.getValue().isNull()) {
+                throw notAStringMap(name, resourceType);
+            }
+            values.put(member.getKey(), JsonNodes.asText(member.getValue()));
+        }
+        return values;
+    }
+
+    private static AwsException notAStringMap(String name, String resourceType) {
+        return new AwsException("ValidationError", resourceType + " " + name + " must be a map of strings", 400);
     }
 
     /**
@@ -269,7 +364,11 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * schema type check requires.
      */
     public Integer resolveOptionalInt(JsonNode props, String name) {
-        String value = resolveOptionalWritten(props, name);
+        return resolveOptionalInt(props, name, engine);
+    }
+
+    public static Integer resolveOptionalInt(JsonNode props, String name, CloudFormationTemplateEngine engine) {
+        String value = resolveOptionalWritten(props, name, engine);
         if (value == null) {
             return null;
         }
@@ -431,7 +530,8 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
      * same prefix and length, ending in a 12-character lowercase hex suffix.
      */
     public boolean isGeneratedPhysicalName(String name, String logicalId, int maxLength, boolean lowercase) {
-        String sample = generatePhysicalName(logicalId, maxLength, lowercase);
+        // A sample, which names nothing, so no one is told of it.
+        String sample = generatePhysicalName(stackName, logicalId, maxLength, lowercase);
         if (name == null || name.length() != sample.length()) {
             return false;
         }
@@ -440,8 +540,18 @@ public record ProvisionContext(CloudFormationTemplateEngine engine, String regio
                 && name.substring(prefixLength).matches("[0-9a-f]{12}");
     }
 
-    /** Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}. */
+    /**
+     * Generates a CloudFormation-style physical name: {@code <stack>-<logicalId>-<suffix>}, which
+     * {@code generatedNames} is told of first.
+     */
     public String generatePhysicalName(String logicalId, int maxLength, boolean lowercase) {
+        String name = generatePhysicalName(stackName, logicalId, maxLength, lowercase);
+        generatedNames.accept(logicalId, name);
+        return name;
+    }
+
+    /** {@link #generatePhysicalName(String, int, boolean)} for a resource of the stack {@code stackName}. */
+    static String generatePhysicalName(String stackName, String logicalId, int maxLength, boolean lowercase) {
         String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String base = stackName + "-" + logicalId;
         if (lowercase) {

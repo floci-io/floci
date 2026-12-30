@@ -1373,6 +1373,43 @@ class S3PresignedPostIntegrationTest {
     }
 
     @Test
+    @Order(108)
+    void presignedPostStoresTheTaggingFieldOfItsForm() {
+        // POST Object reference: the tagging form field is the object's tag set, as <Tagging><TagSet>...</TagSet></Tagging>.
+        String bucket = "presigned-post-tagging-bucket";
+        given().put("/" + bucket).then().statusCode(200);
+
+        given()
+            .multiPart("key", "tagged.txt")
+            .multiPart("tagging",
+                    "<Tagging><TagSet><Tag><Key>upload-state</Key><Value>pending</Value></Tag></TagSet></Tagging>")
+            .multiPart("file", "tagged.txt", "tagged".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket)
+        .then()
+            .statusCode(204);
+
+        given().get("/" + bucket + "/tagged.txt?tagging")
+        .then()
+            .statusCode(200)
+            .body(containsString("<Key>upload-state</Key>"))
+            .body(containsString("<Value>pending</Value>"));
+
+        given()
+            .multiPart("key", "bad-tags.txt")
+            .multiPart("tagging", "<Tagging><TagSet><Tag><Key>k</Key></Tag></TagSet></Tagging>")
+            .multiPart("file", "bad-tags.txt", "bad".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket)
+        .then()
+            .statusCode(400)
+            .body(containsString("<Code>MalformedXML</Code>"))
+            .body(containsString("<Message>The XML you provided was not well-formed or did not validate against "
+                    + "our published schema</Message>"));
+        given().head("/" + bucket + "/bad-tags.txt").then().statusCode(404);
+    }
+
+    @Test
     @Order(110)
     void presignedPostReturnsVersionIdOnAVersionedBucket() {
         given()

@@ -40,6 +40,9 @@ import java.util.function.Function;
 
 /**
  * CDI producer for the DockerClient beans.
+ *
+ * <p>Shared code: other Floci emulators have their own copy. Replace this one when floci-core has it, see
+ * <a href="https://github.com/floci-io/floci-core/issues/48">floci-core#48</a>.
  */
 @ApplicationScoped
 public class DockerClientProducer {
@@ -518,6 +521,14 @@ public class DockerClientProducer {
         return requireAtLeastZero(value, "floci.docker.max-concurrent-launches", "FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES");
     }
 
+    static Duration launchWait(EmulatorConfig.DockerConfig docker) {
+        int seconds = docker.launchSlotTimeoutSeconds()
+                .map(value -> requireAtLeastOne(value, "floci.docker.launch-slot-timeout-seconds",
+                        "FLOCI_DOCKER_LAUNCH_SLOT_TIMEOUT_SECONDS"))
+                .orElseGet(docker::connectionRequestTimeoutSeconds);
+        return Duration.ofSeconds(seconds);
+    }
+
     private static int requireAtLeastOne(int value, String setting, String envVar) {
         return requireAtLeast(1, value, setting, envVar);
     }
@@ -609,7 +620,7 @@ public class DockerClientProducer {
             try (FlociDockerHttpClient transport = newPingTransport(clientConfig, PING_TIMEOUT)) {
                 return DockerCircuitBreaker.pingOver(transport).ping();
             } catch (IOException e) {
-                LOG.debugv("Closing the Docker breaker's ping transport failed: {0}", e.getMessage());
+                LOG.debugv("Closing the Docker breaker''s ping transport failed: {0}", e.getMessage());
                 return DockerCircuitBreaker.PingResult.INCONCLUSIVE;
             }
         });
@@ -686,7 +697,7 @@ public class DockerClientProducer {
         if (launchSlots > 0) {
             LOG.infov("At most {0} container creates and starts run at once", launchSlots);
         }
-        Duration launchWait = Duration.ofSeconds(config.docker().connectionRequestTimeoutSeconds());
+        Duration launchWait = launchWait(config.docker());
         usePingTransport(clientConfig);
         return newDockerClient(clientConfig,
                 wrapForRole(transport, role, apiTimeout, breaker, launchSlots, launchWait));

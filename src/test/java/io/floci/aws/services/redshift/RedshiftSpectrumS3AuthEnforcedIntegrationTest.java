@@ -34,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Cold load, cached read and reload of a Spectrum external table with {@code s3.enforce-auth} on:
  * the floci-duck transfer runs under the role's signed session, and a bucket policy that denies the
- * role stops the next query with SQLSTATE 42501 even though the table is already cached.
+ * role stops the next query with SQLSTATE 42501 even though the table is already cached. The role trusts one database
+ * user of the cluster, through the proxy and the Data API alike, and no other.
  */
 @QuarkusTest
 @TestProfile(SidecarServiceSettingsProfile.class)
@@ -42,9 +43,11 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
 
     private static final String ROLE_NAME = "SpectrumAuthItRole";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/" + ROLE_NAME;
+    /** The Management Guide's policy for named database users, with its principal for one Region. */
     private static final String TRUST_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-            "Principal":{"Service":"redshift.amazonaws.com"},"Action":"sts:AssumeRole"}]}""";
+            "Principal":{"Service":"redshift.us-east-1.amazonaws.com"},"Action":"sts:AssumeRole",
+            "Condition":{"StringEquals":{"sts:ExternalId":"arn:aws:redshift:us-east-1:000000000000:dbuser:%s/%s"}}}]}""";
 
     @Inject
     RedshiftService redshiftService;
@@ -88,7 +91,8 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
     @Test
     @Timeout(180)
     void coldLoadReloadAndCachedReadUseTheRoleSessionAndHonorABucketPolicyDeny() throws Exception {
-        iamService.createRole(ROLE_NAME, "/", TRUST_POLICY, null, 0, null);
+        clusterId = "it-auth-" + System.nanoTime();
+        iamService.createRole(ROLE_NAME, "/", TRUST_POLICY.formatted(clusterId, "admin"), null, 0, null);
         iamService.putRolePolicy(ROLE_NAME, "AllowS3", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                 "Action":["s3:GetObject","s3:ListBucket"],"Resource":"*"}]}""");
@@ -100,7 +104,6 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
         Database database = new Database();
         database.setName(glueDatabase);
         glueService.createDatabase(database);
-        clusterId = "it-auth-" + System.nanoTime();
         Cluster cluster = redshiftService.createCluster(clusterId, "dc2.large", "admin", "Secret123",
                 null, List.of(), List.of(ROLE_ARN));
         try (Connection connection = waitForConnection(cluster);
@@ -133,6 +136,11 @@ class RedshiftSpectrumS3AuthEnforcedIntegrationTest {
             Number total = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                     "{\"Id\":\"" + queryId + "\"}").then().statusCode(200).extract().path("Records[0][0].longValue");
             assertEquals(60L, total.longValue());
+
+            iamService.updateAssumeRolePolicy(ROLE_NAME, TRUST_POLICY.formatted(clusterId, "analyst"));
+            SQLException untrusted = assertThrows(SQLException.class, () -> sumAmount(statement));
+            assertEquals("42501", untrusted.getSQLState());
+            iamService.updateAssumeRolePolicy(ROLE_NAME, TRUST_POLICY.formatted(clusterId, "admin"));
 
             s3Service.putBucketPolicy(bucket, """
                     {"Version":"2012-10-17","Statement":[{"Effect":"Deny",

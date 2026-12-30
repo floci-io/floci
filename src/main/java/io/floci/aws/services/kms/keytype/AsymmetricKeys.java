@@ -32,9 +32,24 @@ final class AsymmetricKeys {
         }
     }
 
+    /** SM2 key specs exist only in these Regions, and ML-KEM ones in every other. */
+    static boolean isChinaRegion(String region) {
+        return region.equals("cn-north-1") || region.equals("cn-northwest-1"); // partition-literal: SM2, ML-KEM
+    }
+
+    static AwsException notInRegion(KmsKeySpec spec) {
+        return new AwsException("UnsupportedOperationException",
+                "KeySpec " + spec + " is not supported in this Region", 400);
+    }
+
     static void store(KmsKey key, KeyPair pair) {
-        key.setPrivateKeyEncoded(Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded()));
-        key.setPublicKeyEncoded(Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()));
+        store(key, pair.getPrivate().getEncoded(), pair.getPublic().getEncoded());
+    }
+
+    /** Stores a PKCS#8 private key and its X.509 public key. */
+    static void store(KmsKey key, byte[] privateKey, byte[] publicKey) {
+        key.setPrivateKeyEncoded(Base64.getEncoder().encodeToString(privateKey));
+        key.setPublicKeyEncoded(Base64.getEncoder().encodeToString(publicKey));
     }
 
     static PrivateKey privateKey(KmsKey key, String keyAlgorithm) throws GeneralSecurityException {

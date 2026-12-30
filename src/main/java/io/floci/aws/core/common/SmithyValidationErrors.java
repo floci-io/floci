@@ -199,15 +199,20 @@ public final class SmithyValidationErrors {
     public static final class Violations {
 
         /** The offending value quoted beside the member, which is what most services answer. */
-        public static final Violations QUOTED = new Violations(true);
+        public static final Violations QUOTED = new Violations(true, "Value");
 
         /** The member named with no value beside it, which is what IAM answers. */
-        public static final Violations WITHOUT_VALUES = new Violations(false);
+        public static final Violations WITHOUT_VALUES = new Violations(false, "Value");
+
+        /** The member named as one of the input, "Value of the input at 'sortBy'", which is what ACM answers. */
+        public static final Violations OF_THE_INPUT = new Violations(false, "Value of the input");
 
         private final boolean quoted;
+        private final String subject;
 
-        private Violations(boolean quoted) {
+        private Violations(boolean quoted, String subject) {
             this.quoted = quoted;
+            this.subject = subject;
         }
 
         /**
@@ -219,12 +224,12 @@ public final class SmithyValidationErrors {
         public String notNull(String path) {
             return quoted
                     ? SmithyValidationErrors.notNull(path)
-                    : SmithyValidationErrors.notNullWithoutValue(path);
+                    : constraint(path, null, "Member must not be null");
         }
 
         /** One violation naming {@code constraint}, carrying {@code value} where this form does. */
         public String constraint(String path, String value, String constraint) {
-            String member = quoted ? "Value '" + value + "' at '" : "Value at '";
+            String member = subject + (quoted ? " '" + value + "' at '" : " at '");
             return member + path + "' failed to satisfy constraint: " + constraint;
         }
 

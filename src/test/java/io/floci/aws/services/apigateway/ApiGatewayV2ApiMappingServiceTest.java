@@ -53,7 +53,7 @@ class ApiGatewayV2ApiMappingServiceTest {
         RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
         v2Service = new ApiGatewayV2Service(storageFactory, config, regionResolver);
         service = new ApiGatewayService(storageFactory, config, mock(TlsCertificateManager.class), regionResolver,
-                v2Service, Clock.systemUTC());
+                v2Service, mock(ApiGatewayClientCertificateService.class), Clock.systemUTC());
     }
 
     private void v2Domain(String name) {

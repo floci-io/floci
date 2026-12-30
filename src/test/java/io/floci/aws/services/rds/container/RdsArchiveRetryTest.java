@@ -43,6 +43,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -62,6 +63,54 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RdsArchiveRetryTest {
     private static final String CONTAINER = "rds-retry-id";
+
+    /** A client by {@code MODE}: down, no server answers; fail, one answers but the replay fails; up, all well. */
+    private static final String SERVER_STATE_CLIENT = """
+            #!/bin/sh
+            case "$*" in
+              *-f*) [ "$MODE" = down ] && exit 2; [ "$MODE" = fail ] && exit 1; exit 0 ;;
+              *-e*) [ "$MODE" = down ] && exit 1; exit 0 ;;
+            esac
+            [ "$MODE" = down ] && exit 2
+            [ "$MODE" = fail ] && exit 1
+            exit 0
+            """;
+
+    /**
+     * A client that, unless {@code KNOWS_BINARY_MODE} is true, refuses {@code --binary-mode} as an unknown option. It
+     * runs a dump line that starts with a client command, {@code \!} or {@code system}, in a shell, as the real
+     * client does, unless binary mode is on, which stops the replay with an error. It logs its arguments in the file
+     * {@code CALLS}; a replay that reads every line leaves {@code CALLS.replayed}.
+     */
+    private static final String COMMAND_RUNNING_CLIENT = """
+            #!/bin/sh
+            echo "$*" >> "$CALLS"
+            COMMANDS=on
+            for argument in "$@"; do
+              case "$argument" in
+                --binary-mode)
+                  if [ "$KNOWS_BINARY_MODE" != true ]; then
+                    echo "client: unknown option '$argument'" >&2
+                    exit 1
+                  fi
+                  COMMANDS=off ;;
+                -e) exit 0 ;;
+              esac
+            done
+            while IFS= read -r line; do
+              case "$line" in
+                '\\!'*|'system '*)
+                  if [ "$COMMANDS" = off ]; then
+                    echo "ERROR: client command refused: $line" >&2
+                    exit 1
+                  fi
+                  command=${line#'\\!'}
+                  sh -c "${command#system }" ;;
+              esac
+            done
+            touch "$CALLS.replayed"
+            exit 0
+            """;
 
     @TempDir
     Path temporary;
@@ -259,8 +308,7 @@ class RdsArchiveRetryTest {
     void mysqlDumpScriptKeepsASchemaNameWithANewlineAsOneArgument(@TempDir Path dir) throws Exception {
         // Stand-ins for the client and the dump tool. The client answers the schema query the way
         // mysql -B does without -r: a newline in a name arrives as the two characters \n.
-        Path client = dir.resolve("client");
-        Files.writeString(client, """
+        String client = """
                 #!/bin/sh
                 for last; do :; done
                 case "$last" in
@@ -271,20 +319,11 @@ class RdsArchiveRetryTest {
                       printf 'GRANT USAGE ON *.* TO %s\\nREVOKE SELECT ON mysql.* FROM %s\\nSET DEFAULT ROLE r FOR %s\\n' "$n" "$n" "$n" ;;
                   *SHOW*) printf '%s\\n' "$last" ;;
                 esac
-                """);
-        Path dump = dir.resolve("dump");
-        Files.writeString(dump, "#!/bin/sh\nfor a; do case \"$a\" in -*) ;; *) printf '<%s>' \"$a\" ;; esac; done\n");
-        Path script = dir.resolve("dump.sh");
-        Files.writeString(script, RdsContainerManager.mysqlDumpScript());
-        for (Path p : List.of(client, dump)) {
-            assertTrue(p.toFile().setExecutable(true));
-        }
+                """;
+        String dump = "#!/bin/sh\nfor a; do case \"$a\" in -*) ;; *) printf '<%s>' \"$a\" ;; esac; done\n";
 
-        Process process = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
-                "", "", "FALSE").redirectErrorStream(true).start();
-        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        String output = runMysqlDumpScript(dir, client, dump, Map.of());
 
-        assertEquals(0, process.waitFor(), output);
         assertTrue(output.startsWith("<a\nb><plain>"), output);
         // Roles, accounts and grantees are decoded too: each statement carries the real newline.
         assertTrue(output.contains("CREATE ROLE IF NOT EXISTS 'r\nGRANT ole';"), output);
@@ -311,60 +350,124 @@ class RdsArchiveRetryTest {
         assertEquals(List.of("rm", "-f", "/tmp/dump.sql"), commands.getLast());
     }
 
-    /** Runs a restore script on a stub client or psql; returns the exit code, and whether the dump is left. */
-    private record Restore(int exit, boolean dumpLeft, String mode) {
+    /** A restore script's exit code, and whether the dump is left. */
+    private record Restore(int exit, boolean dumpLeft) {
     }
 
-    private Restore runRestoreScript(Path dir, String script, String mode, boolean takesClient) throws Exception {
+    /**
+     * Runs {@code script} on the dump {@code sql} with {@code stub} as its client: the script's first argument when it
+     * takes one, else the {@code psql} on its path.
+     */
+    private static Restore runRestoreScript(Path dir, String script, boolean takesClient, String stub,
+            Map<String, String> environment, String sql) throws Exception {
         Path dump = dir.resolve("dump.sql");
-        Files.writeString(dump, "SELECT 1;");
-        Path stub = dir.resolve("stub");
-        // down: the server does not answer; fail: it answers but the replay fails; up: all well.
-        Files.writeString(stub, """
-                #!/bin/sh
-                case "$*" in
-                  *-f*) [ "$MODE" = down ] && exit 2; [ "$MODE" = fail ] && exit 1; exit 0 ;;
-                  *-e*) [ "$MODE" = down ] && exit 1; exit 0 ;;
-                esac
-                [ "$MODE" = down ] && exit 2
-                [ "$MODE" = fail ] && exit 1
-                exit 0
-                """);
-        Path psql = dir.resolve("psql");
-        Files.copy(stub, psql);
-        for (Path p : List.of(stub, psql)) {
-            assertTrue(p.toFile().setExecutable(true));
-        }
+        Files.writeString(dump, sql);
+        Path client = writeStub(dir, takesClient ? "client" : "psql", stub);
         Path file = dir.resolve("restore.sh");
         Files.writeString(file, script.replace("/tmp/dump", dir + "/dump"));
         List<String> command = new ArrayList<>(List.of("sh", file.toString()));
         if (takesClient) {
-            command.add(stub.toString());
+            command.add(client.toString());
         }
         command.add("admin");
         ProcessBuilder pb = new ProcessBuilder(command).redirectErrorStream(true);
-        pb.environment().put("MODE", mode);
+        pb.environment().putAll(environment);
         pb.environment().put("PATH", dir + ":" + System.getenv("PATH"));
         Process process = pb.start();
         process.getInputStream().readAllBytes();
-        return new Restore(process.waitFor(), Files.exists(dump), mode);
+        return new Restore(process.waitFor(), Files.exists(dump));
+    }
+
+    /** Runs the MySQL dump script with stubs for the client and the dump tool, and returns what it prints. */
+    private static String runMysqlDumpScript(Path dir, String clientStub, String dumpStub,
+            Map<String, String> environment) throws Exception {
+        Path client = writeStub(dir, "client", clientStub);
+        Path dump = writeStub(dir, "dump", dumpStub);
+        Path script = dir.resolve("dump.sh");
+        Files.writeString(script, RdsContainerManager.mysqlDumpScript());
+        ProcessBuilder pb = new ProcessBuilder("sh", script.toString(), client.toString(), dump.toString(), "admin",
+                "", "", "FALSE").redirectErrorStream(true);
+        pb.environment().putAll(environment);
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
+        return output;
+    }
+
+    private static Path writeStub(Path dir, String name, String content) throws IOException {
+        Path stub = dir.resolve(name);
+        Files.writeString(stub, content);
+        assertTrue(stub.toFile().setExecutable(true));
+        return stub;
     }
 
     @ParameterizedTest
     @CsvSource({"up,0,false", "fail,1,false", "down,2,true"})
     void mysqlRestoreScriptRemovesTheDumpUnlessTheServerIsStillDown(String mode, int exit, boolean left,
             @TempDir Path dir) throws Exception {
-        Restore result = runRestoreScript(dir, RdsContainerManager.mysqlRestoreScript(), mode, true);
+        Restore result = runRestoreScript(dir, RdsContainerManager.mysqlRestoreScript(), true, SERVER_STATE_CLIENT,
+                Map.of("MODE", mode), "SELECT 1;");
 
         assertEquals(exit, result.exit());
         assertEquals(left, result.dumpLeft());
+    }
+
+    /**
+     * The replay runs in binary mode, with the client's commands off, as MySQL's and MariaDB's binary mode turn them
+     * off: a dump line that would run a command in the container, {@code \!} or the long {@code system}, stops the
+     * replay with an error, so the restore fails and the command never runs.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"\\! touch MARKER", "system touch MARKER"})
+    void mysqlRestoreScriptRefusesADumpLineThatWouldRunACommandInTheContainer(String line, @TempDir Path dir)
+            throws Exception {
+        Path marker = dir.resolve("ran");
+        String dump = "SELECT 1;\n" + line.replace("MARKER", marker.toString()) + "\nSELECT 2;\n";
+
+        Restore result = runRestoreScript(dir, RdsContainerManager.mysqlRestoreScript(), true, COMMAND_RUNNING_CLIENT,
+                Map.of("CALLS", dir.resolve("calls.log").toString(), "KNOWS_BINARY_MODE", "true"), dump);
+
+        assertEquals(1, result.exit());
+        assertFalse(Files.exists(marker), "the command ran in the container");
+        assertFalse(Files.exists(dir.resolve("calls.log.replayed")), "the replay went on past the command");
+        assertFalse(result.dumpLeft(), "a refused dump is not kept for a retry");
+        String replay = Files.readAllLines(dir.resolve("calls.log")).getLast();
+        assertEquals("--binary-mode -h127.0.0.1 --protocol=TCP -uadmin", replay);
+    }
+
+    /**
+     * Binary mode is not optional: a client that refuses {@code --binary-mode} fails the restore before it
+     * reads the dump, rather than replaying it with its commands on.
+     */
+    @Test
+    void mysqlRestoreScriptFailsOnAClientWithoutBinaryModeAndReplaysNothing(@TempDir Path dir) throws Exception {
+        Restore result = runRestoreScript(dir, RdsContainerManager.mysqlRestoreScript(), true, COMMAND_RUNNING_CLIENT,
+                Map.of("CALLS", dir.resolve("calls.log").toString(), "KNOWS_BINARY_MODE", "false"), "SELECT 1;\n");
+
+        assertEquals(1, result.exit());
+        assertFalse(Files.exists(dir.resolve("calls.log.replayed")), "the dump was replayed");
+        assertFalse(result.dumpLeft(), "a failed restore is not retried");
+    }
+
+    /** The dump script's statements name accounts and schemas, so each runs with the client's commands off too. */
+    @Test
+    void mysqlDumpScriptRunsEveryStatementWithTheClientCommandsOff(@TempDir Path dir) throws Exception {
+        Path calls = dir.resolve("calls.log");
+
+        runMysqlDumpScript(dir, "#!/bin/sh\necho \"$*\" >> \"$CALLS\"\nexit 0\n", "#!/bin/sh\nexit 0\n",
+                Map.of("CALLS", calls.toString()));
+
+        List<String> statements = Files.readAllLines(calls);
+        assertEquals(4, statements.size(), statements.toString());
+        assertTrue(statements.stream().allMatch(call -> call.startsWith("--binary-mode ")), statements.toString());
     }
 
     @ParameterizedTest
     @CsvSource({"up,0,false", "fail,1,false", "down,2,true"})
     void postgresRestoreScriptRemovesTheDumpUnlessTheServerIsStillDownAndKeepsItPrivate(String mode, int exit,
             boolean left, @TempDir Path dir) throws Exception {
-        Restore result = runRestoreScript(dir, RdsContainerManager.postgresRestoreScript(), mode, false);
+        Restore result = runRestoreScript(dir, RdsContainerManager.postgresRestoreScript(), false, SERVER_STATE_CLIENT,
+                Map.of("MODE", mode), "SELECT 1;");
 
         assertEquals(exit, result.exit());
         assertEquals(left, result.dumpLeft());

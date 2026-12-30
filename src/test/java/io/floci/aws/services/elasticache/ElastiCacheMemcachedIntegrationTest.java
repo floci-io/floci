@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.testing.DockerAvailability;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -40,8 +41,8 @@ class ElastiCacheMemcachedIntegrationTest {
     private static int clusterPort;
 
     @BeforeAll
-    static void requireDocker() {
-        Assumptions.assumeTrue(isDockerAvailable(), "Docker daemon must be available for Memcached integration tests");
+    static void requireDocker() throws InterruptedException {
+        Assumptions.assumeTrue(DockerAvailability.isAvailable(), "Docker daemon must be available for Memcached integration tests");
     }
 
     @AfterAll
@@ -197,16 +198,5 @@ class ElastiCacheMemcachedIntegrationTest {
             sb.append((char) b);
         }
         return sb.toString();
-    }
-
-    private static boolean isDockerAvailable() {
-        try {
-            Process process = new ProcessBuilder("docker", "version", "--format", "{{.Server.Version}}")
-                    .redirectErrorStream(true)
-                    .start();
-            return process.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

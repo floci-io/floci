@@ -24,8 +24,10 @@ def model(service_id: str, operations: dict[str, str | None], signing: str | Non
     }
 
 
-def build(models: dict, source: dict, scope=None, codes=None, spellings=None, templated=None) -> dict:
-    return r.build(models, source, "botocore test", scope or {}, codes or {}, spellings or {}, templated or {})
+def build(models: dict, source: dict, scope=None, codes=None, statuses=None, spellings=None, templated=None,
+          prefixes=None, unsupported=None, parameters=None, dead_letter="") -> dict:
+    return r.build(models, source, "botocore test", scope or {}, codes or {}, statuses or {}, spellings or {},
+                   templated or {}, prefixes or [], unsupported or {}, parameters or {}, dead_letter)
 
 
 def declaring(service: dict, *shapes: str) -> dict:
@@ -146,6 +148,18 @@ def test_a_measured_code_fills_a_service_whose_model_has_none():
     assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 400}}
 
 
+def test_a_measured_status_replaces_the_400_of_a_measured_code():
+    codes = {"sqs": ("AccessDenied", "https://example.test")}
+    doc = one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "https://example.test")})
+    assert doc["accessDenied"] == {"sqs": {"code": "AccessDenied", "status": 403}}
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (400, "https://example.test")})
+    with pytest.raises(SystemExit, match="no measured code"):
+        one({"sqs": SQS}, statuses={"sqs": (403, "https://example.test")})
+    with pytest.raises(SystemExit, match="cites no https"):
+        one({"sqs": SQS}, codes=codes, statuses={"sqs": (403, "by hand")})
+
+
 def test_a_measured_code_for_a_modeled_service_is_refused():
     ecs = model("ECS", {}, AccessDeniedException=None)
     ecs["shapes"]["AccessDeniedException"] = exception()
@@ -192,15 +206,23 @@ def test_the_new_members_are_rendered_one_service_per_line_with_sorted_keys():
 
 TEMPLATED = {"targets": [
     {"service": "Amazon SQS", "operations": ["SendMessage"],
-     "references": ["https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"]},
+     "references": ["https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"],
+     "parameters": ["SqsParameters"]},
     {"service": "Firehose", "operations": ["PutRecord"],
-     "references": ["https://docs.aws.amazon.com/firehose/latest/APIReference/API_PutRecord.html"]},
+     "references": ["https://docs.aws.amazon.com/firehose/latest/APIReference/API_PutRecord.html"], "parameters": []},
     {"service": "Step Functions", "operations": ["StartExecution"],
-     "references": ["https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html"]},
-    {"service": "Custom bus", "operations": ["PutEvents"],
-     "references": ["https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html"]},
-    {"service": "Unmodeled", "operations": ["Gone"], "references": ["https://docs.aws.amazon.com/x/API_Gone.html"]},
-]}
+     "references": ["https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html"],
+     "parameters": []},
+    {"service": "EventBridge", "operations": ["PutEvents"],
+     "references": ["https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"],
+     "parameters": ["EventBridgeParameters"]},
+    {"service": "Custom bus", "operations": ["PutEvents", "PutRawEvents"],
+     "references": ["https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html",
+                    "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutRawEvents.html"],
+     "parameters": ["EventBridgePutEventsV2Parameters", "EventBridgePutRawEventsParameters"]},
+    {"service": "Unmodeled", "operations": ["Gone"], "references": ["https://docs.aws.amazon.com/x/API_Gone.html"],
+     "parameters": []},
+], "deadLetter": {"quote": "q", "service": "Amazon SQS", "actions": ["sqs:SendMessage"]}}
 
 
 def test_a_templated_operation_resolves_to_the_one_model_with_it_else_the_one_the_page_names():
@@ -210,24 +232,137 @@ def test_a_templated_operation_resolves_to_the_one_model_with_it_else_the_one_th
         "kinesis": model("Kinesis", {"PutRecord": None}, signing="kinesis"),
         "sfn": model("SFN", {"StartExecution": None}, signing="states"),
         "eventbridge": model("EventBridge", {"PutEvents": None}, signing="events"),
-        "eventbridgev2": model("EventBridgeV2", {"PutEvents": None}, signing="events"),
+        "eventbridgev2": model("EventBridgeV2", {"PutEvents": None, "PutRawEvents": None}, signing="events"),
     }
-    resolved, notes = r.resolve_templated(models, TEMPLATED, {})
+    resolved, parameters, notes = r.resolve_templated(models, TEMPLATED, {})
     assert resolved == {"firehose": ["firehose:putRecord"], "sqs": ["sqs:sendMessage"],
-                        "states": ["sfn:startExecution"]} | {"events": ["eventbridgev2:putEvents"]}
+                        "states": ["sfn:startExecution"],
+                        "events": ["eventbridge:putEvents", "eventbridgev2:putEvents", "eventbridgev2:putRawEvents"]}
+    assert parameters == {"events": {"EventBridgeParameters": "eventbridge:putEvents",
+                                     "EventBridgePutEventsV2Parameters": "eventbridgev2:putEvents",
+                                     "EventBridgePutRawEventsParameters": "eventbridgev2:putRawEvents"},
+                          "sqs": {"SqsParameters": "sqs:sendMessage"}}
     assert any("Gone resolves to 0 models" in note for note in notes)
+
+
+def test_a_namespace_of_several_templated_targets_a_parameters_member_does_not_tell_apart_is_refused():
+    models = {"eventbridge": model("EventBridge", {"PutEvents": None}, signing="events"),
+              "eventbridgev2": model("EventBridgeV2", {"PutEvents": None}, signing="events")}
+    link = "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+    linkv2 = "https://docs.aws.amazon.com/eventbridgev2/latest/APIReference/API_PutEvents.html"
+    one_bare = {"targets": [{"service": "EventBridge", "operations": ["PutEvents"], "references": [link],
+                             "parameters": ["EventBridgeParameters"]},
+                            {"service": "Custom bus", "operations": ["PutEvents"], "references": [linkv2],
+                             "parameters": []}]}
+    with pytest.raises(SystemExit, match="not each told apart by a parameters member"):
+        r.resolve_templated(models, one_bare, {})
+    twice = {"targets": [{"service": "EventBridge", "operations": ["PutEvents"], "references": [link],
+                          "parameters": ["EventBridgeParameters"]},
+                         {"service": "Custom bus", "operations": ["PutEvents"], "references": [linkv2],
+                          "parameters": ["EventBridgeParameters"]}]}
+    with pytest.raises(SystemExit, match="EventBridgeParameters is listed for two templated targets of events"):
+        r.resolve_templated(models, twice, {})
+
+
+def test_the_dead_letter_action_resolves_to_the_one_service_of_its_namespace_that_has_it():
+    models = {"sqs": model("SQS", {"SendMessage": None}, signing="sqs"),
+              "sns": model("SNS", {"Publish": None}, signing="sns")}
+    assert r.resolve_dead_letter(models, TEMPLATED, {}) == "sqs:sendMessage"
+
+
+@pytest.mark.parametrize("actions, models, refusal", [
+    (["sqs:SendMessage", "sqs:GetQueueUrl"], {"sqs": model("SQS", {"SendMessage": None}, signing="sqs")},
+     "allows 2 actions"),
+    (["sqs:SendMessage"], {"sns": model("SNS", {"Publish": None}, signing="sns")}, "resolves to 0 services"),
+    (["sqs:SendMessage"], {"a": model("A", {"SendMessage": None}, signing="sqs"),
+                           "b": model("B", {"SendMessage": None}, signing="sqs")}, "resolves to 2 services"),
+])
+def test_a_dead_letter_page_that_allows_no_one_action_is_refused(actions, models, refusal):
+    page = {"deadLetter": {"quote": "q", "service": "Amazon SQS", "actions": actions}}
+    with pytest.raises(SystemExit, match=refusal):
+        r.resolve_dead_letter(models, page, {})
 
 
 def test_a_templated_operation_two_models_have_that_the_page_does_not_tell_apart_is_left_out():
     models = {"a": model("A", {"Run": None}), "b": model("B", {"Run": None})}
-    targets = {"targets": [{"service": "C", "operations": ["Run"], "references": ["https://docs.aws.amazon.com/c/x"]}]}
-    resolved, notes = r.resolve_templated(models, targets, {})
+    targets = {"targets": [{"service": "C", "operations": ["Run"], "references": ["https://docs.aws.amazon.com/c/x"],
+                            "parameters": []}]}
+    resolved, parameters, notes = r.resolve_templated(models, targets, {})
     assert resolved == {}
+    assert parameters == {}
     assert "resolves to 0 models" in notes[0]
 
 
+def test_the_unsupported_prefixes_are_rendered_in_the_page_order():
+    doc = one({"sqs": SQS}, prefixes=["get", "batchGet"])
+    assert json.loads(r.render(doc))["unsupportedPrefixes"] == ["get", "batchGet"]
+
+
+def test_a_measured_unsupported_action_gives_how_the_refusal_writes_it():
+    doc = one({"sqs": SQS}, prefixes=["get"],
+              unsupported={"sqs:sendMessage": ("SendMessage API", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+    assert json.loads(r.render(doc))["schedulerUnsupported"] == {"sqs:sendMessage": "SendMessage API"}
+
+
+def test_a_measured_unsupported_service_is_named_without_an_action():
+    doc = one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs": ("aws-sdk:sqs service", "https://example.test")})
+    assert doc["schedulerUnsupported"] == {"sqs": "aws-sdk:sqs service"}
+
+
+@pytest.mark.parametrize("target, evidence, refusal", [
+    ("sqs:noSuch", "https://example.test", "is not generated"),
+    ("sns:sendMessage", "https://example.test", "is not generated"),
+    ("sns", "https://example.test", "is not generated"),
+    ("sqs:", "https://example.test", "is not generated"),
+    ("sqs:sendMessage", "measured by hand", "cites no https"),
+])
+def test_a_measured_unsupported_action_that_is_not_generated_or_not_cited_is_refused(target, evidence, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        one({"sqs": SQS}, unsupported={target: ("X", evidence)})
+
+
+def test_a_measured_unsupported_action_a_prefix_covers_is_refused():
+    with pytest.raises(SystemExit, match="not needed"):
+        one({"sqs": SQS}, prefixes=["send"], unsupported={"sqs:sendMessage": ("SendMessage", "https://example.test")})
+
+
 def test_the_templated_targets_are_rendered_one_namespace_per_line():
-    doc = one({"sqs": SQS}, templated={"sqs": ["sqs:sendMessage"]})
+    doc = one({"sqs": SQS}, templated={"sqs": ["sqs:sendMessage"]},
+              parameters={"sqs": {"SqsParameters": "sqs:sendMessage"}}, dead_letter="sqs:sendMessage")
     text = r.render(doc)
-    assert json.loads(text)["templatedTargets"] == {"sqs": ["sqs:sendMessage"]}
-    assert '  "sqs": ["sqs:sendMessage"]\n }\n}\n' in text
+    parsed = json.loads(text)
+    assert parsed["templatedTargets"] == {"sqs": ["sqs:sendMessage"]}
+    assert parsed["templatedParameters"] == {"sqs": {"SqsParameters": "sqs:sendMessage"}}
+    assert parsed["deadLetter"] == "sqs:sendMessage"
+    assert '  "sqs": ["sqs:sendMessage"]\n },\n' in text
+    assert '  "sqs": {"SqsParameters": "sqs:sendMessage"}\n },\n "deadLetter": "sqs:sendMessage"\n}\n' in text
+
+
+@pytest.mark.parametrize("member, named", [
+    ("QueueUrl", "QueueUrl"), ("taskDefinition", "TaskDefinition"), ("AWSAccountIds", "AwsAccountIds"),
+    ("IPAddressVersion", "IpAddressVersion"), ("SSHPublicKey", "SshPublicKey"), ("VPCId", "VpcId"),
+    ("InstanceOSUser", "InstanceOSUser"), ("SSECustomerKeyMD5", "SseCustomerKeyMD5"), ("ACL", "Acl"), ("S", "S"),
+    ("package", "PackageValue"), ("Default", "DefaultValue"), ("Equals", "EqualsValue"), ("Type", "Type"),
+    ("NotifyAll", "NotifyAllValue")])
+def test_a_member_is_named_as_the_java_sdk_names_it(member, named):
+    assert r.member_name(model("Svc", {}, Shape=None), "Shape", member) == named
+
+
+def test_the_type_member_of_a_union_is_a_reserved_name():
+    union = model("Svc", {}, Shape=None)
+    union["shapes"]["Shape"]["union"] = True
+    assert r.member_name(union, "Shape", "Type") == "TypeValue"
+
+
+def test_a_member_the_sdk_renames_has_that_name_in_its_own_shape_only():
+    sns = model("SNS", {}, AddPermissionInput=None, Other=None)
+    assert r.member_name(sns, "AddPermissionInput", "ActionName") == "ActionNames"
+    assert r.member_name(sns, "Other", "ActionName") == "ActionName"
+
+
+def test_a_streamed_payload_is_required_after_the_required_members():
+    s3 = model("S3", {"PutObject": "Put", "PutAcl": "Acl"}, Put=["Bucket"], Acl=["Bucket"], Blob=None, Plain=None)
+    s3["shapes"]["Put"].update(payload="Body", members={"Body": {"shape": "Blob", "streaming": True}})
+    s3["shapes"]["Acl"].update(payload="Policy", members={"Policy": {"shape": "Plain"}})
+    assert one({"s3": s3})["services"]["s3"] == {"putAcl": ["Bucket"], "putObject": ["Bucket", "Body"]}

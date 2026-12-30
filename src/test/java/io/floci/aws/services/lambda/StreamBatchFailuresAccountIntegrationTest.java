@@ -26,6 +26,7 @@ class StreamBatchFailuresAccountIntegrationTest {
 
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/failing-function";
     private static final Duration DELIVERY_TIMEOUT = Duration.ofSeconds(5);
     private static final StreamBatchFailures.DiscardedBatch BATCH = new StreamBatchFailures.DiscardedBatch(
             "DDBStreamBatchInfo", "shardId-000000000000", "s1", "s1",
@@ -45,7 +46,7 @@ class StreamBatchFailuresAccountIntegrationTest {
     void sqsDestinationOutsideTheDefaultAccountGetsTheRecord() throws Exception {
         SqsTestQueue queue = SqsTestQueue.create(sqsService, ACCOUNT, REGION, "esm-failures-");
 
-        failures.sendToOnFailureDestination(mappingTo(queue.arn()), BATCH, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(mappingTo(queue.arn()), ROLE_ARN, BATCH, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertEquals("RetryAttemptsExhausted",
@@ -60,7 +61,7 @@ class StreamBatchFailuresAccountIntegrationTest {
         RequestScopes.runAs(ACCOUNT, () -> snsService.subscribe(topicArn, "sqs", queue.arn(), REGION,
                 Map.of("RawMessageDelivery", "true")));
 
-        failures.sendToOnFailureDestination(mappingTo(topicArn), BATCH, new InvokeResult(), 1,
+        failures.sendToOnFailureDestination(mappingTo(topicArn), ROLE_ARN, BATCH, new InvokeResult(), 1,
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertEquals("RetryAttemptsExhausted",

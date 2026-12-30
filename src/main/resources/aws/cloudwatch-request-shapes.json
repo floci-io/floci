@@ -1,0 +1,352 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_cloudwatch_shapes.py",
+    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+  },
+  "operations": {
+    "DeleteAnomalyDetector": "DeleteAnomalyDetectorInput",
+    "DescribeAnomalyDetectors": "DescribeAnomalyDetectorsInput",
+    "PutAnomalyDetector": "PutAnomalyDetectorInput",
+    "PutInsightRule": "PutInsightRuleInput"
+  },
+  "shapes": {
+    "AccountId": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "AnomalyDetectorAdaptationSpeed": {
+      "type": "string",
+      "enum": [
+        "SLOW",
+        "NORMAL",
+        "FAST"
+      ]
+    },
+    "AnomalyDetectorConfiguration": {
+      "type": "structure",
+      "members": {
+        "ExcludedTimeRanges": "AnomalyDetectorExcludedTimeRanges",
+        "MetricTimezone": "AnomalyDetectorMetricTimezone",
+        "AdaptationSpeed": "AnomalyDetectorAdaptationSpeed",
+        "OutlierFilteringStrength": "AnomalyDetectorOutlierFilteringStrength"
+      }
+    },
+    "AnomalyDetectorExcludedTimeRanges": {
+      "type": "list",
+      "member": "Range"
+    },
+    "AnomalyDetectorId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9_./:%()+-]+"
+    },
+    "AnomalyDetectorIds": {
+      "type": "list",
+      "max": 50,
+      "member": "AnomalyDetectorId"
+    },
+    "AnomalyDetectorMetricStat": {
+      "type": "string",
+      "max": 50,
+      "pattern": "(SampleCount|Average|Sum|Minimum|Maximum|IQM|(p|tc|tm|ts|wm)(\\d{1,2}(\\.\\d{0,10})?|100)|[ou]\\d+(\\.\\d*)?)(_E|_L|_H)?|(TM|TC|TS|WM)\\(((((\\d{1,2})(\\.\\d{0,10})?|100(\\.0{0,10})?)%)?:((\\d{1,2})(\\.\\d{0,10})?|100(\\.0{0,10})?)%|((\\d{1,2})(\\.\\d{0,10})?|100(\\.0{0,10})?)%:(((\\d{1,2})(\\.\\d{0,10})?|100(\\.0{0,10})?)%)?)\\)|(TM|TC|TS|WM|PR)\\(((\\d+(\\.\\d{0,10})?|(\\d+(\\.\\d{0,10})?[Ee][+-]?\\d+)):((\\d+(\\.\\d{0,10})?|(\\d+(\\.\\d{0,10})?[Ee][+-]?\\d+)))?|((\\d+(\\.\\d{0,10})?|(\\d+(\\.\\d{0,10})?[Ee][+-]?\\d+)))?:(\\d+(\\.\\d{0,10})?|(\\d+(\\.\\d{0,10})?[Ee][+-]?\\d+)))\\)"
+    },
+    "AnomalyDetectorMetricTimezone": {
+      "type": "string",
+      "max": 50,
+      "pattern": ".*"
+    },
+    "AnomalyDetectorOutlierFilteringStrength": {
+      "type": "string",
+      "enum": [
+        "MINIMAL",
+        "MODERATE",
+        "STRICT"
+      ]
+    },
+    "AnomalyDetectorType": {
+      "type": "string",
+      "enum": [
+        "SINGLE_METRIC",
+        "METRIC_MATH"
+      ]
+    },
+    "AnomalyDetectorTypes": {
+      "type": "list",
+      "max": 2,
+      "member": "AnomalyDetectorType"
+    },
+    "DeleteAnomalyDetectorInput": {
+      "type": "structure",
+      "members": {
+        "AnomalyDetectorId": "AnomalyDetectorId",
+        "Namespace": "Namespace",
+        "MetricName": "MetricName",
+        "Dimensions": "Dimensions",
+        "Stat": "AnomalyDetectorMetricStat",
+        "SingleMetricAnomalyDetector": "SingleMetricAnomalyDetector",
+        "MetricMathAnomalyDetector": "MetricMathAnomalyDetector"
+      }
+    },
+    "DescribeAnomalyDetectorsInput": {
+      "type": "structure",
+      "members": {
+        "AnomalyDetectorIds": "AnomalyDetectorIds",
+        "NextToken": "NextToken",
+        "MaxResults": "MaxReturnedResultsCount",
+        "Namespace": "Namespace",
+        "MetricName": "MetricName",
+        "Dimensions": "Dimensions",
+        "AnomalyDetectorTypes": "AnomalyDetectorTypes"
+      }
+    },
+    "Dimension": {
+      "type": "structure",
+      "required": [
+        "Name",
+        "Value"
+      ],
+      "members": {
+        "Name": "DimensionName",
+        "Value": "DimensionValue"
+      }
+    },
+    "DimensionName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "DimensionValue": {
+      "type": "string",
+      "min": 1,
+      "max": 1024
+    },
+    "Dimensions": {
+      "type": "list",
+      "max": 30,
+      "member": "Dimension"
+    },
+    "InsightRuleDefinition": {
+      "type": "string",
+      "min": 1,
+      "max": 8192,
+      "pattern": "[\\x00-\\x7F]+"
+    },
+    "InsightRuleName": {
+      "type": "string"
+    },
+    "InsightRuleOnTransformedLogs": {
+      "type": "boolean"
+    },
+    "InsightRuleState": {
+      "type": "string"
+    },
+    "MaxReturnedResultsCount": {
+      "type": "integer",
+      "min": 1
+    },
+    "Metric": {
+      "type": "structure",
+      "members": {
+        "Namespace": "Namespace",
+        "MetricName": "MetricName",
+        "Dimensions": "Dimensions"
+      }
+    },
+    "MetricCharacteristics": {
+      "type": "structure",
+      "members": {
+        "PeriodicSpikes": "PeriodicSpikes"
+      }
+    },
+    "MetricDataQueries": {
+      "type": "list",
+      "member": "MetricDataQuery"
+    },
+    "MetricDataQuery": {
+      "type": "structure",
+      "required": [
+        "Id"
+      ],
+      "members": {
+        "Id": "MetricId",
+        "MetricStat": "MetricStat",
+        "Expression": "MetricExpression",
+        "Label": "MetricLabel",
+        "ReturnData": "ReturnData",
+        "Period": "Period",
+        "AccountId": "AccountId"
+      }
+    },
+    "MetricExpression": {
+      "type": "string",
+      "min": 1,
+      "max": 2048
+    },
+    "MetricId": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "MetricLabel": {
+      "type": "string"
+    },
+    "MetricMathAnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "MetricDataQueries": "MetricDataQueries"
+      }
+    },
+    "MetricName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "MetricStat": {
+      "type": "structure",
+      "required": [
+        "Metric",
+        "Period",
+        "Stat"
+      ],
+      "members": {
+        "Metric": "Metric",
+        "Period": "Period",
+        "Stat": "Stat",
+        "Unit": "StandardUnit"
+      }
+    },
+    "Namespace": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[^:].*"
+    },
+    "NextToken": {
+      "type": "string"
+    },
+    "Period": {
+      "type": "integer",
+      "min": 1
+    },
+    "PeriodicSpikes": {
+      "type": "boolean"
+    },
+    "PutAnomalyDetectorInput": {
+      "type": "structure",
+      "members": {
+        "Namespace": "Namespace",
+        "MetricName": "MetricName",
+        "Dimensions": "Dimensions",
+        "Stat": "AnomalyDetectorMetricStat",
+        "Configuration": "AnomalyDetectorConfiguration",
+        "MetricCharacteristics": "MetricCharacteristics",
+        "SingleMetricAnomalyDetector": "SingleMetricAnomalyDetector",
+        "MetricMathAnomalyDetector": "MetricMathAnomalyDetector"
+      }
+    },
+    "PutInsightRuleInput": {
+      "type": "structure",
+      "required": [],
+      "members": {
+        "RuleName": "InsightRuleName",
+        "RuleState": "InsightRuleState",
+        "RuleDefinition": "InsightRuleDefinition",
+        "Tags": "TagList",
+        "ApplyOnTransformedLogs": "InsightRuleOnTransformedLogs"
+      }
+    },
+    "Range": {
+      "type": "structure",
+      "required": [
+        "StartTime",
+        "EndTime"
+      ],
+      "members": {}
+    },
+    "ReturnData": {
+      "type": "boolean"
+    },
+    "SingleMetricAnomalyDetector": {
+      "type": "structure",
+      "members": {
+        "AccountId": "AccountId",
+        "Namespace": "Namespace",
+        "MetricName": "MetricName",
+        "Dimensions": "Dimensions",
+        "Stat": "AnomalyDetectorMetricStat"
+      }
+    },
+    "StandardUnit": {
+      "type": "string",
+      "enum": [
+        "Seconds",
+        "Microseconds",
+        "Milliseconds",
+        "Bytes",
+        "Kilobytes",
+        "Megabytes",
+        "Gigabytes",
+        "Terabytes",
+        "Bits",
+        "Kilobits",
+        "Megabits",
+        "Gigabits",
+        "Terabits",
+        "Percent",
+        "Count",
+        "Bytes/Second",
+        "Kilobytes/Second",
+        "Megabytes/Second",
+        "Gigabytes/Second",
+        "Terabytes/Second",
+        "Bits/Second",
+        "Kilobits/Second",
+        "Megabits/Second",
+        "Gigabits/Second",
+        "Terabits/Second",
+        "Count/Second",
+        "None"
+      ]
+    },
+    "Stat": {
+      "type": "string"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "Key",
+        "Value"
+      ],
+      "members": {
+        "Key": "TagKey",
+        "Value": "TagValue"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256
+    }
+  },
+  "memberTypes": {
+    "ApplyOnTransformedLogs": "boolean",
+    "EndTime": "timestamp",
+    "ManagedRule": "boolean",
+    "MaxResults": "integer",
+    "Period": "integer",
+    "PeriodicSpikes": "boolean",
+    "ReturnData": "boolean",
+    "StartTime": "timestamp"
+  }
+}

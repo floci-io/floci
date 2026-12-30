@@ -13,7 +13,12 @@ public class CsvParser {
      * S3 Select expects of its input.
      */
     public static List<String> parseLine(String line) {
-        return scan(line, ',', false, false).get(0).fields();
+        return parseLine(line, ",");
+    }
+
+    /** As {@link #parseLine(String)}, for a line whose fields {@code delimiter} separates, not commas. */
+    public static List<String> parseLine(String line, String delimiter) {
+        return scan(line, delimiter, false, false).get(0).fields();
     }
 
     /**
@@ -25,12 +30,29 @@ public class CsvParser {
      * does not start another record.
      */
     public static List<List<String>> parseRecordsWithNulls(String content) {
-        List<Record> records = scan(content, ',', false, true);
+        List<Record> records = scan(content, ",", false, true);
         List<String> last = records.getLast().fields();
         if (last.size() == 1 && last.get(0) == null) {
             records.removeLast();
         }
         return records.stream().map(Record::fields).toList();
+    }
+
+    /**
+     * Parses a whole text delimited document with the rules of {@link #parseLine}: a quoted field may hold line breaks,
+     * and backslashes stay literal. A line carrying no fields at all is skipped.
+     *
+     * @throws IllegalArgumentException when the document ends inside a quoted field
+     */
+    public static List<List<String>> parseRecords(String content, char delimiter) {
+        List<Record> records = scan(content, String.valueOf(delimiter), false, false);
+        if (records.getLast().unclosed()) {
+            throw new IllegalArgumentException("A quoted field is not closed.");
+        }
+        return records.stream()
+                .filter(record -> !record.blank())
+                .map(Record::fields)
+                .toList();
     }
 
     public static List<List<String>> parseAll(String content) {
@@ -46,7 +68,7 @@ public class CsvParser {
      */
     public static List<List<String>> parseAll(String content, char delimiter) {
         List<List<String>> rows = new ArrayList<>();
-        for (Record record : scan(content, delimiter, true, false)) {
+        for (Record record : scan(content, String.valueOf(delimiter), true, false)) {
             if (!record.blank()) {
                 rows.add(record.fields());
             }
@@ -54,7 +76,8 @@ public class CsvParser {
         return rows;
     }
 
-    private record Record(List<String> fields, boolean quoted) {
+    /** {@code unclosed} is a last record that ended inside a quoted field. */
+    private record Record(List<String> fields, boolean quoted, boolean unclosed) {
         boolean blank() {
             return !quoted && fields.size() == 1 && fields.get(0).isBlank();
         }
@@ -65,7 +88,7 @@ public class CsvParser {
      * place. Only a quote opening a field starts a quoted run: a quote further in is literal, which
      * is what lets an unquoted field carry a doubled quote. Always returns at least one record.
      */
-    private static List<Record> scan(String content, char delimiter, boolean backslashEscapes,
+    private static List<Record> scan(String content, String delimiter, boolean backslashEscapes,
             boolean unquotedEmptyIsNull) {
         List<Record> records = new ArrayList<>();
         List<String> fields = new ArrayList<>();
@@ -80,9 +103,12 @@ public class CsvParser {
             char next = i + 1 < content.length() ? content.charAt(i + 1) : '\0';
 
             if (backslashEscapes && c == '\\' && i + 1 < content.length()) {
-                if (next == '\\' || next == '"' || next == delimiter) {
+                if (next == '\\' || next == '"') {
                     field.append(next);
                     i++;
+                } else if (content.startsWith(delimiter, i + 1)) {
+                    field.append(delimiter);
+                    i += delimiter.length();
                 }
                 fieldStart = false;
                 continue;
@@ -115,7 +141,8 @@ public class CsvParser {
                 continue;
             }
 
-            if (c == delimiter) {
+            if (content.startsWith(delimiter, i)) {
+                i += delimiter.length() - 1;
                 fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
                 field.setLength(0);
                 fieldQuoted = false;
@@ -126,7 +153,7 @@ public class CsvParser {
                 }
                 fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
                 field.setLength(0);
-                records.add(new Record(fields, quoted));
+                records.add(new Record(fields, quoted, false));
                 fields = new ArrayList<>();
                 quoted = false;
                 fieldQuoted = false;
@@ -138,7 +165,7 @@ public class CsvParser {
         }
 
         fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
-        records.add(new Record(fields, quoted));
+        records.add(new Record(fields, quoted, inQuotes));
         return records;
     }
 

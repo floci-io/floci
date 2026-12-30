@@ -8,8 +8,10 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -44,6 +46,8 @@ public class TableDefinition {
     private Instant pointInTimeRecoveryStartDateTime;
     private boolean deletionProtectionEnabled;
     private boolean iopsUpdating;
+    // Set only while a restore keeps the table CREATING.
+    private RestoreSummary restoreSummary;
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
@@ -60,7 +64,13 @@ public class TableDefinition {
     // Replica regions for a global table (single-process emulator backs them all with this table's
     // data; the list drives the DescribeTable Replicas/GlobalTableVersion projection).
     private List<String> replicaRegions;
+    private Map<String, Long> replicaReadCapacity = new LinkedHashMap<>();
+    private Map<String, Long> replicaIndexReadCapacity = new LinkedHashMap<>();
+    private Map<String, String> replicaTableClasses = new LinkedHashMap<>();
+    private boolean stronglyConsistent;
+    private String witnessRegion;
     private String globalTableHomeRegion;
+    private boolean disassociationProtectionEnabled = true;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
     // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
     // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
@@ -170,11 +180,12 @@ public class TableDefinition {
         if (attributeDefinitions == null) {
             return null;
         }
-        return attributeDefinitions.stream()
-                .filter(definition -> attributeName.equals(definition.getAttributeName()))
-                .map(AttributeDefinition::getAttributeType)
-                .findFirst()
-                .orElse(null);
+        for (AttributeDefinition definition : attributeDefinitions) {
+            if (attributeName.equals(definition.getAttributeName())) {
+                return definition.getAttributeType();
+            }
+        }
+        return null;
     }
 
     public String getTableStatus() { return tableStatus; }
@@ -264,6 +275,9 @@ public class TableDefinition {
         this.pointInTimeRecoveryStartDateTime = pointInTimeRecoveryStartDateTime;
     }
 
+    public RestoreSummary getRestoreSummary() { return restoreSummary; }
+    public void setRestoreSummary(RestoreSummary restoreSummary) { this.restoreSummary = restoreSummary; }
+
     public boolean isIopsUpdating() { return iopsUpdating; }
     public void setIopsUpdating(boolean iopsUpdating) { this.iopsUpdating = iopsUpdating; }
 
@@ -321,11 +335,38 @@ public class TableDefinition {
         this.replicaRegions = replicaRegions != null ? replicaRegions : new ArrayList<>();
     }
 
+    public Map<String, Long> getReplicaReadCapacity() { return replicaReadCapacity; }
+    public void setReplicaReadCapacity(Map<String, Long> replicaReadCapacity) {
+        this.replicaReadCapacity = replicaReadCapacity != null ? replicaReadCapacity : new LinkedHashMap<>();
+    }
+
+    public Map<String, Long> getReplicaIndexReadCapacity() { return replicaIndexReadCapacity; }
+    public void setReplicaIndexReadCapacity(Map<String, Long> replicaIndexReadCapacity) {
+        this.replicaIndexReadCapacity = replicaIndexReadCapacity != null ? replicaIndexReadCapacity
+                : new LinkedHashMap<>();
+    }
+
+    public Map<String, String> getReplicaTableClasses() { return replicaTableClasses; }
+    public void setReplicaTableClasses(Map<String, String> replicaTableClasses) {
+        this.replicaTableClasses = replicaTableClasses != null ? replicaTableClasses : new LinkedHashMap<>();
+    }
+
     // The region that owns the table once it has become a global table. On AWS a global table lists
     // its own home region as an ACTIVE replica alongside the others; null means a plain table.
     public String getGlobalTableHomeRegion() { return globalTableHomeRegion; }
     public void setGlobalTableHomeRegion(String globalTableHomeRegion) {
         this.globalTableHomeRegion = globalTableHomeRegion;
+    }
+
+    public boolean isStronglyConsistent() { return stronglyConsistent; }
+    public void setStronglyConsistent(boolean stronglyConsistent) { this.stronglyConsistent = stronglyConsistent; }
+
+    public String getWitnessRegion() { return witnessRegion; }
+    public void setWitnessRegion(String witnessRegion) { this.witnessRegion = witnessRegion; }
+
+    public boolean isDisassociationProtectionEnabled() { return disassociationProtectionEnabled; }
+    public void setDisassociationProtectionEnabled(boolean disassociationProtectionEnabled) {
+        this.disassociationProtectionEnabled = disassociationProtectionEnabled;
     }
 
     public Integer getOnDemandMaxReadRequestUnits() { return onDemandMaxReadRequestUnits; }
@@ -350,38 +391,27 @@ public class TableDefinition {
 
     @JsonIgnore
     public String getPartitionKeyName() {
-        return keySchema.stream()
-                .filter(k -> "HASH".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElseThrow();
+        String name = keyAttributeName("HASH");
+        if (name == null) {
+            throw new NoSuchElementException("No partition key");
+        }
+        return name;
     }
 
     /** Returns the sort key attribute name, or null if none. */
     @JsonIgnore
     public String getSortKeyName() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .findFirst()
-                .orElse(null);
+        return keyAttributeName("RANGE");
     }
 
-    /**
-     * Returns all sort key attribute names in key-schema order. For a composite sort key this
-     * contains more than one element; ordering must consider all of them, not just the first.
-     *
-     * <p>{@code @JsonIgnore}d: it is derived from {@code keySchema} (redundant with
-     * {@link #getSortKeyName()}), and without a backing setter Jackson's getter-as-setter
-     * fallback tries to append into the immutable list this method returns, throwing
-     * {@code UnsupportedOperationException} on deserialization whenever the table has a sort key.
-     */
-    @JsonIgnore
-    public List<String> getSortKeyNames() {
-        return keySchema.stream()
-                .filter(k -> "RANGE".equals(k.getKeyType()))
-                .map(KeySchemaElement::getAttributeName)
-                .toList();
+    // A loop on purpose: every key of every request asks for these names.
+    private String keyAttributeName(String keyType) {
+        for (KeySchemaElement key : keySchema) {
+            if (keyType.equals(key.getKeyType())) {
+                return key.getAttributeName();
+            }
+        }
+        return null;
     }
 
     public Optional<GlobalSecondaryIndex> findGsi(String indexName) {

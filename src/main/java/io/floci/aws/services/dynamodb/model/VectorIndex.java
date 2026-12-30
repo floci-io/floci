@@ -83,7 +83,7 @@ public class VectorIndex {
     /**
      * The attribute names the index filters on, in search-schema order.
      *
-     * <p>{@code @JsonIgnore}d for the reason {@code TableDefinition.getSortKeyNames()} documents:
+     * <p>{@code @JsonIgnore}d for the reason {@code LocalSecondaryIndex.getSortKeyNames()} documents:
      * it is derived from {@code searchSchema}, and without a backing setter Jackson's
      * getter-as-setter fallback appends into the immutable list this method returns.
      */

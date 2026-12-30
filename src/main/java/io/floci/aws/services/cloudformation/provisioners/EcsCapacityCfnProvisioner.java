@@ -2,8 +2,8 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -98,7 +98,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         }
 
         Map<String, Object> asgProvider = asgProvider(props, ctx);
-        Map<String, String> tags = tags(props, ctx);
+        Map<String, String> tags = EcsJsonHandler.requireTags(ctx.resolveTags(props, "Tags"));
 
         // Reuse the live provider on update, or recreate it if it was deleted out of band.
         CapacityProvider existing = existingName == null || existingName.isBlank()
@@ -162,11 +162,13 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                 if (provider != null) {
                     item.put("capacityProvider", provider);
                 }
-                if (entry.hasNonNull("Weight")) {
-                    item.put("weight", JsonNodes.asInt(entry.get("Weight"), 0));
+                Integer weight = ctx.resolveOptionalInt(entry, "Weight");
+                if (weight != null) {
+                    item.put("weight", weight);
                 }
-                if (entry.hasNonNull("Base")) {
-                    item.put("base", JsonNodes.asInt(entry.get("Base"), 0));
+                Integer base = ctx.resolveOptionalInt(entry, "Base");
+                if (base != null) {
+                    item.put("base", base);
                 }
                 strategy.add(item);
             }
@@ -191,22 +193,6 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
             return typed;
         }
         return new LinkedHashMap<>();
-    }
-
-    private Map<String, String> tags(JsonNode props, ProvisionContext ctx) {
-        Map<String, String> out = new HashMap<>();
-        JsonNode tagsNode = props != null ? ctx.engine().resolveNode(props.get("Tags")) : null;
-        if (tagsNode == null || !tagsNode.isArray()) {
-            return out;
-        }
-        for (JsonNode entry : tagsNode) {
-            JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = JsonNodes.asText(resolved.path("Key"), null);
-            if (key != null) {
-                out.put(key, JsonNodes.asText(resolved.path("Value"), ""));
-            }
-        }
-        return out;
     }
 
     private void deleteCapacityProvider(String physicalId, String region) {

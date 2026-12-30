@@ -2,7 +2,9 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -12,6 +14,7 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
@@ -59,6 +62,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
 
     @Inject
     CloudTrailLogWriter trailWriter;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -111,6 +117,155 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .multiPart("x-amz-credential", presignedCredential(accessKeyId))
                 .multiPart("file", "allowed.txt",
                         "uploaded via presigned POST".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    @Test
+    void presignedPostSettingTagsNeedsPutObjectTagging() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tags-" + suffix;
+        String userName = "presigned-post-tags-user-" + suffix;
+        String tagging = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "PutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        putUserPolicy(userName, "PutObjectOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:PutObjectTagging"],
+                   "Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    @Test
+    void presignedPostIsDeniedWhenIdentityPolicyDeniesPutObjectForItsTags() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tagkey-" + suffix;
+        String userName = "presigned-post-tagkey-user-" + suffix;
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "NoBlueTeam", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["s3:PutObject","s3:PutObjectTagging"],
+                   "Resource":"arn:aws:s3:::%1$s/*"},
+                  {"Effect":"Deny","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:RequestObjectTag/team":"blue"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "blue.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "blue.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+
+        given()
+                .multiPart("key", "red.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "red.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    @Test
+    void presignedPostIsAllowedWhenIdentityPolicyAllowsPutObjectOnlyForItsTags() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-tagallow-" + suffix;
+        String userName = "presigned-post-tagallow-user-" + suffix;
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "BlueTeamOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:RequestObjectTag/team":"blue"}}},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*"}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "blue.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>blue</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "blue.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .multiPart("key", "red.txt")
+                .multiPart("tagging",
+                        "<Tagging><TagSet><Tag><Key>team</Key><Value>red</Value></Tag></TagSet></Tagging>")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "red.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"));
+    }
+
+    @Test
+    void presignedPostTagsAreCheckedWithTheAuthTypeOfTheForm() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-iam-authtype-" + suffix;
+        String userName = "presigned-post-authtype-user-" + suffix;
+        String tagging = "<Tagging><TagSet><Tag><Key>k</Key><Value>v</Value></Tag></TagSet></Tagging>";
+
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "TagsOnlyByPost", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%1$s/*"},
+                  {"Effect":"Allow","Action":"s3:PutObjectTagging","Resource":"arn:aws:s3:::%1$s/*",
+                   "Condition":{"StringEquals":{"s3:authType":"POST"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "tagged.txt")
+                .multiPart("tagging", tagging)
+                .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("file", "tagged.txt", "x".getBytes(StandardCharsets.UTF_8), "text/plain")
         .when()
                 .post("/" + bucket)
         .then()
@@ -328,6 +483,120 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
     }
 
     /**
+     * A form's fields are the headers of PutObject, as the S3 POST Object page has it ("Parameters that are passed to
+     * PUT through HTTP headers are instead passed as form fields to POST"), so each key the request condition key table
+     * reads from one of those headers comes from the field of the same name, not only the encryption keys: a website
+     * redirect field gives s3:x-amz-website-redirect-location, trimmed as a header is, and the object keeps the value
+     * the key was checked with.
+     */
+    @ParameterizedTest
+    @CsvSource({"Allow,204", "Deny,403"})
+    void presignedPostOffersTheKeyOfEachHeaderItsFieldsAre(String effect, int status) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-redirect-" + suffix;
+        String userName = "presigned-post-redirect-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        if ("Deny".equals(effect)) {
+            putUserPolicy(userName, "AllowPutObject", """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+                    ]}""");
+        }
+        putUserPolicy(userName, "RedirectCondition", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"%s","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-website-redirect-location":"/moved.html"}}}
+                ]}""".formatted(effect, bucket));
+
+        given()
+                .multiPart("key", "redirected.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("X-Amz-Website-Redirect-Location", "/moved.html ")
+                .multiPart("file", "redirected.txt", "redirected".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(status);
+
+        if (status == 204) {
+            given()
+                    .header("Authorization", auth("test", "s3"))
+            .when()
+                    .head("/" + bucket + "/redirected.txt")
+            .then()
+                    .statusCode(200)
+                    .header("x-amz-website-redirect-location", "/moved.html");
+        }
+    }
+
+    /**
+     * A header no field the POST Object page's Form Fields section names stands for gives its key no value from the
+     * form: a form sending an If-None-Match field, which a POST does not apply, does not meet a policy allowing only
+     * conditional writes.
+     */
+    @Test
+    void presignedPostReadsNoKeyFromAFieldThePageNamesNoFormField() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-unlisted-" + suffix;
+        String userName = "presigned-post-unlisted-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "ConditionalWritesOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:if-none-match":"*"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "unconditional.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("If-None-Match", "*")
+                .multiPart("file", "unconditional.txt", "unconditional".getBytes(StandardCharsets.UTF_8),
+                        "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(403);
+    }
+
+    /**
+     * A storage class field, which the POST Object page names, offers s3:x-amz-storage-class and is applied: the object
+     * is stored in the class its key was checked with.
+     */
+    @Test
+    void presignedPostStoresTheStorageClassItsKeyWasCheckedWith() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-storage-class-" + suffix;
+        String userName = "presigned-post-storage-class-user-" + suffix;
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName);
+        putUserPolicy(userName, "StorageClassOnly", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-storage-class":"STANDARD_IA"}}}
+                ]}""".formatted(bucket));
+
+        given()
+                .multiPart("key", "infrequent.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-storage-class", "STANDARD_IA")
+                .multiPart("file", "infrequent.txt", "infrequent".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .head("/" + bucket + "/infrequent.txt")
+        .then()
+                .statusCode(200)
+                .header("x-amz-storage-class", "STANDARD_IA");
+    }
+
+    /**
      * A form's KMS key is read where S3 reads it, in the account of the form's credential and the bucket's Region: an
      * alias of the same name naming another key in the Region the form is signed for, or in the default account, does
      * not stand in for it.
@@ -539,6 +808,57 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .post("/" + bucket)
         .then()
                 .statusCode(204);
+    }
+
+    /**
+     * A form asking for SSE-KMS and naming no key is encrypted under the AWS managed key of the form credential's
+     * account, which S3 asks KMS for as the caller though no request of that account has read KMS before: a user whose
+     * policy denies {@code kms:GenerateDataKey} is refused, and one with no KMS permission of its own writes, as that
+     * key's policy lets its account's principals have S3 use it.
+     */
+    @Test
+    void presignedPostNamingNoKeyIsCheckedOnTheAwsManagedKeyOfAnAccountThatNeverReadIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-default-key-" + suffix;
+        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
+        cleanup.register(() -> EnforcementFixtures.removeBucket(RestAssured.port, auth("test", "s3"), bucket));
+        createBucketAsRoot(bucket);
+        String deniedName = "presigned-post-default-key-deny-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), deniedName));
+        String denied = createUser(deniedName, account);
+        putUserPolicy(deniedName, "DenyGenerateDataKey", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Deny","Action":"kms:GenerateDataKey","Resource":"*"}
+                ]}""".formatted(bucket), account);
+        String allowedName = "presigned-post-default-key-user-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(RestAssured.port, auth(account, "iam"), allowedName));
+        String allowed = createUser(allowedName, account);
+        putUserPolicy(allowedName, "AllowPutObject", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"}
+                ]}""".formatted(bucket), account);
+
+        postNamingNoKey(bucket, "refused.txt", denied).statusCode(403);
+        postNamingNoKey(bucket, "written.txt", allowed).statusCode(204);
+        given()
+                .header("Authorization", auth("test", "s3"))
+        .when()
+                .get("/" + bucket + "/refused.txt")
+        .then()
+                .statusCode(404);
+    }
+
+    /** A form signed with {@code accessKeyId} asking for SSE-KMS and naming no key, writing {@code key}. */
+    private static ValidatableResponse postNamingNoKey(String bucket, String key, String accessKeyId) {
+        return given()
+                .multiPart("key", key)
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("file", key, "no key named".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then();
     }
 
     @ParameterizedTest

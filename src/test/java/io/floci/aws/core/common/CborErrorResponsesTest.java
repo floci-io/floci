@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,6 +55,14 @@ class CborErrorResponsesTest {
             assertFalse(body.has("Message"), body.toString());
             assertTrue(response.getHeaderString("x-amzn-query-error").startsWith("ResourceNotFoundException;"));
         }
+    }
+
+    @Test
+    void theMembersAnErrorAddsAreCarriedAsInJson() throws Exception {
+        AwsException error = new AwsException("ValidationException", "name is missing", 400,
+                Map.of("reason", "fieldValidationFailed", "fieldList", List.of(Map.of("name", "name"))));
+        JsonNode body = CBOR.readTree((byte[]) CborErrorResponses.of(error, MEDIA_TYPE).getEntity());
+        assertEquals(JsonErrorResponseUtils.createErrorResponse(error).getEntity(), body);
     }
 
     private static ServiceDescriptor service(String key) {

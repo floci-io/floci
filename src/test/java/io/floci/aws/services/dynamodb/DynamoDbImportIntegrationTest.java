@@ -103,6 +103,21 @@ class DynamoDbImportIntegrationTest {
     }
 
     @Test
+    void importTable_storesALoneSurrogateKeyAsItIsRead() {
+        putObject("surrogate/data.json", "{\"Item\":{\"pk\":{\"S\":\"\\ud800\"}}}\n");
+
+        String importArn = ddb("ImportTable",
+                importRequest("ImportSurrogate", BUCKET_NAME, "surrogate/", "DYNAMODB_JSON", "NONE"))
+            .statusCode(200)
+            .extract().jsonPath().getString("ImportTableDescription.ImportArn");
+        assertEquals("COMPLETED", pollUntilDone(importArn));
+
+        ddb("GetItem", "{\"TableName\": \"ImportSurrogate\", \"Key\": {\"pk\": {\"S\": \"\\ud800\"}}}")
+            .statusCode(200)
+            .body("Item.pk.S", equalTo("?"));
+    }
+
+    @Test
     void importTable_gzip_roundTripsAnExport() {
         createCompositeTable("RoundTripSource");
         ddb("UpdateContinuousBackups", """
@@ -162,6 +177,54 @@ class DynamoDbImportIntegrationTest {
             .statusCode(200)
             .body("Count", equalTo(3))
             .body("Items.total.N", containsInAnyOrder("10", "20", "30"));
+    }
+
+    @Test
+    void importTable_leavesOutTableParametersAnImportDoesNotHave() {
+        putObject("extra/data.json", "{\"Item\":{\"pk\":{\"S\":\"a\"},\"sk\":{\"S\":\"b\"}}}\n");
+
+        String importArn = ddb("ImportTable", """
+                {
+                    "S3BucketSource": {"S3Bucket": "%s", "S3KeyPrefix": "extra/"},
+                    "InputFormat": "DYNAMODB_JSON",
+                    "TableCreationParameters": {
+                        "TableName": "ImportExtra",
+                        "AttributeDefinitions": [
+                            {"AttributeName": "pk", "AttributeType": "S"},
+                            {"AttributeName": "sk", "AttributeType": "S"}
+                        ],
+                        "KeySchema": [
+                            {"AttributeName": "pk", "KeyType": "HASH"},
+                            {"AttributeName": "sk", "KeyType": "RANGE"}
+                        ],
+                        "BillingMode": "PAY_PER_REQUEST",
+                        "LocalSecondaryIndexes": [{
+                            "IndexName": "lsi",
+                            "KeySchema": [
+                                {"AttributeName": "pk", "KeyType": "HASH"},
+                                {"AttributeName": "sk", "KeyType": "RANGE"}
+                            ],
+                            "Projection": {"ProjectionType": "ALL"}
+                        }],
+                        "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"},
+                        "DeletionProtectionEnabled": true,
+                        "TableClass": "STANDARD_INFREQUENT_ACCESS"
+                    }
+                }
+                """.formatted(BUCKET_NAME))
+            .statusCode(200)
+            .body("ImportTableDescription.TableCreationParameters.keySet()",
+                    containsInAnyOrder("TableName", "AttributeDefinitions", "KeySchema", "BillingMode"))
+            .extract().jsonPath().getString("ImportTableDescription.ImportArn");
+
+        assertEquals("COMPLETED", pollUntilDone(importArn));
+
+        ddb("DescribeTable", "{\"TableName\": \"ImportExtra\"}")
+            .statusCode(200)
+            .body("Table.LocalSecondaryIndexes", nullValue())
+            .body("Table.StreamSpecification", nullValue())
+            .body("Table.DeletionProtectionEnabled", equalTo(false))
+            .body("Table.TableClassSummary.TableClass", equalTo("STANDARD"));
     }
 
     @Test
@@ -398,9 +461,11 @@ class DynamoDbImportIntegrationTest {
 
     @Test
     void describeImport_notFound_returnsImportNotFoundException() {
-        describeImport(TABLE_ARN_PREFIX + "T/import/doesnotexist")
+        String importArn = TABLE_ARN_PREFIX + "Unknown/import/01700000000000-0a1b2c3d";
+        describeImport(importArn)
             .statusCode(400)
-            .body("__type", containsString("ImportNotFoundException"));
+            .body("__type", containsString("ImportNotFoundException"))
+            .body("message", equalTo("Import not found: Import with arn: " + importArn + " doesn't exist"));
     }
 
     // --- Helpers ---

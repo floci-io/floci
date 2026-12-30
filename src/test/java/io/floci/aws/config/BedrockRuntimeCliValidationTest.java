@@ -98,6 +98,7 @@ class BedrockRuntimeCliValidationTest {
         when(config.services().bedrockRuntime().proxy().errorBodyTimeoutMillis()).thenReturn(1000);
         when(config.services().bedrockRuntime().enabled()).thenReturn(true);
         when(config.services().bedrockRuntime().backend()).thenReturn("stub");
+        when(config.services().bedrockRuntime().guardrails().semanticChecks()).thenReturn("none");
         ContainerDetector detector = mock(ContainerDetector.class);
         when(detector.isRunningInContainer()).thenReturn(true);
 

@@ -14,8 +14,14 @@ public class TransactionCanceledException extends AwsException {
     }
 
     private final List<CancellationReason> cancellationReasons;
+    private final List<DynamoDbKeyCharge> charges;
 
     public TransactionCanceledException(List<CancellationReason> cancellationReasons) {
+        this(cancellationReasons, List.of());
+    }
+
+    /** {@code charges} are what the cancelled transaction counts for Contributor Insights. */
+    TransactionCanceledException(List<CancellationReason> cancellationReasons, List<DynamoDbKeyCharge> charges) {
         super("TransactionCanceledException",
                 "Transaction cancelled, please refer cancellation reasons for specific reasons [" +
                         cancellationReasons.stream()
@@ -23,6 +29,11 @@ public class TransactionCanceledException extends AwsException {
                                 .reduce((a, b) -> a + ", " + b).orElse("") + "]",
                 400);
         this.cancellationReasons = cancellationReasons;
+        this.charges = charges;
+    }
+
+    List<DynamoDbKeyCharge> charges() {
+        return charges;
     }
 
     public List<CancellationReason> getCancellationReasons() {

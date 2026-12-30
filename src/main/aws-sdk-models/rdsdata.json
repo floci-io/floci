@@ -1,0 +1,30 @@
+{
+ "metadata": {"protocol": "rest-json", "endpointPrefix": "rds-data", "signingName": "rds-data"},
+ "operations": {
+  "batchExecuteStatement": {"method": "POST", "uri": "/BatchExecute", "input": "BatchExecuteStatementRequest"},
+  "beginTransaction": {"method": "POST", "uri": "/BeginTransaction", "input": "BeginTransactionRequest"},
+  "commitTransaction": {"method": "POST", "uri": "/CommitTransaction", "input": "CommitTransactionRequest"},
+  "executeSql": {"method": "POST", "uri": "/ExecuteSql", "input": "ExecuteSqlRequest"},
+  "executeStatement": {"method": "POST", "uri": "/Execute", "input": "ExecuteStatementRequest"},
+  "rollbackTransaction": {"method": "POST", "uri": "/RollbackTransaction", "input": "RollbackTransactionRequest"}
+ },
+ "shapes": {
+  "ArrayOfArray": {"type": "list", "member": "ArrayValue"},
+  "ArrayValue": {"type": "structure", "members": {"booleanValues": {"shape": "BooleanArray", "sdkName": "BooleanValues"}, "longValues": {"shape": "LongArray", "sdkName": "LongValues"}, "doubleValues": {"shape": "DoubleArray", "sdkName": "DoubleValues"}, "stringValues": {"shape": "StringArray", "sdkName": "StringValues"}, "arrayValues": {"shape": "ArrayOfArray", "sdkName": "ArrayValues"}}},
+  "BatchExecuteStatementRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "secretArn": {"shape": "string", "sdkName": "SecretArn"}, "sql": {"shape": "string", "sdkName": "Sql"}, "database": {"shape": "string", "sdkName": "Database"}, "schema": {"shape": "string", "sdkName": "Schema"}, "parameterSets": {"shape": "SqlParameterSets", "sdkName": "ParameterSets"}, "transactionId": {"shape": "string", "sdkName": "TransactionId"}}},
+  "BeginTransactionRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "secretArn": {"shape": "string", "sdkName": "SecretArn"}, "database": {"shape": "string", "sdkName": "Database"}, "schema": {"shape": "string", "sdkName": "Schema"}}},
+  "BooleanArray": {"type": "list", "member": "boolean"},
+  "CommitTransactionRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "secretArn": {"shape": "string", "sdkName": "SecretArn"}, "transactionId": {"shape": "string", "sdkName": "TransactionId"}}},
+  "DoubleArray": {"type": "list", "member": "double"},
+  "ExecuteSqlRequest": {"type": "structure", "members": {"dbClusterOrInstanceArn": {"shape": "string", "sdkName": "DbClusterOrInstanceArn"}, "awsSecretStoreArn": {"shape": "string", "sdkName": "AwsSecretStoreArn"}, "sqlStatements": {"shape": "string", "sdkName": "SqlStatements"}, "database": {"shape": "string", "sdkName": "Database"}, "schema": {"shape": "string", "sdkName": "Schema"}}},
+  "ExecuteStatementRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "secretArn": {"shape": "string", "sdkName": "SecretArn"}, "sql": {"shape": "string", "sdkName": "Sql"}, "database": {"shape": "string", "sdkName": "Database"}, "schema": {"shape": "string", "sdkName": "Schema"}, "parameters": {"shape": "SqlParametersList", "sdkName": "Parameters"}, "transactionId": {"shape": "string", "sdkName": "TransactionId"}, "includeResultMetadata": {"shape": "boolean", "sdkName": "IncludeResultMetadata"}, "continueAfterTimeout": {"shape": "boolean", "sdkName": "ContinueAfterTimeout"}, "resultSetOptions": {"shape": "ResultSetOptions", "sdkName": "ResultSetOptions"}, "formatRecordsAs": {"shape": "string", "sdkName": "FormatRecordsAs"}}},
+  "Field": {"type": "structure", "members": {"isNull": {"shape": "boolean", "sdkName": "IsNull"}, "booleanValue": {"shape": "boolean", "sdkName": "BooleanValue"}, "longValue": {"shape": "long", "sdkName": "LongValue"}, "doubleValue": {"shape": "double", "sdkName": "DoubleValue"}, "stringValue": {"shape": "string", "sdkName": "StringValue"}, "blobValue": {"shape": "blob", "sdkName": "BlobValue"}, "arrayValue": {"shape": "ArrayValue", "sdkName": "ArrayValue"}}},
+  "LongArray": {"type": "list", "member": "long"},
+  "ResultSetOptions": {"type": "structure", "members": {"decimalReturnType": {"shape": "string", "sdkName": "DecimalReturnType"}, "longReturnType": {"shape": "string", "sdkName": "LongReturnType"}}},
+  "RollbackTransactionRequest": {"type": "structure", "members": {"resourceArn": {"shape": "string", "sdkName": "ResourceArn"}, "secretArn": {"shape": "string", "sdkName": "SecretArn"}, "transactionId": {"shape": "string", "sdkName": "TransactionId"}}},
+  "SqlParameter": {"type": "structure", "members": {"name": {"shape": "string", "sdkName": "Name"}, "value": {"shape": "Field", "sdkName": "Value"}, "typeHint": {"shape": "string", "sdkName": "TypeHint"}}},
+  "SqlParameterSets": {"type": "list", "member": "SqlParametersList"},
+  "SqlParametersList": {"type": "list", "member": "SqlParameter"},
+  "StringArray": {"type": "list", "member": "string"}
+ }
+}

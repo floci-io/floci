@@ -6,7 +6,7 @@ import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.LambdaFunctionFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
-import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.FilteredLogEvent;
@@ -86,14 +85,14 @@ class SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest {
                      Region.US_EAST_1)) {
             createFunction(lambda, function);
             try {
-                fire("{\"FunctionName\":\"" + function + "\",\"Qualifier\":\"$LATEST\","
+                fire("{\"InvocationType\":\"Event\",\"FunctionName\":\"" + function + "\",\"Qualifier\":\"$LATEST\","
                         + "\"Payload\":\"{\\\"m\\\":\\\"" + marker + "\\\"}\"}", null);
 
                 List<JsonNode> events = await().atMost(DEADLINE).pollInterval(Duration.ofMillis(500))
                         .until(() -> events(logs, function), found -> found.size() >= 1);
                 assertEquals(marker, events.get(0).path("m").asString(), events.toString());
 
-                fire("{\"FunctionName\":\"" + function + "\"}", null);
+                fire("{\"InvocationType\":\"Event\",\"FunctionName\":\"" + function + "\"}", null);
 
                 List<JsonNode> both = await().atMost(DEADLINE).pollInterval(Duration.ofMillis(500))
                         .until(() -> events(logs, function), found -> found.size() >= 2);
@@ -113,7 +112,8 @@ class SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest {
         try (LambdaClient lambda = AwsTestClients.create(LambdaClient.builder(), ACCOUNT, Region.US_EAST_1)) {
             String functionArn = createFunction(lambda, function);
             try {
-                fire("{\"FunctionName\":\"" + functionArn + ":7\",\"Qualifier\":\"1\"}", dlqName);
+                fire("{\"InvocationType\":\"Event\",\"FunctionName\":\"" + functionArn
+                        + ":7\",\"Qualifier\":\"1\"}", dlqName);
 
                 List<Message> dead = sqsService.receiveMessage(dlqUrl, 10, 30, 0, REGION);
                 assertEquals(1, dead.size());
@@ -130,14 +130,8 @@ class SchedulerLambdaUniversalTargetDockerNightlyIntegrationTest {
     }
 
     private static String createFunction(LambdaClient lambda, String function) {
-        try {
-            return lambda.createFunction(request -> request.functionName(function)
-                    .runtime(Runtime.NODEJS20_X).handler("index.handler").role(ROLE).timeout(10)
-                    .code(code -> code.zipFile(SdkBytes.fromByteArray(LambdaCodeFixtures.nodeJsZip(HANDLER)))))
-                    .functionArn();
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return LambdaFunctionFixtures.createNodeJsFunction(lambda, function, ROLE, HANDLER,
+                request -> request.runtime(Runtime.NODEJS20_X).timeout(10));
     }
 
     private void fire(String input, String dlqName) {

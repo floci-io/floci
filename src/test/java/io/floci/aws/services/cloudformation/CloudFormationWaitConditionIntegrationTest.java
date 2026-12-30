@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.NestedTemplates;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
@@ -190,20 +191,17 @@ class CloudFormationWaitConditionIntegrationTest {
     void deletingAStackWhileAStackNestedInItWaitsCancelsThatWait() {
         String stack = uniqueStackName();
         String bucket = stack + "-templates";
-        given().when().put("/" + bucket).then().statusCode(200);
-        given().contentType("application/json").body(waitTemplate("43200", 1))
-                .when().put("/" + bucket + "/child.json").then().statusCode(200);
+        String templateUrl = NestedTemplates.host(bucket, waitTemplate("43200", 1));
         try {
             createStack(stack, """
                     {"Resources":{"Child":{"Type":"AWS::CloudFormation::Stack",
-                      "Properties":{"TemplateURL":"http://localhost/%s/child.json"}}}}
-                    """.formatted(bucket));
+                      "Properties":{"TemplateURL":"%s"}}}}
+                    """.formatted(templateUrl));
             awaitWaiting(stack + "-Child", "Wait");
 
             deleteStack(stack);
         } finally {
-            given().when().delete("/" + bucket + "/child.json");
-            given().when().delete("/" + bucket);
+            NestedTemplates.delete(bucket);
         }
     }
 

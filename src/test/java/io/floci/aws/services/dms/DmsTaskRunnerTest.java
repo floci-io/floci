@@ -9,6 +9,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dms.migration.DmsMigrationRun;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker;
+import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeFeed;
+import io.floci.aws.services.dms.migration.DmsMigrationWorker.ChangeStep;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -20,6 +22,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -28,6 +31,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -65,6 +69,9 @@ class DmsTaskRunnerTest {
     private DmsService service;
     private DmsTaskRunner runner;
     private WorkerScript script = run -> { };
+    /** Opens the changes of a run; a worker with none does not replicate changes. */
+    private Function<DmsMigrationRun, ChangeFeed> changes;
+    private final List<String> events = new ArrayList<>();
     private String sourceArn;
     private String targetArn;
     private String instanceArn;
@@ -101,8 +108,26 @@ class DmsTaskRunnerTest {
 
             @Override
             public void fullLoad(DmsMigrationRun run) throws Exception {
+                events.add("fullLoad");
                 completedSeen.add(run.completedTables());
                 script.fullLoad(run);
+            }
+
+            @Override
+            public boolean replicatesChanges() {
+                return changes != null;
+            }
+
+            @Override
+            public ChangeFeed openChanges(DmsMigrationRun run) {
+                events.add("open resumed=" + run.resumed() + " position=" + run.cdcStartPosition()
+                        + " stop=" + run.cdcStopPosition());
+                return changes.apply(run);
+            }
+
+            @Override
+            public void releaseChanges(DmsMigrationRun run) {
+                events.add("release");
             }
         };
         restart();
@@ -1016,9 +1041,233 @@ class DmsTaskRunnerTest {
         assertTrue(queued.isEmpty());
     }
 
+    /** A feed that plays {@code steps} in order and closes when the run ends. */
+    private ChangeFeed feedOf(DmsMigrationRun run, List<ChangeStep> steps, WorkerScript onStep) {
+        Deque<ChangeStep> remaining = new ArrayDeque<>(steps);
+        return new ChangeFeed() {
+            @Override
+            public ChangeStep applyNext() throws Exception {
+                events.add("applyNext");
+                onStep.fullLoad(run);
+                return remaining.poll();
+            }
+
+            @Override
+            public void close() {
+                events.add("close");
+            }
+        };
+    }
+
+    @Test
+    void aTaskOfFullLoadAndCdcOpensChangesBeforeTheLoadAndReplicatesUntilItsStopPosition() {
+        String task = createTask("both", "full-load-and-cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.APPLIED, ChangeStep.STOPPED_AT_COMMIT_TIME), feedRun -> {
+            if (events.stream().filter("applyNext"::equals).count() == 1) {
+                assertEquals("running", status(task));
+                assertTrue(stats(task).has("FullLoadFinishDate"));
+                feedRun.tableChanges(ORDERS, 2, 1, 1, "0/1000");
+                assertEquals("0/1000", feedRun.changesCountedThrough(ORDERS));
+                feedRun.checkpoint("0/16B3748");
+            }
+        });
+        script = run -> {
+            run.tableQueued(ORDERS);
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 5);
+        };
+
+        service.startReplicationTask(arnRequest(task).put("StartReplicationTaskType", "start-replication")
+                .put("CdcStartPosition", "0/16B0000").put("CdcStopPosition", "commit_time:2026-12-22T10:00:00"),
+                REGION);
+        runQueued();
+
+        assertEquals(List.of("open resumed=false position=0/16B0000 stop=commit_time:2026-12-22T10:00:00",
+                "fullLoad", "applyNext", "applyNext", "close"), events);
+        ObjectNode described = task(task);
+        assertEquals("stopped", described.path("Status").asString());
+        assertEquals("Stop Reason STOPPED_AT_COMMIT_TIME", described.path("StopReason").asString());
+        assertEquals("0/16B3748", described.path("RecoveryCheckpoint").asString());
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", orders.path("TableState").asString());
+        assertEquals(5L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path(DmsTaskRunner.CHANGES_COUNTED_THROUGH).isMissingNode(), orders.toString());
+        for (String counter : List.of("Inserts", "AppliedInserts")) {
+            assertEquals(2L, orders.path(counter).asLong(), counter);
+        }
+        for (String counter : List.of("Updates", "AppliedUpdates", "Deletes", "AppliedDeletes")) {
+            assertEquals(1L, orders.path(counter).asLong(), counter);
+        }
+        assertEquals(1, stats(task).path("TablesLoaded").asInt());
+    }
+
+    @Test
+    void aTaskOfCdcSkipsTheLoadAndStopsWhenAskedTo() {
+        String task = createTask("changes-only", "cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.IDLE, ChangeStep.APPLIED, ChangeStep.IDLE), feedRun -> {
+            if (events.stream().filter("applyNext"::equals).count() == 2) {
+                feedRun.tableChanges(CUSTOMERS, 1, 0, 0, "0/1000");
+            }
+            if (events.stream().filter("applyNext"::equals).count() == 3) {
+                service.stopReplicationTask(arnRequest(task), REGION);
+            }
+        });
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(List.of("open resumed=false position=null stop=null", "applyNext", "applyNext", "applyNext",
+                "close"), events);
+        assertEquals("stopped", status(task));
+        assertEquals("Stop Reason NORMAL", task(task).path("StopReason").asString());
+        ObjectNode customers = tableStatistics(task, null).getFirst();
+        assertEquals("Table completed", customers.path("TableState").asString());
+        assertEquals(1L, customers.path("AppliedInserts").asLong());
+        assertFalse(stats(task).has("FullLoadFinishDate"));
+    }
+
+    @Test
+    void aFailureOfTheChangesFailsTheTaskAndClosesTheFeed() {
+        String task = createTask("changes-fail", "cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.APPLIED), feedRun -> {
+            throw new IllegalStateException("The replication slot is gone");
+        });
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals("failed", status(task));
+        assertEquals("Stop Reason FATAL_ERROR", task(task).path("StopReason").asString());
+        assertEquals("The replication slot is gone", task(task).path("LastFailureMessage").asString());
+        assertEquals(List.of("open resumed=false position=null stop=null", "applyNext", "close"), events);
+    }
+
+    @Test
+    void aFailureToOpenTheChangesFailsTheTaskBeforeItLoadsAnything() {
+        String task = createTask("changes-unavailable", "full-load-and-cdc", sourceArn);
+        changes = run -> {
+            throw new IllegalStateException("The source cannot capture changes");
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals("failed", status(task));
+        assertEquals("The source cannot capture changes", task(task).path("LastFailureMessage").asString());
+        assertEquals(List.of("open resumed=false position=null stop=null"), events);
+    }
+
+    @Test
+    void aReloadWhileReplicatingChangesLoadsTheTableAgainAndGoesOn() {
+        String task = createTask("changes-reload", "cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.IDLE, ChangeStep.IDLE, ChangeStep.STOPPED_AT_SERVER_TIME),
+                feedRun -> {
+                    long calls = events.stream().filter("applyNext"::equals).count();
+                    if (calls == 1) {
+                        feedRun.tableChanges(ORDERS, 1, 0, 0, "0/1000");
+                    }
+                    if (calls == 2) {
+                        service.reloadTables(reloadRequest(task, ORDERS), REGION);
+                    }
+                });
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 9);
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        assertEquals(List.of("open resumed=false position=null stop=null", "applyNext", "applyNext", "fullLoad",
+                "applyNext", "close"), events);
+        assertEquals("Stop Reason STOPPED_AT_SERVER_TIME", task(task).path("StopReason").asString());
+        ObjectNode orders = tableStatistics(task, null).getFirst();
+        assertEquals(9L, orders.path("FullLoadRows").asLong());
+        assertTrue(orders.path("FullLoadReloaded").asBoolean());
+    }
+
+    @Test
+    void restartResumesTheChangesOfARunningTaskFromItsCheckpoint() {
+        String task = createTask("changes-restart", "full-load-and-cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.IDLE), feedRun -> runner.cancelAll());
+        script = run -> {
+            run.tableQueued(ORDERS);
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 3);
+        };
+        start(task, "start-replication");
+        runQueued();
+        assertEquals("running", status(task));
+        assertTrue(stats(task).has("FullLoadFinishDate"));
+        events.clear();
+
+        restart();
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        service.resumeInterruptedTasks();
+        assertEquals("starting", status(task));
+        runQueued();
+
+        assertEquals(List.of("open resumed=true position=null stop=null", "applyNext", "close"), events);
+        assertEquals("stopped", status(task));
+    }
+
+    @Test
+    void restartReloadsAnInterruptedFullLoadBeforeItReplicatesChanges() {
+        String task = createTask("changes-restart-load", "full-load-and-cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(), feedRun -> { });
+        script = run -> {
+            run.tableLoading(ORDERS);
+            runner.cancelAll();
+        };
+        start(task, "start-replication");
+        runQueued();
+        events.clear();
+
+        restart();
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_COMMIT_TIME), feedRun -> { });
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 1);
+        };
+        service.resumeInterruptedTasks();
+        runQueued();
+
+        assertEquals(List.of("open resumed=true position=null stop=null", "fullLoad", "applyNext", "close"),
+                events);
+        assertEquals("Stop Reason STOPPED_AT_COMMIT_TIME", task(task).path("StopReason").asString());
+    }
+
+    @Test
+    void deletingATaskThatReplicatedChangesReleasesThemOnTheSource() {
+        String task = createTask("changes-delete", "cdc", sourceArn);
+        changes = run -> feedOf(run, List.of(ChangeStep.STOPPED_AT_SERVER_TIME), feedRun -> { });
+        start(task, "start-replication");
+        runQueued();
+        events.clear();
+
+        service.deleteReplicationTask(arnRequest(task), REGION);
+        runQueued();
+
+        assertEquals(List.of("release"), events);
+    }
+
+    @Test
+    void deletingAFullLoadTaskReleasesNothing() {
+        String task = createTask("load-delete", "full-load", sourceArn);
+        changes = run -> feedOf(run, List.of(), feedRun -> { });
+        start(task, "start-replication");
+        runQueued();
+        events.clear();
+
+        service.deleteReplicationTask(arnRequest(task), REGION);
+        runQueued();
+
+        assertTrue(events.isEmpty());
+    }
+
     /** A fresh runner and service over the same stores, as after a restart of Floci. */
     private void restart() {
-        runner = new DmsTaskRunner(() -> List.of(worker), queued::add);
+        runner = new DmsTaskRunner(() -> List.of(worker), queued::add, Duration.ofMillis(1));
         service = new DmsService(storageFactory, ec2Service, regionResolver, runner);
     }
 

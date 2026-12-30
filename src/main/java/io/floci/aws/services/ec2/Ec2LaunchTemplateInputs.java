@@ -62,6 +62,7 @@ public final class Ec2LaunchTemplateInputs {
             placed.setDeviceIndex(0);
             placed.setSubnetId(existingInterface ? null : primary.getSubnetId());
             placed.setPrivateIpAddress(primary.getPrivateIpAddress());
+            placed.setDescription(primary.getDescription());
             placed.setAssociatePublicIpAddress(primary.getAssociatePublicIpAddress());
             placed.setNetworkInterfaceId(primary.getNetworkInterfaceId());
             taken.setNetworkInterfaces(new ArrayList<>(List.of(placed)));
@@ -131,6 +132,32 @@ public final class Ec2LaunchTemplateInputs {
     static String requestSubnetId(MultivaluedMap<String, String> request) {
         String subnetId = request.getFirst("SubnetId");
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
+    }
+
+    public static void validateInstanceGroups(boolean instanceGroups, boolean interfaceGroups) {
+        if (instanceGroups && interfaceGroups) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level security groups may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInstancePlacement(String subnetId, String instancePrivateIp, boolean anyInterfaces) {
+        if (subnetId != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
+        }
+        if (instancePrivateIp != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInterfaceDeletion(String networkInterfaceId, Boolean deleteOnTermination) {
+        // AWS only allows DeleteOnTermination=true for a newly created interface.
+        if (Boolean.TRUE.equals(deleteOnTermination) && isSet(networkInterfaceId)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
+        }
     }
 
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */

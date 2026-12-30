@@ -29,6 +29,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -437,5 +438,51 @@ class TransferServiceTest {
         assertEquals(Map.of(), service.heldTags(server.getArn().replace(":server/", ":workflow/")));
         assertEquals(Map.of(), service.heldTags(server.getArn() + "x"));
         assertEquals(Map.of(), service.heldTags("not-an-arn"));
+    }
+
+    @Test
+    void createUserStoresTheGivenKeysAndImportAddsAnother() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null);
+
+        service.createUser(server.getServerId(), "us-east-1", "alice", "role", null,
+                null, null, null, List.of("ssh-rsa AAAA"));
+        service.importSshPublicKey(server.getServerId(), "alice", "ssh-rsa BBBB");
+
+        List<SshPublicKey> keys = service.getUser(server.getServerId(), "alice").getSshPublicKeys();
+        assertEquals(List.of("ssh-rsa AAAA", "ssh-rsa BBBB"),
+                keys.stream().map(SshPublicKey::getSshPublicKeyBody).toList());
+    }
+
+    @Test
+    void createUserRemovesTheUserWhenAKeyCannotBeStored() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null);
+        TransferService failing = Mockito.spy(service);
+        AwsException importFailure = new AwsException("InvalidRequestException", "bad key", 400);
+        doThrow(importFailure).when(failing).importSshPublicKey(server.getServerId(), "alice", "ssh-rsa BAD");
+
+        AwsException failure = assertThrows(AwsException.class, () -> failing.createUser(server.getServerId(),
+                "us-east-1", "alice", "role", null, null, null, null, List.of("ssh-rsa BAD")));
+
+        assertSame(importFailure, failure);
+        assertThrows(AwsException.class, () -> service.getUser(server.getServerId(), "alice"));
+    }
+
+    @Test
+    void createUserKeepsTheImportErrorWhenTheCleanupFails() {
+        Server server = service.createServer("us-east-1", null, null, null, null,
+                null, null, null, null, null);
+        TransferService failing = Mockito.spy(service);
+        AwsException importFailure = new AwsException("InvalidRequestException", "bad key", 400);
+        AwsException cleanupFailure = new AwsException("InternalFailure", "boom", 500);
+        doThrow(importFailure).when(failing).importSshPublicKey(server.getServerId(), "alice", "ssh-rsa BAD");
+        doThrow(cleanupFailure).when(failing).deleteUser(server.getServerId(), "alice");
+
+        AwsException failure = assertThrows(AwsException.class, () -> failing.createUser(server.getServerId(),
+                "us-east-1", "alice", "role", null, null, null, null, List.of("ssh-rsa BAD")));
+
+        assertSame(importFailure, failure);
+        assertSame(cleanupFailure, failure.getSuppressed()[0]);
     }
 }

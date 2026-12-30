@@ -3,6 +3,8 @@ package io.floci.aws.services.globalaccelerator;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.globalaccelerator.model.AttachmentResource;
+import io.floci.aws.services.globalaccelerator.model.CrossAccountAttachment;
 import io.floci.aws.services.globalaccelerator.model.EndpointGroup;
 import io.floci.aws.services.globalaccelerator.model.PortOverride;
 import io.floci.aws.services.globalaccelerator.model.PortRange;
@@ -141,6 +143,10 @@ public class GlobalAcceleratorJsonHandler {
                 yield Response.ok(Map.of()).build();
             }
 
+            case "CreateCrossAccountAttachment", "DescribeCrossAccountAttachment", "UpdateCrossAccountAttachment",
+                 "DeleteCrossAccountAttachment", "ListCrossAccountAttachments", "ListCrossAccountResources",
+                 "ListCrossAccountResourceAccounts" -> crossAccount(action, request);
+
             case "TagResource" -> {
                 service.tagResource(text(request, "ResourceArn"), tagMap(request.path("Tags")));
                 yield Response.ok(Map.of()).build();
@@ -155,6 +161,68 @@ public class GlobalAcceleratorJsonHandler {
             default -> throw new AwsException("UnknownOperationException",
                     "Operation " + action + " is not supported by floci", 400);
         };
+    }
+
+    private Response crossAccount(String action, JsonNode request) {
+        GlobalAcceleratorRequestShapes.check(action, request);
+        String attachmentArn = text(request, "AttachmentArn");
+        Integer maxResults = integer(request, "MaxResults");
+        String nextToken = text(request, "NextToken");
+        return switch (action) {
+            case "CreateCrossAccountAttachment" -> attachment(service.createCrossAccountAttachment(
+                    text(request, "IdempotencyToken"),
+                    text(request, "Name"),
+                    JsonNodes.asTexts(request.path("Principals")),
+                    resources(request.path("Resources")),
+                    tagMap(request.path("Tags"))));
+            case "DescribeCrossAccountAttachment" -> attachment(service.describeCrossAccountAttachment(attachmentArn));
+            case "UpdateCrossAccountAttachment" -> attachment(service.updateCrossAccountAttachment(
+                    attachmentArn,
+                    text(request, "Name"),
+                    JsonNodes.asTexts(request.path("AddPrincipals")),
+                    JsonNodes.asTexts(request.path("RemovePrincipals")),
+                    resources(request.path("AddResources")),
+                    resources(request.path("RemoveResources"))));
+            case "DeleteCrossAccountAttachment" -> {
+                service.deleteCrossAccountAttachment(attachmentArn);
+                yield Response.ok(Map.of()).build();
+            }
+            case "ListCrossAccountAttachments" ->
+                    paged("CrossAccountAttachments", service.listCrossAccountAttachments(maxResults, nextToken));
+            case "ListCrossAccountResources" -> {
+                PaginatedResult<CrossAccountAttachments.SharedResource> page = service.listCrossAccountResources(
+                        text(request, "ResourceOwnerAwsAccountId"), text(request, "AcceleratorArn"),
+                        maxResults, nextToken);
+                yield paged("CrossAccountResources", new PaginatedResult<>(
+                        page.items().stream().map(this::crossAccountResource).toList(), page.nextToken()));
+            }
+            case "ListCrossAccountResourceAccounts" -> Response.ok(Map.of("ResourceOwnerAwsAccountIds",
+                    service.listCrossAccountResourceAccounts())).build();
+            default -> throw new IllegalStateException("No cross-account operation " + action);
+        };
+    }
+
+    private static Response attachment(CrossAccountAttachment attachment) {
+        return Response.ok(Map.of("CrossAccountAttachment", attachment)).build();
+    }
+
+    private ObjectNode crossAccountResource(CrossAccountAttachments.SharedResource shared) {
+        ObjectNode resource = mapper.createObjectNode().put("AttachmentArn", shared.attachmentArn());
+        if (shared.resource().endpointId() != null) {
+            resource.put("EndpointId", shared.resource().endpointId());
+        } else {
+            resource.put("Cidr", shared.resource().cidr());
+        }
+        return resource;
+    }
+
+    private static List<AttachmentResource> resources(JsonNode node) {
+        List<AttachmentResource> resources = new ArrayList<>();
+        for (JsonNode resource : node) {
+            resources.add(new AttachmentResource(text(resource, "EndpointId"), text(resource, "Cidr"),
+                    text(resource, "Region")));
+        }
+        return resources;
     }
 
     /**

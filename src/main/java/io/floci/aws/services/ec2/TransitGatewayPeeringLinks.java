@@ -128,7 +128,7 @@ final class TransitGatewayPeeringLinks {
         try {
             Network network = dockerClient.inspectNetworkCmd().withNetworkId(name).exec();
             if (!ours(network)) {
-                LOG.warnv("Left network {0} in place for deleted transit gateway peering attachment {1}: it isn't "
+                LOG.warnv("Left network {0} in place for deleted transit gateway peering attachment {1}: it isn''t "
                         + "its link", name, attachmentId);
                 return;
             }
@@ -171,7 +171,7 @@ final class TransitGatewayPeeringLinks {
             Network existing = dockerClient.inspectNetworkCmd().withNetworkId(name).exec();
             Optional<Cidr4> block = subnets(existing).stream().findFirst();
             if (block.isEmpty() || !ours(existing)) {
-                LOG.warnv("Transit gateway peering attachment {0} carries no traffic: a network that isn't its link is "
+                LOG.warnv("Transit gateway peering attachment {0} carries no traffic: a network that isn''t its link is "
                         + "named {1}; remove that network for the attachment to carry traffic", attachmentId, name);
                 return Optional.empty();
             }

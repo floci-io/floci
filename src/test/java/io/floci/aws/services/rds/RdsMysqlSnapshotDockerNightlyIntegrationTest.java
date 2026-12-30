@@ -19,9 +19,9 @@ import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
 import static io.floci.aws.testing.RdsRequests.assumeDocker;
+import static io.floci.aws.testing.RdsRequests.createMysqlInstance;
 import static io.floci.aws.testing.RdsRequests.deleteInstance;
 import static io.floci.aws.testing.RdsRequests.rds;
-import static io.floci.aws.testing.RdsRequests.waitForAvailableInstance;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -56,7 +56,7 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
         String snapshotId = engine + "-snap-" + suffix;
         String earlySnapshotId = engine + "-snap-early-" + suffix;
         try {
-            int sourcePort = createInstance(sourceId, engine, version);
+            int sourcePort = createMysqlInstance(sourceId, engine, version, MASTER_USER, MASTER_PASSWORD);
             rds("CreateDBSnapshot")
                     .formParam("DBInstanceIdentifier", sourceId)
                     .formParam("DBSnapshotIdentifier", earlySnapshotId)
@@ -98,20 +98,6 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
                 .when().post("/");
             }
         }
-    }
-
-    private static int createInstance(String instanceId, String engine, String version) {
-        rds("CreateDBInstance")
-                .formParam("DBInstanceIdentifier", instanceId)
-                .formParam("Engine", engine)
-                .formParam("EngineVersion", version)
-                .formParam("DBInstanceClass", "db.t3.micro")
-                .formParam("AllocatedStorage", "20")
-                .formParam("MasterUsername", MASTER_USER)
-                .formParam("MasterUserPassword", MASTER_PASSWORD)
-                .formParam("DBName", "appdb")
-        .when().post("/").then().statusCode(200);
-        return waitForAvailableInstance(instanceId).endpoint().port();
     }
 
     /** Runs the statements in one connection, once the server accepts it (see {@link #whenConnected}). */

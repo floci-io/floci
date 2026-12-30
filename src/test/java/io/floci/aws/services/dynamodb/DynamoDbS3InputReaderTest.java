@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.GzipFixtures;
@@ -13,8 +14,15 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class DynamoDbS3InputReaderTest {
 
@@ -64,6 +72,36 @@ class DynamoDbS3InputReaderTest {
         // The body here ignores close, so only a closed decompressor chain can refuse the next read.
         IOException e = assertThrows(IOException.class, lines::next);
         assertTrue(e.getMessage().contains("closed"), e.getMessage());
+    }
+
+    /**
+     * The snapshot opened is the one decided, before anything else is read of it, as S3's GetObject decides the key
+     * of the version it serves; a refusal closes it.
+     */
+    @Test
+    void theSnapshotOpenedIsDecidedFirstAndClosedWhenRefused() {
+        S3Object object = new S3Object("bucket", "data.json", 4, "application/json", "etag");
+        List<String> closed = new ArrayList<>();
+        S3Service s3 = mock(S3Service.class);
+        when(s3.openObject("bucket", "data.json", null)).thenReturn(new S3Service.ObjectRead(object,
+                new ByteArrayInputStream("{}\n".getBytes(StandardCharsets.UTF_8)) {
+                    @Override
+                    public void close() {
+                        closed.add("data.json");
+                    }
+                }));
+        List<S3Object> decided = new ArrayList<>();
+
+        AwsException refused = assertThrows(AwsException.class, () -> new DynamoDbS3InputReader(s3)
+                .open("bucket", "data.json", false, snapshot -> {
+                    decided.add(snapshot);
+                    throw new AwsException("AccessDenied", "not authorized to perform: kms:Decrypt", 403);
+                }));
+
+        assertEquals("not authorized to perform: kms:Decrypt", refused.getMessage());
+        assertSame(object, decided.getFirst());
+        assertEquals(List.of("data.json"), closed);
+        verify(s3, never()).requireArchivedObjectReadable(any());
     }
 
     private String read(InputStream in) throws IOException {

@@ -30,6 +30,7 @@ import software.amazon.awssdk.services.glue.model.CreatePartitionRequest;
 import software.amazon.awssdk.services.glue.model.CreateTableRequest;
 import software.amazon.awssdk.services.glue.model.CreateUserDefinedFunctionRequest;
 import software.amazon.awssdk.services.glue.model.DataCatalogEncryptionSettings;
+import software.amazon.awssdk.services.glue.model.DatabaseAttributes;
 import software.amazon.awssdk.services.glue.model.DatabaseInput;
 import software.amazon.awssdk.services.glue.model.DeleteColumnStatisticsForPartitionRequest;
 import software.amazon.awssdk.services.glue.model.DeleteColumnStatisticsForTableRequest;
@@ -72,6 +73,7 @@ import software.amazon.awssdk.services.glue.model.ResourceUri;
 import software.amazon.awssdk.services.glue.model.SerDeInfo;
 import software.amazon.awssdk.services.glue.model.StorageDescriptor;
 import software.amazon.awssdk.services.glue.model.Table;
+import software.amazon.awssdk.services.glue.model.TableAttributes;
 import software.amazon.awssdk.services.glue.model.TableInput;
 import software.amazon.awssdk.services.glue.model.UpdateColumnStatisticsForPartitionRequest;
 import software.amazon.awssdk.services.glue.model.UpdateColumnStatisticsForTableRequest;
@@ -184,6 +186,17 @@ class GlueCatalogTest {
         assertThat(glue.getDatabases(GetDatabasesRequest.builder().build()).databaseList())
                 .extracting(database -> database.name())
                 .contains(DATABASE_NAME);
+        assertThat(glue.getDatabases(GetDatabasesRequest.builder()
+                .attributesToGet(DatabaseAttributes.NAME)
+                .build()).databaseList())
+                .filteredOn(database -> DATABASE_NAME.equals(database.name()))
+                .singleElement()
+                .satisfies(database -> {
+                    assertThat(database.catalogId()).isNotNull();
+                    assertThat(database.description()).isNull();
+                    assertThat(database.hasCreateTableDefaultPermissions()).isTrue();
+                    assertThat(database.createTableDefaultPermissions()).isEmpty();
+                });
 
         glue.createTable(CreateTableRequest.builder()
                 .databaseName(DATABASE_NAME)
@@ -206,6 +219,17 @@ class GlueCatalogTest {
                 .build()).tableList())
                 .extracting(table -> table.name())
                 .contains(TABLE_NAME);
+        assertThat(glue.getTables(GetTablesRequest.builder()
+                .databaseName(DATABASE_NAME)
+                .attributesToGet(TableAttributes.NAME)
+                .build()).tableList())
+                .singleElement()
+                .satisfies(table -> {
+                    assertThat(table.name()).isEqualTo(TABLE_NAME);
+                    assertThat(table.databaseName()).isEqualTo(DATABASE_NAME);
+                    assertThat(table.description()).isNull();
+                    assertThat(table.storageDescriptor()).isNull();
+                });
         glue.updateColumnStatisticsForTable(UpdateColumnStatisticsForTableRequest.builder()
                 .databaseName(DATABASE_NAME)
                 .tableName(TABLE_NAME)

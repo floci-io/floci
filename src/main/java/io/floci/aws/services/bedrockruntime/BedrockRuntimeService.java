@@ -1,9 +1,11 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.config.BedrockBackendRoutes;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
 import io.floci.aws.services.bedrockruntime.backend.CliBackend;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelResult;
+import io.floci.aws.services.bedrockruntime.backend.InvokeModelTranslation;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -14,10 +16,15 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * Thin orchestration layer for Bedrock Runtime: delegates Converse, ConverseStream, InvokeModel and
- * InvokeModelWithResponseStream to the backend selected by {@code floci.services.bedrock-runtime.backend}.
+ * InvokeModelWithResponseStream to the backend selected by {@code floci.services.bedrock-runtime.backend-routes}
+ * (first matching {@code model-prefix}) or the fallback {@code floci.services.bedrock-runtime.backend}, and applies
+ * Converse's cross-backend rules (guardrails, {@code additionalModelResponseFieldPaths}) around it.
  */
 @ApplicationScoped
 public class BedrockRuntimeService {
@@ -42,51 +49,111 @@ public class BedrockRuntimeService {
         this.objectMapper = objectMapper;
     }
 
+    /** The response fields are selected from the model's answer, before a guardrail reads it. */
     public ObjectNode buildConverseResponse(String modelId, ObjectNode bedrockRequest, String region) {
+        ConverseResponseFields fields = ConverseResponseFields.of(bedrockRequest);
+        BedrockBackend resolved = backend(modelId);
+        UnaryOperator<ObjectNode> model = request -> fields.converse(resolved.converse(modelId, request));
         if (guarded(bedrockRequest)) {
             return new ConverseGuardrail(guardrails, region, objectMapper, bedrockRequest)
-                    .converse(bedrockRequest, request -> backend().converse(modelId, request));
+                    .converse(bedrockRequest, model);
         }
-        return backend().converse(modelId, bedrockRequest);
+        return model.apply(bedrockRequest);
     }
 
-    public InvokeModelResult buildInvokeModelResponse(String modelId, byte[] body) {
-        return backend().invokeModel(modelId, body);
+    /**
+     * With guardrails on and the cli backend, applies the guardrail the headers name around the Converse call the body
+     * translates to, as Converse does; {@code region} is resolved only then.
+     */
+    public InvokeModelResult buildInvokeModelResponse(String modelId, byte[] body, InvokeModelGuard.Headers headers,
+            Supplier<String> region) {
+        BedrockBackend backend = backend(modelId);
+        if (guarded(headers) && backend instanceof CliBackend cli) {
+            InvokeModelGuard guard = new InvokeModelGuard(guardrails, region.get(), objectMapper, headers);
+            InvokeModelTranslation translation = cli.translateInvokeModel(modelId,
+                    guard.prepare(cli.readInvokeModelBody(body)), false);
+            InvokeModelGuard.Answer answer = guard.invoke(translation.converseRequest(), translation::converse,
+                    translation::toBody);
+            return translation.result(answer.body(), answer.converse());
+        }
+        return backend.invokeModel(modelId, body);
     }
 
     public Consumer<OutputStream> buildConverseStreamResponse(String modelId, ObjectNode bedrockRequest,
             String region) {
+        ConverseResponseFields fields = ConverseResponseFields.of(bedrockRequest);
+        BedrockBackend resolved = backend(modelId);
+        Function<ObjectNode, Consumer<OutputStream>> model =
+                request -> fields.stream(resolved.converseStream(modelId, request), objectMapper);
         if (guarded(bedrockRequest)) {
             return new ConverseGuardrail(guardrails, region, objectMapper, bedrockRequest)
-                    .converseStream(bedrockRequest, request -> backend().converseStream(modelId, request));
+                    .converseStream(bedrockRequest, model);
         }
-        return backend().converseStream(modelId, bedrockRequest);
+        return model.apply(bedrockRequest);
     }
 
     private boolean guarded(ObjectNode bedrockRequest) {
-        return config.services().bedrockRuntime().guardrails().enabled() && ConverseGuardrail.requested(bedrockRequest);
+        return guardrailsEnabled() && ConverseGuardrail.requested(bedrockRequest);
+    }
+
+    /** An empty identifier header names no guardrail, as AWS documents. */
+    private boolean guarded(InvokeModelGuard.Headers headers) {
+        return guardrailsEnabled() && headers.identifier() != null && !headers.identifier().isEmpty();
+    }
+
+    private boolean guardrailsEnabled() {
+        return config.services().bedrockRuntime().guardrails().enabled();
     }
 
     public int countTokens(String modelId, ObjectNode bedrockRequest, ObjectMapper objectMapper) {
         return BedrockTokenCounter.countTokens(bedrockRequest, objectMapper);
     }
 
-    public Consumer<OutputStream> buildInvokeModelWithResponseStreamResponse(String modelId, byte[] body) {
-        return backend().invokeModelWithResponseStream(modelId, body);
+    public Consumer<OutputStream> buildInvokeModelWithResponseStreamResponse(String modelId, byte[] body,
+            InvokeModelGuard.Headers headers, Supplier<String> region) {
+        BedrockBackend backend = backend(modelId);
+        if (guarded(headers) && backend instanceof CliBackend cli) {
+            InvokeModelGuard guard = new InvokeModelGuard(guardrails, region.get(), objectMapper, headers);
+            InvokeModelTranslation translation = cli.translateInvokeModel(modelId,
+                    guard.prepare(cli.readInvokeModelBody(body)), true);
+            Consumer<OutputStream> checked = guard.invokeStream(translation.converseRequest(),
+                    translation::converseStream);
+            return translation.stream(checked, guard::lastChunkFields,
+                    guard.inputBlocked() ? InvokeModelGuard.responseId() : null);
+        }
+        return backend.invokeModelWithResponseStream(modelId, body);
     }
 
-    private BedrockBackend backend() {
-        String backend = config.services().bedrockRuntime().backend();
-        if ("proxy".equalsIgnoreCase(backend)) {
-            return proxyBackend;
+    private BedrockBackend backend(String modelId) {
+        EmulatorConfig.BedrockRuntimeServiceConfig runtime = config.services().bedrockRuntime();
+        for (BedrockBackendRoutes.Route route : BedrockBackendRoutes.validate(runtime.backendRoutes())) {
+            if (modelId != null && modelId.startsWith(route.prefix())) {
+                return backendFor(route.backend());
+            }
         }
-        if ("cli".equalsIgnoreCase(backend)) {
-            return cliBackend;
+        return resolveGlobalBackend(runtime.backend());
+    }
+
+    private BedrockBackend resolveGlobalBackend(String backend) {
+        BedrockBackend resolved = resolveKnownBackend(backend);
+        if (resolved != null) {
+            return resolved;
         }
-        if (!"stub".equalsIgnoreCase(backend)) {
-            LOG.warnv("Unrecognized floci.services.bedrock-runtime.backend value \"{0}\"; falling back to stub. "
-                    + "Expected \"stub\", \"proxy\" or \"cli\".", backend);
-        }
+        LOG.warnv("Unrecognized floci.services.bedrock-runtime.backend value \"{0}\"; falling back to stub. "
+                + "Expected \"stub\", \"proxy\" or \"cli\".", backend);
         return stubBackend;
+    }
+
+    private BedrockBackend resolveKnownBackend(String backend) {
+        BedrockBackendRoutes.Backend known = BedrockBackendRoutes.Backend.from(backend);
+        return known == null ? null : backendFor(known);
+    }
+
+    private BedrockBackend backendFor(BedrockBackendRoutes.Backend backend) {
+        return switch (backend) {
+            case STUB -> stubBackend;
+            case PROXY -> proxyBackend;
+            case CLI -> cliBackend;
+        };
     }
 }
