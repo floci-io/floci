@@ -14,6 +14,8 @@ import io.floci.aws.services.autoscaling.model.AsgOptionalFields;
 import io.floci.aws.services.autoscaling.model.AutoScalingGroup;
 import io.floci.aws.services.autoscaling.model.AvailabilityZoneDistribution;
 import io.floci.aws.services.autoscaling.model.CapacityReservationSpecification;
+import io.floci.aws.services.autoscaling.model.InstanceLaunchRequest;
+import io.floci.aws.services.autoscaling.model.InstanceLaunchResult;
 import io.floci.aws.services.autoscaling.model.InstanceMaintenancePolicy;
 import io.floci.aws.services.autoscaling.model.InstanceRefresh;
 import io.floci.aws.services.autoscaling.model.InstanceRefreshRollback;
@@ -57,13 +59,15 @@ public class AutoScalingQueryHandler {
     private final AutoScalingService service;
     private final AutoScalingNotifications notifications;
     private final AutoScalingReconciler reconciler;
+    private final AutoScalingInstanceLauncher launcher;
 
     @Inject
     AutoScalingQueryHandler(AutoScalingService service, AutoScalingNotifications notifications,
-                            AutoScalingReconciler reconciler) {
+                            AutoScalingReconciler reconciler, AutoScalingInstanceLauncher launcher) {
         this.service = service;
         this.notifications = notifications;
         this.reconciler = reconciler;
+        this.launcher = launcher;
     }
 
     public Response handle(String action, MultivaluedMap<String, String> p, String region) {
@@ -98,6 +102,7 @@ public class AutoScalingQueryHandler {
                 case "DescribeAutoScalingInstances" -> handleDescribeAutoScalingInstances(p, region);
                 case "SetInstanceProtection"        -> handleSetInstanceProtection(p, region);
                 case "SetInstanceHealth"            -> handleSetInstanceHealth(p, region);
+                case "LaunchInstances"              -> handleLaunchInstances(p, region);
                 case "AttachInstances"              -> handleAttachInstances(p, region);
                 case "DetachInstances"              -> handleDetachInstances(p, region);
                 case "TerminateInstanceInAutoScalingGroup" -> handleTerminateInstance(p, region);
@@ -493,6 +498,45 @@ public class AutoScalingQueryHandler {
         String asgName = p.getFirst("AutoScalingGroupName");
         reconciler.recoverRefreshLaunches(region, asgName);
         return refreshIdResponse("RollbackInstanceRefresh", service.rollbackInstanceRefresh(region, asgName));
+    }
+
+    private Response handleLaunchInstances(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("LaunchInstances", p);
+        InstanceLaunchRequest request = new InstanceLaunchRequest(p.getFirst("AutoScalingGroupName"),
+                parseOptionalInt(p.getFirst("RequestedCapacity"), "RequestedCapacity"),
+                indexedMembers(p, "AvailabilityZones"), indexedMembers(p, "AvailabilityZoneIds"),
+                indexedMembers(p, "SubnetIds"), p.getFirst("RetryStrategy"));
+        String clientToken = p.getFirst("ClientToken");
+        InstanceLaunchResult result = launcher.launch(region, clientToken, request);
+        XmlBuilder xml = new XmlBuilder()
+                .start("LaunchInstancesResponse", NS)
+                  .start("LaunchInstancesResult")
+                    .elem("AutoScalingGroupName", request.autoScalingGroupName())
+                    .elem("ClientToken", clientToken)
+                    .start("Instances");
+        for (InstanceLaunchResult.Launched launched : result.instances()) {
+            xml.start("member");
+            appendPlaced(xml, launched.placed());
+            xml.start("InstanceIds");
+            launched.instanceIds().forEach(instanceId -> xml.elem("member", instanceId));
+            xml.end("InstanceIds").end("member");
+        }
+        xml.end("Instances").start("Errors");
+        for (InstanceLaunchResult.Failed failed : result.errors()) {
+            xml.start("member");
+            appendPlaced(xml, failed.placed());
+            xml.elem("ErrorCode", failed.errorCode()).elem("ErrorMessage", failed.errorMessage()).end("member");
+        }
+        return ok(xml.end("Errors").end("LaunchInstancesResult")
+                .raw(AwsQueryResponse.responseMetadata()).end("LaunchInstancesResponse").build());
+    }
+
+    private static void appendPlaced(XmlBuilder xml, InstanceLaunchResult.Placed placed) {
+        xml.elem("InstanceType", placed.instanceType())
+           .elem("MarketType", placed.marketType())
+           .elem("SubnetId", placed.subnetId())
+           .elem("AvailabilityZone", placed.availabilityZone())
+           .elem("AvailabilityZoneId", placed.availabilityZoneId());
     }
 
     private Response refreshIdResponse(String action, String instanceRefreshId) {
