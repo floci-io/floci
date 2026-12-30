@@ -6,13 +6,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.ExecutionRedriveFilter;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
 import software.amazon.awssdk.services.sfn.model.StateMachineDoesNotExistException;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
 import software.amazon.awssdk.services.sfn.model.StateMachineTypeNotSupportedException;
+import software.amazon.awssdk.services.sfn.model.ValidationException;
 
 import java.util.UUID;
 
@@ -83,6 +86,22 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"STANDARD, NOT_REDRIVEN", "EXPRESS, NOT_REDRIVEN", "STANDARD, REDRIVEN", "EXPRESS, REDRIVEN"})
+    void listExecutionsRefusesRedriveFilterWithStateMachineArn(StateMachineType type, ExecutionRedriveFilter filter) {
+        String machine = createMachine(type);
+        try {
+            ValidationException refused = assertThrows(ValidationException.class,
+                    () -> sfn.listExecutions(request -> request.stateMachineArn(machine).redriveFilter(filter)));
+            assertEquals(400, refused.statusCode());
+            assertEquals("ValidationException", refused.awsErrorDetails().errorCode());
+            assertEquals("RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN",
+                    refused.awsErrorDetails().errorMessage());
+        } finally {
+            sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
+        }
+    }
+
     private String createMachine(StateMachineType type) {
         return sfn.createStateMachine(request -> request.name("list-executions-" + UUID.randomUUID())
                 .definition(DEFINITION).roleArn(ROLE).type(type)).stateMachineArn();
@@ -93,5 +112,7 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         String mapRun = "arn:aws:states:us-east-1:" + ACCOUNT + ":mapRun:map-" + UUID.randomUUID() + "/run:" + UUID.randomUUID();
 
         assertEquals(0, sfn.listExecutions(request -> request.mapRunArn(mapRun)).executions().size());
+        assertEquals(0, sfn.listExecutions(request -> request.mapRunArn(mapRun)
+                .redriveFilter(ExecutionRedriveFilter.NOT_REDRIVEN)).executions().size());
     }
 }

@@ -555,7 +555,7 @@ public class StepFunctionsJsonHandler {
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = service.listExecutions(
-                stateMachineArn, statusFilter, maxResults, nextToken);
+                stateMachineArn, statusFilter, request.hasNonNull("redriveFilter"), maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("executions");
         for (StepFunctionsService.ExecutionSnapshot snapshot : page.items()) {
