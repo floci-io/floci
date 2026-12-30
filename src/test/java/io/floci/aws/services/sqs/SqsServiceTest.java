@@ -1478,7 +1478,8 @@ class SqsServiceTest {
         Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1");
         Map<String, String> original = Map.copyOf(queue.getAttributes());
 
-        assertRefused("QueueAlreadyExists", "A queue already exists with the same name but different attributes.",
+        assertRefused("QueueAlreadyExists",
+                "A queue already exists with the same name and a different value for attribute " + setting,
                 () -> SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, other), "us-east-1"));
 
         Queue retry = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, defaultValue), "us-east-1");
@@ -1602,7 +1603,8 @@ class SqsServiceTest {
         assertEquals(high, sqsService.getQueueAttributes(url, settings, "us-east-1"));
 
         sqsService.setQueueAttributes(url, Map.of("DeduplicationScope", "", "FifoThroughputLimit", ""), "us-east-1");
-        assertEquals(Map.of(), sqsService.getQueueAttributes(url, settings, "us-east-1"));
+        assertEquals(Map.of("DeduplicationScope", "queue", "FifoThroughputLimit", "perQueue"),
+                sqsService.getQueueAttributes(url, settings, "us-east-1"));
     }
 
     @Test

@@ -80,7 +80,8 @@ class SqsFifoQueueAttributeIntegrationTest {
     @Test
     void createQueueRefusesADifferentDeduplicationScopeOnADefaultFifoQueue() {
         String url = createFifoQueue();
-        assertAwsError("QueueAlreadyExists", 400, "A queue already exists with the same name but different attributes.",
+        assertAwsError("QueueAlreadyExists", 400,
+                "A queue already exists with the same name and a different value for attribute DeduplicationScope",
                 () -> sqs.createQueue(r -> r.queueName(unique + ".fifo").attributes(Map.of(
                         QueueAttributeName.FIFO_QUEUE, "true", QueueAttributeName.DEDUPLICATION_SCOPE, "messageGroup"))));
         assertEquals(url, sqs.createQueue(r -> r.queueName(unique + ".fifo")
