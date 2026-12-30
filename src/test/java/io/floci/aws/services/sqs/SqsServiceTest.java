@@ -1472,6 +1472,20 @@ class SqsServiceTest {
                 () -> sqsService.getQueueUrl("orders.fifo", "us-east-1"));
     }
 
+    @ParameterizedTest
+    @CsvSource({"DeduplicationScope,queue,messageGroup", "FifoThroughputLimit,perQueue,perMessageGroupId"})
+    void createQueueComparesSuppliedSettingsWithFifoDefaults(String setting, String defaultValue, String other) {
+        Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", "us-east-1");
+        Map<String, String> original = Map.copyOf(queue.getAttributes());
+
+        assertRefused("QueueAlreadyExists", "A queue already exists with the same name but different attributes.",
+                () -> SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, other), "us-east-1"));
+
+        Queue retry = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, defaultValue), "us-east-1");
+        assertEquals(queue.getQueueUrl(), retry.getQueueUrl());
+        assertEquals(original, retry.getAttributes());
+    }
+
     @Test
     void createQueueReplaysHighThroughputSettingsAgainstTheExistingQueue() {
         Map<String, String> settings = Map.of("DeduplicationScope", "messageGroup",

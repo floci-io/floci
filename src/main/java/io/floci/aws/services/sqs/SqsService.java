@@ -828,13 +828,14 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
                 // A queue saved by an earlier build can hold a non-compact policy; compare compact forms.
                 Map<String, String> effective = new LinkedHashMap<>(compactRedrivePolicies(existing.getAttributes()));
                 applyDerivedAttributes(effective);
+                if (existing.isFifo()) {
+                    effective.putIfAbsent("DeduplicationScope", "queue");
+                    effective.putIfAbsent("FifoThroughputLimit", "perQueue");
+                }
                 for (Map.Entry<String, String> entry : attributes.entrySet()) {
                     if (readOnlyAttrs.contains(entry.getKey())) {
                         continue;
                     }
-                    // Compare against what GetQueueAttributes reports, not the raw stored map:
-                    // SqsManagedSseEnabled is derived on read and never stored, so the stored map
-                    // alone would let a differing value through.
                     String storedValue = effective.get(entry.getKey());
                     String requested = entry.getValue();
                     // The effective MaximumMessageSize is canonical ("1024"); canonicalise the
