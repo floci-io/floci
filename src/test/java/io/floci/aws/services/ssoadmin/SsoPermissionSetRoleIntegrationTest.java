@@ -355,15 +355,12 @@ class SsoPermissionSetRoleIntegrationTest {
                 .body("PermissionSets", hasItem(permissionSet));
 
         long requestedAt = System.currentTimeMillis();
-        Response portal = given().header("x-amz-sso_bearer_token", accessToken(userId))
-                .queryParam("account_id", TARGET).queryParam("role_name", name).get("/federation/credentials");
+        Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
         long expiration = ((Number) portal.path("roleCredentials.expiration")).longValue();
         assertTrue(expiration >= requestedAt + 3_540_000L && expiration <= System.currentTimeMillis() + 3_660_000L,
                 "An unprovisioned duration edit must not change the one-hour provisioned session");
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
+        AwsSessionCredentials credentials = sessionCredentials(portal);
         try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
             assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
         }
@@ -406,9 +403,7 @@ class SsoPermissionSetRoleIntegrationTest {
         assertTrue(iamService.findRole(TARGET, role.roleName()).orElseThrow().isIdentityCenterRole());
         Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
+        AwsSessionCredentials credentials = sessionCredentials(portal);
         try (StsClient sts = AwsTestClients.create(StsClient.builder(), credentials, Region.US_EAST_1, endpoint)) {
             assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
         }
@@ -452,6 +447,11 @@ class SsoPermissionSetRoleIntegrationTest {
                 .queryParam("account_id", TARGET).queryParam("role_name", roleName).get("/federation/credentials");
     }
 
+    private static AwsSessionCredentials sessionCredentials(Response portal) {
+        return AwsSessionCredentials.create(portal.path("roleCredentials.accessKeyId"),
+                portal.path("roleCredentials.secretAccessKey"), portal.path("roleCredentials.sessionToken"));
+    }
+
     @Test
     void accountAssignmentProvisionsTheRoleUsedByPortalCredentialsAndIamEnforcement() {
         String name = "Portal" + suffix();
@@ -471,13 +471,9 @@ class SsoPermissionSetRoleIntegrationTest {
         Role role = provisionedRole(target, name);
         assertEquals(ROLE_PATH, role.path());
 
-        Response portal = given().header("x-amz-sso_bearer_token", accessToken(userId))
-                .queryParam("account_id", TARGET).queryParam("role_name", name)
-                .get("/federation/credentials");
+        Response portal = portalCredentials(userId, name);
         portal.then().statusCode(200);
-        AwsSessionCredentials credentials = AwsSessionCredentials.create(
-                portal.path("roleCredentials.accessKeyId"), portal.path("roleCredentials.secretAccessKey"),
-                portal.path("roleCredentials.sessionToken"));
+        AwsSessionCredentials credentials = sessionCredentials(portal);
         String parameter = "/sso-role-" + suffix();
         try (SsmClient owner = AwsTestClients.create(SsmClient.builder(), TARGET, Region.US_EAST_1, endpoint);
              SsmClient session = AwsTestClients.create(SsmClient.builder(), credentials, Region.US_EAST_1, endpoint);
