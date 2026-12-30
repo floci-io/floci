@@ -554,12 +554,6 @@ public class RedshiftInterceptingBridge {
             rewritten = S3CopySimulator.unloadBackendSql(unload);
         } else if (superRewritten != null) {
             rewritten = superRewritten;
-        } else {
-            try {
-                rewritten = rewriteSql(parse.sql());
-            } catch (RuntimeException e) {
-                LOG.warnv("RedshiftSqlInterceptor failed, forwarding original Parse: {0}", e.getMessage());
-            }
         }
         byte[] packet = rewritten.equals(parse.sql())
                 ? message.toPacketBytes() : PostgresWireDecoder.encodeParse(parse, rewritten);

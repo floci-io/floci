@@ -669,53 +669,8 @@ public final class RedshiftSuperSqlRewriter {
         }
 
         // Parse leading WITH clause if present before dispatching INSERT / UPDATE / DELETE / SELECT
-        if (tokens.get(i).keyword("WITH")) {
-            i++;
-            if (i < end && tokens.get(i).keyword("RECURSIVE")) {
-                i++;
-            }
-            while (i < end && isIdent(tokens.get(i))) {
-                String cteName = tokens.get(i).identifier();
-                i++;
-                List<String> explicitCols = null;
-                if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = closingParen(tokens, i, end);
-                    if (close < 0) {
-                        return;
-                    }
-                    explicitCols = parseColumnNameList(tokens, i + 1, close);
-                    i = close + 1;
-                }
-                while (i < end && !tokens.get(i).keyword("AS") && !isSymbol(tokens.get(i), "(")) {
-                    i++;
-                }
-                if (i < end && tokens.get(i).keyword("AS")) {
-                    i++;
-                }
-                while (i < end && (tokens.get(i).keyword("NOT") || tokens.get(i).keyword("MATERIALIZED"))) {
-                    i++;
-                }
-                if (i >= end || !isSymbol(tokens.get(i), "(")) {
-                    break;
-                }
-                int close = closingParen(tokens, i, end);
-                if (close < 0) {
-                    return;
-                }
-                Set<String> cteSupers = inferQuerySuperColumns(tokens, i + 1, close, resolver,
-                        cteMap, parentScope, explicitCols, depth + 1);
-                rewriteStatement(sql, tokens, i + 1, close, resolver, cteMap, parentScope, depth + 1, replacements);
-                cteMap.put(cteName, cteSupers);
-                i = close + 1;
-                if (i < end && isSymbol(tokens.get(i), ",")) {
-                    i++;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        if (i >= end) {
+        i = parseWithClause(sql, tokens, i, end, resolver, cteMap, parentScope, depth, replacements);
+        if (i < 0 || i >= end) {
             return;
         }
         if (tokens.get(i).keyword("INSERT")) {
@@ -967,19 +922,7 @@ public final class RedshiftSuperSqlRewriter {
         }
 
         // Rewrite SELECT list (preserve column labels for unaliased rewritten expressions)
-        int selectListStart = i + 1;
-        if (selectListStart < end && tokens.get(selectListStart).keyword("DISTINCT")) {
-            selectListStart++;
-            if (selectListStart + 1 < end && tokens.get(selectListStart).keyword("ON")
-                    && isSymbol(tokens.get(selectListStart + 1), "(")) {
-                int close = closingParen(tokens, selectListStart + 1, end);
-                if (close >= 0) {
-                    selectListStart = close + 1;
-                }
-            }
-        } else if (selectListStart < end && tokens.get(selectListStart).keyword("ALL")) {
-            selectListStart++;
-        }
+        int selectListStart = skipSelectQuantifier(tokens, i + 1, end);
         int selectListEnd = fromIdx >= 0 ? fromIdx : findFirstClauseAfterSelect(tokens, i + 1, end);
         rewriteSelectList(sql, tokens, selectListStart, selectListEnd, resolver, scope, depth, replacements);
 
@@ -1173,50 +1116,10 @@ public final class RedshiftSuperSqlRewriter {
         if (depth >= MAX_DEPTH || start >= end) {
             return Set.of();
         }
-        int i = start;
         Map<String, Set<String>> cteMap = new HashMap<>(outerCtes);
-        if (tokens.get(i).keyword("WITH")) {
-            i++;
-            if (i < end && tokens.get(i).keyword("RECURSIVE")) {
-                i++;
-            }
-            while (i < end && isIdent(tokens.get(i))) {
-                String cteName = tokens.get(i).identifier();
-                i++;
-                List<String> cteExplicit = null;
-                if (i < end && isSymbol(tokens.get(i), "(")) {
-                    int close = closingParen(tokens, i, end);
-                    if (close < 0) {
-                        return Set.of();
-                    }
-                    cteExplicit = parseColumnNameList(tokens, i + 1, close);
-                    i = close + 1;
-                }
-                while (i < end && !tokens.get(i).keyword("AS") && !isSymbol(tokens.get(i), "(")) {
-                    i++;
-                }
-                if (i < end && tokens.get(i).keyword("AS")) {
-                    i++;
-                }
-                while (i < end && (tokens.get(i).keyword("NOT") || tokens.get(i).keyword("MATERIALIZED"))) {
-                    i++;
-                }
-                if (i >= end || !isSymbol(tokens.get(i), "(")) {
-                    break;
-                }
-                int close = closingParen(tokens, i, end);
-                if (close < 0) {
-                    return Set.of();
-                }
-                cteMap.put(cteName, inferQuerySuperColumns(tokens, i + 1, close, resolver,
-                        cteMap, parentScope, cteExplicit, depth + 1));
-                i = close + 1;
-                if (i < end && isSymbol(tokens.get(i), ",")) {
-                    i++;
-                } else {
-                    break;
-                }
-            }
+        int i = parseWithClause("", tokens, start, end, resolver, cteMap, parentScope, depth, null);
+        if (i < 0) {
+            return Set.of();
         }
 
         List<Range> branches = splitSetOperations(tokens, i, end);
@@ -1243,19 +1146,7 @@ public final class RedshiftSuperSqlRewriter {
                     scope, depth + 1, new ArrayList<>(), false);
         }
         int selectEnd = fromIdx >= 0 ? fromIdx : findFirstClauseAfterSelect(tokens, bStart + 1, first.end);
-        int listStart = bStart + 1;
-        if (listStart < selectEnd && tokens.get(listStart).keyword("DISTINCT")) {
-            listStart++;
-            if (listStart + 1 < selectEnd && tokens.get(listStart).keyword("ON")
-                    && isSymbol(tokens.get(listStart + 1), "(")) {
-                int close = closingParen(tokens, listStart + 1, selectEnd);
-                if (close >= 0) {
-                    listStart = close + 1;
-                }
-            }
-        } else if (listStart < selectEnd && tokens.get(listStart).keyword("ALL")) {
-            listStart++;
-        }
+        int listStart = skipSelectQuantifier(tokens, bStart + 1, selectEnd);
 
         List<Range> items = splitTopLevelComma(tokens, listStart, selectEnd);
         Set<String> result = new HashSet<>();
@@ -1440,18 +1331,9 @@ public final class RedshiftSuperSqlRewriter {
                         || isDoubleColonAt(tokens, close + 1))
                         && isParenthesizedSuperExpr(tokens, i + 1, close, scope)) {
                     String innerSql = rewriteSubrange(sql, tokens, i + 1, close, resolver, scope, depth + 1);
-                    String baseSql = "(" + innerSql + ")";
-                    ChainResult chain = consumeNavigationChain(sql, tokens, close + 1, end, baseSql,
-                            resolver, scope, depth + 1);
-                    LaxCast lax = parsePostfixLaxCast(sql, tokens, chain.endIndex, end);
-                    if (chain.navigated || lax != null) {
-                        String result = chain.rewrittenSql;
-                        int nextIdx = chain.endIndex;
-                        if (lax != null) {
-                            result = wrapLaxCast(result, lax);
-                            nextIdx = lax.endIndex;
-                        }
-                        replacements.add(new Replacement(tok.start(), tokens.get(nextIdx - 1).end(), result));
+                    int nextIdx = tryRewriteChainAndCast(sql, tokens, close + 1, end, tok.start(),
+                            "(" + innerSql + ")", resolver, scope, depth, replacements);
+                    if (nextIdx >= 0) {
                         i = nextIdx;
                         continue;
                     }
@@ -1477,17 +1359,9 @@ public final class RedshiftSuperSqlRewriter {
                     if (close > 0) {
                         String innerSql = rewriteSubrange(sql, tokens, i + 2, close, resolver, scope, depth + 1);
                         String baseSql = sql.substring(replaceStart, tokens.get(i + 1).end()) + innerSql + ")";
-                        ChainResult chain = consumeNavigationChain(sql, tokens, close + 1, end, baseSql,
-                                resolver, scope, depth + 1);
-                        LaxCast lax = parsePostfixLaxCast(sql, tokens, chain.endIndex, end);
-                        if (chain.navigated || lax != null) {
-                            String result = chain.rewrittenSql;
-                            int nextIdx = chain.endIndex;
-                            if (lax != null) {
-                                result = wrapLaxCast(result, lax);
-                                nextIdx = lax.endIndex;
-                            }
-                            replacements.add(new Replacement(replaceStart, tokens.get(nextIdx - 1).end(), result));
+                        int nextIdx = tryRewriteChainAndCast(sql, tokens, close + 1, end, replaceStart,
+                                baseSql, resolver, scope, depth, replacements);
+                        if (nextIdx >= 0) {
                             i = nextIdx;
                             continue;
                         }
@@ -1501,27 +1375,110 @@ public final class RedshiftSuperSqlRewriter {
                 if (baseLen > 0) {
                     int afterBase = i + baseLen;
                     String baseSql = sql.substring(tok.start(), tokens.get(afterBase - 1).end());
-                    ChainResult chain = consumeNavigationChain(sql, tokens, afterBase, end, baseSql,
-                            resolver, scope, depth + 1);
-                    LaxCast lax = parsePostfixLaxCast(sql, tokens, chain.endIndex, end);
-                    if (chain.navigated || lax != null) {
-                        String result = chain.rewrittenSql;
-                        int nextIdx = chain.endIndex;
-                        if (lax != null) {
-                            result = wrapLaxCast(result, lax);
-                            nextIdx = lax.endIndex;
-                        }
-                        replacements.add(new Replacement(tok.start(), tokens.get(nextIdx - 1).end(), result));
-                        i = nextIdx;
-                        continue;
-                    }
-                    i = afterBase;
+                    int nextIdx = tryRewriteChainAndCast(sql, tokens, afterBase, end, tok.start(),
+                            baseSql, resolver, scope, depth, replacements);
+                    i = nextIdx >= 0 ? nextIdx : afterBase;
                     continue;
                 }
             }
 
             i++;
         }
+    }
+
+    /**
+     * Parses a leading {@code WITH [RECURSIVE]} clause into {@code cteMap}. When {@code replacements}
+     * is non-null, each CTE body is also rewritten before its name enters {@code cteMap}.
+     * Returns the index after the clause, or {@code -1} on an unclosed parenthesis.
+     */
+    private static int parseWithClause(String sql, List<Token> tokens, int start, int end,
+                                       SuperColumnResolver resolver, Map<String, Set<String>> cteMap,
+                                       Scope parentScope, int depth, List<Replacement> replacements) {
+        if (start >= end || !tokens.get(start).keyword("WITH")) {
+            return start;
+        }
+        int i = start + 1;
+        if (i < end && tokens.get(i).keyword("RECURSIVE")) {
+            i++;
+        }
+        while (i < end && isIdent(tokens.get(i))) {
+            String cteName = tokens.get(i).identifier();
+            i++;
+            List<String> explicitCols = null;
+            if (i < end && isSymbol(tokens.get(i), "(")) {
+                int close = closingParen(tokens, i, end);
+                if (close < 0) {
+                    return -1;
+                }
+                explicitCols = parseColumnNameList(tokens, i + 1, close);
+                i = close + 1;
+            }
+            while (i < end && !tokens.get(i).keyword("AS") && !isSymbol(tokens.get(i), "(")) {
+                i++;
+            }
+            if (i < end && tokens.get(i).keyword("AS")) {
+                i++;
+            }
+            while (i < end && (tokens.get(i).keyword("NOT") || tokens.get(i).keyword("MATERIALIZED"))) {
+                i++;
+            }
+            if (i >= end || !isSymbol(tokens.get(i), "(")) {
+                break;
+            }
+            int close = closingParen(tokens, i, end);
+            if (close < 0) {
+                return -1;
+            }
+            Set<String> cteSupers = inferQuerySuperColumns(tokens, i + 1, close, resolver,
+                    cteMap, parentScope, explicitCols, depth + 1);
+            if (replacements != null) {
+                rewriteStatement(sql, tokens, i + 1, close, resolver, cteMap, parentScope, depth + 1, replacements);
+            }
+            cteMap.put(cteName, cteSupers);
+            i = close + 1;
+            if (i < end && isSymbol(tokens.get(i), ",")) {
+                i++;
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    private static int skipSelectQuantifier(List<Token> tokens, int start, int end) {
+        int i = start;
+        if (i < end && tokens.get(i).keyword("DISTINCT")) {
+            i++;
+            if (i + 1 < end && tokens.get(i).keyword("ON") && isSymbol(tokens.get(i + 1), "(")) {
+                int close = closingParen(tokens, i + 1, end);
+                if (close >= 0) {
+                    i = close + 1;
+                }
+            }
+        } else if (i < end && tokens.get(i).keyword("ALL")) {
+            i++;
+        }
+        return i;
+    }
+
+    private static int tryRewriteChainAndCast(String sql, List<Token> tokens, int chainStart, int end,
+                                              int replaceStart, String baseSql,
+                                              SuperColumnResolver resolver, Scope scope, int depth,
+                                              List<Replacement> replacements) {
+        ChainResult chain = consumeNavigationChain(sql, tokens, chainStart, end, baseSql,
+                resolver, scope, depth + 1);
+        LaxCast lax = parsePostfixLaxCast(sql, tokens, chain.endIndex, end);
+        if (!chain.navigated && lax == null) {
+            return -1;
+        }
+        String result = chain.rewrittenSql;
+        int nextIdx = chain.endIndex;
+        if (lax != null) {
+            result = wrapLaxCast(result, lax);
+            nextIdx = lax.endIndex;
+        }
+        replacements.add(new Replacement(replaceStart, tokens.get(nextIdx - 1).end(), result));
+        return nextIdx;
     }
 
     private static void rewriteSelectList(String sql, List<Token> tokens, int start, int end,
