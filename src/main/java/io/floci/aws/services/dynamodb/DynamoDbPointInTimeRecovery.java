@@ -413,6 +413,15 @@ final class DynamoDbPointInTimeRecovery {
         }
     }
 
+    private void put(String accountId, String storageKey, PointInTimeChange change) {
+        String key = storageKey + "#" + change.getSequence();
+        if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
+            aware.putForAccount(accountId, key, change);
+        } else {
+            store.put(key, change);
+        }
+    }
+
     private void delete(String accountId, String storageKey, PointInTimeChange change) {
         String key = storageKey + "#" + change.getSequence();
         if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
@@ -437,14 +446,23 @@ final class DynamoDbPointInTimeRecovery {
     }
 
     /**
-     * Saves the newest change with the new bound and deletes the trimmed changes in one batch, so a reload never
-     * advertises missing history, and a file store is written once however many changes the trim drops.
+     * Saves the newest change with the new bound before the trimmed changes are deleted, so a reload never advertises
+     * missing history. A trim that drops more than one change goes as one batch, so a file store is written once
+     * however many it drops. Every other write keeps its put and delete: a batch copies the whole store in the memory
+     * and hybrid modes and syncs the disk in the wal mode.
      */
     private void persistTrimmed(String accountId, String storageKey, Changes changes,
                                 List<PointInTimeChange> trimmed) {
         PointInTimeChange newest = changes.list.getLast();
         if (changes.historyStart != null) {
             newest.setHistoryStartDateTime(changes.historyStart);
+        }
+        if (trimmed.size() <= 1) {
+            put(accountId, storageKey, newest);
+            for (PointInTimeChange dropped : trimmed) {
+                delete(accountId, storageKey, dropped);
+            }
+            return;
         }
         StorageBatch<String, PointInTimeChange> batch = StorageBatch.of(
                 Map.of(storageKey + "#" + newest.getSequence(), newest),

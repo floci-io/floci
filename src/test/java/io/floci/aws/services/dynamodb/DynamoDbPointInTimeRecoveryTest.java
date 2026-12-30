@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -583,7 +584,7 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void cappedHistorySavesTheNewBoundInTheWriteThatDeletesOldChanges() {
+    void cappedHistorySavesTheNewBoundBeforeDeletingOldChanges() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         RecordingStorage recording = new RecordingStorage();
@@ -595,8 +596,8 @@ class DynamoDbPointInTimeRecoveryTest {
         clock.advance(Duration.ofSeconds(1));
         capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("B"));
 
-        assertNotNull(recording.newestSavedWithFirstDelete);
-        assertEquals(firstWrite.plusMillis(1), recording.newestSavedWithFirstDelete.getHistoryStartDateTime());
+        assertNotNull(recording.newestSavedByFirstDelete);
+        assertEquals(firstWrite.plusMillis(1), recording.newestSavedByFirstDelete.getHistoryStartDateTime());
     }
 
     @Test
@@ -614,12 +615,12 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery reloaded = cappedRecovery(recording, 2);
 
         assertEquals(secondAfter(lastDropped), reloaded.window(ACCOUNT, TABLE_KEY, table).earliest());
-        assertNotNull(recording.newestSavedWithFirstDelete);
-        assertEquals(lastDropped.plusMillis(1), recording.newestSavedWithFirstDelete.getHistoryStartDateTime());
+        assertNotNull(recording.newestSavedByFirstDelete);
+        assertEquals(lastDropped.plusMillis(1), recording.newestSavedByFirstDelete.getHistoryStartDateTime());
     }
 
     @Test
-    void trimmingWritesTheStoreOnceHoweverManyChangesItDrops() {
+    void onlyATrimOfMoreThanOneChangeGoesAsOneBatch() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         RecordingStorage recording = new RecordingStorage();
@@ -631,10 +632,14 @@ class DynamoDbPointInTimeRecoveryTest {
         DynamoDbPointInTimeRecovery reloaded = cappedRecovery(recording, 2);
         int afterStartup = recording.writes;
         reloaded.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        int afterOneDropped = recording.writes;
+        reloaded.recordItem(ACCOUNT, "us-east-1::Other", table, "k", null);
 
-        assertEquals(Set.of(TABLE_KEY + "#49", TABLE_KEY + "#50"), recording.keys());
+        assertEquals(Set.of(TABLE_KEY + "#49", TABLE_KEY + "#50", "us-east-1::Other#0"), recording.keys());
         assertEquals(1, afterStartup - seeded, "writes of the startup trim that dropped 48 changes");
-        assertEquals(1, recording.writes - afterStartup, "writes of a change recorded over the cap");
+        assertEquals(1, recording.batches, "batches: the startup trim's, none for a change dropping one or none");
+        assertEquals(2, afterOneDropped - afterStartup, "writes of a change at the cap, which drops one");
+        assertEquals(1, recording.writes - afterOneDropped, "writes of a change that drops none");
     }
 
     @ParameterizedTest
@@ -705,10 +710,14 @@ class DynamoDbPointInTimeRecoveryTest {
                 oneChangeBytes() * retainedChanges, clock);
     }
 
-    /** Counts its writes, each of which rewrites a persistent store's file, and what the first delete saved. */
+    /**
+     * Counts its writes, each of which rewrites a persistent store's file, and its batches, and keeps the newest change
+     * saved by the first delete: stored before it, or put in the batch that carries it.
+     */
     private static final class RecordingStorage extends InMemoryStorage<String, PointInTimeChange> {
         private int writes;
-        private PointInTimeChange newestSavedWithFirstDelete;
+        private int batches;
+        private PointInTimeChange newestSavedByFirstDelete;
 
         @Override
         public synchronized void put(String key, PointInTimeChange value) {
@@ -719,18 +728,24 @@ class DynamoDbPointInTimeRecoveryTest {
         @Override
         public synchronized void delete(String key) {
             writes++;
+            if (newestSavedByFirstDelete == null) {
+                newestSavedByFirstDelete = newest(keys().stream().map(stored -> get(stored).orElseThrow()).toList());
+            }
             super.delete(key);
         }
 
         @Override
         public synchronized void apply(StorageBatch<String, PointInTimeChange> batch) {
             writes++;
-            if (newestSavedWithFirstDelete == null && !batch.deletes().isEmpty()) {
-                newestSavedWithFirstDelete = batch.puts().values().stream()
-                        .max(Comparator.comparingLong(PointInTimeChange::getSequence))
-                        .orElse(null);
+            batches++;
+            if (newestSavedByFirstDelete == null && !batch.deletes().isEmpty()) {
+                newestSavedByFirstDelete = newest(batch.puts().values());
             }
             super.apply(batch);
+        }
+
+        private static PointInTimeChange newest(Collection<PointInTimeChange> changes) {
+            return changes.stream().max(Comparator.comparingLong(PointInTimeChange::getSequence)).orElse(null);
         }
     }
 
