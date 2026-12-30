@@ -1723,7 +1723,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "The SERVICE option is not supported when running a task.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = requireLaunchableTaskDefinition(
+                findTaskRevision(request.getTaskDefinition(), region));
         checkTaskTagCount(taskDef, request);
         return launchTasks(cluster, taskDef, request, null, null, region);
     }
@@ -1753,7 +1754,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     "You can specify up to " + MAX_TASKS_PER_RUN + " container instances.", 400);
         }
         EcsCluster cluster = resolveClusterOrDefault(request.getCluster(), region);
-        TaskDefinition taskDef = resolveLaunchableTaskDefinition(request.getTaskDefinition(), region);
+        TaskDefinition taskDef = requireLaunchableTaskDefinition(
+                findTaskRevision(request.getTaskDefinition(), region));
         checkTaskTagCount(taskDef, request);
         List<EcsTask> result = new ArrayList<>();
         // StartTask places one task onto each named container instance, which is EC2 by definition.
@@ -7214,9 +7216,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
+    /** A revisionless reference must still name the ACTIVE revision IAM checked for RunTask or StartTask. */
+    private TaskDefinition findTaskRevision(String ref, String region) {
+        Optional<EcsTaskDefinitionReads> reads = RequestScopes.inScope(EcsTaskDefinitionReads.class, true);
+        if (ref == null || reads.isEmpty()) {
+            return findTaskDefinition(ref, region);
+        }
+        String revision = reads.get().revision(regionResolver.getAccountId(), region, ref,
+                () -> findTaskDefinition(ref, region));
+        TaskDefinition td = findTaskDefinition(revision, region);
+        return td != null && STATUS_INACTIVE.equals(td.getStatus()) && !namesARevision(ref) ? null : td;
+    }
+
     /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
     public Optional<String> taskDefinitionArn(String ref, String region) {
-        return Optional.ofNullable(findTaskDefinition(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
+        return Optional.ofNullable(findTaskRevision(ref, region)).map(TaskDefinition::getTaskDefinitionArn);
     }
 
     @Override
@@ -7232,7 +7246,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The revision a task definition reference a request names resolves to, as {@code RunTask} resolves it (a family
-     * alone is its latest revision), for a request the table finds its task definition for ({@code find}). Reads only.
+     * alone is its latest ACTIVE revision), for a request the table finds its task definition for ({@code find}). Reads only.
      */
     @Override
     public Optional<String> findByMembers(String type, List<String> names, String region) {
@@ -7256,7 +7270,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!"task-definition".equals(kind)) {
             return List.of();
         }
-        TaskDefinition td = findTaskDefinition(reference, region);
+        TaskDefinition td = findTaskRevision(reference, region);
         if (td == null) {
             return List.of();
         }
@@ -7330,7 +7344,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * {@code DELETE_IN_PROGRESS} revision, while the tasks already on it keep running.
      */
     private TaskDefinition resolveLaunchableTaskDefinition(String ref, String region) {
-        TaskDefinition td = findTaskDefinition(ref, region);
+        return requireLaunchableTaskDefinition(findTaskDefinition(ref, region));
+    }
+
+    private static TaskDefinition requireLaunchableTaskDefinition(TaskDefinition td) {
         if (td == null) {
             // a call that puts the revision to work words the miss differently from a read of it
             throw taskDefinitionMiss("TaskDefinition not found.");

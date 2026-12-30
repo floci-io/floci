@@ -1,5 +1,6 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.RequestScopes;
 import io.quarkus.arc.Unremovable;
 import jakarta.enterprise.context.RequestScoped;
 
@@ -26,7 +27,7 @@ public class KmsAttestationReads {
      */
     static KmsAttestationDocuments.Verified verified(byte[] signed,
                                                      Supplier<KmsAttestationDocuments.Verified> verifier) {
-        Optional<KmsAttestationReads> served = KmsRequestReads.inScope(KmsAttestationReads.class, true);
+        Optional<KmsAttestationReads> served = RequestScopes.inScope(KmsAttestationReads.class, true);
         return served.isEmpty() ? verifier.get() : served.get().read(ByteBuffer.wrap(signed), verifier);
     }
 
