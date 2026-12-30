@@ -396,7 +396,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | EKS | Real Docker, mock mode available | k3s clusters with live Kubernetes API server |
 | MWAA | Real Docker, mock mode available | Real Apache Airflow (LocalExecutor) + Postgres metadata DB per environment; web/CLI proxy; S3-backed DAG sync |
 | ELB v2 | In-process | ALB, NLB, target groups, listeners, routing rules, Lambda targets, tags |
-| ELB Classic | In-process | Load balancers, listeners and health checks of the 2012-06-01 API; no traffic is forwarded |
+| ELB Classic | In-process | Load balancers, listeners, cookie stickiness policies and health checks of the 2012-06-01 API; no traffic is forwarded |
 | CodeBuild | In-process with real Docker | Real buildspec execution, CloudWatch logs, S3 artifacts |
 | CodeDeploy | In-process with Lambda traffic shifting | Deployment groups, configs, lifecycle hooks, auto-rollback |
 | CodePipeline | In-process orchestration | Pipelines, executions, S3 artifacts, approvals, local providers, custom workers |

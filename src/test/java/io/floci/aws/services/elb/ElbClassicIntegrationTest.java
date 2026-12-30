@@ -519,10 +519,11 @@ class ElbClassicIntegrationTest {
     @Order(16)
     void unimplementedClassicPolicyOperationsSaySoInTheClassicNamespace() {
         String body = given()
-                .formParam("Action", "CreateLBCookieStickinessPolicy")
+                .formParam("Action", "CreateLoadBalancerPolicy")
                 .formParam("Version", V1)
                 .formParam("LoadBalancerName", LB)
-                .formParam("PolicyName", "stickiness")
+                .formParam("PolicyName", "proxy-protocol")
+                .formParam("PolicyTypeName", "ProxyProtocolPolicyType")
                 .header("Authorization", AUTH)
             .when()
                 .post("/")

@@ -11,6 +11,7 @@ import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.elb.model.ClassicLoadBalancerAttributes;
+import io.floci.aws.services.elb.model.ClassicPolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MediaType;
@@ -21,6 +22,7 @@ import org.jboss.logging.Logger;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -35,10 +37,11 @@ import java.util.Set;
  * and nothing else — no ARN and no {@code LoadBalancers} member list, both of which belong to the
  * 2015-12-01 API.
  *
- * <p><b>Scope.</b> Implemented are the operations the AWS provider drives for {@code aws_elb} and
- * for an Auto Scaling group attached to one. The stickiness- and backend-policy operations are not
- * implemented and are answered with {@code UnsupportedOperation}, which is honest and lets a caller
- * see the boundary, rather than a fabricated success.
+ * <p><b>Scope.</b> Implemented are the operations the AWS provider drives for {@code aws_elb}, for
+ * its cookie stickiness policies and for an Auto Scaling group attached to one. The operations on
+ * policies of any other type and on those of a backend server are not implemented and are answered
+ * with {@code UnsupportedOperation}, which is honest and lets a caller see the boundary, rather
+ * than a fabricated success.
  */
 @ApplicationScoped
 public class ElbClassicQueryHandler {
@@ -106,6 +109,11 @@ public class ElbClassicQueryHandler {
                 case "DescribeLoadBalancers"     -> describeLoadBalancers(params, region);
                 case "CreateLoadBalancerListeners" -> createListeners(params, region);
                 case "DeleteLoadBalancerListeners" -> deleteListeners(params, region);
+                case "CreateLBCookieStickinessPolicy"  -> createLbCookieStickinessPolicy(params, region);
+                case "CreateAppCookieStickinessPolicy" -> createAppCookieStickinessPolicy(params, region);
+                case "DeleteLoadBalancerPolicy"        -> deleteLoadBalancerPolicy(params, region);
+                case "DescribeLoadBalancerPolicies"    -> describeLoadBalancerPolicies(params, region);
+                case "SetLoadBalancerPoliciesOfListener" -> setLoadBalancerPoliciesOfListener(params, region);
                 case "ConfigureHealthCheck"      -> configureHealthCheck(params, region);
                 case "RegisterInstancesWithLoadBalancer"    -> registerInstances(params, region);
                 case "DeregisterInstancesFromLoadBalancer"  -> deregisterInstances(params, region);
@@ -190,6 +198,60 @@ public class ElbClassicQueryHandler {
         }
         service.deleteLoadBalancerListeners(region, requireName(p), ports);
         return emptyResult("DeleteLoadBalancerListeners");
+    }
+
+    // ── Policies ──────────────────────────────────────────────────────────────
+
+    private Response createLbCookieStickinessPolicy(MultivaluedMap<String, String> p, String region) {
+        service.createLbCookieStickinessPolicy(region, requireName(p), p.getFirst("PolicyName"),
+                longOrNull(p.getFirst("CookieExpirationPeriod")));
+        return emptyResult("CreateLBCookieStickinessPolicy");
+    }
+
+    private Response createAppCookieStickinessPolicy(MultivaluedMap<String, String> p, String region) {
+        service.createAppCookieStickinessPolicy(region, requireName(p), p.getFirst("PolicyName"),
+                p.getFirst("CookieName"));
+        return emptyResult("CreateAppCookieStickinessPolicy");
+    }
+
+    private Response deleteLoadBalancerPolicy(MultivaluedMap<String, String> p, String region) {
+        service.deleteLoadBalancerPolicy(region, requireName(p), p.getFirst("PolicyName"));
+        return emptyResult("DeleteLoadBalancerPolicy");
+    }
+
+    private Response describeLoadBalancerPolicies(MultivaluedMap<String, String> p, String region) {
+        // LoadBalancerName is optional here: without it the answer is the sample policies.
+        List<ClassicPolicy> policies = service.describeLoadBalancerPolicies(
+                region, p.getFirst("LoadBalancerName"), memberList(p, "PolicyNames"));
+
+        XmlBuilder xml = new XmlBuilder()
+                .start("DescribeLoadBalancerPoliciesResponse", AwsNamespaces.ELB_CLASSIC)
+                  .start("DescribeLoadBalancerPoliciesResult")
+                    .start("PolicyDescriptions");
+        for (ClassicPolicy policy : policies) {
+            xml.start("member")
+                 .elem("PolicyName", policy.getPolicyName())
+                 .elem("PolicyTypeName", policy.getPolicyTypeName())
+                 .start("PolicyAttributeDescriptions");
+            for (Map.Entry<String, String> attribute : policy.describedAttributes().entrySet()) {
+                xml.start("member")
+                     .elem("AttributeName", attribute.getKey())
+                     .elem("AttributeValue", attribute.getValue())
+                   .end("member");
+            }
+            xml.end("PolicyAttributeDescriptions").end("member");
+        }
+        xml.end("PolicyDescriptions")
+           .end("DescribeLoadBalancerPoliciesResult")
+           .raw(AwsQueryResponse.responseMetadata())
+           .end("DescribeLoadBalancerPoliciesResponse");
+        return ok(xml.build());
+    }
+
+    private Response setLoadBalancerPoliciesOfListener(MultivaluedMap<String, String> p, String region) {
+        service.setLoadBalancerPoliciesOfListener(region, requireName(p),
+                intOrNull(p.getFirst("LoadBalancerPort")), memberList(p, "PolicyNames"));
+        return emptyResult("SetLoadBalancerPoliciesOfListener");
     }
 
     // ── Health ────────────────────────────────────────────────────────────────
@@ -392,17 +454,14 @@ public class ElbClassicQueryHandler {
                    .elem("InstancePort", String.valueOf(listener.getInstancePort()))
                    .elem("SSLCertificateId", listener.getSslCertificateId())
                  .end("Listener")
-                 .start("PolicyNames").end("PolicyNames")
-               .end("member");
+                 .start("PolicyNames");
+            for (String policyName : listener.getPolicyNames()) {
+                xml.elem("member", policyName);
+            }
+            xml.end("PolicyNames").end("member");
         }
         xml.end("ListenerDescriptions")
-           // Floci implements no Classic policies; the element is present and empty, as it is on a
-           // live load balancer that has none.
-           .start("Policies")
-             .start("AppCookieStickinessPolicies").end("AppCookieStickinessPolicies")
-             .start("LBCookieStickinessPolicies").end("LBCookieStickinessPolicies")
-             .start("OtherPolicies").end("OtherPolicies")
-           .end("Policies")
+           .raw(policiesXml(lb.getPolicies().values()))
            .start("BackendServerDescriptions").end("BackendServerDescriptions")
            .start("AvailabilityZones");
         for (String zone : lb.getAvailabilityZones()) {
@@ -434,6 +493,40 @@ public class ElbClassicQueryHandler {
            .elem("CreatedTime", lb.getCreatedTime() != null ? ISO_FMT.format(lb.getCreatedTime()) : null)
            .elem("Scheme", lb.getScheme());
         return xml.build();
+    }
+
+    /**
+     * The {@code Policies} member of a {@code LoadBalancerDescription}: each policy under the list
+     * of its type. All three lists are present, and empty on a load balancer that has no policy of
+     * that type, as they are on a live one.
+     */
+    private static String policiesXml(Collection<ClassicPolicy> policies) {
+        XmlBuilder appCookie = new XmlBuilder();
+        XmlBuilder lbCookie = new XmlBuilder();
+        XmlBuilder other = new XmlBuilder();
+        for (ClassicPolicy policy : policies) {
+            switch (policy.getPolicyTypeName()) {
+                case ClassicPolicy.APP_COOKIE_STICKINESS -> appCookie.start("member")
+                        .elem("PolicyName", policy.getPolicyName())
+                        .elem("CookieName", policy.getAttributes().get(ClassicPolicy.COOKIE_NAME))
+                        .end("member");
+                // A policy created without a period reports none: its session lasts as long as
+                // the browser's.
+                case ClassicPolicy.LB_COOKIE_STICKINESS -> lbCookie.start("member")
+                        .elem("PolicyName", policy.getPolicyName())
+                        .elem("CookieExpirationPeriod",
+                                policy.getAttributes().get(ClassicPolicy.COOKIE_EXPIRATION_PERIOD))
+                        .end("member");
+                case null, default -> other.elem("member", policy.getPolicyName());
+            }
+        }
+        return new XmlBuilder()
+                .start("Policies")
+                  .start("AppCookieStickinessPolicies").raw(appCookie.build()).end("AppCookieStickinessPolicies")
+                  .start("LBCookieStickinessPolicies").raw(lbCookie.build()).end("LBCookieStickinessPolicies")
+                  .start("OtherPolicies").raw(other.build()).end("OtherPolicies")
+                .end("Policies")
+                .build();
     }
 
     private static String healthCheckXml(ClassicHealthCheck hc) {
@@ -560,6 +653,17 @@ public class ElbClassicQueryHandler {
         if (s == null || s.isEmpty()) return null;
         try {
             return Integer.valueOf(s);
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", "'" + s + "' is not a valid integer.", 400);
+        }
+    }
+
+    private static Long longOrNull(String s) {
+        if (s == null || s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Long.valueOf(s);
         } catch (NumberFormatException e) {
             throw new AwsException("ValidationError", "'" + s + "' is not a valid integer.", 400);
         }

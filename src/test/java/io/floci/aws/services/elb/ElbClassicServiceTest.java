@@ -12,6 +12,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elb.model.ClassicHealthCheck;
 import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
+import io.floci.aws.services.elb.model.ClassicPolicy;
 import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -627,6 +628,197 @@ class ElbClassicServiceTest {
             assertEquals(zone, lb.getCanonicalHostedZoneNameId(), account);
             assertEquals(account, lb.getAccountId());
         }
+    }
+
+    @Test
+    void stickinessPoliciesAreStoredInTheOrderCreatedAndDescribedByType() {
+        ClassicLoadBalancer lb = create("sticky");
+
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        service.createAppCookieStickinessPolicy(REGION, "sticky", "app", "JSESSIONID");
+
+        List<ClassicPolicy> described = service.describeLoadBalancerPolicies(REGION, "sticky", List.of());
+        assertEquals(List.of("duration", "app"), described.stream().map(ClassicPolicy::getPolicyName).toList());
+        assertEquals(ClassicPolicy.LB_COOKIE_STICKINESS, described.getFirst().getPolicyTypeName());
+        assertEquals(Map.of("CookieExpirationPeriod", "60"), described.getFirst().describedAttributes());
+        assertEquals(ClassicPolicy.APP_COOKIE_STICKINESS, described.getLast().getPolicyTypeName());
+        assertEquals(Map.of("CookieName", "JSESSIONID"), described.getLast().describedAttributes());
+        assertEquals(List.of("duration", "app"), List.copyOf(lb.getPolicies().keySet()));
+    }
+
+    /**
+     * A duration-based policy created without a period keeps none, which is what
+     * {@code DescribeLoadBalancers} reports, and describes the API's default of 0.
+     */
+    @Test
+    void lbCookiePolicyWithoutAPeriodDescribesTheDefaultAndStoresNone() {
+        ClassicLoadBalancer lb = create("sticky");
+
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "session", null);
+
+        ClassicPolicy policy = lb.getPolicies().get("session");
+        assertTrue(policy.getAttributes().isEmpty());
+        assertEquals(Map.of("CookieExpirationPeriod", "0"), policy.describedAttributes());
+    }
+
+    @Test
+    void describePoliciesFiltersByNameAndRefusesAnUnknownOne() {
+        create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        service.createAppCookieStickinessPolicy(REGION, "sticky", "app", "JSESSIONID");
+
+        List<ClassicPolicy> described = service.describeLoadBalancerPolicies(REGION, "sticky", List.of("app"));
+        assertEquals(List.of("app"), described.stream().map(ClassicPolicy::getPolicyName).toList());
+
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.describeLoadBalancerPolicies(REGION, "sticky", List.of("app", "missing")));
+        assertEquals("PolicyNotFound", unknown.getErrorCode());
+        assertEquals(400, unknown.getHttpStatus());
+
+        AwsException noLoadBalancer = assertThrows(AwsException.class,
+                () -> service.describeLoadBalancerPolicies(REGION, "absent", List.of()));
+        assertEquals("LoadBalancerNotFound", noLoadBalancer.getErrorCode());
+    }
+
+    @Test
+    void describePoliciesWithoutALoadBalancerNameAnswersTheSamplePolicies() {
+        create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+
+        List<ClassicPolicy> samples = service.describeLoadBalancerPolicies(REGION, null, List.of());
+        assertEquals(List.of("ELBSample-ELBDefaultCipherPolicy", "ELBSample-OpenSSLDefaultCipherPolicy"),
+                samples.stream().map(ClassicPolicy::getPolicyName).toList());
+        for (ClassicPolicy sample : samples) {
+            assertEquals(ClassicPolicy.SSL_NEGOTIATION, sample.getPolicyTypeName());
+        }
+
+        List<ClassicPolicy> named = service.describeLoadBalancerPolicies(REGION, null,
+                List.of("ELBSample-OpenSSLDefaultCipherPolicy"));
+        assertEquals(1, named.size());
+        assertEquals("ELBSample-OpenSSLDefaultCipherPolicy", named.getFirst().getPolicyName());
+
+        // A load balancer's own policy is no sample policy.
+        AwsException unknown = assertThrows(AwsException.class,
+                () -> service.describeLoadBalancerPolicies(REGION, null, List.of("duration")));
+        assertEquals("PolicyNotFound", unknown.getErrorCode());
+    }
+
+    @Test
+    void policyNamesAreUniqueAcrossTypesAndLimitedToLettersDigitsAndDashes() {
+        create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "taken", 60L);
+
+        AwsException duplicate = assertThrows(AwsException.class,
+                () -> service.createAppCookieStickinessPolicy(REGION, "sticky", "taken", "JSESSIONID"));
+        assertEquals("DuplicatePolicyName", duplicate.getErrorCode());
+        assertEquals(400, duplicate.getHttpStatus());
+
+        for (String invalid : new String[] {"with space", "under_score", "dot.ted", ""}) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> service.createLbCookieStickinessPolicy(REGION, "sticky", invalid, null), invalid);
+            assertEquals("ValidationError", refused.getErrorCode(), invalid);
+        }
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> service.createLbCookieStickinessPolicy(REGION, "sticky", null, null)).getErrorCode());
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> service.createLbCookieStickinessPolicy(REGION, "sticky", "negative", -1L)).getErrorCode());
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> service.createAppCookieStickinessPolicy(REGION, "sticky", "no-cookie", null)).getErrorCode());
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,
+                () -> service.createLbCookieStickinessPolicy(REGION, "absent", "duration", 60L)).getErrorCode());
+        assertEquals(List.of("taken"), service.describeLoadBalancerPolicies(REGION, "sticky", List.of()).stream()
+                .map(ClassicPolicy::getPolicyName).toList());
+    }
+
+    @Test
+    void settingThePoliciesOfAListenerReplacesThemAndAnEmptyListDisablesAll() {
+        ClassicLoadBalancer lb = create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        service.createAppCookieStickinessPolicy(REGION, "sticky", "app", "JSESSIONID");
+        ClassicListener listener = lb.getListeners().getFirst();
+
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of("duration"));
+        assertEquals(List.of("duration"), listener.getPolicyNames());
+
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of("app"));
+        assertEquals(List.of("app"), listener.getPolicyNames());
+
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of());
+        assertTrue(listener.getPolicyNames().isEmpty());
+    }
+
+    @Test
+    void settingPoliciesRefusesAnUnknownListenerAnUnknownPolicyAndATcpListener() {
+        ClassicLoadBalancer lb = create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        ClassicListener tcp = new ClassicListener();
+        tcp.setProtocol("TCP");
+        tcp.setLoadBalancerPort(9000);
+        tcp.setInstancePort(9000);
+        service.createLoadBalancerListeners(REGION, "sticky", List.of(tcp));
+
+        AwsException noListener = assertThrows(AwsException.class,
+                () -> service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 81, List.of("duration")));
+        assertEquals("ListenerNotFound", noListener.getErrorCode());
+        assertEquals(400, noListener.getHttpStatus());
+
+        AwsException noPolicy = assertThrows(AwsException.class,
+                () -> service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of("duration", "missing")));
+        assertEquals("PolicyNotFound", noPolicy.getErrorCode());
+        assertEquals(400, noPolicy.getHttpStatus());
+
+        AwsException tcpListener = assertThrows(AwsException.class,
+                () -> service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 9000, List.of("duration")));
+        assertEquals("InvalidConfigurationRequest", tcpListener.getErrorCode());
+        assertEquals(409, tcpListener.getHttpStatus());
+
+        assertEquals("ValidationError", assertThrows(AwsException.class,
+                () -> service.setLoadBalancerPoliciesOfListener(REGION, "sticky", null, List.of())).getErrorCode());
+        // A refused call enables nothing.
+        for (ClassicListener listener : lb.getListeners()) {
+            assertTrue(listener.getPolicyNames().isEmpty());
+        }
+    }
+
+    @Test
+    void aPolicyAListenerHasEnabledCannotBeDeletedUntilItIsDisabled() {
+        ClassicLoadBalancer lb = create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        service.createAppCookieStickinessPolicy(REGION, "sticky", "app", "JSESSIONID");
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of("duration"));
+
+        AwsException inUse = assertThrows(AwsException.class,
+                () -> service.deleteLoadBalancerPolicy(REGION, "sticky", "duration"));
+        assertEquals("InvalidConfigurationRequest", inUse.getErrorCode());
+        assertEquals(409, inUse.getHttpStatus());
+        assertTrue(lb.getPolicies().containsKey("duration"));
+
+        // One no listener has enabled goes at once.
+        service.deleteLoadBalancerPolicy(REGION, "sticky", "app");
+        assertEquals(List.of("duration"), List.copyOf(lb.getPolicies().keySet()));
+
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of());
+        service.deleteLoadBalancerPolicy(REGION, "sticky", "duration");
+        assertTrue(lb.getPolicies().isEmpty());
+
+        // The operation declares no error for a policy the load balancer does not have.
+        service.deleteLoadBalancerPolicy(REGION, "sticky", "duration");
+        assertEquals("LoadBalancerNotFound", assertThrows(AwsException.class,
+                () -> service.deleteLoadBalancerPolicy(REGION, "absent", "duration")).getErrorCode());
+    }
+
+    /** Removing a listener takes the names of its policies with it, and the policies stay. */
+    @Test
+    void deletingAListenerFreesThePoliciesItHadEnabled() {
+        ClassicLoadBalancer lb = create("sticky");
+        service.createLbCookieStickinessPolicy(REGION, "sticky", "duration", 60L);
+        service.setLoadBalancerPoliciesOfListener(REGION, "sticky", 80, List.of("duration"));
+
+        service.deleteLoadBalancerListeners(REGION, "sticky", List.of(80));
+
+        assertTrue(lb.getPolicies().containsKey("duration"));
+        service.deleteLoadBalancerPolicy(REGION, "sticky", "duration");
+        assertTrue(lb.getPolicies().isEmpty());
     }
 
     private static ClassicLoadBalancer storedBalancer(String name, List<String> instanceIds) {
