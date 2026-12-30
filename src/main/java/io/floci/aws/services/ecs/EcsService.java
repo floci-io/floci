@@ -1537,7 +1537,19 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return STATUS_ACTIVE.equals(status) == hasActiveRevision;
     }
 
+    /**
+     * Moves a task definition revision to {@code INACTIVE}.
+     *
+     * <p>The revision has to be named, as {@code family:revision} or an ARN with its revision: a family alone
+     * would otherwise resolve to its latest {@code ACTIVE} revision, and a repeated call would walk down the
+     * family.
+     */
     public TaskDefinition deregisterTaskDefinition(String taskDefinitionRef, String region) {
+        boolean named = taskDefinitionRef != null && !taskDefinitionRef.isBlank();
+        if (named && !namesARevision(taskDefinitionRef)) {
+            throw new AwsException("InvalidParameterException",
+                    "You must specify a revision to deregister a task definition: " + taskDefinitionRef, 400);
+        }
         TaskDefinition td = resolveTaskDefinitionOrThrow(taskDefinitionRef, region);
         td.setStatus(STATUS_INACTIVE);
         td.setDeregisteredAt(Instant.now());
