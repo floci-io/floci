@@ -989,6 +989,16 @@ def tagged_through(operation: str, models: dict[str, dict], listed: Callable[[st
             for (action, through), (apis, clients) in sorted(found.items())]
 
 
+def is_measured(operation: str, upstream: dict, table: str, measurements: dict[str, tuple[str, str]]) -> bool:
+    """Whether the table lists the operation, failing when its tagging action is not the one measured."""
+    if operation not in measurements:
+        return False
+    action, _evidence = measurements[operation]
+    if upstream["tagging"] != [action]:
+        raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from {table}")
+    return True
+
+
 def entry_for(operation: str, upstream: dict, models: dict[str, dict],
               listed: Callable[[str], set[str]] | None = None) -> dict:
     """What the file says for one operation, from its tagging actions, the models of its namespace, and the actions
@@ -1045,16 +1055,9 @@ def entry_for(operation: str, upstream: dict, models: dict[str, dict],
                       NO_TAGS if NO_TAGS in reasons or any(found for found, _reason in readings.values())
                       else NOT_IN_BOTOCORE)
         return {**head, "notRead": reason}
-    if operation in MEASURED_ON_OPERATION:
-        action, _evidence = MEASURED_ON_OPERATION[operation]
-        if upstream["tagging"] != [action]:
-            raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from MEASURED_ON_OPERATION")
+    if is_measured(operation, upstream, "MEASURED_ON_OPERATION", MEASURED_ON_OPERATION):
         head["onOperation"] = True
-    if operation in MEASURED_RESOURCE_TAGS_ON_CREATE:
-        action, _evidence = MEASURED_RESOURCE_TAGS_ON_CREATE[operation]
-        if upstream["tagging"] != [action]:
-            raise ValueError(f"{operation}: tagging actions {upstream['tagging']} differ from "
-                             f"MEASURED_RESOURCE_TAGS_ON_CREATE")
+    if is_measured(operation, upstream, "MEASURED_RESOURCE_TAGS_ON_CREATE", MEASURED_RESOURCE_TAGS_ON_CREATE):
         head["resourceTagsOnCreate"] = True
     # Which of several tagging actions checks the tags is a question only for tags the request carries.
     if len(upstream["tagging"]) > 1:

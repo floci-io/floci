@@ -621,6 +621,12 @@ public class SecretsManagerService implements ResourceProvider, StoredResourceAr
         return findArnByName(accountId, nameFromArn, arn.region());
     }
 
+    /** By the full ARN alone, read by its name without scanning: a create's prospective ARN names no stored secret. */
+    @Override
+    public boolean exists(String arn) {
+        return storedByArn(arn).isPresent();
+    }
+
     /**
      * The tags of the secret stored under the full ARN {@code arn}, in the account and Region it names; empty when
      * there is none ({@link #storedByArn}). It reads no value and leaves the secret's last-accessed date as it is.

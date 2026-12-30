@@ -4222,8 +4222,9 @@ KMS handlers read it, and a list the model gives in the query string is read in 
 Athena's `UntagResource` sends it over the JSON protocol.
 When the request carries tags, the tagging action is checked for each resource's tags apart, with
 each tag as `aws:RequestTag/<key>` and their keys as `aws:TagKeys`, so a policy that allows tagging
-only with some tags or keys holds at creation too. For `secretsmanager:CreateSecret`, the
-tagging check also reads the request's tags as `aws:ResourceTag/<key>` and the service's own `ResourceTag` key, so
+only with some tags or keys holds at creation too. For an operation the generated
+`iam-tag-on-create.json` marks `resourceTagsOnCreate` (`secretsmanager:CreateSecret`, listed in the generator's
+`MEASURED_RESOURCE_TAGS_ON_CREATE`), the tagging check also reads the request's tags as `aws:ResourceTag/<key>` and the service's own `ResourceTag` key, so
 a tagging grant conditioned on the new resource's tags allows a tagged create that carries them (AWS was recorded
 allowing it under an `aws:ResourceTag` condition); a secret that already exists is
 checked with the tags it holds alone. Other creates

@@ -1097,7 +1097,8 @@ final class TagOnCreate {
         for (TagSet set : sets) {
             List<String> taggedResources = resources(tagging, operation, set, partition, region, accountId, targets);
             Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
-            if (tagging.resourceTagsOnCreate()
+            // A set read under another spelling is one the handler may not store, so it names no tag of the new resource.
+            if (tagging.resourceTagsOnCreate() && tagging.sets().contains(set)
                     && (stored == null || !stored.exists(taggedResources.getFirst()))) {
                 // Tags the service already holds on the resource replace these where the check reads them.
                 context = IamConditionContextResolver.withResourceTags(context,

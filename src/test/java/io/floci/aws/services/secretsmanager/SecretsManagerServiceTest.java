@@ -47,6 +47,18 @@ class SecretsManagerServiceTest {
     }
 
     @Test
+    void existsReadsTheSecretOfTheFullArnWithoutScanning() {
+        InMemoryStorage<String, Secret> storage = Mockito.spy(new InMemoryStorage<>());
+        SecretsManagerService indexed = new SecretsManagerService(storage, 30);
+        Secret secret = indexed.createSecret("path/name", "value", null, null, null, List.of(), REGION);
+        Mockito.clearInvocations(storage);
+
+        assertTrue(indexed.exists(secret.getArn()));
+        assertFalse(indexed.exists(secret.getArn().replace("path/name-", "path/other-")));
+        Mockito.verify(storage, Mockito.never()).scan(Mockito.any());
+    }
+
+    @Test
     void storedTagsUseExactIndexedArnWithoutScanningOrReadingValues() {
         InMemoryStorage<String, Secret> storage = Mockito.spy(new InMemoryStorage<>());
         SecretsManagerService indexed = new SecretsManagerService(storage, 30);

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -562,9 +563,24 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         refusedJson(createSecret(user, secret, "red").then(), "secretsmanager:TagResource");
         createSecret(user, secret, "blue").then().statusCode(200);
-        cleanup.register(() -> admin("secretsmanager").header("X-Amz-Target", "secretsmanager.DeleteSecret")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"SecretId\":\"" + secret + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+        deleteSecretLater(secret);
+    }
+
+    /** Tags the service does not store, under a spelling it does not read, are not the new secret's tags. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]",
+            "\"Tags\":[{\"key\":\"team\",\"value\":\"blue\"}]"})
+    void aTagTheSecretWouldNotStoreIsNotItsResourceTag(String tags) {
+        User user = user("tag-secret-spelling");
+        String secret = "tag-secret-spelling-" + suffix();
+        user.policy(allow("secretsmanager:CreateSecret") + ","
+                + allowTagged("secretsmanager:TagResource", "aws:ResourceTag/team", "blue"));
+        deleteSecretLater(secret);
+
+        refusedJson(user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
+                .body("{\"Name\":\"" + secret + "\",\"SecretString\":\"x\"," + tags + "}").post("/").then(),
+                "secretsmanager:TagResource");
     }
 
     /** An existing secret lacking the tag key does not take it from a create sent again. */
@@ -577,9 +593,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 .contentType("application/x-amz-json-1.1")
                 .body("{\"Name\":\"" + secret + "\",\"SecretString\":\"x\",\"ClientRequestToken\":\"" + token + "\"}")
                 .post("/").then().statusCode(200);
-        cleanup.register(() -> admin("secretsmanager").header("X-Amz-Target", "secretsmanager.DeleteSecret")
-                .contentType("application/x-amz-json-1.1")
-                .body("{\"SecretId\":\"" + secret + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+        deleteSecretLater(secret);
         user.policy(allow("secretsmanager:CreateSecret") + ","
                 + allowTagged("secretsmanager:TagResource", "aws:ResourceTag/team", "blue"));
 
@@ -593,6 +607,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
         return user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
                 .body("{\"Name\":\"" + name + "\",\"SecretString\":\"x\",\"Tags\":[{\"Key\":\"team\","
                         + "\"Value\":\"" + team + "\"}]}").post("/");
+    }
+
+    private void deleteSecretLater(String secret) {
+        cleanup.register(() -> admin("secretsmanager").header("X-Amz-Target", "secretsmanager.DeleteSecret")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"SecretId\":\"" + secret + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
     }
 
     private static String allowTagged(String action, String key, String value) {
