@@ -318,7 +318,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         if (warnedUnderEnforcement.add(instance.getInstanceId() + " " + entry.destinationCidrBlock() + " "
                 + entry.gatewayIp())) {
             LOG.warnv("The route {0} of EC2 instance {1} to a VPC peering connection or a transit gateway (router "
-                    + "{2}) is a blackhole: their routers don't route to instances under security group enforcement "
+                    + "{2}) is a blackhole: their routers don''t route to instances under security group enforcement "
                     + "yet",
                     entry.destinationCidrBlock(), instance.getInstanceId(), entry.gatewayIp());
         }

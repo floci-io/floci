@@ -243,7 +243,7 @@ public class ContainerLogStreamer {
                 ? null : logConfig.getConfig().get("gelf-address");
         if (!listener.listensAt(gelfAddress)) {
             LOG.warnv("Container {0} sends its log to {1}, where this Floci does not listen; reading its log on a "
-                    + "timer instead, from the daemon's local copy", containerId, gelfAddress);
+                    + "timer instead, from the daemon''s local copy", containerId, gelfAddress);
             return null;
         }
         listener.register(token, sink);
