@@ -1040,16 +1040,22 @@ print(cluster["Cluster"]["Endpoint"])
 
 ## SQL Interceptor
 
-Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire protocol and rewrites common Redshift-specific table DDL so it runs on the plain PostgreSQL backend.
+Floci's Redshift auth proxy inspects frontend queries on the PostgreSQL wire protocol and rewrites common Redshift-specific table DDL and query syntax so it runs on the plain PostgreSQL backend.
 
 ### DDL compatibility
 
 - Redshift-only table DDL keywords are stripped before the statement is forwarded: `DISTSTYLE ALL|EVEN|KEY|AUTO`, `DISTKEY (<col>)` and column-level `DISTKEY`, `[COMPOUND|INTERLEAVED] SORTKEY (<cols>)` and column-level `SORTKEY`, and `ENCODE <codec>` for the real Redshift column encodings (`raw`, `az64`, `bytedict`, `delta`, `delta32k`, `lzo`, `mostly8`, `mostly16`, `mostly32`, `runlength`, `text255`, `text32k`, `zstd`) or `auto`.
-- The rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords is forwarded byte-for-byte. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
+- This rewrite only runs when the statement's first keyword is `CREATE TABLE` or `ALTER TABLE`. A `SELECT`, `INSERT`, function body, or string literal that merely contains one of these keywords keeps it. The [query rewrites](#catalog-and-query-compatibility) below still apply to such a statement. Single-quoted and dollar-quoted string literals are masked before the rewrite, so a keyword inside a quoted value (including in a later statement of a multi-statement query) is preserved.
 - Columns legitimately named `distkey`, `sortkey`, or `encode` survive.
 
 ### Catalog and query compatibility
 
+- [Date and time functions](#date-and-time-functions) such as `DATEADD`, [conditional expressions](#conditional-expressions) such as `NVL`, and [aggregate and window functions](#aggregate-and-window-functions) such as `LISTAGG` are rewritten as their own sections describe.
+- `QUALIFY` is rewritten into a derived table that PostgreSQL filters with `WHERE`, without adding columns to the result. It can use window functions and select-list aliases, and works in subqueries, common table expressions, `CREATE TABLE AS`, `INSERT ... SELECT`, views, and procedure and function bodies. Its limitations are:
+    - `SELECT *` over `NATURAL JOIN` or `JOIN ... USING`, or over a relation whose columns the proxy cannot work out from the statement, is not rewritten, so PostgreSQL rejects the `QUALIFY`. An ordinary table is fine.
+    - When a table has a column with the same name as a select-list alias, `QUALIFY` uses the column, as Redshift does. It uses the alias instead when the alias is a constant, a window function, or an aggregate, when the query has `GROUP BY` or `HAVING`, or when `FROM` uses `JOIN ... USING`.
+    - Checking for such a column can make PostgreSQL read every column of the `FROM` tables, so a user with only column-level `SELECT` grants can get a permission error when `QUALIFY` references an alias.
+    - The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `QUALIFY` fails there.
 - A query that reads `pg_attrdef` has its `adsrc` column, which Redshift keeps and PostgreSQL 12 removed, read as `pg_get_expr(adbin, adrelid)`. The Spark Redshift connector looks up identity columns this way before a write.
 - An `UNLOAD` query may leave a derived table unnamed, as in `SELECT * FROM (SELECT ...)`, which Redshift accepts and PostgreSQL 15 does not. Floci names such a table before running the query. Only a parenthesized `SELECT` or `WITH` after `JOIN`, or after the `FROM` of a `SELECT`, is named; `EXTRACT(year FROM (...))` and `x IS DISTINCT FROM (...)` are left as written.
 
