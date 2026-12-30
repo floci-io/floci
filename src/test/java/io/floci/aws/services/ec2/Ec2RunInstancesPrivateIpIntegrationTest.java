@@ -206,6 +206,30 @@ class Ec2RunInstancesPrivateIpIntegrationTest {
         delete(owner, network);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void aNetworkInterfaceRejectsInstanceLevelSecurityGroups(boolean dryRun) {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        Network network = createSubnet(owner, "10.60.0.0/16", "10.60.1.0/24");
+
+        try {
+            request("RunInstances", owner).formParam("MinCount", 1).formParam("MaxCount", 1)
+                    .formParam("DryRun", dryRun)
+                    .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                    .formParam("SecurityGroupId.1", "sg-0123456789abcdef0")
+                    .formParam("NetworkInterface.1.DeviceIndex", 0)
+                    .formParam("NetworkInterface.1.SubnetId", network.subnetId())
+                    .post("/").then().statusCode(400)
+                    .body("Response.Errors.Error.Code", equalTo("InvalidParameterCombination"))
+                    .body("Response.Errors.Error.Message", equalTo("Network interfaces and an instance-level "
+                            + "security groups may not be specified on the same request"));
+
+            assertInstancesIn(owner, network.subnetId(), 0);
+        } finally {
+            delete(owner, network);
+        }
+    }
+
     private record Network(String vpcId, String subnetId) {}
 
     private static RequestSpecification runInstance(String owner) {
