@@ -68,6 +68,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
@@ -2435,15 +2436,9 @@ class IamConditionContextResolverTest {
             }
 
             @Override
-            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-                if (!"ec2:RunInstances".equals(operation) || !"ami-1".equals(request.get("ImageId"))) {
-                    return List.of();
-                }
-                return switch (type) {
-                    case "volume" -> List.of(root, data, madeVolume(false));
-                    case "network-interface" -> List.of(placed);
-                    default -> List.of();
-                };
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return "ec2:RunInstances".equals(operation) && "ami-1".equals(request.get("ImageId"))
+                        ? plan(root, data, madeVolume(false), placed) : PlannedResources.Plan.NONE;
             }
         });
         String own = "arn:aws:ec2:us-east-1:123456789012:";
@@ -2451,7 +2446,7 @@ class IamConditionContextResolverTest {
         List<Map<String, List<String>>> contexts = List.of(Map.of("ec2:Encrypted", List.of("stale"),
                 "ec2:KmsKeyId", List.of("stale"), "aws:RequestTag/Team", List.of("payments")));
 
-        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2", "ec2:RunInstances",
+        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2:RunInstances",
                 own + "volume/*", "us-east-1", "123456789012", form, contexts);
         assertEquals(2, volumes.size());
         assertEquals(List.of("true"), volumes.get(0).get("ec2:Encrypted"));
@@ -2464,7 +2459,7 @@ class IamConditionContextResolverTest {
             assertFalse(volume.containsKey("ec2:KmsKeyId"));
         }
 
-        List<Map<String, List<String>>> interfaces = reading.withMadeResources("ec2", "ec2:RunInstances",
+        List<Map<String, List<String>>> interfaces = reading.withMadeResources("ec2:RunInstances",
                 own + "network-interface/*", "us-east-1", "123456789012", form, contexts);
         assertEquals(1, interfaces.size());
         assertEquals(List.of(own + "subnet/subnet-a"), interfaces.getFirst().get("ec2:Subnet"));
@@ -2473,10 +2468,10 @@ class IamConditionContextResolverTest {
 
         for (String kept : List.of(own + "volume/vol-1", "arn:aws:ec2:us-east-1:222222222222:volume/*",
                 own + "instance/*")) {
-            assertSame(contexts, reading.withMadeResources("ec2", "ec2:RunInstances", kept, "us-east-1",
+            assertSame(contexts, reading.withMadeResources("ec2:RunInstances", kept, "us-east-1",
                     "123456789012", form, contexts), kept);
         }
-        assertSame(contexts, reading.withMadeResources("ec2", "ec2:RunInstances", own + "volume/*", "us-east-1",
+        assertSame(contexts, reading.withMadeResources("ec2:RunInstances", own + "volume/*", "us-east-1",
                 "123456789012", Map.of("ImageId", "ami-2"), contexts));
     }
 
@@ -2511,14 +2506,14 @@ class IamConditionContextResolverTest {
             }
 
             @Override
-            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-                return "volume".equals(type) ? List.of(restored, throughputOnly, plain) : List.of();
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return plan(restored, throughputOnly, plain);
             }
         });
         List<Map<String, List<String>>> contexts = List.of(Map.of("ec2:VolumeSize", List.of("stale"),
                 "ec2:VolumeIops", List.of("stale"), "ec2:ParentSnapshot", List.of("stale")));
 
-        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2", "ec2:RunInstances",
+        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2:RunInstances",
                 "arn:aws:ec2:us-east-1:123456789012:volume/*", "us-east-1", "123456789012", Map.of(), contexts);
         assertEquals(3, volumes.size());
         assertEquals(List.of("100"), volumes.get(0).get("ec2:VolumeSize"));
@@ -2536,6 +2531,63 @@ class IamConditionContextResolverTest {
     }
 
     /** A gp3 volume in us-east-1a, encrypted or not, without the id it is given when made. */
+    /**
+     * Only the service of the action's own namespace is asked what a request makes, and only of a type the
+     * request-resources table gives the action as one it makes or uses: an action making no volume, and another
+     * service's action, keep their contexts whatever EC2 would answer.
+     */
+    @Test
+    void whatARequestMakesIsAskedOfItsOwnServiceForATypeTheTableSaysItMakes() {
+        Volume made = madeVolume(true);
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return plan(made);
+            }
+        });
+        String volumes = "arn:aws:ec2:us-east-1:123456789012:volume/*";
+        List<Map<String, List<String>>> contexts = List.of(Map.of());
+
+        assertEquals(List.of("true"), reading.withMadeResources("ec2:CreateVolume", volumes, "us-east-1",
+                "123456789012", Map.of(), contexts).getFirst().get("ec2:Encrypted"));
+        assertSame(contexts, reading.withMadeResources("ec2:StopInstances", volumes, "us-east-1", "123456789012",
+                Map.of(), contexts));
+        assertSame(contexts, reading.withMadeResources("workspaces-instances:ModifyVolume", volumes, "us-east-1",
+                "123456789012", Map.of(), contexts));
+    }
+
+    /**
+     * A resource's record keys are read for the actions of a service the Service Reference lists them for, whatever
+     * service the request is of: an EC2 volume's {@code ec2:VolumeType} for {@code ec2:ModifyVolume}, read from the
+     * record EC2 holds for the caller, but not for {@code workspaces-instances:ModifyVolume}, whose service lists no
+     * key of EC2's, nor for another account's volume, which the caller's EC2 holds no record of.
+     */
+    @Test
+    void aRecordKeyIsReadForTheActionsOfAServiceListingIt() {
+        when(ec2Service.heldResources("us-east-1", "volume", List.of("vol-1")))
+                .thenReturn(Map.of("vol-1", madeVolume(false)));
+        IamConditionContextResolver reading = resolverReading(new Ec2StoredResourceArns(ec2Service,
+                new RegionResolver("us-east-1", "123456789012")));
+        String volume = "arn:aws:ec2:us-east-1:123456789012:volume/vol-1";
+
+        assertEquals(List.of("gp3"), reading.resourceKeys("ec2:ModifyVolume", volume).get("ec2:VolumeType"));
+        Map<String, List<String>> other = reading.resourceKeys("workspaces-instances:ModifyVolume", volume);
+        assertTrue(other == null || !other.containsKey("ec2:VolumeType"), String.valueOf(other));
+        Map<String, List<String>> foreign = reading.resourceKeys("ec2:ModifyVolume",
+                "arn:aws:ec2:us-east-1:222222222222:volume/vol-1");
+        assertTrue(foreign == null || !foreign.containsKey("ec2:VolumeType"), String.valueOf(foreign));
+    }
+
     private static Volume madeVolume(boolean encrypted) {
         Volume volume = new Volume();
         volume.setAvailabilityZone("us-east-1a");
@@ -2605,11 +2657,11 @@ class IamConditionContextResolverTest {
             }
 
             @Override
-            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
-                return "ec2:CreateFleet".equals(operation) && "instance".equals(type) ? List.of(launched) : List.of();
+            public PlannedResources.Plan planned(String operation, Map<String, String> request, String region) {
+                return "ec2:CreateFleet".equals(operation) ? plan(launched) : PlannedResources.Plan.NONE;
             }
         });
-        List<Map<String, List<String>>> instances = reading.withMadeResources("ec2", "ec2:CreateFleet",
+        List<Map<String, List<String>>> instances = reading.withMadeResources("ec2:CreateFleet",
                 "arn:aws:ec2:us-east-1:123456789012:instance/*", "us-east-1", "123456789012", Map.of(),
                 List.of(Map.of()));
         assertEquals(1, instances.size());
@@ -2718,7 +2770,7 @@ class IamConditionContextResolverTest {
     void ec2MainPortAccountlessImageReadsCallerTags() {
         when(ec2Service.resourceTags("123456789012", "us-east-1", "ami-0123456789"))
                 .thenReturn(List.of(new Tag("Team", "payments")));
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyImageAttribute",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyImageAttribute",
                 "arn:aws:ec2:us-east-1::image/ami-0123456789", "us-east-1", "123456789012", Map.of());
         assertEquals(List.of("payments"), context.get("aws:ResourceTag/Team"));
     }
@@ -2730,7 +2782,7 @@ class IamConditionContextResolverTest {
                 .thenReturn(List.of(new Tag("Team", "payments")));
         when(ec2Service.heldResources("us-east-1", "image", List.of(image))).thenReturn(Map.of(image,
                 Map.of("ImageId", image, "OwnerId", "123456789012", "Public", false)));
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyImageAttribute",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyImageAttribute",
                 "arn:aws:ec2:us-east-1::image/" + image, "us-east-1", "123456789012",
                 Map.of("ec2:Owner", List.of("stale"), "ec2:Public", List.of("true"),
                         "aws:ResourceTag/Team", List.of("stale")));
@@ -2761,9 +2813,9 @@ class IamConditionContextResolverTest {
                     .thenReturn(Map.of(image.getImageId(), image));
         }
 
-        Map<String, List<String>> fromAmazon = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+        Map<String, List<String>> fromAmazon = ec2ResourceContext(resolver, "ec2:RunInstances",
                 "arn:aws:ec2:us-east-1::image/ami-amazon", "us-east-1", "123456789012", Map.of());
-        Map<String, List<String>> fromOwn = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+        Map<String, List<String>> fromOwn = ec2ResourceContext(resolver, "ec2:RunInstances",
                 "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
 
         assertEquals(List.of("amazon"), fromAmazon.get("ec2:Owner"));
@@ -2782,7 +2834,7 @@ class IamConditionContextResolverTest {
         when(ec2Service.heldResources("us-east-1", "transit-gateway-attachment", List.of(id)))
                 .thenReturn(Map.of(id, attachment));
 
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:AcceptTransitGatewayVpcAttachment",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:AcceptTransitGatewayVpcAttachment",
                 "arn:aws:ec2:us-east-1:123456789012:transit-gateway-attachment/" + id,
                 "us-east-1", "123456789012", Map.of());
 
@@ -2798,7 +2850,7 @@ class IamConditionContextResolverTest {
         when(ec2Service.heldResources("us-east-1", "key-pair", List.of("held-key")))
                 .thenReturn(Map.of("held-key", keyPair));
 
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:RunInstances",
                 "arn:aws:ec2:us-east-1:123456789012:key-pair/held-key", "us-east-1", "123456789012", Map.of());
 
         assertEquals(List.of("held-key"), context.get("ec2:KeyPairName"));
@@ -2812,7 +2864,7 @@ class IamConditionContextResolverTest {
         when(ec2Service.heldResources("us-east-1", "image", List.of("ami-own")))
                 .thenReturn(Map.of("ami-own", image));
 
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:RunInstances",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:RunInstances",
                 "arn:aws:ec2:us-east-1::image/ami-own", "us-east-1", "123456789012", Map.of());
 
         assertEquals(List.of("machine"), context.get("ec2:ImageType"));
@@ -2820,9 +2872,11 @@ class IamConditionContextResolverTest {
 
     @Test
     void ec2MainPortForeignArnCannotRetainCallerResourceTags() {
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
+        when(ec2Service.resourceTags("123456789012", "us-east-1", "vpce-0123456789"))
+                .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789", "us-east-1",
-                "123456789012", Map.of("aws:ResourceTag/OpenSearchManaged", List.of("true")));
+                "123456789012", Map.of());
         assertFalse(context.containsKey("aws:ResourceTag/OpenSearchManaged"));
     }
 
@@ -2830,7 +2884,7 @@ class IamConditionContextResolverTest {
     void ec2MainPortForeignArnReadsItsAccountAndRegion() {
         when(ec2Service.resourceTags("111111111111", "eu-west-1", "vpce-0123456789"))
                 .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789", "us-east-1",
                 "123456789012", Map.of("aws:ResourceTag/OpenSearchManaged", List.of("false")));
         assertEquals(List.of("true"), context.get("aws:ResourceTag/OpenSearchManaged"));
@@ -2850,7 +2904,7 @@ class IamConditionContextResolverTest {
         IamConditionContextResolver stored = resolverWithStoredEc2Tags(tags);
         String prefix = targetAccount.equals("123456789012") ? "caller" : "foreign";
         for (String region : List.of("us-east-1", "eu-west-1", "")) {
-            Map<String, List<String>> context = ec2ResourceContext(stored, "ec2", "ec2:ModifyVpcEndpoint",
+            Map<String, List<String>> context = ec2ResourceContext(stored, "ec2:ModifyVpcEndpoint",
                     "arn:aws:ec2:" + region + ":" + targetAccount + ":vpc-endpoint/vpce-0123456789",
                     "us-east-1", "123456789012", Map.of("aws:ResourceTag/Team", List.of("stale")));
             assertEquals(List.of(prefix + (region.equals("eu-west-1") ? "-west" : "-east")),
@@ -2882,8 +2936,8 @@ class IamConditionContextResolverTest {
         tags.putForAccount("123456789012", "eu-west-1::vpce-0123456789", List.of(new Tag("Team", "caller-west")));
         tags.putForAccount("111111111111", "us-east-1::vpce-0123456789", List.of(new Tag("Team", "foreign-east")));
         Map<String, List<String>> context = ec2ResourceContext(resolverWithStoredEc2Tags(tags),
-                "ec2", "ec2:ModifyVpcEndpoint", "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789",
-                "us-east-1", "123456789012", Map.of("aws:ResourceTag/Team", List.of("stale")));
+                "ec2:ModifyVpcEndpoint", "arn:aws:ec2:eu-west-1:111111111111:vpc-endpoint/vpce-0123456789",
+                "us-east-1", "123456789012", Map.of());
         assertFalse(context.containsKey("aws:ResourceTag/Team"));
         assertEquals("caller-west", tags.getForAccount("123456789012",
                 "eu-west-1::vpce-0123456789").orElseThrow().getFirst().getValue());
@@ -2919,10 +2973,12 @@ class IamConditionContextResolverTest {
     }
 
     @Test
-    void ec2MainPortOwnUntaggedArnClearsEarlierResourceTags() {
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
+    void ec2MainPortOwnUntaggedArnHoldsNoTagOfAnotherResource() {
+        when(ec2Service.resourceTags("123456789012", "us-east-1", "vpce-other"))
+                .thenReturn(List.of(new Tag("OpenSearchManaged", "true")));
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:us-east-1:123456789012:vpc-endpoint/vpce-0123456789", "us-east-1",
-                "123456789012", Map.of("aws:ResourceTag/OpenSearchManaged", List.of("true")));
+                "123456789012", Map.of());
         assertFalse(context.containsKey("aws:ResourceTag/OpenSearchManaged"));
     }
 
@@ -2930,7 +2986,7 @@ class IamConditionContextResolverTest {
     void ec2NameBasedForeignArnUsesSharedStoredTags() {
         when(ec2Service.resourceTags("111111111111", "eu-west-1", "web"))
                 .thenReturn(List.of(new Tag("Team", "foreign")));
-        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2", "ec2:ModifyInstancePlacement",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:ModifyInstancePlacement",
                 "arn:aws:ec2:eu-west-1:111111111111:placement-group/web", "us-east-1", "123456789012", Map.of());
         assertEquals(List.of("foreign"), context.get("aws:ResourceTag/Team"));
     }
@@ -2938,7 +2994,7 @@ class IamConditionContextResolverTest {
     @Test
     void ec2MainPortWildcardRetainsTheExistingContext() {
         Map<String, List<String>> original = Map.of("aws:ResourceTag/Team", List.of("payments"));
-        assertSame(original, ec2ResourceContext(resolver, "ec2", "ec2:ModifyVpcEndpoint",
+        assertSame(original, ec2ResourceContext(resolver, "ec2:ModifyVpcEndpoint",
                 "arn:aws:ec2:us-east-1:123456789012:vpc-endpoint/*", "us-east-1", "123456789012", original));
     }
 
@@ -2953,17 +3009,17 @@ class IamConditionContextResolverTest {
         when(ec2Service.heldResources("us-east-1", "vpc-peering-connection", List.of("pcx-2")))
                 .thenReturn(Map.of("pcx-2", noAccepterRegion));
 
-        Map<String, List<String>> context = resolver.withEc2ResourceContext("ec2", "ec2:AcceptVpcPeeringConnection",
+        Map<String, List<String>> context = ec2ResourceContext(resolver, "ec2:AcceptVpcPeeringConnection",
                 "arn:aws:ec2:us-east-1:123456789012:vpc-peering-connection/pcx-1", "us-east-1", "123456789012",
-                Map.of(), Map.of());
+                Map.of());
         assertEquals(List.of("arn:aws:ec2:eu-west-1:111111111111:vpc/vpc-acc"), context.get("ec2:AccepterVpc"));
         assertEquals(List.of("arn:aws:ec2:us-east-1:123456789012:vpc/vpc-req"), context.get("ec2:RequesterVpc"));
         assertEquals(List.of("pcx-1"), context.get("ec2:VpcPeeringConnectionID"));
 
         // A side the connection holds without its Region leaves that side's key absent.
-        Map<String, List<String>> partial = resolver.withEc2ResourceContext("ec2", "ec2:DeleteVpcPeeringConnection",
+        Map<String, List<String>> partial = ec2ResourceContext(resolver, "ec2:DeleteVpcPeeringConnection",
                 "arn:aws:ec2:us-east-1:123456789012:vpc-peering-connection/pcx-2", "us-east-1", "123456789012",
-                Map.of(), Map.of("ec2:AccepterVpc", List.of("arn:aws:ec2:us-east-1:123456789012:vpc/stale")));
+                Map.of());
         assertFalse(partial.containsKey("ec2:AccepterVpc"));
         assertEquals(List.of("arn:aws:ec2:us-east-1:123456789012:vpc/vpc-req"), partial.get("ec2:RequesterVpc"));
     }
@@ -2971,7 +3027,9 @@ class IamConditionContextResolverTest {
     @Test
     void aPeeringCreateGivesTheConnectionItMakesTheVpcsItsRequestNames() {
         String made = "arn:aws:ec2:us-east-1:123456789012:vpc-peering-connection/*";
-        Map<String, List<String>> context = resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection",
+        IamConditionContextResolver reading = resolverReading(new Ec2StoredResourceArns(ec2Service,
+                new RegionResolver("us-east-1", "123456789012")));
+        Map<String, List<String>> context = reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection",
                 made, "us-east-1", "123456789012", Map.of("VpcId", "vpc-req", "PeerVpcId", "vpc-acc",
                         "PeerOwnerId", "111111111111", "PeerRegion", "eu-west-1"),
                 Map.of("aws:RequestTag/Team", List.of("payments")));
@@ -2981,35 +3039,35 @@ class IamConditionContextResolverTest {
 
         // A VPC EC2 holds is in the account holding it, as the connection records it, whatever account is claimed.
         when(ec2Service.heldAccount("eu-west-1", "vpc", "vpc-held")).thenReturn(Optional.of("222222222222"));
-        assertEquals(List.of("arn:aws:ec2:eu-west-1:222222222222:vpc/vpc-held"), resolver.withEc2ResourceContext(
-                "ec2", "ec2:CreateVpcPeeringConnection", made, "us-east-1", "123456789012", Map.of("VpcId", "vpc-req",
+        assertEquals(List.of("arn:aws:ec2:eu-west-1:222222222222:vpc/vpc-held"), reading.withMadeResourceKeys(
+                "ec2:CreateVpcPeeringConnection", made, "us-east-1", "123456789012", Map.of("VpcId", "vpc-req",
                         "PeerVpcId", "vpc-held", "PeerOwnerId", "123456789012", "PeerRegion", "eu-west-1"), Map.of())
                 .get("ec2:AccepterVpc"));
 
         // Without PeerOwnerId and PeerRegion the accepter VPC is the caller's, in the request's Region and partition.
-        Map<String, List<String>> own = resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection",
+        Map<String, List<String>> own = reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection",
                 "arn:aws-us-gov:ec2:us-gov-west-1:123456789012:vpc-peering-connection/*", "us-gov-west-1",
                 "123456789012", Map.of("VpcId", "vpc-req", "PeerVpcId", "vpc-acc"), Map.of());
         assertEquals(List.of("arn:aws-us-gov:ec2:us-gov-west-1:123456789012:vpc/vpc-acc"), own.get("ec2:AccepterVpc"));
 
         // A request without the accepter's VPC names no accepter VPC, and a peer Region or account that would move
         // the ARN's other parts names none either.
-        assertFalse(resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection", made, "us-east-1",
+        assertFalse(reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection", made, "us-east-1",
                 "123456789012", Map.of("VpcId", "vpc-req"), Map.of()).containsKey("ec2:AccepterVpc"));
-        assertFalse(resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection", made, "us-east-1",
+        assertFalse(reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection", made, "us-east-1",
                 "123456789012", Map.of("VpcId", "vpc-req", "PeerVpcId", "vpc-acc",
                         "PeerRegion", "eu-west-1:111111111111:vpc/x"), Map.of()).containsKey("ec2:AccepterVpc"));
-        assertFalse(resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection", made, "us-east-1",
+        assertFalse(reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection", made, "us-east-1",
                 "123456789012", Map.of("VpcId", "vpc-req", "PeerVpcId", "vpc-acc",
                         "PeerOwnerId", "111111111111:vpc/x"), Map.of()).containsKey("ec2:AccepterVpc"));
 
         // The request's VPC, and another operation's connections, take no keys from the request.
         Map<String, String> form = Map.of("VpcId", "vpc-req", "PeerVpcId", "vpc-acc");
-        assertFalse(resolver.withEc2ResourceContext("ec2", "ec2:CreateVpcPeeringConnection",
+        assertFalse(reading.withMadeResourceKeys("ec2:CreateVpcPeeringConnection",
                 "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-req", "us-east-1", "123456789012", form, Map.of())
                 .containsKey("ec2:AccepterVpc"));
         Map<String, List<String>> original = Map.of();
-        assertSame(original, resolver.withEc2ResourceContext("ec2", "ec2:DescribeVpcPeeringConnections", made,
+        assertSame(original, reading.withMadeResourceKeys("ec2:DescribeVpcPeeringConnections", made,
                 "us-east-1", "123456789012", form, original));
     }
 
@@ -3030,13 +3088,19 @@ class IamConditionContextResolverTest {
         return side;
     }
 
-    private Map<String, List<String>> ec2ResourceContext(IamConditionContextResolver reading, String scope,
-            String action, String resource, String region, String account, Map<String, List<String>> context) {
-        Map<String, List<String>> record = reading.withEc2ResourceContext(scope, action, resource, region, account,
-                Map.of(), context);
-        IamConditionContextResolver tags = reading == resolver
+    /**
+     * The context a check of {@code resource}, none of the action's targets, has: the structure keys a create's
+     * request gives what it makes, then the resource's stored tags and its record's keys, read through EC2's stored
+     * resources whatever service the action is of.
+     */
+    private Map<String, List<String>> ec2ResourceContext(IamConditionContextResolver reading, String action,
+            String resource, String region, String account, Map<String, List<String>> context) {
+        IamConditionContextResolver stored = reading == resolver
                 ? resolverReading(new Ec2StoredResourceArns(ec2Service, new RegionResolver(region, account))) : reading;
-        return IamConditionContextResolver.withResourceTags(record, tags.resourceTags(resource));
+        Map<String, List<String>> made = stored.withMadeResourceKeys(action, resource, region, account, Map.of(),
+                context);
+        return IamConditionContextResolver.withResourceTags(IamConditionContextResolver.withResourceTags(made,
+                stored.resourceTags(resource)), stored.resourceKeys(action, resource));
     }
 
     @Test
@@ -3045,7 +3109,7 @@ class IamConditionContextResolverTest {
         tags.putForAccount("111111111111", "eu-west-1::i-0123456789", List.of(new Tag("Team", "foreign")));
         IamConditionContextResolver reading = resolverWithStoredEc2Tags(tags);
         String arn = "arn:aws:ec2:eu-west-1:111111111111:instance/i-0123456789";
-        Map<String, List<String>> context = ec2ResourceContext(reading, "ec2-instance-connect", "ec2-instance-connect:SendSSHPublicKey",
+        Map<String, List<String>> context = ec2ResourceContext(reading, "ec2-instance-connect:SendSSHPublicKey",
                 arn, "us-east-1", "123456789012", Map.of("aws:RequestTag/Team", List.of("requested")));
         assertEquals(List.of("foreign"), context.get("aws:ResourceTag/Team"));
         assertEquals(List.of("requested"), context.get("aws:RequestTag/Team"));
@@ -4219,5 +4283,11 @@ class IamConditionContextResolverTest {
             }
         }
         return Decision.ALLOW;
+    }
+
+    /** What a handler says a request makes: each of {@code records}, none defined by the request's own parameters. */
+    private static PlannedResources.Plan plan(Object... records) {
+        return new PlannedResources.Plan(Arrays.stream(records).map(made -> new PlannedResources.Made(made, false))
+                .toList(), List.of(), List.of());
     }
 }

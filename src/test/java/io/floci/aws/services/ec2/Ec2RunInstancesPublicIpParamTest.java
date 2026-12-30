@@ -107,7 +107,8 @@ class Ec2RunInstancesPublicIpParamTest {
                 nullable(Boolean.class), nullable(String.class), anyInt(), nullable(String.class),
                 nullable(LaunchTemplateData.MetadataOptions.class), nullable(String.class), nullable(String.class), eq(false),
                 nullable(String.class), nullable(String.class), nullable(List.class), eq(false), nullable(String.class),
-                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull()))
+                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull(),
+                nullable(Boolean.class)))
                 .thenReturn(new Reservation());
         handler(service).handle("RunInstances", p, REGION);
 
@@ -119,7 +120,8 @@ class Ec2RunInstancesPublicIpParamTest {
                 associatePublicIp.capture(), nullable(String.class), anyInt(), nullable(String.class),
                 nullable(LaunchTemplateData.MetadataOptions.class), nullable(String.class), nullable(String.class), eq(false),
                 nullable(String.class), nullable(String.class), nullable(List.class), eq(false), nullable(String.class),
-                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull());
+                nullable(LaunchTemplateData.CapacityReservationSpecification.class), nullable(String.class), isNull(),
+                nullable(Boolean.class));
         return new Forwarded(groups.getValue(), associatePublicIp.getValue());
     }
 

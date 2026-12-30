@@ -426,11 +426,92 @@ public final class RequestResources {
                                      Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> sent,
                                      Map<String, String> form, JsonNode body, String partition, String region,
                                      String accountId, StoredResourceArns stored) {
-        if (stored == null) {
+        if (stored == null || resources.stream().noneMatch(RequestResourceMembers.Resource::used)) {
             return List.of();
         }
+        PlannedResources.Plan plan = planned(stored, operation, sent, region);
+        String namespace = namespaceOf(operation);
         return used(resources, formats, form, body, partition, region, accountId,
-                type -> stored.used(operation, type, sent, region));
+                type -> usedOf(namespace, type, madeRecords(operation, type, plan), plan.used()));
+    }
+
+    /**
+     * What the handler of {@code stored}'s service says a request of the operation whose own parameters are
+     * {@code request} makes and uses ({@link StoredResourceArns#planned}), for an operation whose request botocore
+     * gives a {@code DryRun} ({@code dryRuns}), which the handler serves storing nothing; nothing for any other
+     * operation, whose request it would serve whole.
+     */
+    public static PlannedResources.Plan planned(StoredResourceArns stored, String operation,
+                                                Map<String, String> request, String region) {
+        return stored == null || operation == null
+                || !RequestResourceMembers.table().dryRuns().contains(operation) ? PlannedResources.Plan.NONE
+                : stored.planned(operation, request, region);
+    }
+
+    /**
+     * Of what {@code plan} says a request of the operation makes ({@link StoredResourceArns#planned}), the records of
+     * the operation's namespace's {@code type} its own check reads, each as the service will hold it: every one where
+     * the table says the operation makes the type ({@code made}); where it only uses it ({@code used}), every one, or,
+     * for an operation whose launches the table checks as another action ({@code inheritedAs}), whose checks read the
+     * rest, those the request's own parameters define (the volumes a fleet's overrides define). None for a type the
+     * operation neither makes nor uses. A record is of the type whose botocore shape its class is named as
+     * ({@code recordShapes}).
+     */
+    public static List<Object> madeRecords(String operation, String type, PlannedResources.Plan plan) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        List<RequestResourceMembers.Resource> rows = table.operations().getOrDefault(operation, List.of());
+        boolean makes = rows.stream().anyMatch(row -> row.made() && row.types().contains(type));
+        boolean uses = rows.stream().anyMatch(row -> row.used() && row.types().contains(type));
+        if (!makes && !uses) {
+            return List.of();
+        }
+        boolean defined = !makes && table.inheritedAs().containsKey(operation);
+        String namespace = namespaceOf(operation);
+        return plan.made().stream().filter(made -> (!defined || made.defined())
+                && isRecordOf(namespace, type, made.record())).map(PlannedResources.Made::record).toList();
+    }
+
+    /**
+     * The resources of the namespace's {@code type} a request uses beside those it names: one it makes, as
+     * {@link Used#MADE}, where it makes any ({@code made}), and each of {@code used}, the records it holds that its
+     * handler says the request uses, of the type, by the id its record holds ({@code recordShapes}).
+     */
+    private static List<Used> usedOf(String namespace, String type, List<Object> made, List<Object> used) {
+        List<Used> found = new ArrayList<>();
+        if (!made.isEmpty()) {
+            found.add(Used.MADE);
+        }
+        used.stream().filter(record -> isRecordOf(namespace, type, record))
+                .map(record -> recordId(namespace, type, record)).flatMap(Optional::stream).distinct()
+                .map(Used::new).forEach(found::add);
+        return found;
+    }
+
+    /** Whether {@code record} is one of the namespace's {@code type}: its class named as the type's botocore shape. */
+    private static boolean isRecordOf(String namespace, String type, Object record) {
+        RequestResourceMembers.RecordShape shape = RequestResourceMembers.table().recordShapes()
+                .getOrDefault(namespace, Map.of()).get(type);
+        return shape != null && record != null && shape.shape().equals(record.getClass().getSimpleName());
+    }
+
+    /** The id {@code record} of the namespace's {@code type} holds, in the member the table gives the type. */
+    private static Optional<String> recordId(String namespace, String type, Object record) {
+        RequestResourceMembers.RecordShape shape = RequestResourceMembers.table().recordShapes()
+                .getOrDefault(namespace, Map.of()).get(type);
+        return shape == null ? Optional.empty() : RecordMembers.values(record, List.of(shape.id()))
+                .getOrDefault(shape.id(), List.of()).stream().filter(id -> !id.isEmpty()).findFirst();
+    }
+
+    /** The namespace of {@code operation}, the part of it before its colon. */
+    private static String namespaceOf(String operation) {
+        return operation.substring(0, operation.indexOf(':'));
+    }
+
+    /** A resource a request uses: the id its type's ARN format names it by, null for one the request makes. */
+    private record Used(String id) {
+
+        /** A resource the request makes, which has no id until it is made. */
+        private static final Used MADE = new Used(null);
     }
 
     /**
@@ -440,7 +521,7 @@ public final class RequestResources {
     private static List<String> used(List<RequestResourceMembers.Resource> resources,
                                      Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                                      JsonNode body, String partition, String region, String accountId,
-                                     Function<String, List<StoredResourceArns.Used>> uses) {
+                                     Function<String, List<Used>> uses) {
         Set<String> used = new LinkedHashSet<>();
         for (RequestResourceMembers.Resource resource : resources) {
             RequestResourceMembers.ArnFormat format = formats.get(resource.types().getFirst());
@@ -453,7 +534,7 @@ public final class RequestResources {
                 variables.add(variable.group(1));
             }
             variables.removeAll(Set.of("Partition", "Region", "Account"));
-            for (StoredResourceArns.Used each : uses.apply(resource.types().getFirst())) {
+            for (Used each : uses.apply(resource.types().getFirst())) {
                 Map<String, String> filling = each.id() == null || variables.size() != 1 ? Map.of()
                         : Map.of(variables.iterator().next(), each.id());
                 used.add(render(format.format(), filling, partition, region, accountId));
@@ -570,8 +651,8 @@ public final class RequestResources {
      * it would: the thing's ARN, no resource of its own, and those it takes from the thing; the ARNs of the resources
      * it uses beside those, of each type of that action's rows read as used the table's entry gives ({@code used}: the
      * network interface a fleet's launch makes, the {@code default} security group it takes, the volumes its image and
-     * its template give it); and
-     * the resources of each type it makes, as EC2 will hold them, by type ({@link StoredResourceArns.Launch#made}).
+     * its template give it); and the resources of each type it makes, as the service will hold them, by type
+     * ({@link PlannedResources.Launch#made}).
      */
     public record Launch(String action, Inheritance inheritance, List<String> used, Map<String, List<Object>> made) {
     }
@@ -579,7 +660,7 @@ public final class RequestResources {
     /**
      * The launches a request of the operation makes from things it names whose resources the table checks as another
      * action ({@code inheritedAs}: CreateFleet's, the resources each config's launch template gives it, as
-     * {@code ec2:RunInstances}), as {@code stored} gives them ({@link StoredResourceArns#launches}), each read through
+     * {@code ec2:RunInstances}), as {@code stored} gives them ({@link StoredResourceArns#planned}), each read through
      * that action's own resources as its request naming the thing reads them: the thing's ARN from the members naming
      * it, and the resources the thing gives from what the launch takes from it; and through that action's rows read as
      * used of the types the table's entry gives ({@code uses}), the resources the launch uses beside them, as
@@ -605,29 +686,41 @@ public final class RequestResources {
                 .filter(resource -> inheritable(resource, inherits)).toList();
         List<RequestResourceMembers.Resource> uses = resources.stream()
                 .filter(resource -> resource.used() && as.uses().contains(resource.types().getFirst())).toList();
+        String namespace = namespaceOf(as.action());
         List<Launch> launches = new ArrayList<>();
-        for (StoredResourceArns.Launch launch : stored.launches(operation, as.type(),
-                IamConditionContextResolver.formParameters(ctx), region)) {
-            String thing = named(as.action(), things, formats, Map.of(), naming(inherits, launch.names()), partition,
+        for (PlannedResources.Launch launch : planned(stored, operation,
+                IamConditionContextResolver.formParameters(ctx), region).launches()) {
+            String thing = named(as.action(), things, formats, Map.of(), naming(inherits, launch.thing()), partition,
                     region, accountId, stored).stream().findFirst().orElse(null);
             Set<String> taken = new LinkedHashSet<>(taken(as.action(), inheritable, formats, launch.parameters(),
                     partition, region, accountId, stored));
-            List<String> used = used(uses, formats, Map.of(), naming(inherits, launch.names()), partition, region,
-                    accountId, type -> launch.used().getOrDefault(type, List.of()));
+            // What the request's own parameters define is the request's, checked as its own action: the launch's
+            // check reads the rest.
+            Map<String, List<Object>> made = new LinkedHashMap<>();
+            for (String type : as.uses()) {
+                List<Object> records = launch.made().stream().filter(each -> !each.defined()
+                        && isRecordOf(namespace, type, each.record())).map(PlannedResources.Made::record).toList();
+                if (!records.isEmpty()) {
+                    made.put(type, records);
+                }
+            }
+            List<String> used = used(uses, formats, Map.of(), naming(inherits, launch.thing()), partition, region,
+                    accountId, type -> usedOf(namespace, type, made.getOrDefault(type, List.of()), launch.used()));
             launches.add(new Launch(as.action(), new Inheritance(thing, Set.of(), Collections.unmodifiableSet(taken)),
-                    used, launch.made()));
+                    used, Map.copyOf(made)));
         }
         return List.copyOf(launches);
     }
 
     /**
-     * A request body naming a thing by the members {@code inherits} names it by, each given the value {@code names}
-     * gives it by its own name ({@code LaunchTemplate.LaunchTemplateId} from {@code LaunchTemplateId}).
+     * A request body naming a thing by the members {@code inherits} names it by, each given the value {@code thing}
+     * holds in the member of its own name ({@link RecordMembers#scalar}: {@code LaunchTemplate.LaunchTemplateId} from
+     * {@code LaunchTemplateId}).
      */
-    private static JsonNode naming(RequestResourceMembers.Inherits inherits, Map<String, String> names) {
+    private static JsonNode naming(RequestResourceMembers.Inherits inherits, JsonNode thing) {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
         for (RequestResourceMembers.Member name : inherits.names()) {
-            String value = names.get(name.field() == null ? name.name() : name.field().name());
+            String value = RecordMembers.scalar(thing, name.field() == null ? name.name() : name.field().name());
             if (value == null) {
                 continue;
             }
@@ -1288,6 +1381,16 @@ public final class RequestResources {
     /** Whether the generated operation names targets in request order, one context per target. */
     public static boolean hasIndividualTargets(String operation) {
         return operation != null && RequestResourceMembers.table().targets().containsKey(operation);
+    }
+
+    /**
+     * Whether the table's entry for {@code operation} gives a resource of {@code type} it makes ({@code made}: a
+     * RunInstances' instance) or uses with its id open ({@code used}: a RunInstances' volumes, which its service says
+     * it makes), so that its service is asked what it makes of the type.
+     */
+    public static boolean makesOrUses(String operation, String type) {
+        return RequestResourceMembers.table().operations().getOrDefault(operation, List.of()).stream()
+                .anyMatch(resource -> (resource.made() || resource.used()) && resource.types().contains(type));
     }
 
     /**
@@ -3167,6 +3270,19 @@ public final class RequestResources {
      */
     public static Optional<Map<String, String>> variablesOf(String format, String arn) {
         return arn == null ? Optional.empty() : RequestResourceMembers.variables(format, arn);
+    }
+
+    /**
+     * The id the ARN {@code arn} names its resource of the namespace's {@code type} by: the value it gives the one
+     * variable of the type's generated ARN format past its partition, Region and account. Empty when the format does
+     * not describe the ARN, or has no such single variable.
+     */
+    public static Optional<String> idOf(String namespace, String type, String arn) {
+        String format = typeFormats(namespace).get(type);
+        return format == null ? Optional.empty() : variablesOf(format, arn).flatMap(variables -> {
+            List<String> own = variables.keySet().stream().filter(variable -> !PLACED.contains(variable)).toList();
+            return own.size() == 1 ? Optional.ofNullable(variables.get(own.getFirst())) : Optional.empty();
+        });
     }
 
     /**
