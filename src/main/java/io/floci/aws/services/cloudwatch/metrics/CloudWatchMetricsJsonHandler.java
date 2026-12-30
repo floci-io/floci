@@ -1051,6 +1051,7 @@ public class CloudWatchMetricsJsonHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    /** The service speaks the Query protocol's ValidationError; JSON and CBOR bodies name it ValidationException. */
     private static <T> T metricStreamsAsException(Supplier<T> call) {
         try {
             return call.get();
@@ -1061,15 +1062,11 @@ public class CloudWatchMetricsJsonHandler {
         }
     }
 
-    /** The service speaks the Query protocol's ValidationError; JSON and CBOR bodies name it ValidationException. */
     private static void metricStreamsAsException(Runnable call) {
-        try {
+        metricStreamsAsException(() -> {
             call.run();
-        } catch (AwsException e) {
-            throw "ValidationError".equals(e.getErrorCode())
-                    ? CloudWatchMetricsException.validationError(e.getMessage())
-                    : e;
-        }
+            return null;
+        });
     }
 
     private Response handleGetOTelEnrichment(String region) {
