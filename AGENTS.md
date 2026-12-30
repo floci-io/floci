@@ -360,7 +360,8 @@ When adding functionality:
    reason in `src/test/resources/account-purge/exemptions.tsv`; `AccountPurgeInventoryTest` fails
    until one of the two exists
 7. List any static `Random` or `SecureRandom` field under `--initialize-at-run-time` in
-   `application.yml`
+   `application.yml`, and read no configuration in a static initializer: most run while the
+   native image is built
 8. Check every timestamp member you emit for a `TimestampFormatTrait` before using the
    epoch-seconds idiom. It is the awsJson1.1 default, but a model can override it per
    member, and the mismatch is invisible to the AWS CLI because botocore coerces the
