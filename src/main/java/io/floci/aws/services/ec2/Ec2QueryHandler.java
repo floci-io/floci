@@ -4312,8 +4312,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // A dry run naming rule ids is answered once they are checked: the permissions' revoke refuses only a
-        // group that doesn't exist, which the ids' check refuses first.
+        // A dry run is answered once the group exists, before its rules are matched, as AWS answers one revoking a
+        // rule the group doesn't have (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, false, dryRun);
         }
@@ -4328,7 +4328,8 @@ public class Ec2QueryHandler {
         List<IpPermission> perms = parseIpPermissions(p, "IpPermissions");
         List<String> ruleIds = getList(p, "SecurityGroupRuleId");
         boolean dryRun = dryRun(p);
-        // As for RevokeSecurityGroupIngress, a dry run naming rule ids is answered once they are checked.
+        // A dry run is answered before the group is looked up, as AWS answers one naming a group that doesn't exist
+        // (measured).
         if (!ruleIds.isEmpty()) {
             service.revokeSecurityGroupRulesByIds(region, groupId, ruleIds, true, dryRun);
         }

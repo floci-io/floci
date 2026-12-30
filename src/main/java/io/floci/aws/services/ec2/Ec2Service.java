@@ -9757,10 +9757,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the VPC must exist and hold nothing DeleteVpc refuses to delete it
-     * with, and the request is then answered with DryRunOperation, the VPC and its default resources kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a VPC, before the
+     * VPC is looked up, as AWS answers it (measured): one that doesn't exist, or that still holds what DeleteVpc
+     * refuses to delete it with, is answered so too. The VPC and its default resources are kept.
      */
     public void deleteVpc(String region, String vpcId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, vpcId);
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
         synchronized (attachmentTopologyLock(region)) {
@@ -9770,9 +9772,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             requireNoProviderDependency(provider -> provider.hasVpcDependency(region, vpcId),
                     "The vpc '" + vpcId + "' has dependencies and cannot be deleted.");
             requireNoVpcDependents(region, vpcId);
-            if (dryRun) {
-                throw dryRunOperation();
-            }
             deleteVpcDefaultResources(region, vpcId);
             vpcs.delete(key(region, vpcId));
             removeTags(region, vpcId);
@@ -11255,10 +11254,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the subnet must exist and nothing may still use it, and the request is
-     * then answered with DryRunOperation, the subnet kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a subnet, before
+     * the subnet is looked up, as AWS answers it (measured): one that doesn't exist, or that something still uses,
+     * is answered so too. The subnet is kept.
      */
     public void deleteSubnet(String region, String subnetId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, subnetId);
         ensureDefaultResources(region);
         if (subnets.get(key(region, subnetId)).isEmpty()) {
             throw new AwsException("InvalidSubnetID.NotFound", "The subnet ID '" + subnetId + "' does not exist", 400);
@@ -11271,9 +11272,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
             requireNoProviderDependency(provider -> provider.hasSubnetDependency(region, subnetId),
                     "The subnet '" + subnetId + "' has dependencies and cannot be deleted.");
-            if (dryRun) {
-                throw dryRunOperation();
-            }
             subnets.delete(key(region, subnetId));
         }
         if (vpcNetworkManager != null) {
@@ -11932,17 +11930,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the group must exist, and the request is then answered with DryRunOperation,
-     * no rule removed.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a group, before
+     * the group is looked up, as AWS answers one naming a group that doesn't exist (measured). No rule is removed.
      */
     public void revokeSecurityGroupEgress(String region, String groupId, List<IpPermission> permissions,
                                          boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, groupId);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
-            if (dryRun) {
-                throw dryRunOperation();
-            }
             for (IpPermission perm : permissions) {
                 resolveGroupReferences(region, sg.getVpcId(), perm);
             }
@@ -11964,13 +11960,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} every id must name a rule of the group in the requested direction, and the
-     * request is then answered with DryRunOperation, no rule removed.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation before the ids are matched
+     * against the group's rules, as AWS answers a revoke of a rule the group doesn't have (measured): an ingress
+     * revoke once its group exists, an egress revoke before its group is looked up, as AWS answers one naming a
+     * group that doesn't exist (measured). No rule is removed.
      */
     public void revokeSecurityGroupRulesByIds(String region, String groupId, List<String> ruleIds,
                                               boolean egress, boolean dryRun) {
+        if (egress) {
+            answerDryRunBeforeLookups(dryRun, groupId);
+        }
         ensureDefaultResources(region);
         getRequiredSecurityGroup(region, groupId);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         synchronized (lockFor(key(region, groupId))) {
             List<SecurityGroupRule> rules = new ArrayList<>();
             for (String ruleId : ruleIds) {
@@ -11980,9 +11984,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "The security group rule ID '" + ruleId + "' does not exist", 400);
                 }
                 rules.add(rule);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             for (SecurityGroupRule rule : rules) {
                 removeRuleFromGroup(region, rule);
@@ -15132,6 +15133,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return new AwsException("DryRunOperation", "Request would have succeeded, but DryRun flag is set.", 412);
     }
 
+    /**
+     * Answers a dry run with DryRunOperation once the request names every id in {@code ids}, before anything is
+     * looked up, as AWS answers the VPC, subnet, internet gateway, route and egress revoke calls (measured): a
+     * resource that doesn't exist, or one the real call refuses for its state, is answered so too. A request that
+     * leaves an id out goes on to the real call's checks.
+     */
+    private static void answerDryRunBeforeLookups(boolean dryRun, String... ids) {
+        if (dryRun && Arrays.stream(ids).noneMatch(id -> id == null || id.isBlank())) {
+            throw dryRunOperation();
+        }
+    }
+
     // ─── Tags ──────────────────────────────────────────────────────────────────
 
     public void createTags(String region, List<String> resourceIds, List<Tag> tagList) {
@@ -15854,8 +15867,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /**
      * As above. A gateway still attached to a VPC is refused with {@code DependencyViolation} until it is
      * detached, as AWS refuses it, so no route keeps pointing at a gateway that is gone. With {@code dryRun}
-     * the gateway must exist and be detached, and the request is then answered with DryRunOperation, the
-     * gateway kept.
+     * the request is answered with DryRunOperation once its gateway id is well formed, before the gateway is
+     * looked up, as AWS answers it (measured): one that doesn't exist, or that is attached, is answered so too.
+     * The gateway is kept.
      */
     public void deleteInternetGateway(String region, String igwId, boolean dryRun) {
         ensureDefaultResources(region);
@@ -15863,14 +15877,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidInternetGatewayId.Malformed",
                     "The internet-gateway ID '" + igwId + "' is malformed", 400);
         }
+        answerDryRunBeforeLookups(dryRun, igwId);
         synchronized (attachmentTopologyLock(region)) {
             InternetGateway igw = getRequiredInternetGateway(region, igwId);
             if (!igw.getAttachments().isEmpty()) {
                 throw new AwsException("DependencyViolation",
                         "The internetGateway '" + igwId + "' has dependencies and cannot be deleted.", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             internetGateways.delete(key(region, igwId));
         }
@@ -15881,10 +15893,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the VPC and the gateway must exist, and the request is then answered
-     * with DryRunOperation, nothing attached.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a gateway and a
+     * VPC, before either is looked up, as AWS answers it (measured): a gateway attached already is answered so
+     * too, and so is a VPC that doesn't exist. Nothing is attached.
      */
     public void attachInternetGateway(String region, String igwId, String vpcId, boolean dryRun) {
+        answerDryRunBeforeLookups(dryRun, igwId, vpcId);
         ensureDefaultResources(region);
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
@@ -15898,9 +15912,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (vpcHasGateway) {
                 throw new AwsException("InvalidParameterValue",
                         "Network " + vpcId + " already has an internet gateway attached", 400);
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             igw.getAttachments().add(new InternetGatewayAttachment(vpcId, "available"));
             internetGateways.put(key(region, igwId), igw);
@@ -17321,14 +17332,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As above; with {@code dryRun} the route table must hold a route to the destination, and not the
-     * local route, and the request is then answered with DryRunOperation, the route kept.
+     * As above; with {@code dryRun} the request is answered with DryRunOperation once it names a route table and
+     * exactly one destination, before the table is looked up, as AWS answers it (measured): a route the table
+     * doesn't hold is answered so too, and so is the local route. The route is kept.
      */
     public void deleteRoute(String region, String routeTableId, String destinationCidrBlock,
                             String destinationIpv6CidrBlock, String destinationPrefixListId, boolean dryRun) {
         requireExactlyOneDestination("DeleteRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
+        answerDryRunBeforeLookups(dryRun, routeTableId);
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
@@ -17350,9 +17363,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             "cannot remove local route " + route.getDestinationCidrBlock()
                                     + " in route table " + routeTableId, 400);
                 }
-            }
-            if (dryRun) {
-                throw dryRunOperation();
             }
             next.removeAll(matched);
             current.setRoutes(next);

@@ -28,11 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * DryRun on the VPC, subnet, internet gateway, route table and security group rule calls is answered with
  * DryRunOperation and HTTP 412 once the request has passed the checks the real call makes, and changes nothing;
- * a dry run the real call would refuse keeps that call's error. The Elastic IP, network interface and egress-only
+ * a dry run the real call would refuse keeps that call's error. DeleteVpc, DeleteSubnet, AttachInternetGateway,
+ * DeleteInternetGateway, DeleteRoute, RevokeSecurityGroupEgress, the Elastic IP, network interface and egress-only
  * internet gateway calls, DeleteNatGateway, DeleteVpcEndpoints, CreateVpcPeeringConnection and
  * ModifyVpcPeeringConnectionOptions answer it before any resource is looked up, as AWS does for them, so a request the
- * real call refuses for its resources is answered with DryRunOperation too; CreateNatGateway looks up only its subnet
- * and Elastic IPs first.
+ * real call refuses for its resources is answered with DryRunOperation too; RevokeSecurityGroupIngress looks up only
+ * its group, and CreateNatGateway only its subnet and Elastic IPs.
  *
  * <p>No case changes the network, so every case shares one, built once for the class.
  */
@@ -256,22 +257,14 @@ class Ec2VpcDryRunIntegrationTest {
     /** The real call refuses each of these; its dry run keeps the same error, and neither changes anything. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-            "DeleteVpc | VpcId={vpc} | DependencyViolation",
-            "DeleteVpc | VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
-            "DeleteSubnet | SubnetId={subnet} | DependencyViolation",
-            "DeleteSubnet | SubnetId=subnet-0123456789abcdef0 | InvalidSubnetID.NotFound",
             "CreateInternetGateway | TagSpecification.1.ResourceType=internet-gateway"
                     + " TagSpecification.1.Tag.1.Key=aws:dry-run | InvalidParameterValue",
-            "AttachInternetGateway | InternetGatewayId={spareGateway} VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
             "DetachInternetGateway | InternetGatewayId=" + MISSING_GATEWAY + " VpcId={vpc}"
                     + " | InvalidInternetGatewayID.NotFound",
-            "DeleteInternetGateway | InternetGatewayId=" + MISSING_GATEWAY + " | InvalidInternetGatewayID.NotFound",
             "CreateRouteTable | VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
             "DeleteRouteTable | RouteTableId=" + MISSING_TABLE + " | InvalidRouteTableID.NotFound",
             "AssociateRouteTable | RouteTableId=" + MISSING_TABLE + " SubnetId={freeSubnet}"
                     + " | InvalidRouteTableID.NotFound",
-            "DeleteRoute | RouteTableId={table} DestinationCidrBlock=10.0.0.0/16 | InvalidParameterValue",
-            "DeleteRoute | RouteTableId={table} DestinationCidrBlock=10.9.0.0/16 | InvalidRoute.NotFound",
             "DeleteRoute | RouteTableId={table} | MissingParameter",
             "AuthorizeSecurityGroupIngress | GroupId=" + MISSING_GROUP + " IpPermissions.1.IpProtocol=-1"
                     + " | InvalidGroup.NotFound",
@@ -285,10 +278,6 @@ class Ec2VpcDryRunIntegrationTest {
                     + " | InvalidGroup.NotFound",
             "RevokeSecurityGroupIngress | GroupId=" + MISSING_GROUP + " IpPermissions.1.IpProtocol=-1"
                     + " | InvalidGroup.NotFound",
-            "RevokeSecurityGroupIngress | GroupId={group} SecurityGroupRuleId.1={egressRule}"
-                    + " | InvalidSecurityGroupRuleId.NotFound",
-            "RevokeSecurityGroupEgress | GroupId={group} SecurityGroupRuleId.1=" + MISSING_RULE
-                    + " | InvalidSecurityGroupRuleId.NotFound",
             "ModifySecurityGroupRules | GroupId=" + MISSING_GROUP + " SecurityGroupRule.1.SecurityGroupRuleId="
                     + MISSING_RULE + " | InvalidGroup.NotFound",
             "ModifySecurityGroupRules | GroupId={group} SecurityGroupRule.1.SecurityGroupRuleId=" + MISSING_RULE
@@ -341,12 +330,35 @@ class Ec2VpcDryRunIntegrationTest {
 
     /**
      * The real call refuses each of these, but its dry run is answered with DryRunOperation, as AWS answered the
-     * Elastic IP, network interface and peering creation and options calls (measured in
-     * us-east-1): their dry run checks the caller's permission, not the resources the request names. Neither changes
-     * anything.
+     * VPC, subnet, internet gateway, route, egress revoke, Elastic IP, network interface and peering creation and
+     * options calls (measured in us-east-1): their dry run checks the caller's permission, not the resources the
+     * request names, or, for a revoke naming rule ids, not the group's rules. Neither changes anything.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
+            // Measured on AWS: a VPC with a subnet and an attached gateway, and an unknown one.
+            "DeleteVpc | VpcId={vpc} | DependencyViolation",
+            "DeleteVpc | VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
+            // Measured on AWS: an unknown subnet, and one in use.
+            "DeleteSubnet | SubnetId={subnet} | DependencyViolation",
+            "DeleteSubnet | SubnetId=" + MISSING_SUBNET + " | InvalidSubnetID.NotFound",
+            // Measured on AWS: a gateway attached already. Not measured: an unknown VPC.
+            "AttachInternetGateway | InternetGatewayId={gateway} VpcId={vpc} | Resource.AlreadyAssociated",
+            "AttachInternetGateway | InternetGatewayId={spareGateway} VpcId=" + MISSING_VPC + " | InvalidVpcID.NotFound",
+            // Measured on AWS: an attached gateway. Not measured: an unknown one.
+            "DeleteInternetGateway | InternetGatewayId={gateway} | DependencyViolation",
+            "DeleteInternetGateway | InternetGatewayId=" + MISSING_GATEWAY + " | InvalidInternetGatewayID.NotFound",
+            // Measured on AWS: a route the table doesn't hold. Not measured: the local route.
+            "DeleteRoute | RouteTableId={table} DestinationCidrBlock=10.9.0.0/16 | InvalidRoute.NotFound",
+            "DeleteRoute | RouteTableId={table} DestinationCidrBlock=10.0.0.0/16 | InvalidParameterValue",
+            // Measured on AWS: an egress revoke in an unknown group, and an ingress revoke of a rule the group doesn't
+            // have; a revoke naming a rule id the group doesn't have follows from it.
+            "RevokeSecurityGroupEgress | GroupId=" + MISSING_GROUP + " IpPermissions.1.IpProtocol=-1"
+                    + " IpPermissions.1.IpRanges.1.CidrIp=0.0.0.0/0 | InvalidGroup.NotFound",
+            "RevokeSecurityGroupIngress | GroupId={group} SecurityGroupRuleId.1={egressRule}"
+                    + " | InvalidSecurityGroupRuleId.NotFound",
+            "RevokeSecurityGroupEgress | GroupId={group} SecurityGroupRuleId.1=" + MISSING_RULE
+                    + " | InvalidSecurityGroupRuleId.NotFound",
             // Measured on AWS: an unknown allocation, and an address in use.
             "ReleaseAddress | AllocationId=" + MISSING_ALLOCATION + " | InvalidAllocationID.NotFound",
             "ReleaseAddress | AllocationId={associatedAddress} | InvalidIPAddress.InUse",
