@@ -539,8 +539,8 @@ public class RedshiftQueryHandler {
         case "DescribeTags" -> {
             String resourceName = params.getFirst("ResourceName");
             String resourceType = params.getFirst("ResourceType");
-            List<String> tagKeys = memberList(params, "TagKeys");
-            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType, tagKeys);
+            List<RedshiftService.TaggedResource> tagged = service.describeTags(resourceName, resourceType,
+                    memberList(params, "TagKeys"), memberList(params, "TagValues"));
             XmlBuilder xmlBuilder = new XmlBuilder()
                     .start("DescribeTagsResponse")
                       .start("DescribeTagsResult")

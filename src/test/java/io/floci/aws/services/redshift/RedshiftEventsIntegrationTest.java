@@ -258,6 +258,10 @@ class RedshiftEventsIntegrationTest {
                             .stream().map(TaggedResource::tag).toList();
                     assertEquals(2, described.size());
                     assertTrue(described.containsAll(List.of(updated, environment)));
+                    assertEquals(List.of(environment), redshift.describeTags(request -> request.resourceName(arn)
+                            .tagValues("staging", "test")).taggedResources().stream().map(TaggedResource::tag).toList());
+                    assertTrue(redshift.describeTags(request -> request.resourceName(arn)
+                            .tagKeys("team").tagValues("test")).taggedResources().isEmpty());
                     List<Tag> subscriptionTags = redshift.describeEventSubscriptions(request -> request.subscriptionName(name))
                             .eventSubscriptionsList().getFirst().tags();
                     assertEquals(2, subscriptionTags.size());
