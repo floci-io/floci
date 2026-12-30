@@ -216,8 +216,8 @@ class Ec2InstanceDryRunIntegrationTest {
 
     /**
      * Monitoring and attribute changes are answered with DryRunOperation before any instance is looked up, as AWS
-     * answers them (measured): one that doesn't exist, or a running instance whose type the real call won't
-     * change. The real call refuses each, and nothing changes.
+     * answers them (measured): one that doesn't exist, or a type change for a running instance, which AWS's real
+     * call refuses. Floci's real call refuses each but the type change, and nothing changes.
      */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
