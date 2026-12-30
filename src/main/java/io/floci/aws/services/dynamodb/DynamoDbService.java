@@ -2493,7 +2493,11 @@ public class DynamoDbService implements AccountPurgeable {
 
     // --- Batch Operations ---
 
-    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems) {}
+    /** Both name a table as the request does, and hold its write requests unchanged. */
+    public record BatchWriteResult(Map<String, List<JsonNode>> unprocessedItems, List<BatchWrite> written) {}
+
+    /** A write request that went through, and the item it replaced or deleted, null when there was none. */
+    public record BatchWrite(String table, JsonNode request, JsonNode oldItem) {}
 
     public BatchWriteResult batchWriteItem(Map<String, List<JsonNode>> requestItems, String region) {
         requireBatchWriteCount(requestItems);
@@ -2538,20 +2542,24 @@ public class DynamoDbService implements AccountPurgeable {
         // saved once at the end, as a copy of the live table.
         boolean persistEachItem = entryWritingItemStore() != null;
         Set<String> affectedStorageKeys = new LinkedHashSet<>();
+        List<BatchWrite> written = new ArrayList<>();
         try {
             for (Map.Entry<String, List<JsonNode>> entry : requestItems.entrySet()) {
                 String tableName = canonicalTableName(region, entry.getKey());
                 String storageKey = regionKey(region, tableName);
                 for (JsonNode writeRequest : entry.getValue()) {
+                    JsonNode oldItem;
                     if (writeRequest.hasNonNull("PutRequest")) {
-                        JsonNode item = writeRequest.get("PutRequest").get("Item");
-                        putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem);
-                        affectedStorageKeys.add(storageKey);
+                        JsonNode item = DynamoDbMapOrder.sortedItem(writeRequest.get("PutRequest").get("Item"));
+                        oldItem = putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem);
                     } else if (writeRequest.hasNonNull("DeleteRequest")) {
                         JsonNode key = writeRequest.get("DeleteRequest").get("Key");
-                        deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem);
-                        affectedStorageKeys.add(storageKey);
+                        oldItem = deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem);
+                    } else {
+                        continue;
                     }
+                    affectedStorageKeys.add(storageKey);
+                    written.add(new BatchWrite(entry.getKey(), writeRequest, oldItem));
                 }
             }
         } finally {
@@ -2559,7 +2567,7 @@ public class DynamoDbService implements AccountPurgeable {
                 persistItems(affectedStorageKeys, requestedItemKeys);
             }
         }
-        return new BatchWriteResult(Map.of());
+        return new BatchWriteResult(Map.of(), written);
     }
 
     static void requireBatchWriteCount(Map<String, List<JsonNode>> requestItems) {
@@ -2567,10 +2575,16 @@ public class DynamoDbService implements AccountPurgeable {
                 "BatchWriteItem");
     }
 
-    public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys) {}
+    /** All three name a table as the request does. */
+    public record BatchGetResult(Map<String, List<JsonNode>> responses, Map<String, JsonNode> unprocessedKeys,
+                                 List<BatchRead> read) {}
+
+    /** A key that was read, and its item, null when there was none. */
+    public record BatchRead(String table, JsonNode key, JsonNode item) {}
 
     public BatchGetResult batchGetItem(Map<String, JsonNode> requestItems, String region) {
         Map<String, List<JsonNode>> responses = new HashMap<>();
+        List<BatchRead> read = new ArrayList<>();
         for (Map.Entry<String, JsonNode> entry : requestItems.entrySet()) {
             String tableNameOrArn = entry.getKey();
             String tableName = canonicalTableName(region, tableNameOrArn);
@@ -2580,6 +2594,7 @@ public class DynamoDbService implements AccountPurgeable {
             if (keys != null && keys.isArray()) {
                 for (JsonNode key : keys) {
                     JsonNode item = getItem(tableName, key, region);
+                    read.add(new BatchRead(tableNameOrArn, key, item));
                     if (item != null) {
                         tableItems.add(item);
                     }
@@ -2587,7 +2602,7 @@ public class DynamoDbService implements AccountPurgeable {
             }
             responses.put(tableNameOrArn, tableItems);
         }
-        return new BatchGetResult(responses, Map.of());
+        return new BatchGetResult(responses, Map.of(), read);
     }
 
     // --- Transact Operations ---

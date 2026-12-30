@@ -25,6 +25,12 @@ record DynamoDbKeyCharge(TableDefinition table, String indexName, JsonNode keySo
         return new DynamoDbKeyCharge(table, indexName, keySource, units, false);
     }
 
+    /** The read of a whole item by its key, which a missing or a projected item costs too. */
+    static DynamoDbKeyCharge ofGet(TableDefinition table, JsonNode key, JsonNode item, boolean consistentRead) {
+        return read(table, null, key, DynamoDbReadCapacity.units(
+                item == null ? 0 : DynamoDbItemSize.billedItemSize(table, item), consistentRead));
+    }
+
     /**
      * "The amount consumed is dependent on the size of the existing item (or a minimum of 1)", says the guide in
      * "Working with items and attributes", "Capacity units consumed by conditional writes". The indexes are not touched.

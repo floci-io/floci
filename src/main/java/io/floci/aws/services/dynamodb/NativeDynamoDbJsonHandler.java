@@ -1208,7 +1208,7 @@ public class NativeDynamoDbJsonHandler {
         if (item != null) {
             response.set("Item", item);
         }
-        double units = readCapacityUnits(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false));
+        double units = DynamoDbReadCapacity.units(itemBytes, JsonNodes.asBoolean(request.path("ConsistentRead"), false));
         addConsumedCapacity(response, request, tableName, units, 0.0, null);
         dynamoDbService.findTableWithCountedKeys(tableName, region).ifPresent(table -> dynamoDbService.keyUsage()
                 .count(List.of(DynamoDbKeyCharge.read(table, null, key, units))));
@@ -1490,20 +1490,6 @@ public class NativeDynamoDbJsonHandler {
         return objectMapper.createObjectNode().put("N", new BigDecimal(JsonNodes.asText(value.get("N"))).toPlainString());
     }
 
-    private ObjectNode batchWriteItemCollectionMetrics(JsonNode requestItems, String region) {
-        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
-        for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
-            List<JsonNode> keys = new ArrayList<>();
-            for (JsonNode writeReq : entry.getValue()) {
-                keys.add(writeReq.hasNonNull("PutRequest")
-                        ? writeReq.get("PutRequest").get("Item")
-                        : writeReq.get("DeleteRequest").get("Key"));
-            }
-            keysByTable.put(entry.getKey(), keys);
-        }
-        return buildItemCollectionMetrics(keysByTable, region, true);
-    }
-
     private ObjectNode transactWriteItemCollectionMetrics(List<TransactAction> actions,
                                                           Map<String, String> tableArns, String region) {
         Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
@@ -1732,8 +1718,8 @@ public class NativeDynamoDbJsonHandler {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
         boolean consistentQuery = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
-        double units = readCapacityUnits(result.scannedBytes(), consistentQuery);
-        double fetchedUnits = readCapacityUnits(result.fetchedBytes(), consistentQuery);
+        double units = DynamoDbReadCapacity.units(result.scannedBytes(), consistentQuery);
+        double fetchedUnits = DynamoDbReadCapacity.units(result.fetchedBytes(), consistentQuery);
         addConsumedCapacity(response, request, tableName, units, fetchedUnits, queryAccessPath);
         TableDefinition counted = dynamoDbService.findTableWithCountedKeys(tableName, region).orElse(null);
         if (counted != null) {
@@ -1890,8 +1876,8 @@ public class NativeDynamoDbJsonHandler {
             response.set("LastEvaluatedKey", result.lastEvaluatedKey());
         }
         boolean consistentScan = JsonNodes.asBoolean(request.path("ConsistentRead"), false);
-        addConsumedCapacity(response, request, tableName, readCapacityUnits(result.readBytes(), consistentScan),
-                readCapacityUnits(result.fetchedBytes(), consistentScan), scanAccessPath);
+        addConsumedCapacity(response, request, tableName, DynamoDbReadCapacity.units(result.readBytes(), consistentScan),
+                DynamoDbReadCapacity.units(result.fetchedBytes(), consistentScan), scanAccessPath);
         return Response.ok(response).build();
     }
 
@@ -2033,8 +2019,10 @@ public class NativeDynamoDbJsonHandler {
 
         DynamoDbService.requireBatchWriteCount(items);
 
+        Map<String, TableDefinition> tablesWritten = new HashMap<>();
         for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
             TableDefinition bwTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            tablesWritten.put(entry.getKey(), bwTable);
             Set<String> seen = new HashSet<>();
             for (JsonNode writeReq : entry.getValue()) {
                 JsonNode keyNode = writeReq.hasNonNull("PutRequest")
@@ -2049,48 +2037,39 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
-        // The per-table write cost needs the stored images from before the batch runs.
+        DynamoDbService.BatchWriteResult result = dynamoDbService.batchWriteItem(items, region);
+
         String returnCCBatch = JsonNodes.asText(request.path("ReturnConsumedCapacity"), "NONE");
         boolean returnsCosts = !"NONE".equals(returnCCBatch);
         Map<String, DynamoDbWriteCapacity.Cost> costs = new LinkedHashMap<>();
         List<DynamoDbKeyCharge> charges = new ArrayList<>();
-        if (returnsCosts || dynamoDbService.keyUsage().isOn()) {
-            for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
-                boolean counted = dynamoDbService.findTableWithCountedKeys(entry.getKey(), region).isPresent();
-                if (!returnsCosts && !counted) {
-                    continue;
-                }
-                TableDefinition costTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
-                for (JsonNode writeReq : entry.getValue()) {
-                    ObjectNode newItem = writeReq.hasNonNull("PutRequest")
-                            ? DynamoDbNumberUtils.normalizeNumbersInItem(writeReq.get("PutRequest").get("Item"))
-                            : null;
-                    JsonNode keyNode = writeReq.hasNonNull("PutRequest")
-                            ? writeReq.get("PutRequest").get("Item")
-                            : writeReq.get("DeleteRequest").get("Key");
-                    JsonNode previous = dynamoDbService.getItem(entry.getKey(),
-                            DynamoDbKeyAttributes.of(keyNode, costTable), region);
-                    DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(costTable, previous, newItem);
-                    if (returnsCosts) {
-                        costs.merge(entry.getKey(), cost, DynamoDbWriteCapacity.Cost::plus);
-                    }
-                    if (counted) {
-                        charges.addAll(DynamoDbKeyCharge.ofWrite(costTable, keyNode, previous, newItem, cost));
-                    }
-                }
+        Map<String, List<JsonNode>> writtenKeys = new LinkedHashMap<>();
+        for (DynamoDbService.BatchWrite write : result.written()) {
+            TableDefinition table = tablesWritten.get(write.table());
+            boolean put = write.request().hasNonNull("PutRequest");
+            JsonNode keyNode = put
+                    ? write.request().get("PutRequest").get("Item")
+                    : write.request().get("DeleteRequest").get("Key");
+            writtenKeys.computeIfAbsent(write.table(), ignored -> new ArrayList<>()).add(keyNode);
+            boolean counted = dynamoDbService.keyUsage().isOn() && dynamoDbService.keyUsage().counts(table);
+            if (!returnsCosts && !counted) {
+                continue;
+            }
+            ObjectNode newItem = put ? DynamoDbNumberUtils.normalizeNumbersInItem(keyNode) : null;
+            DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.forWrite(table, write.oldItem(), newItem);
+            if (returnsCosts) {
+                costs.merge(write.table(), cost, DynamoDbWriteCapacity.Cost::plus);
+            }
+            if (counted) {
+                charges.addAll(DynamoDbKeyCharge.ofWrite(table, keyNode, write.oldItem(), newItem, cost));
             }
         }
-
-        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
-                ? batchWriteItemCollectionMetrics(requestItems, region) : null;
-
-        dynamoDbService.batchWriteItem(withSortedPutItems(items), region);
         dynamoDbService.keyUsage().count(charges);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UnprocessedItems", objectMapper.createObjectNode());
-        if (collectionMetrics != null) {
-            response.set("ItemCollectionMetrics", collectionMetrics);
+        if (wantsItemCollectionMetrics(request)) {
+            response.set("ItemCollectionMetrics", buildItemCollectionMetrics(writtenKeys, region, true));
         }
         if (returnsCosts) {
             ArrayNode ccArray = objectMapper.createArrayNode();
@@ -2101,18 +2080,6 @@ public class NativeDynamoDbJsonHandler {
             response.set("ConsumedCapacity", ccArray);
         }
         return Response.ok(response).build();
-    }
-
-    private static Map<String, List<JsonNode>> withSortedPutItems(Map<String, List<JsonNode>> items) {
-        Map<String, List<JsonNode>> sorted = new LinkedHashMap<>();
-        for (Map.Entry<String, List<JsonNode>> entry : items.entrySet()) {
-            List<JsonNode> writes = new ArrayList<>(entry.getValue().size());
-            for (JsonNode writeReq : entry.getValue()) {
-                writes.add(DynamoDbMapOrder.withSortedMember(writeReq, "PutRequest", "Item"));
-            }
-            sorted.put(entry.getKey(), writes);
-        }
-        return sorted;
     }
 
     private Response handleBatchGetItem(JsonNode request, String region) {
@@ -2236,39 +2203,19 @@ public class NativeDynamoDbJsonHandler {
                 tableItems.add(projected);
             }
             responses.set(tblName, tableItems);
-            TableDefinition table = tablesRead.get(tblName);
-            boolean counted = dynamoDbService.keyUsage().isOn() && dynamoDbService.keyUsage().counts(table);
-            if (counted || capacityRequested) {
-                List<DynamoDbKeyCharge> charges = batchGetCharges(table, tableRequest, entry.getValue());
-                unitsByTable.put(tblName, charges.stream().mapToDouble(DynamoDbKeyCharge::units).sum());
-                if (counted) {
-                    dynamoDbService.keyUsage().count(charges);
-                }
+        }
+        if (capacityRequested || dynamoDbService.keyUsage().isOn()) {
+            for (DynamoDbService.BatchRead read : result.read()) {
+                DynamoDbKeyCharge charge = DynamoDbKeyCharge.ofGet(tablesRead.get(read.table()), read.key(), read.item(),
+                        JsonNodes.asBoolean(requestItems.get(read.table()).path("ConsistentRead"), false));
+                unitsByTable.merge(read.table(), charge.units(), Double::sum);
+                dynamoDbService.keyUsage().count(List.of(charge));
             }
         }
         response.set("Responses", responses);
         response.set("UnprocessedKeys", objectMapper.createObjectNode());
         addBatchConsumedCapacity(response, request, unitsByTable);
         return Response.ok(response).build();
-    }
-
-    /** Each key costs what a GetItem of the whole item costs, even a missing or projected one. */
-    private List<DynamoDbKeyCharge> batchGetCharges(TableDefinition table, JsonNode tableRequest,
-                                                    List<JsonNode> found) {
-        boolean consistentRead = JsonNodes.asBoolean(tableRequest.path("ConsistentRead"), false);
-        List<DynamoDbKeyCharge> charges = new ArrayList<>();
-        Set<String> foundKeys = new HashSet<>();
-        for (JsonNode item : found) {
-            foundKeys.add(dynamoDbService.buildItemKey(table, item));
-            charges.add(DynamoDbKeyCharge.read(table, null, item,
-                    readCapacityUnits(DynamoDbItemSize.billedItemSize(table, item), consistentRead)));
-        }
-        for (JsonNode key : tableRequest.path("Keys")) {
-            if (!foundKeys.contains(dynamoDbService.buildItemKey(table, key))) {
-                charges.add(DynamoDbKeyCharge.read(table, null, key, readCapacityUnits(0, consistentRead)));
-            }
-        }
-        return charges;
     }
 
     private Response handleUpdateTable(JsonNode request, boolean fromApi, String region) {
@@ -4434,20 +4381,6 @@ public class NativeDynamoDbJsonHandler {
         return items.stream()
                 .map(item -> (JsonNode) ProjectionEvaluator.trimToAttributes((ObjectNode) item, allowed))
                 .toList();
-    }
-
-    /**
-     * Half a read unit per 4KB read, doubled for a strongly consistent read, with the
-     * half-unit minimum DynamoDB charges even when nothing is found.
-     */
-    static double readCapacityUnits(long bytes, boolean consistentRead) {
-        double units = Math.max(1, (bytes + 4095) / 4096) * 0.5;
-        return consistentRead ? units * 2 : units;
-    }
-
-    /** Each read DynamoDB charges on its own, such as each partition a scan page reads. */
-    static double readCapacityUnits(List<Long> reads, boolean consistentRead) {
-        return reads.stream().mapToDouble(bytes -> readCapacityUnits(bytes, consistentRead)).sum();
     }
 
     /**

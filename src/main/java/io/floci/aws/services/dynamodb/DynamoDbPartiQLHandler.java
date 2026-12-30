@@ -172,11 +172,11 @@ class DynamoDbPartiQLHandler {
 
     private static DynamoDbWriteCapacity.Cost readCapacity(DynamoDbAccessPath accessPath, Page page,
                                                            boolean consistentRead) {
-        double units = NativeDynamoDbJsonHandler.readCapacityUnits(page.readBytes(), consistentRead);
+        double units = DynamoDbReadCapacity.units(page.readBytes(), consistentRead);
         if (!accessPath.isIndex()) {
             return new DynamoDbWriteCapacity.Cost(units, Map.of(), Map.of());
         }
-        double tableUnits = NativeDynamoDbJsonHandler.readCapacityUnits(page.fetchedBytes(), consistentRead);
+        double tableUnits = DynamoDbReadCapacity.units(page.fetchedBytes(), consistentRead);
         Map<String, Double> indexUnits = Map.of(accessPath.indexName(), units);
         return accessPath.isGlobalSecondaryIndex()
                 ? new DynamoDbWriteCapacity.Cost(tableUnits, indexUnits, Map.of())
