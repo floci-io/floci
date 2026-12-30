@@ -1,5 +1,6 @@
 package io.floci.aws.services.ssoadmin;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -17,6 +18,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /** IAM writes for a permission set run in the target account, not the administering account. */
@@ -102,13 +104,12 @@ public class SsoPermissionSetRoleProvisioner {
      * Center made, so the role of that name marked as Identity Center's is the one it made, or none.
      */
     private IamRole findRole(PermissionSetProvisioning provisioning) {
-        return iam.findRole(provisioning.accountId(), roleName(provisioning)).filter(IamRole::isIdentityCenterRole)
-                .orElse(null);
+        return roleName(provisioning).flatMap(name -> iam.findRole(provisioning.accountId(), name))
+                .filter(IamRole::isIdentityCenterRole).orElse(null);
     }
 
-    private static String roleName(PermissionSetProvisioning provisioning) {
-        String resource = AwsArnUtils.parse(provisioning.roleArn()).resource();
-        return resource.substring(resource.lastIndexOf('/') + 1);
+    private static Optional<String> roleName(PermissionSetProvisioning provisioning) {
+        return AwsArnShapes.roleName(AwsArnUtils.parse(provisioning.roleArn()));
     }
 
     public IamRole forPortal(PermissionSetProvisioning provisioning, String region) {
@@ -136,13 +137,13 @@ public class SsoPermissionSetRoleProvisioner {
         if (provisioning.roleArn() == null) {
             return false;
         }
-        String roleName = roleName(provisioning);
-        return RequestScopes.callAs(provisioning.accountId(), region, () -> iam.findRole(provisioning.accountId(),
-                        roleName)
-                .filter(role -> provisioning.roleArn().equals(role.getArn())
-                        && (provisioning.roleId() == null || provisioning.roleId().equals(role.getRoleId())))
-                .map(role -> iam.markIdentityCenterRole(roleName))
-                .orElse(false));
+        return roleName(provisioning).map(roleName -> RequestScopes.callAs(provisioning.accountId(), region,
+                () -> iam.findRole(provisioning.accountId(), roleName)
+                        .filter(role -> provisioning.roleArn().equals(role.getArn())
+                                && (provisioning.roleId() == null || provisioning.roleId().equals(role.getRoleId())))
+                        .map(role -> iam.markIdentityCenterRole(roleName))
+                        .orElse(false)))
+                .orElse(false);
     }
 
     public void remove(PermissionSetProvisioning provisioning, String region) {

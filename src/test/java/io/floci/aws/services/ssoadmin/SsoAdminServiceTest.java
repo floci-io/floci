@@ -37,6 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1661,11 +1662,19 @@ class SsoAdminServiceTest {
                 "LATEST_PERMISSION_SET_PROVISIONED",
                 "arn:aws:iam::222222222222:role/aws-reserved/sso.amazonaws.com/eu-central-1/AWSReservedSSO_A_0123",
                 "role-id");
-        RequestScopes.runAs(owner, () -> provisionings.put(permissionSetArn + "::222222222222", provisioning));
+        String key = permissionSetArn + "::222222222222";
+        RequestScopes.runAs(owner, () -> provisionings.put(key, provisioning));
+        List<Boolean> readsTheOwnersRecord = new ArrayList<>();
+        Mockito.when(provisioner.markLegacyRole(provisioning, "eu-central-1")).thenAnswer(invocation -> {
+            readsTheOwnersRecord.add(provisionings.get(key).isPresent());
+            return true;
+        });
 
         accountService.markLegacyProvisionedRoles();
 
-        Mockito.verify(provisioner).markLegacyRole(provisioning, "eu-central-1");
+        // The record is read in the account that stores it: only there does the store hold it.
+        assertTrue(provisionings.get(key).isEmpty());
+        assertEquals(List.of(true), readsTheOwnersRecord);
     }
 
     /**

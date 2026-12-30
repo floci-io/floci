@@ -1679,8 +1679,9 @@ public class SsoAdminService implements Resettable, StoredResourceArns {
                     marked++;
                 }
             } catch (RuntimeException e) {
-                LOG.warnv("Could not mark the role of permission set {0} in account {1} as Identity Center''s: {2}",
-                        provisioning.permissionSetArn(), provisioning.accountId(), e.getMessage());
+                LOG.warnv(e, "Could not mark the role of permission set {0} (stored in account {1}) in account {2} "
+                        + "as Identity Center''s", provisioning.permissionSetArn(), entry.accountId(),
+                        provisioning.accountId());
             }
         }
         if (marked > 0) {
