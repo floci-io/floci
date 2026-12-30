@@ -102,7 +102,7 @@ final class RedshiftAggregateSqlRewriter {
         return replacements.isEmpty() ? sql : RedshiftDateSqlRewriter.applyReplacements(sql, replacements);
     }
 
-    private static RoutineContext routineContext(List<Token> tokens, int start) {
+    static RoutineContext routineContext(List<Token> tokens, int start) {
         return RedshiftDateSqlRewriter.detectRoutineContext(tokens, start,
                 RedshiftDateSqlRewriter.findStatementEnd(tokens, start));
     }

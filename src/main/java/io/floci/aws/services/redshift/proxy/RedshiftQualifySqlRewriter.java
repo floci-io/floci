@@ -19,6 +19,7 @@ import java.util.stream.Collectors;
 
 import static io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner.quoteIdentifier;
 import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.closingParen;
+import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.routineContext;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.applyReplacements;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
 
@@ -165,6 +166,9 @@ public final class RedshiftQualifySqlRewriter {
         }
     }
 
+    private record FromClause(List<FromRelation> relations, boolean hasNaturalOrUsing) {
+    }
+
     private RedshiftQualifySqlRewriter() {
     }
 
@@ -244,11 +248,6 @@ public final class RedshiftQualifySqlRewriter {
             }
         }
         return replacements.isEmpty() ? sql : applyReplacements(sql, replacements);
-    }
-
-    private static RoutineContext routineContext(List<Token> tokens, int start) {
-        return RedshiftDateSqlRewriter.detectRoutineContext(tokens, start,
-                RedshiftDateSqlRewriter.findStatementEnd(tokens, start));
     }
 
     private static boolean hasInvalidOrUnclosedToken(String sql, List<Token> tokens) {
@@ -580,7 +579,20 @@ public final class RedshiftQualifySqlRewriter {
         }
         // so `FROM t qualify WHERE ...` has a table alias
         return next.kind() != Kind.WORD || !QUALIFY_NEXT_BLOCK_KEYWORDS.contains(upper(next.text()))
-                || isUnreservedName(tokens, idx + 1);
+                || isUnreservedName(tokens, idx + 1)
+                || isLeftOrRightFunction(tokens, idx + 1, blockEndIdx);
+    }
+
+    private static boolean isLeftOrRightFunction(List<Token> tokens, int i, int end) {
+        Token t = tokens.get(i);
+        return (t.keyword("LEFT") || t.keyword("RIGHT"))
+                && i + 1 < end && isSymbol(tokens.get(i + 1), "(");
+    }
+
+    private static boolean isJoinKeyword(List<Token> tokens, int i, int end) {
+        Token t = tokens.get(i);
+        return t.kind() == Kind.WORD && JOIN_KEYWORDS.contains(upper(t.text()))
+                && !isLeftOrRightFunction(tokens, i, end);
     }
 
     private static Map<String, List<String>> collectVisibleCteColumns(String sql, List<Token> tokens,
@@ -816,7 +828,7 @@ public final class RedshiftQualifySqlRewriter {
             return null;
         }
 
-        List<FromRelation> fromRelations = null;
+        FromClause fromClause = null;
         List<ParsedItem> items = new ArrayList<>();
         for (List<Token> itemTokens : rawItems) {
             if (itemTokens.isEmpty()) {
@@ -827,10 +839,11 @@ public final class RedshiftQualifySqlRewriter {
                 return null;
             }
             if (parsed.isStar() || parsed.isQualifiedStar()) {
-                if (fromRelations == null) {
-                    fromRelations = extractFromRelations(sql, tokens, depths, block, cteColumns);
+                if (fromClause == null) {
+                    fromClause = extractFromRelations(sql, tokens, depths, block, cteColumns);
                 }
-                if (parsed.isStar() && (fromRelations == null || fromRelations.isEmpty())) {
+                if (parsed.isStar() && (fromClause == null || fromClause.relations().isEmpty()
+                        || fromClause.hasNaturalOrUsing())) {
                     return null;
                 }
             }
@@ -844,8 +857,8 @@ public final class RedshiftQualifySqlRewriter {
         List<Token> groupByNames = groupByNames(RedshiftAuditSql.tokens(groupBySql));
         List<Replacement> groupByAliases = new ArrayList<>();
         boolean grouped = block.groupBySpan() != null || block.havingSpan() != null;
-        if (fromRelations == null && items.stream().anyMatch(ParsedItem::hasExplicitAlias)) {
-            fromRelations = extractFromRelations(sql, tokens, depths, block, cteColumns);
+        if (fromClause == null && items.stream().anyMatch(ParsedItem::hasExplicitAlias)) {
+            fromClause = extractFromRelations(sql, tokens, depths, block, cteColumns);
         }
         Map<String, Integer> outputNameCounts = new HashMap<>();
         Map<String, String> selectExprToOuter = new HashMap<>();
@@ -854,7 +867,7 @@ public final class RedshiftQualifySqlRewriter {
 
         for (ParsedItem item : items) {
             if (item.isStar()) {
-                for (FromRelation rel : fromRelations) {
+                for (FromRelation rel : fromClause.relations()) {
                     if (!appendStarExpansion(rel, subAlias, counter, innerItems, outerItems,
                             outputNameCounts, colIdx, starIdx)) {
                         return null;
@@ -866,7 +879,8 @@ public final class RedshiftQualifySqlRewriter {
                     }
                 }
             } else if (item.isQualifiedStar()) {
-                FromRelation matched = findFromRelation(fromRelations, item.starQualifier());
+                FromRelation matched = findFromRelation(
+                        fromClause == null ? null : fromClause.relations(), item.starQualifier());
                 if (matched != null && !matched.wholeRowSafe()) {
                     if (matched.knownColumns() == null || matched.knownColumns().isEmpty()) {
                         return null;
@@ -905,7 +919,9 @@ public final class RedshiftQualifySqlRewriter {
                     selectExprToOuter.putIfAbsent(normExpr, outerRef);
                 }
                 if (item.hasExplicitAlias() && item.normalizedAlias() != null) {
-                    String resolved = resolveAlias(item, fromRelations, grouped);
+                    List<FromRelation> aliasRelations = fromClause == null || fromClause.hasNaturalOrUsing()
+                            ? List.of() : fromClause.relations();
+                    String resolved = resolveAlias(item, aliasRelations, grouped);
                     if (resolved != null) {
                         aliasExprs.put(item.normalizedAlias(), resolved);
                     }
@@ -1160,15 +1176,16 @@ public final class RedshiftQualifySqlRewriter {
         return sb.toString();
     }
 
-    private static List<FromRelation> extractFromRelations(String sql, List<Token> tokens, int[] depths,
-                                                           BlockClauses block,
-                                                           Map<String, List<String>> cteColumns) {
+    private static FromClause extractFromRelations(String sql, List<Token> tokens, int[] depths,
+                                                   BlockClauses block,
+                                                   Map<String, List<String>> cteColumns) {
         if (block.fromSpan() == null || block.fromTokenStart() < 0) {
             return null;
         }
         int baseDepth = depths[block.fromTokenStart() - 1];
         int end = block.fromTokenEnd();
         List<FromRelation> relations = new ArrayList<>();
+        boolean hasNaturalOrUsing = false;
         int i = block.fromTokenStart();
 
         while (i < end) {
@@ -1177,10 +1194,28 @@ public final class RedshiftQualifySqlRewriter {
                 continue;
             }
             Token t = tokens.get(i);
-            if (t.keyword("NATURAL") || t.keyword("USING")) {
-                return null;
+            if (t.keyword("NATURAL")) {
+                hasNaturalOrUsing = true;
+                i++;
+                continue;
             }
-            if (isSymbol(t, ",") || (t.kind() == Kind.WORD && JOIN_KEYWORDS.contains(upper(t.text())))) {
+            if (t.keyword("USING")) {
+                hasNaturalOrUsing = true;
+                i++;
+                if (i < end && depths[i] == baseDepth && isSymbol(tokens.get(i), "(")) {
+                    int closeParen = closingParen(tokens, i, end);
+                    if (closeParen < 0) {
+                        return null;
+                    }
+                    i = closeParen + 1;
+                }
+                if (i + 1 < end && depths[i] == baseDepth && tokens.get(i).keyword("AS")
+                        && isIdentifierLike(tokens.get(i + 1))) {
+                    i += 2;
+                }
+                continue;
+            }
+            if (isSymbol(t, ",") || isJoinKeyword(tokens, i, end)) {
                 i++;
                 continue;
             }
@@ -1189,8 +1224,7 @@ public final class RedshiftQualifySqlRewriter {
                 while (i < end) {
                     if (depths[i] == baseDepth) {
                         Token nt = tokens.get(i);
-                        if (isSymbol(nt, ",")
-                                || (nt.kind() == Kind.WORD && JOIN_KEYWORDS.contains(upper(nt.text())))) {
+                        if (isSymbol(nt, ",") || isJoinKeyword(tokens, i, end)) {
                             break;
                         }
                     }
@@ -1274,7 +1308,7 @@ public final class RedshiftQualifySqlRewriter {
                     if (depths[i] == baseDepth) {
                         Token nt = tokens.get(i);
                         if (isSymbol(nt, ",") || nt.keyword("ON") || nt.keyword("USING")
-                                || (nt.kind() == Kind.WORD && JOIN_KEYWORDS.contains(upper(nt.text())))) {
+                                || isJoinKeyword(tokens, i, end)) {
                             break;
                         }
                     }
@@ -1304,7 +1338,7 @@ public final class RedshiftQualifySqlRewriter {
                 relations.add(new FromRelation(effective, null, explicitColAliases == null));
             }
         }
-        return relations;
+        return new FromClause(relations, hasNaturalOrUsing);
     }
 
     private static String expandAliases(String exprSql, Map<String, String> aliasExprs) {

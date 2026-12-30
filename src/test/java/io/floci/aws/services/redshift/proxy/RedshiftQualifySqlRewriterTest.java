@@ -802,6 +802,42 @@ class RedshiftQualifySqlRewriterTest {
         assertFalse(unaliased.contains("AS WITHIN"), unaliased);
     }
 
+    @Test
+    void treatsLeftAndRightCallsAsFunctions() {
+        String leftQualify = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT id, sku FROM t QUALIFY LEFT(sku, 2) = 'AB' AND ROW_NUMBER() OVER (ORDER BY id) = 1");
+        assertTrue(leftQualify.contains("(LEFT(sku, 2) = 'AB' AND ROW_NUMBER() OVER (ORDER BY id) = 1) "
+                + "AS __floci_qpred_1"), leftQualify);
+
+        String rightQualify = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT id, sku FROM t QUALIFY RIGHT(sku, 2) = 'CD' AND ROW_NUMBER() OVER (ORDER BY id) = 1");
+        assertTrue(rightQualify.contains("(RIGHT(sku, 2) = 'CD' AND ROW_NUMBER() OVER (ORDER BY id) = 1) "
+                + "AS __floci_qpred_1"), rightQualify);
+
+        String leftJoinOn = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT * FROM a JOIN b ON LEFT(a.zip, 5) = b.zip QUALIFY ROW_NUMBER() OVER (ORDER BY a.id) = 1");
+        assertTrue(leftJoinOn.contains("a AS __floci_qstar_1_1, b AS __floci_qstar_1_2"), leftJoinOn);
+        assertTrue(leftJoinOn.contains("ON LEFT(a.zip, 5) = b.zip"), leftJoinOn);
+
+        String rightJoinOn = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT * FROM a JOIN b ON RIGHT(a.zip, 4) = b.zip QUALIFY ROW_NUMBER() OVER (ORDER BY a.id) = 1");
+        assertTrue(rightJoinOn.contains("a AS __floci_qstar_1_1, b AS __floci_qstar_1_2"), rightJoinOn);
+        assertTrue(rightJoinOn.contains("ON RIGHT(a.zip, 4) = b.zip"), rightJoinOn);
+
+        String tableAliasBeforeLeftJoin = "SELECT id FROM t qualify LEFT JOIN u ON u.id = t.id";
+        assertSame(tableAliasBeforeLeftJoin, RedshiftQualifySqlRewriter.rewrite(tableAliasBeforeLeftJoin));
+    }
+
+    @Test
+    void rewritesQualifiedStarOverJoinUsing() {
+        String sql = "SELECT o.* FROM orders o JOIN customers c USING (cid) "
+                + "QUALIFY ROW_NUMBER() OVER (ORDER BY o.id) = 1";
+        String out = RedshiftQualifySqlRewriter.rewrite(sql);
+        assertTrue(out.startsWith("SELECT (__floci_q_1.__floci_qstar_1_1).* FROM "
+                + "(SELECT o AS __floci_qstar_1_1, "), out);
+        assertTrue(out.contains("FROM orders o JOIN customers c USING (cid)"), out);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "SELECT 'QUALIFY ROW_NUMBER() OVER () = 1' FROM t",
