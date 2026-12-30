@@ -77,18 +77,20 @@ final class TagOnCreate {
      * TagOnCreateMembers.RequestTagNames}). {@code through} gives, of the actions, each one the tags need as the
      * namespace's tagging operation needs them, for a request of an API it is needed for ({@link
      * TagOnCreateMembers.Through}), with that operation, which places its check where it would check it for the
-     * resource tagged ({@link RequestResources#taggedThrough}).
+     * resource tagged ({@link RequestResources#taggedThrough}). {@code resourceTagsOnCreate} says a tagging action's
+     * check also reads the request's tags as the tags of the resource being made.
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, List<String> ownTagKeys, boolean anyResource,
                    boolean anyTagging, List<List<String>> tagKeys, List<Scoped> scoped,
-                   TagOnCreateMembers.RequestTagNames names, boolean onOperation, Map<String, String> through) {
+                   TagOnCreateMembers.RequestTagNames names, boolean onOperation, boolean resourceTagsOnCreate,
+                   Map<String, String> through) {
 
         Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                 boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
                 List<List<String>> tagKeys, List<Scoped> scoped) {
             this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, List.of(), anyResource,
-                    anyTagging, tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, Map.of());
+                    anyTagging, tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS, false, false, Map.of());
         }
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
@@ -283,7 +285,8 @@ final class TagOnCreate {
                 : Optional.of(new Tagging(List.copyOf(actions), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.ownTagKeys(),
                         entry.anyResource(), entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets),
-                        entry.requestTagNames(), entry.onOperation(), Collections.unmodifiableMap(through)));
+                        entry.requestTagNames(), entry.onOperation(), entry.resourceTagsOnCreate(),
+                        Collections.unmodifiableMap(through)));
     }
 
     /**
@@ -1088,12 +1091,19 @@ final class TagOnCreate {
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
                                  List<String> created, List<String> resources, String partition, String region,
-                                 String accountId) {
+                                 String accountId, StoredResourceArns stored) {
         List<String> targets = tagging.onOperation() || created.isEmpty() ? resources : created;
         List<TagCheck> checks = new ArrayList<>();
         for (TagSet set : sets) {
-            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, targets),
-                    conditionContext(tagging, tagAction, set, operation)));
+            List<String> taggedResources = resources(tagging, operation, set, partition, region, accountId, targets);
+            Map<String, List<String>> context = conditionContext(tagging, tagAction, set, operation);
+            if (tagging.resourceTagsOnCreate()
+                    && (stored == null || !stored.exists(taggedResources.getFirst()))) {
+                // Tags the service already holds on the resource replace these where the check reads them.
+                context = IamConditionContextResolver.withResourceTags(context,
+                        IamConditionContextResolver.resourceTagKeys(taggedResources.getFirst(), set.tags()));
+            }
+            checks.add(new TagCheck(taggedResources, context));
         }
         return checks;
     }

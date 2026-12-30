@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.floci.aws.testing.EnforcementFixtures.written;
@@ -544,6 +545,59 @@ class IamTagOnCreateEnforcementIntegrationTest {
                 .formParam("Tags.member.1.Key", " ").formParam("Tags.member.1.Value", "blue")
                 .formParam("Tags.2.Key", "env").formParam("Tags.2.Value", "prod").post("/").then(), "iam:CreateRole");
         admin("iam").formParam("Action", "GetRole").formParam("RoleName", role).post("/").then().statusCode(404);
+    }
+
+    /**
+     * AWS checks a create's tagging action with the request's tags as the tags of the resource being made: a user
+     * holding only a grant of {@code secretsmanager:TagResource} scoped to a resource tag creates a secret tagged to
+     * match it.
+     */
+    @ParameterizedTest
+    @CsvSource({"aws:ResourceTag/team", "secretsmanager:ResourceTag/team"})
+    void aSecretBeingCreatedHoldsTheRequestsTagsForTagResource(String key) {
+        User user = user("tag-secret-resource");
+        String secret = "tag-secret-resource-" + suffix();
+        user.policy(allow("secretsmanager:CreateSecret") + ","
+                + allowTagged("secretsmanager:TagResource", key, "blue"));
+
+        refusedJson(createSecret(user, secret, "red").then(), "secretsmanager:TagResource");
+        createSecret(user, secret, "blue").then().statusCode(200);
+        cleanup.register(() -> admin("secretsmanager").header("X-Amz-Target", "secretsmanager.DeleteSecret")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"SecretId\":\"" + secret + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+    }
+
+    /** An existing secret lacking the tag key does not take it from a create sent again. */
+    @Test
+    void anUntaggedSecretTakesNoResourceTagsFromACreateSentAgain() {
+        User user = user("tag-secret-untagged");
+        String secret = "tag-secret-untagged-" + suffix();
+        String token = UUID.randomUUID().toString();
+        admin("secretsmanager").header("X-Amz-Target", "secretsmanager.CreateSecret")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"Name\":\"" + secret + "\",\"SecretString\":\"x\",\"ClientRequestToken\":\"" + token + "\"}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> admin("secretsmanager").header("X-Amz-Target", "secretsmanager.DeleteSecret")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"SecretId\":\"" + secret + "\",\"ForceDeleteWithoutRecovery\":true}").post("/"));
+        user.policy(allow("secretsmanager:CreateSecret") + ","
+                + allowTagged("secretsmanager:TagResource", "aws:ResourceTag/team", "blue"));
+
+        Response again = user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
+                .body("{\"Name\":\"" + secret + "\",\"SecretString\":\"x\",\"ClientRequestToken\":\"" + token
+                        + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"blue\"}]}").post("/");
+        refusedJson(again.then(), "secretsmanager:TagResource");
+    }
+
+    private static Response createSecret(User user, String name, String team) {
+        return user.json("secretsmanager", "secretsmanager.CreateSecret", "1.1")
+                .body("{\"Name\":\"" + name + "\",\"SecretString\":\"x\",\"Tags\":[{\"Key\":\"team\","
+                        + "\"Value\":\"" + team + "\"}]}").post("/");
+    }
+
+    private static String allowTagged(String action, String key, String value) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}}";
     }
 
     @Test

@@ -2558,7 +2558,7 @@
     "scn:UntagResource": {"tagging": [], "requestTags": true, "tagKeys": [{"member": "tagKeys[]", "location": "querystring"}]},
     "secretsmanager:AssociateCrossAccountReplica": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "secretsmanager:CancelRotateSecret": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
-    "secretsmanager:CreateSecret": {"tagging": ["secretsmanager:TagResource"], "requestTags": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
+    "secretsmanager:CreateSecret": {"tagging": ["secretsmanager:TagResource"], "requestTags": true, "resourceTagsOnCreate": true, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]},
     "secretsmanager:DeleteResourcePolicy": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "secretsmanager:DeleteSecret": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
     "secretsmanager:DescribeSecret": {"tagging": [], "requestTags": true, "notRead": "no member of the request carries tags"},
