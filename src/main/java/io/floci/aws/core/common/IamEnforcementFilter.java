@@ -423,7 +423,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A long-term API key's id stands for the key only where the key itself was presented: a signature
         // naming it carries a key IAM does not hold.
         if (apiKey == null && iamService.isApiKeyId(akid)) {
-            LOG.debugv("Rejecting request signed with an API key's id {0}", loggable(akid));
+            LOG.debugv("Rejecting request signed with an API key''s id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
             return;
         }
