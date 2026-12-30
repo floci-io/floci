@@ -3,6 +3,9 @@ package io.floci.aws.services.rds;
 import io.floci.aws.services.docdb.DocDbService;
 import io.floci.aws.services.docdb.model.DocDbInstance;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
+import io.floci.aws.services.rds.model.DatabaseEngine;
+import io.floci.aws.services.rds.model.DbInstance;
+import io.floci.aws.services.rds.model.DbSnapshot;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -42,6 +45,55 @@ class RdsStoredResourceArnsTest {
                 "MultiAZ", List.of("false"), "StorageEncrypted", List.of("true")), lookup.recordedValues(arn, members));
         when(docdb.storedInstance(arn)).thenReturn(Optional.empty());
         when(rds.storedInstance(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * A DB snapshot is recorded as what it holds of the instance it was taken from, under the instance's members: its
+     * class, engine and Provisioned IOPS, what a restore leaving them out takes ("Default: The same DBInstanceClass as
+     * the original DB instance.", "Default: The same as source"). One kept before Floci kept a snapshot's IOPS, on a
+     * storage type carrying them, records Iops with no value, what it held not being known.
+     */
+    @Test
+    void aSnapshotIsRecordedAsWhatItHoldsOfTheInstanceItWasTakenFrom() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:snapshot:nightly";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        DbSnapshot snapshot = new DbSnapshot();
+        snapshot.setDbInstanceClass("db.t3.micro");
+        snapshot.setEngine(DatabaseEngine.POSTGRES);
+        when(rds.storedSnapshot(arn)).thenReturn(Optional.of(snapshot));
+        List<String> members = List.of("DBInstanceClass", "Engine", "Iops");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.t3.micro"), "Engine", List.of("postgres")),
+                lookup.recordedValues(arn, members));
+        snapshot.setStorageType("io1");
+        snapshot.setIops(2000);
+        assertEquals(List.of("2000"), lookup.recordedValues(arn, members).get("Iops"));
+        snapshot.setIops(null);
+        assertEquals(List.of(), lookup.recordedValues(arn, members).get("Iops"));
+        when(rds.storedSnapshot(arn)).thenReturn(Optional.empty());
+        assertEquals(Map.of(), lookup.recordedValues(arn, members));
+    }
+
+    /**
+     * An automated backup is recorded as what it holds of the instance it was kept of: its class, which a retained
+     * one includes "like allocated storage and DB instance class", and its engine.
+     */
+    @Test
+    void anAutomatedBackupIsRecordedAsWhatItHoldsOfTheInstanceItWasKeptOf() {
+        String arn = "arn:aws:rds:us-east-1:000000000000:auto-backup:ab-source";
+        RdsService rds = mock(RdsService.class);
+        RdsStoredResourceArns lookup = new RdsStoredResourceArns(rds, mock(DocDbService.class),
+                mock(RdsExportTaskService.class));
+        DbInstance instance = new DbInstance();
+        instance.setDbInstanceClass("db.r5.large");
+        instance.setEngine(DatabaseEngine.MYSQL);
+        when(rds.storedBackupInstance(arn)).thenReturn(Optional.of(instance));
+        List<String> members = List.of("DBInstanceClass", "Engine");
+        assertEquals(Map.of("DBInstanceClass", List.of("db.r5.large"), "Engine", List.of("mysql")),
+                lookup.recordedValues(arn, members));
+        when(rds.storedBackupInstance(arn)).thenReturn(Optional.empty());
         assertEquals(Map.of(), lookup.recordedValues(arn, members));
     }
 }

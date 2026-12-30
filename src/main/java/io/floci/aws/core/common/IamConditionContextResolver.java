@@ -64,6 +64,7 @@ import java.util.TreeMap;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1386,8 +1387,15 @@ public class IamConditionContextResolver {
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
-            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, found,
-                    spelling, carried);
+            // A member holding blank values alone gives a key taking its source's value none, as a handler reading a
+            // blank as absent takes the source's (a CreateDBInstanceReadReplica with a blank DBInstanceClass).
+            Predicate<String> given = member -> {
+                List<String> held = formattedValues(entry, member, values);
+                return carried.test(member) && (held.isEmpty() || held.stream().anyMatch(value -> !value.isBlank()));
+            };
+            return withSourceValues(entry, requestConditions(entry, member -> formattedValues(entry, member, values),
+                    filled, named, found, spelling, carried), given, member -> formattedValues(entry, member, values),
+                    named, () -> arnProviders.find(namespace));
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -1857,6 +1865,73 @@ public class IamConditionContextResolver {
             }
         });
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * {@code conditions} with each key the request for {@code entry} takes from a resource it names where it carries
+     * none of the key's members ({@link RequestConditionKeys#sources}): what the records of the resources the request
+     * names of them ({@code named}) hold in the member the table gives, as their service keeps them
+     * ({@link StoredResourceArns#recordedValues}, of the service {@code provider} gives, asked for only then), or the
+     * key's unset value where those records hold others and leave that member out. A CreateDBInstanceReadReplica naming
+     * no DBInstanceClass holds the class of the instance its SourceDBInstanceIdentifier names as
+     * {@code rds:DatabaseClass}. {@code conditions} as they are where the table gives the request none, and a key stays
+     * absent where no resource it names is held. {@code values} gives what the request holds in a member.
+     */
+    private static Map<String, List<String>> withSourceValues(String entry, Map<String, List<String>> conditions,
+                                                              Predicate<String> carried,
+                                                              Function<String, List<String>> values,
+                                                              Function<RequestResourceMembers.Resource,
+                                                                      List<String>> named,
+                                                              Supplier<StoredResourceArns> provider) {
+        Map<String, RequestConditionKeys.Source> sources = RequestConditionKeys.sources(entry);
+        StoredResourceArns stored = sources.isEmpty() ? null : provider.get();
+        if (stored == null) {
+            return conditions;
+        }
+        Set<String> members = sources.values().stream().map(RequestConditionKeys.Source::member)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<String, Map<String, List<String>>> records = new HashMap<>();
+        Function<String, Map<String, List<String>>> record = arn -> records.computeIfAbsent(arn,
+                held -> stored.recordedValues(held, members));
+        Map<String, List<String>> result = conditions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(conditions);
+        sources.forEach((key, source) -> {
+            if (!result.containsKey(key) && RequestConditionKeys.members(entry, key).stream().noneMatch(carried)) {
+                List<String> value = sourceValue(source, values, named, record);
+                if (!value.isEmpty()) {
+                    result.put(key, value);
+                }
+            }
+        });
+        return result.isEmpty() ? null : result;
+    }
+
+    /**
+     * What the records of the resources of {@code source} the request names hold in the source's member, or its unset
+     * value where those records hold others and leave it out; nothing where no resource it names is held, or a record
+     * holds the member with no value it knows ({@link StoredResourceArns#recordedValues}). A resource the request names
+     * by its whole ARN, as {@code given} reads its members, is the one at that ARN, which its handler reads ("If the
+     * source DB instance is in a different Amazon Web Services Region from the read replica, specify a valid DB
+     * instance ARN"), and none of those authorization checks beside it in the request's account or Region.
+     */
+    private static List<String> sourceValue(RequestConditionKeys.Source source, Function<String, List<String>> given,
+                                            Function<RequestResourceMembers.Resource, List<String>> named,
+                                            Function<String, Map<String, List<String>>> record) {
+        Set<String> values = new LinkedHashSet<>();
+        boolean leftOut = false;
+        for (RequestResourceMembers.Resource resource : source.resources()) {
+            List<String> arns = named.apply(resource);
+            List<String> asGiven = Stream.concat(Stream.ofNullable(resource.arn()), resource.fill().values().stream())
+                    .flatMap(member -> given.apply(member.path()).stream()).filter(arns::contains).distinct().toList();
+            for (String arn : asGiven.isEmpty() ? arns : asGiven) {
+                Map<String, List<String>> recorded = record.apply(arn);
+                values.addAll(recorded.getOrDefault(source.member(), List.of()));
+                leftOut |= !recorded.isEmpty() && !recorded.containsKey(source.member());
+            }
+        }
+        if (values.isEmpty() && leftOut && source.unset() != null) {
+            return List.of(source.unset());
+        }
+        return List.copyOf(values);
     }
 
     /**

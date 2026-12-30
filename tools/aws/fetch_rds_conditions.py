@@ -31,6 +31,19 @@ to "create a DB instance that uses a specific DB engine and isn't MultiAZ" allow
 named by no member: the user guide says "Your DB instance is in a virtual private cloud (VPC)", so it is true on every
 operation listing it.
 
+What a restore or a read replica leaving a member out takes is the value of what it restores or replicates, as botocore
+documents the member: "Default: Inherits the value from the source DB instance." (CreateDBInstanceReadReplica's
+`DBInstanceClass`), "Default: The same DBInstanceClass as the original DB instance." (RestoreDBInstanceFromDBSnapshot's
+`DBInstanceClass`), "Default: The same as source" (a restore's `Engine`), "If this parameter isn't specified, the IOPS
+value is taken from the backup." (RestoreDBInstanceFromDBSnapshot's `Iops`). Each such operation is given (`sources`)
+with the sentence, the member of the DB instance the key holds (`recorded`, with its `unset`), and the request's members
+naming what it takes it from (`from`, `source_default`): those botocore documents as the identifier, resource ID or ARN
+"of the source DB instance from which to restore", of the "DB snapshot to restore from" or of the "DB instance that will
+act as the source", each with how it names it (`by`) and what it names (`thing`). A sentence naming what some of them
+name ("the source DB instance", and not "the Multi-AZ DB cluster") takes it from those alone, and one naming none of
+them ("source", "the backup") from each, the request naming one of them. What a record of each holds is its service's
+to answer.
+
 ModifyDBInstance's `Engine` is not read: botocore documents it as "The target Oracle DB engine when you convert a
 non-CDB to a CDB", not as the engine of the instance, which stays the one stored.
 
@@ -92,6 +105,13 @@ SIZE_ROW_RE = re.compile(r"\bstorage volume size \(in GB\)$")
 SIZE_DOC = "The amount of storage in gibibytes (GiB)"
 OFF_DOC_RE = re.compile(r"\bBy default, it isn't [a-z]+\.")
 EXAMPLE_RE = re.compile(r"Grant permission to create a DB instance that uses a specific DB engine and isn't (?P<not>\w+)")
+# What a paragraph of botocore's documentation of a member says it takes where a request leaves it out, from what the
+# request restores or replicates, up to the end of its sentence.
+SOURCE_DEFAULT_RE = re.compile(r"(?:Default: (?:Inherits the value from|The same(?: [\w ]+?)? as) (?:the )?"
+                               r"(?:source|original)|\bthe \w+ value is taken from the backup)[^.]*")
+# What botocore documents a request member naming what the request restores or replicates as.
+SOURCE_MEMBER_RE = re.compile(r"^The (?P<by>identifier|resource ID|Amazon Resource Name \(ARN\)) (?:for|of) the "
+                              r"(?P<thing>.+?) (?:to restore from|from which to restore|that will act as the source)\b")
 # What botocore documents a ModifyDBInstance `Engine` as, which is not the engine of the instance it names.
 CONVERSION_DOC_RE = re.compile(r"^The target (?:\w+ )?DB engine when you convert\b")
 CREATE = "CreateDBInstance"
@@ -207,6 +227,24 @@ def default(key: str, member: str, row: str, spec: Mapping, conditions_page: str
     return not_multi_az(conditions_page, key) if member == "MultiAZ" else {}
 
 
+def source_default(request: Mapping[str, Mapping], given: str) -> dict | None:
+    """What an operation whose request members are `request` takes for `given` where it leaves it out, as a paragraph
+    of botocore's documentation of it says (`SOURCE_DEFAULT_RE`): the sentence, and the members naming what it takes it
+    from (`SOURCE_MEMBER_RE`), each with how it names it and what it names, those naming what the sentence names alone
+    where some do. None where botocore documents no such default; refused where it names nothing to take it from."""
+    found = next((said for paragraph in re.findall(r"<p>(.*?)</p>", request[given].get("documentation", ""), re.S)
+                  if (said := SOURCE_DEFAULT_RE.search(text(paragraph)))), None)
+    if found is None:
+        return None
+    sources = [{"member": name, "by": named.group("by"), "thing": named.group("thing")}
+               for name, spec in sorted(request.items()) if (named := SOURCE_MEMBER_RE.match(documentation(spec)))]
+    said = [source for source in sources if f" {source['thing']}" in found.group(0)]
+    if not sources:
+        raise ValueError(f"botocore documents {given} as \"{found.group(0)}\" on a request naming no member it takes "
+                         f"it from: its wording changed")
+    return {"sentence": found.group(0), "from": said or sources}
+
+
 def tag_keys(rows: list[tuple[str, str]]) -> list[dict]:
     """Each key whose row says it holds the tags attached to a kind of resource, by the start of its name."""
     keys = []
@@ -253,6 +291,7 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
                          "sentence": VPC_SENTENCE})
             continue
         member = instance_member(key, row, shapes["DBInstance"]["members"])
+        none = NONE_ROW_RE.search(row)
         named: dict[str, list[str]] = {}
         for name in listed:
             request = model["operations"].get(name, {}).get("input", {}).get("shape")
@@ -266,8 +305,13 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
                 unset = default(key, member, row, spec, pages[CONDITIONS_PAGE])
                 if unset:
                     entry |= {**unset, "defaultOperations": [CREATE]}
+            recorded = {"recorded": member, **({"unset": none.group("value")} if none else {})}
+            sources = [{"operation": name, **found, **recorded} for name in operations
+                       if (found := source_default(shapes[model["operations"][name]["input"]["shape"]]["members"],
+                                                   given))]
+            if sources:
+                entry["sources"] = sources
             keys.append(entry)
-        none = NONE_ROW_RE.search(row)
         stored.append({"key": key, "member": member, **({"unset": none.group("value")} if none else {}),
                        "requestFirst": True})
     return {
@@ -278,7 +322,8 @@ def build(pages: Mapping[str, str], model: Mapping) -> dict:
             "note": "Each key the Service Reference lists on a DB instance, with its row, the request member botocore "
                     "names for it on each operation listing it, and the member of the DB instance holding it; the keys "
                     "whose rows give them a resource's tags; the key whose row gives it a request's; and the user "
-                    "guide's policy conditioning every resource of a create.",
+                    "guide's policy conditioning every resource of a create; and what a restore or a read replica "
+                    "leaving a member out takes from what it restores or replicates, with the members naming that.",
         },
         "keys": keys,
         "storedKeys": stored,
