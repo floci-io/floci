@@ -730,7 +730,7 @@ public class ContainerLogStreamer {
                 try {
                     drained.run();
                 } catch (RuntimeException e) {
-                    LOG.debugv("Could not send on a container's log lines: {0}", e.getMessage());
+                    LOG.debugv("Could not send on a container''s log lines: {0}", e.getMessage());
                 }
                 synchronized (emissionLock) {
                     synchronized (buffers) {
