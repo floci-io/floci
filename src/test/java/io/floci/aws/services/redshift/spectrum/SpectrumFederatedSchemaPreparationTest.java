@@ -63,7 +63,7 @@ class SpectrumFederatedSchemaPreparationTest {
         when(backend.queryString(argThat(sql -> sql != null
                         && sql.contains("FROM pg_catalog.pg_namespace WHERE nspname"))))
                 .thenReturn(Optional.of("1"));
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(UncheckedGlueCatalog.of(mock(GlueService.class)), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 null, null, null, null, Clock.systemUTC());
@@ -71,7 +71,7 @@ class SpectrumFederatedSchemaPreparationTest {
                 new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
                 LambdaUdfEvaluatorFixtures.evaluator(
                         new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT))),
-                materializer, federatedMaterializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
+                materializer, federatedMaterializer, new ExternalStatementParser(), UncheckedGlueCatalog.of(mock(GlueService.class)), metadata,
                 new ExternalCatalogLocks(), views, MskStreamingViews.inMemory(),
                 (accountId, clusterIdentifier) -> null, (statement, session, sql) -> { });
     }

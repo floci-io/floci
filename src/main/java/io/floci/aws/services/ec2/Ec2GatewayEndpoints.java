@@ -8,6 +8,7 @@ import io.floci.aws.core.common.RequestEndpoint;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.services.ec2.model.Instance;
+import io.floci.aws.services.ec2.model.VpcEndpoint;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -39,12 +40,16 @@ public class Ec2GatewayEndpoints implements GatewayEndpointSource {
         if (instance.isEmpty() || instance.get().getSubnetId() == null) {
             return List.of();
         }
+        List<VpcEndpoint> endpoints = ec2.gatewayEndpointsRouting(client.accountId(), client.region(), client.vpcId(),
+                instance.get().getSubnetId(), serviceName);
+        if (endpoints.isEmpty()) {
+            return List.of();
+        }
         String vpcArn = IamGlobalConditionKeys.endpointArnType(EndpointValue.VPC_ARN)
                 .map(type -> RequestResources.idArn(type.namespace(), type.type(), client.vpcId(),
                         regionResolver.partitionForRegion(client.region()), client.region(), client.accountId()))
                 .orElse(null);
-        return ec2.gatewayEndpointsRouting(client.accountId(), client.region(), client.vpcId(),
-                        instance.get().getSubnetId(), serviceName).stream()
+        return endpoints.stream()
                 .map(endpoint -> new RequestEndpoint(endpoint.getVpcEndpointId(), endpoint.getVpcId(), vpcArn,
                         instance.get().getPrivateIpAddress(), client.accountId(), null, null,
                         endpoint.getPolicyDocument()))

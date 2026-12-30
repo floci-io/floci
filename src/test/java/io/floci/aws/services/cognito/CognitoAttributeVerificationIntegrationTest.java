@@ -403,6 +403,23 @@ class CognitoAttributeVerificationIntegrationTest {
                         equalTo(List.of("phone_number")));
     }
 
+    @Test
+    @Order(14)
+    void rejectsAUsersOwnIdentities() throws Exception {
+        cognitoAction("UpdateUserAttributes", """
+                {
+                  "AccessToken": "%s",
+                  "UserAttributes": [{ "Name": "identities", "Value": "[]" }]
+                }
+                """.formatted(accessToken))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Cannot modify the non-mutable attribute identities"));
+
+        assertNull(userAttribute(USERNAME, "identities"));
+    }
+
     private static void clearInspectionEndpoint(String path) {
         given()
                 .delete(path)

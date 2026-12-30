@@ -1263,6 +1263,24 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void gatewayLookupSkipsRouteTablesWhenNoEndpointCanRouteTheRequest() {
+        String account = "000000000000";
+        String region = "us-east-1";
+        String s3 = "com.amazonaws.us-east-1.s3";
+        AccountAwareStorageBackend<RouteTable> tables = spy(AccountAwareStorageBackend.inMemory(account));
+        Ec2Service service = serviceWithStorage(new InMemoryStorageFactory(Map.of("ec2-route-tables.json", tables)));
+        String vpc = service.createVpc(region, "10.83.0.0/16", false).getVpcId();
+        String subnet = service.createSubnet(region, vpc, "10.83.1.0/24", "us-east-1a").getSubnetId();
+        service.createVpcEndpoint(region, vpc, s3, "Gateway", List.of(), List.of(), List.of(), null, null, List.of());
+        clearInvocations(tables);
+
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpc, subnet, s3).isEmpty());
+        assertTrue(service.gatewayEndpointsRouting(account, region, vpc, subnet, "com.amazonaws.us-east-1.dynamodb")
+                .isEmpty());
+        verify(tables, never()).scanForAccount(anyString(), any());
+    }
+
+    @Test
     void strictVpcEndpointDeletionRefusesAMissingIdAndLeavesTheOthersWithTheirTags() {
         Ec2Service service = mockModeService();
         String region = "us-east-1";

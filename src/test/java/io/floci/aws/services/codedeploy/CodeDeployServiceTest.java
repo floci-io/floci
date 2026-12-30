@@ -354,6 +354,65 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void listDeploymentTargetsFiltersBeforePagingAndScopesTheToken() throws Exception {
+        List<String> names = IntStream.rangeClosed(0, 100).mapToObj(i -> "node-%03d".formatted(i)).toList();
+        names.forEach(name -> service.registerOnPremisesInstance(REGION, name, null, null));
+        service.createApplication(REGION, "targets", "Server", null);
+        service.createDeploymentGroup(REGION, "targets", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertEquals("Succeeded", awaitTerminal(id, Duration.ofSeconds(5)).getStatus());
+
+        Map<String, List<String>> filters = Map.of("TargetStatus", List.of("Failed", "Succeeded"));
+        JsonNode first = listTargets(id, filters, null);
+        assertEquals(JSON.valueToTree(names.subList(0, 100)), first.get("targetIds"));
+        assertEquals(first, listTargets(id, Map.of("TargetStatus", List.of("Succeeded", "Failed")), null));
+        assertTrue(first.hasNonNull("nextToken"));
+        String token = first.get("nextToken").stringValue();
+        assertEquals(JSON.valueToTree(Map.of("targetIds", names.subList(100, 101))),
+                listTargets(id, filters, token));
+        assertEquals(JSON.valueToTree(Map.of("targetIds", List.of())),
+                listTargets(id, Map.of("TargetStatus", List.of("Failed")), null));
+
+        assertEquals("SerializationException", listTargets(id, Map.of("TargetStatus", "Failed"), null)
+                .path("__type").stringValue());
+        String other = service.createDeployment(REGION, "targets", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(other, filters, token));
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Succeeded")), token));
+    }
+
+    @Test
+    void listDeploymentTargetsChecksTheDeploymentBeforeTheTokenAndFilters() {
+        assertRefused("DeploymentIdRequiredException", "At least one deployment ID must be specified.",
+                () -> listTargets(null, Map.of(), "broken"));
+        assertRefused("DeploymentDoesNotExistException", "The deployment missing could not be found",
+                () -> listTargets("missing", Map.of("Bad", List.of("Bad")), "broken"));
+        service.createApplication(REGION, "empty", "Server", null);
+        service.createDeploymentGroup(REGION, "empty", "group", null, ROLE_ARN, null, null);
+        String id = service.createDeployment(REGION, "empty", "group", null, SERVER_REVISION, null);
+        assertRefused("InvalidNextTokenException", "Invalid nextToken.", () -> listTargets(id, Map.of(), "broken"));
+        assertRefused("InvalidTargetFilterNameException", "The target filter name is invalid.",
+                () -> listTargets(id, Map.of("Status", List.of("Succeeded")), null));
+        assertRefused("InvalidInstanceStatusException", "The specified instance status does not exist.",
+                () -> listTargets(id, Map.of("TargetStatus", List.of("Bad")), null));
+        assertRefused("InvalidInstanceTypeException",
+                "An invalid instance type was specified for instances in a blue/green deployment. "
+                        + "Valid values include \"Blue\" for an original environment and \"Green\" for a replacement environment.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Red")), null));
+        assertRefused("InvalidDeploymentInstanceTypeException",
+                "An instance type was specified for an in-place deployment. "
+                        + "Instance types are supported for blue/green deployments only.",
+                () -> listTargets(id, Map.of("ServerInstanceLabel", List.of("Green")), null));
+    }
+
+    private JsonNode listTargets(String id, Map<String, ?> filters, String token) throws Exception {
+        CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, JSON);
+        JsonNode request = JSON.createObjectNode().put("deploymentId", id).put("nextToken", token)
+                .set("targetFilters", JSON.valueToTree(filters));
+        return JSON.valueToTree(handler.handle("ListDeploymentTargets", request, REGION).getEntity());
+    }
+
+    @Test
     void deploymentGroupMatchesAnyOnPremisesTagFilterWithoutChangingListFiltering() {
         for (String name : List.of("team-only", "role-only", "both", "neither")) {
             service.registerOnPremisesInstance(REGION, name, null, null);

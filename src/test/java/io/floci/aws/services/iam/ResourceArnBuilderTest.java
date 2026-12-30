@@ -1567,6 +1567,30 @@ class ResourceArnBuilderTest {
                         "us-east-1", ACCOUNT));
     }
 
+    @Test
+    void repeatedRequestsReuseTheFirstProviderAndReadItsCurrentResources() {
+        Map<String, String> secrets = new HashMap<>();
+        StoredResourceArns first = secretsHolding(secrets);
+        StoredResourceArns later = mock(StoredResourceArns.class);
+        @SuppressWarnings("unchecked")
+        Instance<StoredResourceArns> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(invocation -> List.of(first, later).iterator());
+        ResourceArnBuilder backed = new ResourceArnBuilder(JacksonConfig.jsonMapper(), providers);
+        verify(providers, never()).iterator();
+
+        String arn = "arn:aws:secretsmanager:us-east-1:" + ACCOUNT + ":secret:orders-";
+        setJsonBody("{\"SecretId\":\"orders\"}");
+        secrets.put("orders", arn + "ABC123");
+        assertEquals(List.of(arn + "ABC123"), secretsResources(backed, "secretsmanager:GetSecretValue",
+                "us-east-1", "aws"));
+        secrets.put("orders", arn + "DEF456");
+        assertEquals(List.of(arn + "DEF456"), secretsResources(backed, "secretsmanager:GetSecretValue",
+                "us-east-1", "aws"));
+
+        verify(providers).iterator();
+        verify(later, never()).namespace();
+    }
+
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */
     private static ResourceArnBuilder reading(StoredResourceArns stored) {
         @SuppressWarnings("unchecked")

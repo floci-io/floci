@@ -129,6 +129,42 @@ class CfnResourceDispatcherTest {
     }
 
     @Test
+    void updateStandaloneProvisionsOverThePriorIdentityAndProperties() {
+        AtomicReference<ProvisionContext> seen = new AtomicReference<>();
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            seen.set(ctx);
+            resource.getAttributes().put("Size", "2");
+        })));
+
+        StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
+                mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
+                Map.of("Arn", "arn-1"));
+
+        assertEquals("thing-1", seen.get().priorPhysicalId());
+        assertEquals("thing-1", updated.getPhysicalId());
+        assertEquals("CREATE_COMPLETE", updated.getStatus());
+        assertEquals(Map.of("Arn", "arn-1", "Size", "2"), updated.getAttributes());
+    }
+
+    @Test
+    void aFailedStandaloneUpdateKeepsThePriorIdentityAndAttributes() {
+        when(registry.forType(TYPE)).thenReturn(Optional.of(provisioner((resource, ctx) -> {
+            resource.setPhysicalId("thing-2");
+            resource.getAttributes().put("Arn", "arn-2");
+            throw new IllegalStateException("refused");
+        })));
+
+        StackResource updated = dispatcher.updateStandalone(TYPE, mapper.createObjectNode().put("Size", 2),
+                mapper.createObjectNode().put("Size", 1), "us-east-1", "000000000000", "thing-1",
+                Map.of("Arn", "arn-1"));
+
+        assertEquals("CREATE_FAILED", updated.getStatus());
+        assertEquals("refused", updated.getStatusReason());
+        assertEquals("thing-1", updated.getPhysicalId());
+        assertEquals(Map.of("Arn", "arn-1"), updated.getAttributes());
+    }
+
+    @Test
     void provisionSeedsTheResourceAndTheContextWithThePriorIdentity() {
         AtomicReference<ProvisionContext> seenContext = new AtomicReference<>();
         AtomicReference<Map<String, String>> seenAttributes = new AtomicReference<>();
