@@ -67,10 +67,9 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     // The __FlociDeclared records as they stood before a replacing update, for rollbackUpdate to put
     // back with the instance it restores; ReplacementCleanup leaves __Floci attributes alone.
     private static final String PRIOR_DECLARATIONS_ATTR = "__FlociPriorDeclarations";
-    // What an update that kept the instance changed it from: its region, its MetadataOptions and its
-    // instance profile if the update changed them, its __FlociDeclared records, and whether the
-    // update also changed something with no rollback here (type, groups, user data, tags), for
-    // rollbackUpdate to put back.
+    // For rollbackUpdate, save the region, __FlociDeclared records and prior values of changed
+    // MetadataOptions, instance profile and DeleteOnTermination attachment flags by volume ID.
+    // Also record changes with no rollback here (type, groups, user data, tags).
     private static final String PRIOR_IN_PLACE_ATTR = "__FlociPriorInPlaceUpdate";
     private static final String DECLARED_PREFIX = "__FlociDeclared";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
