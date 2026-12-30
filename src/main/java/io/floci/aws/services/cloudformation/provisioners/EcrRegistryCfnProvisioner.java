@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.Collection;
 import java.util.Set;
 
 /**
@@ -26,6 +27,7 @@ public class EcrRegistryCfnProvisioner implements CfnSnapshotUndo {
     private static final String REPLICATION = "AWS::ECR::ReplicationConfiguration";
     private static final String EXCLUSION = "AWS::ECR::PullTimeUpdateExclusion";
     private static final String SNAPSHOT = CfnRollback.ECR_REGISTRY_UPDATE_SNAPSHOT_ATTR;
+    private static final String CREATE_UNDO = CfnRollback.CREATE_UNDO_SNAPSHOT_ATTR;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final EcrJsonHandler ecr;
@@ -87,10 +89,8 @@ public class EcrRegistryCfnProvisioner implements CfnSnapshotUndo {
             throw updates ? CfnExceptions.notFound(type, ctx.accountId())
                     : CfnExceptions.alreadyExists(type, ctx.accountId());
         }
-        if (updates) {
-            r.getAttributes().put(SNAPSHOT,
-                    MAPPER.createObjectNode().put("region", region).set("settings", before).toString());
-        }
+        r.getAttributes().put(ctx.isUpdate() ? SNAPSHOT : CREATE_UNDO,
+                MAPPER.createObjectNode().put("region", region).set("settings", before).toString());
         put(type, request, region);
         r.setPhysicalId(ctx.accountId());
         r.getAttributes().put("RegistryId", ctx.accountId());
@@ -129,12 +129,29 @@ public class EcrRegistryCfnProvisioner implements CfnSnapshotUndo {
         return (JsonNode) ecr.handle(action, request, region).getEntity();
     }
 
-    /** A stack from before these types had a provisioner holds a stub, which set nothing. */
+    /**
+     * Deleting a create that is rolled back puts back what the registry had. A stack from before these types had a
+     * provisioner holds a stub, which set nothing.
+     */
     @Override
     public void delete(StackResource resource, String region) {
-        if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
+        JsonNode overwritten = CfnRollback.updateSnapshot(resource, CREATE_UNDO);
+        if (overwritten != null) {
+            restore(resource, overwritten);
+        } else if (!CfnResourceDispatcher.isStub(resource.getPhysicalId(), resource.getAttributes())) {
             delete(resource.getResourceType(), resource.getPhysicalId(), region);
         }
+    }
+
+    /**
+     * A template that gives the settings another logical ID sets them there first, so the resource it drops leaves
+     * them. One whose create is rolled back still has what it overwrote to put back.
+     */
+    @Override
+    public boolean isDeclaredElsewhere(StackResource resource, String region,
+                                       Collection<StackResource> stackResources) {
+        return !resource.getAttributes().containsKey(CREATE_UNDO)
+                && CfnDeletes.isUnderAnotherLogicalId(resource, stackResources);
     }
 
     @Override

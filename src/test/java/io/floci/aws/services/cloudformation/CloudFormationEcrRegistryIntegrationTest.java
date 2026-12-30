@@ -48,6 +48,7 @@ class CloudFormationEcrRegistryIntegrationTest {
 
     @AfterEach
     void close() {
+        cfn.deleteStack(request -> request.stackName(STACK));
         ecr.close();
         cfn.close();
     }
@@ -68,6 +69,27 @@ class CloudFormationEcrRegistryIntegrationTest {
         update(template(FIRST, CfnStackWaits.failingResourceAfter("Exclusion")), "UPDATE_ROLLBACK_COMPLETE");
         assertRegistry(SECOND);
 
+        assertTheDeletedStackLeavesTheDefaults();
+    }
+
+    @Test
+    void theSettingsStayUnderAnotherLogicalId() {
+        CfnStackWaits.createStack(cfn, STACK, template(FIRST, ""), "CREATE_COMPLETE");
+
+        update(renamed(template(SECOND, CfnStackWaits.failingResourceAfter("Exclusion"))), "UPDATE_ROLLBACK_COMPLETE");
+        assertRegistry(FIRST);
+        update(renamed(template(SECOND, "")), "UPDATE_COMPLETE");
+        assertRegistry(SECOND);
+
+        assertTheDeletedStackLeavesTheDefaults();
+    }
+
+    /** {@code template} with another logical ID for the scanning configuration. */
+    private static String renamed(String template) {
+        return template.replace("\"Scanning", "\"Renamed");
+    }
+
+    private void assertTheDeletedStackLeavesTheDefaults() {
         CfnStackWaits.deleteStack(cfn, STACK);
         assertEquals(RegistryScanningConfiguration.builder().scanType(ScanType.BASIC).rules(List.of()).build(),
                 scanning());

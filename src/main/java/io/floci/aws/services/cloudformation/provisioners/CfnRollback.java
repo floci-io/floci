@@ -389,7 +389,7 @@ public final class CfnRollback {
      * {@link #commitCreate} drops it when the stack create or update, or the Cloud Control create,
      * that created the resource commits, or when a stack create fails and its {@code OnFailure} does
      * not roll it back, so a later delete deletes. Written by
-     * {@code LambdaResourcePolicyCfnProvisioner}.
+     * {@code LambdaResourcePolicyCfnProvisioner} and {@code EcrRegistryCfnProvisioner}.
      */
     public static final String CREATE_UNDO_SNAPSHOT_ATTR = "__FlociCreateUndoSnapshot";
 

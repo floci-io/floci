@@ -34,11 +34,13 @@ interface CfnSnapshotUndo extends CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted, snapshotAttribute());
     }
 
-    /** What {@link #rollbackUpdate} does. With neither a replacement nor a snapshot the update changed nothing. */
+    /**
+     * What {@link #rollbackUpdate} does. With neither a replacement nor a snapshot the update changed nothing; with
+     * both it took over, in the place of a stub, what was there already.
+     */
     default boolean undoUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
+        ReplacementCleanup.rollback(resource, this::delete);
+        restoreSnapshot(resource);
         return true;
     }
 

@@ -20,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
@@ -99,6 +101,42 @@ class EcrRegistryCfnProvisionerTest {
         provisioner.rollbackUpdate(refused);
 
         assertEquals("ENHANCED", registry.registryScanningConfiguration(REGION).getScanType());
+    }
+
+    @Test
+    void aCreateThatIsRolledBackPutsBackWhatTheRegistryHad() {
+        provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
+        StackResource created = provisioned(SCANNING, "{\"ScanType\":\"BASIC\",\"Rules\":[]}");
+
+        provisioner.delete(created, REGION);
+        assertRegistry("ENHANCED", 0);
+        CfnRollback.commitCreate(created);
+        provisioner.delete(created, REGION);
+        assertRegistry("BASIC", 0);
+    }
+
+    @Test
+    void theLastResourceThatDeclaresTheSettingsIsTheOneThatResetsThem() {
+        StackResource former = provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
+        StackResource latter = provisioned(SCANNING, "{\"ScanType\":\"BASIC\",\"Rules\":[]}");
+        latter.setLogicalId("Latter");
+        List<StackResource> stack = List.of(former, latter);
+        stack.forEach(CfnRollback::commitCreate);
+
+        assertTrue(provisioner.isDeclaredElsewhere(former, REGION, stack));
+        former.setStatus("DELETE_COMPLETE");
+        assertFalse(provisioner.isDeclaredElsewhere(latter, REGION, stack));
+    }
+
+    @Test
+    void anUpdateOfAStubThatIsRolledBackPutsBackWhatTheRegistryHad() {
+        provisioned(SCANNING, "{\"ScanType\":\"ENHANCED\",\"Rules\":[]}");
+        StackResource stub =
+                ProvisionContexts.resource(SCANNING, "Thing-0123abcd", Map.of("Arn", "arn:aws:stub:::Thing"));
+
+        provisioner.rollbackUpdate(updated(stub, "{\"ScanType\":\"BASIC\",\"Rules\":[]}"));
+
+        assertRegistry("ENHANCED", 0);
     }
 
     @Test

@@ -208,9 +208,10 @@ not acted on, so are those that a stack makes: no image is replicated or scanned
 A registry has one scanning configuration and one replication configuration in each Region. As with AWS's resource
 handler, a stack that creates replication rules fails when the registry has some already, and an update fails when
 somebody removed them meanwhile. A scanning configuration takes the place of what the registry has. An update changes
-the setting in place, and one that is rolled back puts back what the registry had. A create that is rolled back is
-deleted, so a scanning configuration leaves the registry at `BASIC` with no rules then, whatever it had before. Another
-`PrincipalArn` replaces an exclusion, and a principal the registry excludes already fails the resource. AWS finds such a
+the setting in place. A create or an update that is rolled back puts back what the registry had. A scanning
+configuration under another logical ID stays: the last resource that declares it resets the registry. Replication rules
+under another logical ID fail the update, as the registry has some already. Another `PrincipalArn` replaces an
+exclusion, and a principal the registry excludes already fails the resource. AWS finds such a
 principal before it creates anything, in the validation of the stack; Floci finds it when the resource is created.
 
 ## Configuration
