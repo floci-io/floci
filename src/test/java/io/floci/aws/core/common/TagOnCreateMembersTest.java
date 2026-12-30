@@ -58,7 +58,6 @@ class TagOnCreateMembersTest {
     @Test
     void onlyAMeasuredCreateHasItsRequestTagsReadAsResourceTags() {
         assertTrue(TagOnCreateMembers.table().entries().get("iam:CreateRole").resourceTagsOnCreate());
-        assertTrue(TagOnCreateMembers.table().entries().get("secretsmanager:CreateSecret").resourceTagsOnCreate());
         assertFalse(TagOnCreateMembers.table().entries().get("iam:CreateUser").resourceTagsOnCreate());
     }
 

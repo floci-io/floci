@@ -347,13 +347,6 @@ MEASURED_RESOURCE_TAGS_ON_CREATE: dict[str, tuple[str, str]] = {
         "CloudTrail recorded tagged CreateRole calls succeeding where the caller's only iam:TagRole grant was "
         "conditioned on aws:ResourceTag. https://github.com/floci-io/floci/issues/12864",
     ),
-    "secretsmanager:CreateSecret": (
-        "secretsmanager:TagResource",
-        "A tagged CreateSecret succeeded for a caller whose only usable secretsmanager:TagResource grant was "
-        "conditioned on aws:ResourceTag. CloudTrail omits tags from CreateSecret records, so they were read from "
-        "the new secret, with no TagResource call recorded for it. "
-        "https://github.com/floci-io/floci/issues/12864",
-    ),
 }
 
 NO_TAGS = "no member of the request carries tags"
