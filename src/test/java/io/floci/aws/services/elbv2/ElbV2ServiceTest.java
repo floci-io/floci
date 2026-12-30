@@ -120,6 +120,34 @@ class ElbV2ServiceTest {
         verifyNoInteractions(healthChecker);
     }
 
+    @Test
+    void multiValueHeadersAttributeMustBeTrueOrFalse() {
+        String arn = createTargetGroup("multi-value-flag");
+        service.modifyTargetGroupAttributes(REGION, arn, Map.of("lambda.multi_value_headers.enabled", "true"));
+
+        assertRefused("ValidationError",
+                "The value of 'lambda.multi_value_headers.enabled' must be 'true' or 'false', but was 'yes'",
+                () -> service.modifyTargetGroupAttributes(REGION, arn,
+                        Map.of("lambda.multi_value_headers.enabled", "yes", "stickiness.enabled", "true")));
+
+        Map<String, String> attributes = service.describeTargetGroupAttributes(REGION, arn);
+        assertEquals("true", attributes.get("lambda.multi_value_headers.enabled"));
+        assertEquals("false", attributes.get("stickiness.enabled"));
+    }
+
+    @Test
+    void targetGroupAttributeUpdateLeavesTheMapAReaderHoldsUntouched() {
+        String arn = createTargetGroup("attribute-snapshot");
+        TargetGroup group = service.getTargetGroup(REGION, arn);
+        Map<String, String> held = group.getAttributes();
+        Map<String, String> before = Map.copyOf(held);
+
+        service.modifyTargetGroupAttributes(REGION, arn, Map.of("stickiness.enabled", "true"));
+
+        assertEquals(before, held);
+        assertEquals("true", group.getAttributes().get("stickiness.enabled"));
+    }
+
     @BeforeEach
     void setUp() {
         service = new ElbV2Service();
