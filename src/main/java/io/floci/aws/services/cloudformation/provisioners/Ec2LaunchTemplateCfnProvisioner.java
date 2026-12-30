@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -79,6 +80,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             JsonNode capacity = written.isObject() && !CloudFormationTemplateEngine.callsIntrinsic(written)
                     ? written.get("CapacityReservationSpecification") : null;
             data.setCapacityReservationSpecification(capacityReservationSpecification(capacity, ctx.engine()));
+            JsonNode interfaces = launchTemplateMember("NetworkInterfaces", written.get("NetworkInterfaces"), ctx.engine());
+            if (interfaces != null) {
+                for (JsonNode networkInterface : interfaces) {
+                    JsonNode converted = ApiShapeConverter.convert(networkInterface, ApiShapeConverter.OMIT_NULL_PROPERTIES);
+                    data.getNetworkInterfaces().add(MAPPER.treeToValue(converted, LaunchTemplateData.NetworkInterface.class));
+                }
+            }
             if (node.has("SecurityGroupIds")) {
                 List<String> securityGroupIds = new ArrayList<>();
                 for (JsonNode securityGroup : node.get("SecurityGroupIds")) {
@@ -183,14 +191,18 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
-    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
-            JsonNode raw, CloudFormationTemplateEngine engine) {
+    private static JsonNode launchTemplateMember(String name, JsonNode raw, CloudFormationTemplateEngine engine) {
         CfnPropertyTypes.Reader types = new CfnPropertyTypes.Reader(engine);
         String shape = CfnPropertyTypes.memberShape(
-                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"),
-                "CapacityReservationSpecification");
-        JsonNode block = types.read("LaunchTemplateData/CapacityReservationSpecification", raw, shape);
+                CfnPropertyTypes.propertyShape("AWS::EC2::LaunchTemplate", "LaunchTemplateData"), name);
+        JsonNode block = types.read("LaunchTemplateData/" + name, raw, shape);
         types.finish();
+        return block;
+    }
+
+    private LaunchTemplateData.CapacityReservationSpecification capacityReservationSpecification(
+            JsonNode raw, CloudFormationTemplateEngine engine) {
+        JsonNode block = launchTemplateMember("CapacityReservationSpecification", raw, engine);
         if (block == null || block.isEmpty()) {
             return null;
         }

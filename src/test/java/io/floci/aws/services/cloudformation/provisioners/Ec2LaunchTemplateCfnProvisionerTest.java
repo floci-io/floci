@@ -101,6 +101,20 @@ class Ec2LaunchTemplateCfnProvisionerTest {
     }
 
     @Test
+    void refusesMalformedInterfaceAddressBeforeCreatingTemplate() throws Exception {
+        JsonNode props = mapper.readTree("""
+                {"LaunchTemplateData":{"NetworkInterfaces":[{"DeviceIndex":0,"PrivateIpAddress":["10.0.1.50"]}]}}
+                """);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> provisioner.provision(resource("Template"), props, ctx()));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertEquals("Property [PrivateIpAddress] expected type: String, found: JSONArray", error.getMessage());
+
+        verify(ec2, never()).createLaunchTemplate(any(), any(), any(), any());
+    }
+
+    @Test
     void refusesMalformedCapacityReservationDeclarationBeforeCreatingTemplate() throws Exception {
         JsonNode props = mapper.readTree("""
                 {"LaunchTemplateName":"my-lt","LaunchTemplateData":{

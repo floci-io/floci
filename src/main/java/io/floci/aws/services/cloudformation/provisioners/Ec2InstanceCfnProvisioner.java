@@ -220,6 +220,15 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // As in RunInstances, supplying interfaces replaces the template's placement.
         LaunchTemplateData.NetworkInterface templatePrimary = suppliedInterfaces || ltData == null
                 ? null : ltData.primaryNetworkInterface();
+        Ec2LaunchTemplateInputs.validateInstancePrivateIp(privateIpAddress,
+                suppliedInterfaces || ltData != null && !ltData.getNetworkInterfaces().isEmpty());
+        String launchIp = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "PrivateIpAddress")
+                : templatePrimary.getPrivateIpAddress();
+        String networkInterfaceId = templatePrimary == null ? ctx.resolveOptionalWritten(primary, "NetworkInterfaceId")
+                : templatePrimary.getNetworkInterfaceId();
+        Boolean deleteOnTermination = templatePrimary == null ? ctx.resolveOptionalBoolean(primary, "DeleteOnTermination")
+                : templatePrimary.getDeleteOnTermination();
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, deleteOnTermination);
         if (subnetId == null) {
             subnetId = templatePrimary == null ? ctx.resolveOptional(primary, "SubnetId") : templatePrimary.getSubnetId();
         }
@@ -246,8 +255,8 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
-                associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
-                mappings, false, privateIpAddress);
+                associatePublicIp, networkInterfaceId, 0, null, metadataOptions, null, encodedUserData, false, null, null,
+                mappings, false, launchIp != null ? launchIp : privateIpAddress);
         Instance instance = reservation.getInstances().get(0);
         r.setPhysicalId(instance.getInstanceId());
         r.getAttributes().put("InstanceId", instance.getInstanceId());

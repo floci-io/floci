@@ -635,6 +635,15 @@ list-typed `Paths` holds a single entry; read it with `Fn::Select` as you would 
 Deleting the stack removes the resources in dependency order and finally the organization itself.
 Deleting a resource that is already gone is tolerated.
 
+## EC2 primary network interface
+
+When CloudFormation launches an `AWS::EC2::Instance`, it uses the interface at
+`DeviceIndex` 0. The instance's `NetworkInterfaces` replace the launch template's list.
+Set `PrivateIpAddress` on that interface to request an address in its subnet.
+To attach an existing interface, specify its `NetworkInterfaceId` instead.
+Stack deletion and rollback detach the existing interface and preserve its address.
+Floci reads these settings only when it launches an instance.
+
 ## EC2 instance block devices
 
 When CloudFormation launches an `AWS::EC2::Instance`, it passes `BlockDeviceMappings`

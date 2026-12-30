@@ -1084,10 +1084,7 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterCombination",
                     "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
         }
-        if (p.getFirst("PrivateIpAddress") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstancePrivateIp(p.getFirst("PrivateIpAddress"), anyInterfaces);
         if (launchTemplateData != null) {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
@@ -1151,11 +1148,7 @@ public class Ec2QueryHandler {
             }
         }
 
-        // AWS only allows DeleteOnTermination=true for a newly created interface.
-        if (Boolean.TRUE.equals(explicitDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, explicitDeleteOnTermination);
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
         if (shutdownBehavior == null && launchTemplateData != null) {

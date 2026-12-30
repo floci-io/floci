@@ -133,6 +133,21 @@ public final class Ec2LaunchTemplateInputs {
         return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
     }
 
+    public static void validateInstancePrivateIp(String instancePrivateIp, boolean anyInterfaces) {
+        if (instancePrivateIp != null && anyInterfaces) {
+            throw new AwsException("InvalidParameterCombination",
+                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
+        }
+    }
+
+    public static void validateInterfaceDeletion(String networkInterfaceId, Boolean deleteOnTermination) {
+        // AWS only allows DeleteOnTermination=true for a newly created interface.
+        if (Boolean.TRUE.equals(deleteOnTermination) && isSet(networkInterfaceId)) {
+            throw new AwsException("InvalidParameterCombination",
+                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
+        }
+    }
+
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
     static boolean suppliesInterfaces(MultivaluedMap<String, String> request) {
         return request.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));

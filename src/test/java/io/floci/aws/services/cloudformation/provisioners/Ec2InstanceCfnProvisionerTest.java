@@ -132,6 +132,32 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
+    void instancePrivateIpConflictsWithNetworkInterfaces() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","PrivateIpAddress":"10.0.1.50",
+                 "NetworkInterfaces":[{"DeviceIndex":"0","SubnetId":"subnet-1","PrivateIpAddress":"10.0.1.51"}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("Network interfaces and an instance-level private IP address may not be specified on the same request",
+                error.getMessage());
+    }
+
+    @Test
+    void launchCannotDeleteAnExistingInterfaceOnTermination() {
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("Server"), props("""
+                {"ImageId":"ami-1","NetworkInterfaces":[
+                  {"DeviceIndex":"0","NetworkInterfaceId":"eni-1","DeleteOnTermination":true}]}
+                """), ctx()));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("InvalidParameterCombination", error.getErrorCode());
+        assertEquals("You can specify true for DeleteOnTermination only when creating a new network interface.",
+                error.getMessage());
+    }
+
+    @Test
     void launchAppliesTheDeclaredPrivateIpAddress() throws Exception {
         Instance instance = new Instance();
         instance.setInstanceId("i-1");
@@ -1756,6 +1782,7 @@ class Ec2InstanceCfnProvisionerTest {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
         });
+        when(engine.resolvePropertyShape(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
