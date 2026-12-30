@@ -107,7 +107,7 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 
 `CreateQueue` and `SetQueueAttributes` check both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. If you omit the scope on a new queue, it defaults to `queue`. An invalid pair returns `InvalidAttributeValue` and no queue is created.
 
-For an existing FIFO queue, `CreateQueue` compares only the throughput settings you supply. If the queue has no stored settings, the defaults are `DeduplicationScope=queue` and `FifoThroughputLimit=perQueue`. A different value returns `QueueAlreadyExists` (`QueueNameExists` over JSON) and leaves the queue unchanged.
+For an existing FIFO queue, `CreateQueue` compares only the throughput settings you supply. Floci uses `DeduplicationScope=queue` and `FifoThroughputLimit=perQueue` for missing or empty stored values. An empty value in a retry also selects the default. A different value returns `QueueAlreadyExists` (`QueueNameExists` over JSON) and leaves the queue unchanged.
 
 You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
 

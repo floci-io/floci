@@ -1484,6 +1484,16 @@ class SqsServiceTest {
         Queue retry = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, defaultValue), "us-east-1");
         assertEquals(queue.getQueueUrl(), retry.getQueueUrl());
         assertEquals(original, retry.getAttributes());
+        assertEquals(queue.getQueueUrl(), SqsFifoQueues.create(sqsService, "orders.fifo",
+                Map.of(setting, ""), "us-east-1").getQueueUrl());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DeduplicationScope,queue", "FifoThroughputLimit,perQueue"})
+    void createQueueTreatsAnEmptyStoredFifoSettingAsTheDefault(String setting, String defaultValue) {
+        Queue queue = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, ""), "us-east-1");
+        Queue retry = SqsFifoQueues.create(sqsService, "orders.fifo", Map.of(setting, defaultValue), "us-east-1");
+        assertEquals(queue.getQueueUrl(), retry.getQueueUrl());
     }
 
     @Test
