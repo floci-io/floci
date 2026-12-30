@@ -39,11 +39,7 @@ class EcsStateResetServiceTest {
             assertEquals(List.of(taskArn), service.listTasks(CLUSTER, null, null, null, REGION));
             assertEquals(List.of(instanceArn), service.listContainerInstances(CLUSTER, null, REGION));
 
-            // Match the emulator reset: tear down containers, wipe stores and clear services.
-            service.stopManagedContainers();
-            storage.clearAll();
-            service.clear();
-            service.afterReset();
+            EcsServiceFixtures.reset(service, storage);
 
             assertEquals(clusterArn, service.createCluster(CLUSTER, REGION).getClusterArn());
             EcsService.DescribeTasksResult oldTask =
