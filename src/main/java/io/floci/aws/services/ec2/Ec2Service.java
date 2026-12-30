@@ -20229,6 +20229,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             return switch (filterName) {
                 case "instance-id" -> matchesValue(values, inst.getInstanceId());
                 case "instance-state-name" -> matchesValue(values, inst.getState().getName());
+                case "network-interface.attachment.status" -> inst.getNetworkInterfaces() != null
+                        && !inst.getNetworkInterfaces().isEmpty()
+                        && matchesValue(values, InstanceNetworkInterface.ATTACHMENT_STATUS);
                 case "operator.managed" -> matchesValue(values,
                         String.valueOf(inst.getOperator() != null && inst.getOperator().isManaged()));
                 case "operator.principal" -> inst.getOperator() != null
