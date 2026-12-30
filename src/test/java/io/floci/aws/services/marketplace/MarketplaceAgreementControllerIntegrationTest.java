@@ -36,7 +36,7 @@ class MarketplaceAgreementControllerIntegrationTest {
         rpc("GetAgreementRequest", request).statusCode(200)
                 .body("status", equalTo("DRAFT"))
                 .body("intent", equalTo("NEW"))
-                .body("chargeSummary.currencyCode", equalTo("USD"))
+                .body("$", not(hasKey("chargeSummary")))
                 .body("$", not(hasKey("requestedTerms")));
         rpc("ListAgreementRequests", "{\"status\":\"DRAFT\"}").statusCode(200)
                 .body("items.agreementRequestId", hasItem(requestId));
@@ -76,7 +76,7 @@ class MarketplaceAgreementControllerIntegrationTest {
                 """
                 {"intent":"NEW","agreementProposalIdentifier":"ap-Cancel123","requestedTerms":[{"id":"term-2"}],
                  "acceptorContact":{"firstName":"Ada","lastName":"Lee","emailAddress":"ada@example.com",
-                                    "companyName":"Example","countryCode":"US"}}
+                                    "companyName":"Example","countryCode":"US","extra":"ignored"}}
                 """)
                 .statusCode(200)
                 .extract().path("agreementRequestId");
@@ -86,7 +86,8 @@ class MarketplaceAgreementControllerIntegrationTest {
                 .extract().path("agreementId");
         String agreement = "{\"agreementId\":\"" + agreementId + "\"}";
         rpc("GetAgreementContacts", agreement).statusCode(200)
-                .body("acceptorContact.emailAddress", equalTo("ada@example.com"));
+                .body("acceptorContact.emailAddress", equalTo("ada@example.com"))
+                .body("acceptorContact", not(hasKey("extra")));
         rpc("DescribeAgreement", agreement).statusCode(200).body("$", not(hasKey("acceptorContact")));
         String cancellationId = rpc("SendAgreementCancellationRequest",
                 "{\"agreementId\":\"" + agreementId + "\",\"reasonCode\":\"OTHER\"}")

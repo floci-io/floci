@@ -119,7 +119,9 @@ The API is served in the regions AWS publishes an endpoint for: `us-east-1`, `us
 
 ### Known deviations
 
-- `GetAgreementRequestTerms` returns configured terms by type. For terms with only an ID, Floci returns the stored ID because it cannot infer the term type.
+- New agreement requests start in `DRAFT`. Floci does not run approval workflows. Cancellation requires a stored request in `PENDING_APPROVAL` or in `APPROVED` without a resulting agreement.
+- `GetAgreementRequestTerms` resolves term IDs from the offer or the supplied configuration. If neither identifies the type, Floci keeps the original term ID, which SDKs may treat as an unknown union member.
+- Floci quotes new requests with fixed or configured upfront prices in one currency. It omits `chargeSummary` for incomplete or unsupported pricing, including usage-based charges and amendments.
 - Accepted agreements use a local 365-day duration instead of deriving the end time from requested terms.
 - `PartyType` is validated for AWS-compatible values but does not otherwise change which locally stored agreements match.
 
