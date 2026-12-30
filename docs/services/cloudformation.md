@@ -1484,6 +1484,11 @@ logical ID in its processed template, whatever the stage is named.
 
 An update that changes the `StageName` of an `AWS::ApiGatewayV2::Stage`, declared or generated, creates
 the new stage and deletes the old one once the update commits. A name the API already has fails the update.
+So does a new `ApiId` under the same name.
+
+A new stage whose `StageName` resolves to `AWS::NoValue` fails, on an HTTP API as well: SAM passes an
+intrinsic on without reading it, and `AWS::ApiGatewayV2::Stage` requires the name. Use `$default` instead
+of `AWS::NoValue` in the condition.
 
 ## Explicit SAM REST API authentication
 

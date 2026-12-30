@@ -1259,6 +1259,7 @@ public class ApiGatewayV2CfnProvisioner implements CfnResourceProvisioner {
         if (ctx.isUpdate() && !replaces) {
             apiGatewayV2Service.updateStage(region, apiId, r.getPhysicalId(), req);
         } else {
+            CfnPropertyTypes.requireText("StageName", stageName);
             if (replaces) {
                 requireStageNameFree(region, apiId, stageName);
             }

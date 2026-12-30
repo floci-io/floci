@@ -1166,6 +1166,17 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void aNewStageWhoseNameResolvesToNoValueIsRefused() throws Exception {
+        StackResource stage = provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage", mapper.readTree("""
+                {"ApiId": "api-123", "StageName": {"Fn::If": ["Named", "prod", {"Ref": "AWS::NoValue"}]}}
+                """), engine(Map.of("Named", false)), REGION, "000000000000", "test-stack");
+
+        assertEquals("CREATE_FAILED", stage.getStatus());
+        assertEquals("Model validation failed (#: required key [StageName] not found)", stage.getStatusReason());
+        verify(apiGatewayV2Service, never()).createStage(any(), any(), any());
+    }
+
+    @Test
     void renamingAStageCreatesTheNewOneAndDeletesTheOldOneOnceTheUpdateCommits() throws Exception {
         when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
 
