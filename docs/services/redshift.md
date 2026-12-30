@@ -515,6 +515,22 @@ The proxy rewrites Redshift's conditional expressions into PostgreSQL's `COALESC
 
 Calls inside `CREATE PROCEDURE`, `CREATE FUNCTION`, and `DO` dollar-quoted SQL/PL/pgSQL bodies are rewritten recursively. With more than one search value, `DECODE` becomes a `CASE` over `floci_internal.decode_index(ARRAY[expr, search, ...])`, which evaluates `expr` once. Only the selected result is evaluated, but every search value is. Calls nested more than 100 levels deep are not rewritten.
 
+## SELECT TOP
+
+The proxy rewrites `SELECT TOP n` into a `LIMIT n` at the end of the same query, after its `ORDER BY`:
+
+```sql
+SELECT TOP 10 salesid, qty FROM sales ORDER BY qty DESC;
+SELECT TOP 3 DISTINCT sellerid FROM sales ORDER BY sellerid;
+```
+
+Each `TOP` limits only its own query, so it works in a subquery, a common table expression, one branch of a `UNION`,
+`INTERSECT` or `EXCEPT`, `CREATE TABLE AS`, `INSERT INTO ... SELECT`, a cursor, and the body of a procedure or function.
+`n` is an integer literal and comes before `DISTINCT` or `ALL`. As on Redshift, a query with both `TOP` and `LIMIT`
+fails: here it is a PostgreSQL syntax error (SQLSTATE `42601`).
+
+The proxy does not read the query of an `UNLOAD` or a string that a procedure runs with `EXECUTE`, so `TOP` fails there.
+
 ## Aggregate and window functions
 
 These Redshift functions work as an aggregate or with an `OVER` clause, except where noted:

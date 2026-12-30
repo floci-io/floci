@@ -26,6 +26,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -715,6 +716,66 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
             service.modifyClusterSnapshotSchedule(sharedClusterId, null, true);
             service.deleteSnapshotSchedule(scheduleId);
         }
+    }
+
+    @Test
+    void supportsSelectTopInSimpleAndExtendedQuery() throws Exception {
+        for (String url : List.of(simpleQueryJdbcUrl(sharedCluster), namedPreparedJdbcUrl(sharedCluster))) {
+            try (Connection c = waitForConnection(url, "admin", "Secret123"); Statement s = c.createStatement()) {
+                s.execute("CREATE TEMP TABLE top_src (n INT, g INT)");
+                s.execute("INSERT INTO top_src VALUES (1, 1), (2, 1), (3, 2), (4, 2), (5, 3)");
+
+                assertEquals("5,4", topRows(s, "SELECT TOP 2 n FROM top_src ORDER BY n DESC"));
+                assertEquals("1,2", topRows(s, "SELECT TOP 2 DISTINCT g FROM top_src ORDER BY g"));
+                assertEquals("2,1", topRows(s,
+                        "SELECT n FROM (SELECT TOP 2 n FROM top_src ORDER BY n) s ORDER BY n DESC"));
+                assertEquals("3", topRows(s,
+                        "WITH c AS (SELECT TOP 3 n FROM top_src ORDER BY n) SELECT TOP 1 n FROM c ORDER BY n DESC"));
+                assertEquals("1,2,3", topRows(s, "SELECT count(*) FROM (SELECT TOP 1 n FROM top_src) a"
+                        + " UNION ALL SELECT TOP 2 g + 1 FROM (SELECT DISTINCT g FROM top_src WHERE g < 3) b ORDER BY 1"));
+
+                s.execute("CREATE TEMP TABLE top_ctas AS SELECT TOP 2 n FROM top_src ORDER BY n DESC");
+                s.execute("INSERT INTO top_ctas SELECT TOP 1 n FROM top_src ORDER BY n");
+                assertEquals("1,4,5", topRows(s, "SELECT n FROM top_ctas ORDER BY n"));
+
+                s.execute("""
+                        CREATE OR REPLACE PROCEDURE top_proc() AS $$
+                        DECLARE r RECORD;
+                        BEGIN
+                          FOR r IN SELECT TOP 2 n FROM top_src ORDER BY n LOOP
+                            INSERT INTO top_ctas VALUES (r.n + 100);
+                          END LOOP;
+                        END;
+                        $$ LANGUAGE plpgsql""");
+                s.execute("CALL top_proc()");
+                assertEquals("101,102", topRows(s, "SELECT n FROM top_ctas WHERE n > 100 ORDER BY n"));
+                s.execute("DROP PROCEDURE top_proc()");
+
+                try (PreparedStatement p = c.prepareStatement(
+                        "SELECT TOP 1 n FROM top_src WHERE n > ? ORDER BY n")) {
+                    p.setInt(1, 2);
+                    try (ResultSet rs = p.executeQuery()) {
+                        assertTrue(rs.next());
+                        assertEquals(3, rs.getInt(1));
+                        assertFalse(rs.next());
+                    }
+                }
+
+                SQLException both = assertThrows(SQLException.class,
+                        () -> s.executeQuery("SELECT TOP 2 n FROM top_src LIMIT 3"));
+                assertEquals("42601", both.getSQLState());
+            }
+        }
+    }
+
+    private static String topRows(Statement statement, String sql) throws SQLException {
+        List<String> rows = new ArrayList<>();
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            while (rs.next()) {
+                rows.add(rs.getString(1));
+            }
+        }
+        return String.join(",", rows);
     }
 
     @Test
