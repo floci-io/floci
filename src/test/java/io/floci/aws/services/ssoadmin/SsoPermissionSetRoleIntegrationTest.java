@@ -7,6 +7,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.identitystore.IdentityStoreService;
 import io.floci.aws.services.ssoadmin.model.PermissionSetProvisioning;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
 import io.floci.aws.services.ssooidc.SsoOidcService;
 import io.floci.aws.services.ssooidc.model.DeviceAuthorization;
 import io.floci.aws.services.ssooidc.model.RegisteredClient;
@@ -412,6 +413,38 @@ class SsoPermissionSetRoleIntegrationTest {
             assertTrue(sts.getCallerIdentity().arn().contains(role.roleName()));
         }
         assertEquals(role.roleId(), provisionedRole(target, name).roleId());
+    }
+
+    /**
+     * Startup marks the legacy roles of an instance held by an account other than the default one: the provisioning
+     * and the instance are read in the account that stores them, as the account's own requests read them.
+     */
+    @Test
+    void aLegacyRoleProvisionedFromAnotherAccountsInstanceIsMarked() {
+        String id = (suffix() + suffix()).replace("-", "0");
+        String roleName = "AWSReservedSSO_Other_" + id;
+        IamRole role = RequestScopes.callAs(TARGET, Region.US_EAST_1.id(), () -> iamService.createRole(roleName,
+                ROLE_PATH, "{\"Version\":\"2012-10-17\",\"Statement\":[]}", null, 0, null));
+        cleanup.register(() -> RequestScopes.runAs(TARGET, Region.US_EAST_1.id(),
+                () -> iamService.deleteIdentityCenterRole(roleName)));
+        AccountAwareStorageBackend<SsoInstance> instances = storageFactory.create("ssoadmin", "ssoadmin-instances.json",
+                new TypeReference<Map<String, SsoInstance>>() {});
+        AccountAwareStorageBackend<PermissionSetProvisioning> provisionings = storageFactory.create("ssoadmin",
+                "ssoadmin-permission-set-provisionings.json",
+                new TypeReference<Map<String, PermissionSetProvisioning>>() {});
+        String instanceArn = "arn:aws:sso:::instance/ssoins-" + id;
+        String permissionSetArn = "arn:aws:sso:::permissionSet/ssoins-" + id + "/ps-" + id;
+        String key = permissionSetArn + "::" + TARGET;
+        AccountAwareStorageBackend.putInAccount(instances, OTHER, OTHER, new SsoInstance(instanceArn, "d-" + id,
+                "other", OTHER, "us-east-1", System.currentTimeMillis(), "ACTIVE", null, true, null));
+        cleanup.register(() -> AccountAwareStorageBackend.deleteInAccount(instances, OTHER, OTHER));
+        AccountAwareStorageBackend.putInAccount(provisionings, OTHER, key, new PermissionSetProvisioning(
+                permissionSetArn, TARGET, "LATEST_PERMISSION_SET_PROVISIONED", role.getArn()));
+        cleanup.register(() -> AccountAwareStorageBackend.deleteInAccount(provisionings, OTHER, key));
+
+        admin.markLegacyProvisionedRoles();
+
+        assertTrue(iamService.findRole(TARGET, roleName).orElseThrow().isIdentityCenterRole());
     }
 
     private Response portalCredentials(String userId, String roleName) {
