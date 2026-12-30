@@ -30,17 +30,22 @@ Floci emulates AWS Marketplace APIs under the shared `aws-marketplace` SigV4 sig
 | `CancelAgreement` | Cancels an agreement |
 | `CancelAgreementCancellationRequest` | Cancels an agreement cancellation request |
 | `CancelAgreementPaymentRequest` | Cancels an agreement payment request |
+| `CancelAgreementRequest` | Cancels a request pending approval or approved without a resulting agreement |
 | `CreateAgreementRequest` | Creates an agreement request |
 | `DescribeAgreement` | Describes an agreement |
 | `GetAgreementCancellationRequest` | Gets an agreement cancellation request |
+| `GetAgreementContacts` | Gets the acceptor contact for an active agreement when available |
 | `GetAgreementEntitlements` | Gets entitlements for an agreement |
 | `GetAgreementPaymentRequest` | Gets an agreement payment request |
+| `GetAgreementRequest` | Gets request details, status, and charges |
+| `GetAgreementRequestTerms` | Lists the terms proposed in a request |
 | `GetAgreementTerms` | Gets accepted agreement terms |
 | `GetBillingAdjustmentRequest` | Gets a billing adjustment request |
 | `ListAgreementCancellationRequests` | Lists agreement cancellation requests |
 | `ListAgreementCharges` | Lists agreement charges |
 | `ListAgreementInvoiceLineItems` | Lists agreement invoice line items |
 | `ListAgreementPaymentRequests` | Lists agreement payment requests |
+| `ListAgreementRequests` | Lists agreement requests by catalog, status, or resource ID |
 | `ListBillingAdjustmentRequests` | Lists billing adjustment requests |
 | `RejectAgreementCancellationRequest` | Rejects an agreement cancellation request |
 | `RejectAgreementPaymentRequest` | Rejects an agreement payment request |
@@ -114,6 +119,7 @@ The API is served in the regions AWS publishes an endpoint for: `us-east-1`, `us
 
 ### Known deviations
 
+- `GetAgreementRequestTerms` returns configured terms by type. For terms with only an ID, Floci returns the stored ID because it cannot infer the term type.
 - Accepted agreements use a local 365-day duration instead of deriving the end time from requested terms.
 - `PartyType` is validated for AWS-compatible values but does not otherwise change which locally stored agreements match.
 

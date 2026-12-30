@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -14,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class MarketplaceAgreementServiceTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<JsonNode> agreements;
+    private AccountAwareStorageBackend<JsonNode> requests;
     private AccountAwareStorageBackend<JsonNode> cancellations;
     private AccountAwareStorageBackend<JsonNode> payments;
     private AccountAwareStorageBackend<JsonNode> billing;
@@ -23,6 +25,7 @@ class MarketplaceAgreementServiceTest {
     @BeforeEach
     void setUp() {
         agreements = AccountAwareStorageBackend.inMemory("000000000000");
+        requests = AccountAwareStorageBackend.inMemory("000000000000");
         cancellations = AccountAwareStorageBackend.inMemory("000000000000");
         payments = AccountAwareStorageBackend.inMemory("000000000000");
         billing = AccountAwareStorageBackend.inMemory("000000000000");
@@ -30,12 +33,106 @@ class MarketplaceAgreementServiceTest {
         service = new MarketplaceAgreementService(
                 mapper,
                 agreements,
-                AccountAwareStorageBackend.inMemory("000000000000"),
+                requests,
                 cancellations,
                 payments,
                 billing,
                 catalog,
                 null);
+    }
+
+    private JsonNode call(String action, JsonNode request) {
+        return service.handle(action, request, "us-east-1");
+    }
+
+    private ObjectNode requestId(String id) {
+        return mapper.createObjectNode().put("agreementRequestId", id);
+    }
+
+    private ObjectNode amendment() {
+        ObjectNode request = mapper.createObjectNode().put("intent", "AMEND").put("sourceAgreementIdentifier", "agr-1");
+        request.putArray("requestedTerms").addObject().put("id", "term-1");
+        return request;
+    }
+
+    @Test
+    void listsLegacyRequestsAsDraftsBeforePaging() {
+        requests.put("old", requestId("old").put("status", "PENDING").put("createdAt", 1));
+        requests.put("new", requestId("new").put("status", "DRAFT").put("createdAt", 2));
+        ObjectNode query = mapper.createObjectNode().put("catalog", "AWSMarketplace").put("status", "DRAFT");
+        JsonNode first = call("ListAgreementRequests", query.put("maxResults", 1));
+        assertEquals("new", first.at("/items/0/agreementRequestId").asString());
+        JsonNode second = call("ListAgreementRequests", query.set("nextToken", first.get("nextToken")));
+        assertEquals("old", second.at("/items/0/agreementRequestId").asString());
+        assertEquals("DRAFT", call("GetAgreementRequest", requestId("old")).get("status").asString());
+    }
+
+    @Test
+    void pagesRequestTermsWithAMinimumPageSizeOfTen() {
+        requests.put("ar-1", mapper.readTree("{\"requestedTerms\":[1,2,3,4,5,6,7,8,9,10,11]}"));
+        JsonNode first = call("GetAgreementRequestTerms", requestId("ar-1").put("maxResults", 10));
+        assertEquals(10, first.get("terms").size());
+        JsonNode last = call("GetAgreementRequestTerms", requestId("ar-1").set("nextToken", first.get("nextToken")));
+        assertEquals(11, last.at("/terms/0").intValue());
+        for (JsonNode size : mapper.readTree("[9,51,\"15\",false]")) {
+            ObjectNode invalid = requestId("ar-1").set("maxResults", size);
+            AwsException error = assertThrows(AwsException.class, () -> call("GetAgreementRequestTerms", invalid));
+            assertEquals("maxResults must be between 10 and 50.", error.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsInvalidAgreementRequestFilters() {
+        for (JsonNode filter : mapper.readTree("""
+                [{"resourceId":""}, {"resourceId":123}, {"resourceId":"?","catalog":"Other"},
+                 {"catalog":""}, {"status":"PENDING"}, {"status":""}]
+                """)) {
+            AwsException error = assertThrows(AwsException.class, () -> call("ListAgreementRequests", filter));
+            assertEquals("ValidationException", error.getErrorCode());
+        }
+    }
+
+    @Test
+    void amendmentUsesSourceProposalForDetailsAndResourceFilter() {
+        agreements.put("agr-1", mapper.readTree("""
+                {"proposalSummary":{"offerId":"offer-1","resources":[{"id":"prod-1"}]}}
+                """));
+        JsonNode created = call("CreateAgreementRequest", amendment());
+        JsonNode details = call("GetAgreementRequest", created);
+        assertEquals("offer-1", details.at("/proposalSummary/offerId").asString());
+        JsonNode listed = call("ListAgreementRequests", mapper.createObjectNode().put("resourceId", "prod-1"));
+        assertEquals(created.get("agreementRequestId"), listed.at("/items/0/agreementRequestId"));
+    }
+
+    @Test
+    void rejectsInvalidContactsAndContactsOnAmendments() {
+        agreements.put("agr-1", mapper.createObjectNode());
+        ObjectNode contact = (ObjectNode) mapper.readTree("""
+                {"firstName":"Ada","lastName":"Lee","emailAddress":"ada@example.com","companyName":"Example","countryCode":"US"}
+                """);
+        assertThrows(AwsException.class, () -> call("CreateAgreementRequest", amendment().set("acceptorContact", contact)));
+        ObjectNode request = (ObjectNode) mapper.readTree("""
+                {"intent":"NEW","agreementProposalIdentifier":"ap-Example123","requestedTerms":[{"id":"term-1"}]}
+                """);
+        JsonNode[] invalidContacts = {mapper.readTree("1"), mapper.createObjectNode(), contact.put("countryCode", "usa")};
+        for (JsonNode invalid : invalidContacts) {
+            assertThrows(AwsException.class, () -> call("CreateAgreementRequest", request.set("acceptorContact", invalid)));
+        }
+    }
+
+    @Test
+    void cancelsOnlyPendingApprovalOrUnusedApprovedRequests() {
+        ObjectNode id = requestId("ar-1");
+        for (String status : new String[] {"PENDING_APPROVAL", "APPROVED"}) {
+            requests.put("ar-1", requestId("ar-1").put("status", status));
+            call("CancelAgreementRequest", id);
+            assertEquals("CANCELLED", call("GetAgreementRequest", id).get("status").asString());
+            assertThrows(AwsException.class, () -> call("CancelAgreementRequest", id));
+            assertThrows(AwsException.class, () -> call("AcceptAgreementRequest", id));
+        }
+        requests.put("ar-1", requestId("ar-1").put("status", "APPROVED").put("agreementId", "agr-1"));
+        AwsException error = assertThrows(AwsException.class, () -> call("CancelAgreementRequest", id));
+        assertEquals("ConflictException", error.getErrorCode());
     }
 
     @Test
@@ -47,6 +144,10 @@ class MarketplaceAgreementServiceTest {
         String requestId = service.handle("CreateAgreementRequest", mapper.readTree("""
                 {"intent":"NEW","agreementProposalIdentifier":"ap-Example123","requestedTerms":[{"id":"term-1"}]}
                 """), "us-east-1").path("agreementRequestId").asString();
+        JsonNode listed = call("ListAgreementRequests", mapper.createObjectNode().put("resourceId", "prod-1"));
+        assertEquals(requestId, listed.at("/items/0/agreementRequestId").asString());
+        JsonNode other = call("ListAgreementRequests", mapper.createObjectNode().put("resourceId", "other"));
+        assertEquals(0, other.get("items").size());
         String agreementId = service.handle("AcceptAgreementRequest",
                 mapper.readTree("{\"agreementRequestId\":\"" + requestId + "\"}"), "us-east-1")
                 .path("agreementId").asString();
