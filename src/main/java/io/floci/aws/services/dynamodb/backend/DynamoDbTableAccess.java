@@ -133,5 +133,10 @@ public interface DynamoDbTableAccess {
     TableDefinition applyReplicaUpdates(Scope scope, String tableName, List<String> addRegions,
                                         List<String> removeRegions);
 
+    TableDefinition setDisassociationProtection(Scope scope, String tableName, boolean enabled);
+
+    /** Makes the table of the scope's Region a regional one that keeps its items. */
+    TableDefinition disassociateReplica(Scope scope, String tableName);
+
     List<ExplorerResource> resources(String accountId);
 }
