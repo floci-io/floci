@@ -243,6 +243,63 @@ class RedshiftDataSessionServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void serverlessSessionAcceptsBothNamesAndArnsWithoutChangingItsTarget(boolean startWithArn) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            String arn = "arn:aws:redshift-serverless:us-east-1:000000000000:workgroup/12345678-1234-1234-1234-123456789012";
+            String name = "analytics";
+            RedshiftDataResourceResolver.DatabaseTarget target = new RedshiftDataResourceResolver.DatabaseTarget(
+                    arn, "localhost", 5439, "dev", "admin", "password", null, null, "admin", name);
+            doReturn(target).when(fixture.resolver).resolve(any(), any(), any());
+            ObjectNode create = fixture.mapper.createObjectNode().put("Database", "dev")
+                    .put("WorkgroupName", startWithArn ? arn : name)
+                    .put("Sql", "CREATE LOCAL TEMPORARY TABLE staging(id integer)")
+                    .put("WaitTimeSeconds", 5).put("SessionKeepAliveSeconds", 60);
+            String session = fixture.service.executeStatement(create, "us-east-1").path("SessionId").asString();
+
+            // A different spelling of the same workgroup must retain the existing connection and its local state.
+            ObjectNode batch = fixture.reuse(session, "unused").put("WorkgroupName", startWithArn ? name : arn);
+            batch.remove("Sql");
+            batch.putArray("Sqls").add("INSERT INTO staging VALUES (42)");
+            ObjectNode inserted = fixture.service.batchExecuteStatement(batch, "us-east-1");
+            assertEquals(session, inserted.path("SessionId").asString());
+
+            for (String mismatched : List.of("another-workgroup",
+                    arn.replace("000000000000", "111111111111"),
+                    arn.replace("us-east-1", "us-west-2"),
+                    arn.replace("12345678-1234-1234-1234-123456789012", "87654321-1234-1234-1234-123456789012"))) {
+                AwsException error = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
+                        fixture.reuse(session, "INSERT INTO staging VALUES (99)").put("WorkgroupName", mismatched),
+                        "us-east-1"));
+                assertEquals("ValidationException", error.getErrorCode());
+            }
+            AwsException wrongDatabase = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
+                    fixture.reuse(session, "INSERT INTO staging VALUES (99)").put("WorkgroupName", name)
+                            .put("Database", "other"), "us-east-1"));
+            assertEquals("ValidationException", wrongDatabase.getErrorCode());
+            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT id FROM staging")
+                    .put("WorkgroupName", startWithArn ? name : arn), "us-east-1");
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
+            assertEquals(1, result.path("TotalNumRows").asInt());
+            assertEquals(42, result.path("Records").get(0).get(0).path("longValue").asInt());
+            verify(fixture.resolver).resolve(any(), any(), any());
+            verify(fixture.factory).open(target);
+        }
+    }
+
+    @Test
+    void provisionedSessionRejectsClusterArnAsWorkgroup() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            String session = fixture.service.executeStatement(fixture.request("SELECT 1")
+                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
+            AwsException error = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
+                    fixture.reuse(session, "SELECT 2").put("WorkgroupName",
+                            "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse"), "us-east-1"));
+            assertEquals("ValidationException", error.getErrorCode());
+        }
+    }
+
     @Test
     void mismatchedTargetsAndResetSessionsAreRejected() throws Exception {
         try (Fixture fixture = new Fixture()) {
