@@ -38,7 +38,7 @@ final class CopyRecordReader {
         delimiter = separator.getBytes(StandardCharsets.UTF_8)[0] & 0xff;
     }
 
-    /** Skip file headers without retaining CSV bytes; non-CSV input keeps its line-based semantics. */
+    /** Skip file headers with only bounded CSV diagnostics; non-CSV input keeps its line-based semantics. */
     void skipHeaders(int count) throws IOException {
         if (!csv) {
             S3CopySimulator.skipLines(input, count);
@@ -61,7 +61,7 @@ final class CopyRecordReader {
     }
 
     private byte[] readRecord(IntConsumer memoryTracker, boolean discardHeader) throws IOException {
-        ByteArrayOutputStream record = discardHeader ? null : new ByteArrayOutputStream();
+        ByteArrayOutputStream record = new ByteArrayOutputStream();
         recordLine = nextLine;
         int quote = 0;
         int depth = 0;
@@ -77,7 +77,7 @@ final class CopyRecordReader {
                 continue;
             }
             seen = true;
-            append(record, value, memoryTracker);
+            append(record, value, memoryTracker, discardHeader);
             if (json) {
                 if (jsonLines && value == '\n') {
                     return record.toByteArray();
@@ -108,7 +108,7 @@ final class CopyRecordReader {
             if (!csv && value == '\\') {
                 int escaped = input.read();
                 if (escaped != -1) {
-                    append(record, escaped, memoryTracker);
+                    append(record, escaped, memoryTracker, discardHeader);
                 }
                 fieldStart = false;
                 continue;
@@ -117,7 +117,7 @@ final class CopyRecordReader {
                 if (value == quote) {
                     int following = input.read();
                     if (csv && following == quote) {
-                        append(record, following, memoryTracker);
+                        append(record, following, memoryTracker, discardHeader);
                     } else {
                         if (csv || following == -1 || following == delimiter || following == '\n' || following == '\r') {
                             quote = 0;
@@ -135,7 +135,7 @@ final class CopyRecordReader {
                 if (value == '\r') {
                     int following = input.read();
                     if (following == '\n') {
-                        append(record, following, memoryTracker);
+                        append(record, following, memoryTracker, discardHeader);
                     } else {
                         if (following != -1) {
                             input.unread(following);
@@ -154,7 +154,7 @@ final class CopyRecordReader {
             }
         }
         if (quote != 0) {
-            lastRecord = discardHeader ? new byte[0] : record.toByteArray();
+            lastRecord = record.toByteArray();
             throw new S3CopySimulator.S3TransferException("22P04", "COPY quoted field has no closing quote", null);
         }
         if (discardHeader) {
@@ -163,7 +163,7 @@ final class CopyRecordReader {
         if (record.size() == 0) {
             return null;
         }
-        append(record, '\n', memoryTracker);
+        append(record, '\n', memoryTracker, false);
         return record.toByteArray();
     }
 
@@ -182,8 +182,15 @@ final class CopyRecordReader {
         afterCarriageReturn = value == '\r';
     }
 
-    private void append(ByteArrayOutputStream record, int value, IntConsumer memoryTracker) {
-        if (record == null) {
+    private void append(ByteArrayOutputStream record, int value, IntConsumer memoryTracker, boolean discardHeader) {
+        if (discardHeader) {
+            // Match the diagnostic's byte limit without claiming transform heap. Keep one
+            // extra non-newline byte, if present, so trimming trailing CR/LF in CopyLoadError
+            // does not incorrectly strip an interior newline at the prefix boundary.
+            if (record.size() < CopyLoadError.RAW_LINE_BYTES
+                    || (record.size() == CopyLoadError.RAW_LINE_BYTES && value != '\r' && value != '\n')) {
+                record.write(value);
+            }
             if (value == '\n') {
                 nextLine++;
             }

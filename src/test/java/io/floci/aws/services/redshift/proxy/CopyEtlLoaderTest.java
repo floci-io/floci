@@ -121,6 +121,28 @@ class CopyEtlLoaderTest {
     }
 
     @Test
+    void malformedHeaderDiagnosticDoesNotRequireTransformPermitsOrRecordSizeLimit() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 1");
+        int permits = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.drainPermits();
+        long originalLimit = S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES;
+        S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES = 32;
+        try {
+            byte[] data = ("\"" + "a".repeat(1024 * 1024)).getBytes(StandardCharsets.UTF_8);
+            try (Cursor cursor = new Cursor(spec, data, null, null, null, null)) {
+                S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                        cursor::next);
+                assertEquals("22P04", error.sqlState());
+                assertEquals(1025, cursor.raw().length);
+                assertEquals(0, S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits());
+            }
+        } finally {
+            S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES = originalLimit;
+            S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.release(permits);
+        }
+    }
+
+    @Test
     void cursorDoesNotTreatBareCrAsAHeaderDelimiter() throws Exception {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 1");
@@ -133,7 +155,16 @@ class CopyEtlLoaderTest {
     @Test
     void malformedCsvHeadersAreRecordedInBulkAndTolerantLoads() throws Exception {
         for (String options : List.of("CSV IGNOREHEADER 2", "CSV IGNOREHEADER 2 MAXERROR 5")) {
-            runLoad(options, "first,header\n\"unterminated\nAlice\n", 0, 1, true, 1211, "", 2);
+            runLoad(options, "first,header\n\"unterminated\nAlice\n", 0, 1, true, 1200, "\"unterminated\nAlice", 2);
+        }
+    }
+
+    @Test
+    void malformedLongCsvHeaderKeepsBoundedDiagnostic() throws Exception {
+        String prefix = "\"" + "a".repeat(1022) + "\n";
+        String malformed = prefix + "b".repeat(1024 * 1024) + "\n";
+        for (String options : List.of("CSV IGNOREHEADER 1", "CSV IGNOREHEADER 1 MAXERROR 5")) {
+            runLoad(options, malformed, 0, 1, true, 1200, prefix, 1);
         }
     }
 
@@ -358,7 +389,7 @@ class CopyEtlLoaderTest {
             if (failure) {
                 S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
                         () -> CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-                assertEquals(code == 1211 ? "22P04" : "22P02", error.sqlState());
+                assertEquals((code == 1211 || code == 1200) ? "22P04" : "22P02", error.sqlState());
             } else {
                 assertEquals(expectedCount, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
             }
@@ -368,9 +399,9 @@ class CopyEtlLoaderTest {
             assertEquals(expectedErrors, errors.size());
             for (CopyLoadError error : errors) {
                 assertEquals("s3://bucket/data", error.filename());
-                assertEquals(code == 1211 ? "" : "id", error.column());
+                assertEquals((code == 1211 || code == 1200) ? "" : "id", error.column());
                 assertEquals(expectedRaw, error.rawLine());
-                assertEquals(code == 1211 ? "" : "bad", error.rawFieldValue());
+                assertEquals((code == 1211 || code == 1200) ? "" : "bad", error.rawFieldValue());
                 assertEquals(code, error.code());
                 assertEquals(42, error.context().sessionId());
                 assertEquals(99, error.context().tableId());
