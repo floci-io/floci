@@ -11748,12 +11748,14 @@
     "default": [
       {
         "key": "amr",
-        "claim": "amr"
+        "claim": "amr",
+        "session": true
       },
       {
         "key": "aud",
         "claim": "azp",
-        "otherwise": "aud"
+        "otherwise": "aud",
+        "session": true
       },
       {
         "key": "email",
@@ -11765,12 +11767,82 @@
       },
       {
         "key": "sub",
-        "claim": "sub"
+        "claim": "sub",
+        "session": true
       }
     ],
     "audience": [
       "azp",
       "aud"
+    ]
+  },
+  "sharedOidcProviders": {
+    "agent.buildkite.com": [
+      "agent.buildkite.com:sub"
+    ],
+    "api.pulumi.com/oidc": [
+      "api.pulumi.com/oidc:aud"
+    ],
+    "app.terraform.io": [
+      "app.terraform.io:sub"
+    ],
+    "cognito-identity.amazonaws.com": [
+      "cognito-identity.amazonaws.com:aud"
+    ],
+    "gitlab.com": [
+      "gitlab.com:sub"
+    ],
+    "oidc-configuration.audit-log.githubusercontent.com": [
+      "oidc-configuration.audit-log.githubusercontent.com:sub"
+    ],
+    "oidc.codefresh.io": [
+      "oidc.codefresh.io:sub"
+    ],
+    "oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu": [
+      "oidc.op1.openshiftapps.com/2c51blsaqa9gkjt0o9rt11mle8mmropu:sub"
+    ],
+    "oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb": [
+      "oidc.op1.openshiftapps.com/2f785sojlpb85i7402pk3qogugim5nfb:sub"
+    ],
+    "oidc.vercel.com": [
+      "oidc.vercel.com:aud"
+    ],
+    "proidc.upbound.io": [
+      "proidc.upbound.io:sub"
+    ],
+    "rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7": [
+      "rh-oidc.s3.us-east-1.amazonaws.com/22ejnvnnturfmt6km08idd0nt4hekbn7:sub"
+    ],
+    "rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr": [
+      "rh-oidc.s3.us-east-1.amazonaws.com/23e3sd27sju1hoou6ohfs68vbno607tr:sub"
+    ],
+    "rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg": [
+      "rh-oidc.s3.us-east-1.amazonaws.com/23ne21h005qjl3n33d8dui5dlrmv2tmg:sub"
+    ],
+    "rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26": [
+      "rh-oidc.s3.us-east-1.amazonaws.com/24jrf12m5dj7ljlfb4ta2frhrcoadm26:sub"
+    ],
+    "sandboxes.cloud": [
+      "sandboxes.cloud:aud"
+    ],
+    "scalr.io": [
+      "scalr.io:sub"
+    ],
+    "sts.windows.net/33e01921-4d64-4f8c-a055-5bdaffd5e33d": [
+      "sts:RoleSessionName"
+    ],
+    "studio.datachain.ai/api": [
+      "studio.datachain.ai/api:sub"
+    ],
+    "token.actions.githubusercontent.com": [
+      "token.actions.githubusercontent.com:sub",
+      "token.actions.githubusercontent.com:job_workflow_ref"
+    ],
+    "tokens.cloud.shisho.dev": [
+      "tokens.cloud.shisho.dev:sub"
+    ],
+    "vstoken.actions.githubusercontent.com": [
+      "vstoken.actions.githubusercontent.com:sub"
     ]
   },
   "webIdentitySession": {

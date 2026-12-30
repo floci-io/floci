@@ -11,6 +11,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2Ids;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.CallerArns;
 import io.floci.aws.services.ssm.session.SessionDocumentResolver.ResolvedDocument;
@@ -44,7 +45,7 @@ public class SsmSessionService implements Resettable {
     private static final int MAX_RESULTS = 200;
     private static final Duration HISTORY_RETENTION = Duration.ofDays(30);
     private static final String SESSION_PREFIX = "session/";
-    private static final Pattern EC2_TARGET = Pattern.compile("i-(?:[0-9a-f]{8}|[0-9a-f]{17})");
+    private static final Pattern EC2_TARGET = Ec2Ids.wellFormedId("i");
 
     private final AccountAwareStorageBackend<SsmSession> sessions;
     private final SsmMessageGateway gateway;
