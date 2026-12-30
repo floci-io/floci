@@ -564,7 +564,7 @@ public class SqsJsonHandler {
 
     private Response handleListMessageMoveTasks(JsonNode request, String region) {
         String sourceArn = JsonNodes.asText(request.path("SourceArn"), null);
-        int maxResults = JsonNodes.asInt(request.path("MaxResults"), 10);
+        int maxResults = JsonNodes.asInt(request.path("MaxResults"), SqsService.DEFAULT_LIST_MOVE_TASKS_RESULTS);
         List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode results = response.putArray("Results");
@@ -572,12 +572,16 @@ public class SqsJsonHandler {
         for (SqsService.MoveTask t : tasks) {
             if (count++ >= maxResults) break;
             ObjectNode node = results.addObject();
-            node.put("TaskHandle", t.taskHandle());
+            if (t.listedTaskHandle() != null) {
+                node.put("TaskHandle", t.listedTaskHandle());
+            }
             node.put("SourceArn", t.sourceArn());
             if (t.destinationArn() != null) {
                 node.put("DestinationArn", t.destinationArn());
             }
-            node.put("MaxNumberOfMessagesPerSecond", t.maxNumberOfMessagesPerSecond());
+            if (t.requestedRate() != null) {
+                node.put("MaxNumberOfMessagesPerSecond", t.requestedRate());
+            }
             node.put("Status", t.status());
             node.put("ApproximateNumberOfMessagesMoved", t.approximateNumberOfMessagesMoved());
             node.put("ApproximateNumberOfMessagesToMove", t.approximateNumberOfMessagesToMove());
