@@ -5,10 +5,14 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.InvalidArnException;
 import software.amazon.awssdk.services.sfn.model.StateMachineDoesNotExistException;
+import software.amazon.awssdk.services.sfn.model.StateMachineType;
+import software.amazon.awssdk.services.sfn.model.StateMachineTypeNotSupportedException;
 
 import java.util.UUID;
 
@@ -45,24 +49,43 @@ class StepFunctionsListExecutionsMissingMachineIntegrationTest {
         assertEquals("StateMachineDoesNotExist", refused.awsErrorDetails().errorCode());
     }
 
-    @Test
-    void listExecutionsRefusesAMalformedStateMachineArn() {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "not-an-arn"})
+    void listExecutionsRefusesAMalformedStateMachineArn(String arn) {
         InvalidArnException refused = assertThrows(InvalidArnException.class,
-                () -> sfn.listExecutions(request -> request.stateMachineArn("not-an-arn")));
+                () -> sfn.listExecutions(request -> request.stateMachineArn(arn)));
         assertEquals(400, refused.statusCode());
         assertEquals("InvalidArn", refused.awsErrorDetails().errorCode());
     }
 
     @Test
     void listExecutionsAnswersAnEmptyListForAStateMachineWithNoExecutions() {
-        String machine = sfn.createStateMachine(request -> request
-                .name("list-executions-" + UUID.randomUUID()).definition(DEFINITION).roleArn(ROLE))
-                .stateMachineArn();
+        String machine = createMachine(StateMachineType.STANDARD);
         try {
             assertEquals(0, sfn.listExecutions(request -> request.stateMachineArn(machine)).executions().size());
         } finally {
             sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
         }
+    }
+
+    @Test
+    void listExecutionsRefusesAnExpressStateMachine() {
+        String machine = createMachine(StateMachineType.EXPRESS);
+        try {
+            StateMachineTypeNotSupportedException refused = assertThrows(StateMachineTypeNotSupportedException.class,
+                    () -> sfn.listExecutions(request -> request.stateMachineArn(machine)));
+            assertEquals(400, refused.statusCode());
+            assertEquals("StateMachineTypeNotSupported", refused.awsErrorDetails().errorCode());
+            assertEquals("This operation is not supported by this type of state machine",
+                    refused.awsErrorDetails().errorMessage());
+        } finally {
+            sfn.deleteStateMachine(request -> request.stateMachineArn(machine));
+        }
+    }
+
+    private String createMachine(StateMachineType type) {
+        return sfn.createStateMachine(request -> request.name("list-executions-" + UUID.randomUUID())
+                .definition(DEFINITION).roleArn(ROLE).type(type)).stateMachineArn();
     }
 
     @Test

@@ -1357,7 +1357,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
     private void requireStateMachineForListing(String stateMachineArn) {
         try {
-            describeStateMachine(stateMachineArn);
+            StateMachine machine = describeStateMachine(stateMachineArn);
+            if ("EXPRESS".equals(machine.getType())) {
+                throw new AwsException("StateMachineTypeNotSupported",
+                        "This operation is not supported by this type of state machine", 400);
+            }
         } catch (AwsException e) {
             if ("InvalidName".equals(e.getErrorCode())) {
                 throw new AwsException("InvalidArn", "Invalid Arn: '" + stateMachineArn + "'", 400);
