@@ -7,6 +7,7 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
+import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.floci.aws.services.apigatewayv2.model.VpcLink;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayV2CfnProvisioner;
@@ -1164,6 +1165,60 @@ class ApiGatewayV2CfnProvisionerTest {
         assertNull(request.get("stageName"));
     }
 
+    @Test
+    void renamingAStageCreatesTheNewOneAndDeletesTheOldOneOnceTheUpdateCommits() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
+
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
+
+        assertEquals("live", stage.getPhysicalId());
+        verify(apiGatewayV2Service).createStage(eq(REGION), eq(API_ID), anyMap());
+        verify(apiGatewayV2Service, never()).updateStage(any(), any(), any(), any());
+        verify(apiGatewayV2Service, never()).deleteStage(any(), any(), any());
+
+        assertTrue(provisioner.completeUpdate(stage).complete());
+        verify(apiGatewayV2Service).deleteStage(REGION, API_ID, "prod");
+        verify(apiGatewayV2Service, never()).deleteStage(REGION, API_ID, "live");
+    }
+
+    @Test
+    void movingAndRenamingAStageDeletesTheOldOneOnTheApiItWasOn() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
+
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-old\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
+
+        assertTrue(provisioner.completeUpdate(stage).complete());
+        verify(apiGatewayV2Service).deleteStage(REGION, "api-old", "prod");
+    }
+
+    @Test
+    void rollingBackAStageRenameDeletesTheNewStageAndKeepsTheOldOne() throws Exception {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenThrow(stageNotFound());
+        StackResource stage = provisionStageUpdate("{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}");
+
+        assertTrue(provisioner.rollbackUpdate(stage));
+
+        assertEquals("prod", stage.getPhysicalId());
+        verify(apiGatewayV2Service).deleteStage(REGION, API_ID, "live");
+        verify(apiGatewayV2Service, never()).deleteStage(REGION, API_ID, "prod");
+    }
+
+    @Test
+    void renamingAStageToANameTheApiAlreadyHasIsRefused() {
+        when(apiGatewayV2Service.getStage(REGION, API_ID, "live")).thenReturn(new Stage());
+
+        StackResource stage = assertDoesNotThrow(() -> provisionStageUpdate(
+                "{\"ApiId\": \"api-123\", \"StageName\": \"prod\"}",
+                "{\"ApiId\": \"api-123\", \"StageName\": \"live\"}"));
+
+        assertEquals("CREATE_FAILED", stage.getStatus());
+        assertEquals("Stage already exists", stage.getStatusReason());
+        verify(apiGatewayV2Service, never()).createStage(any(), any(), any());
+    }
+
     private static final String INTEGRATION_PROPERTIES = """
             {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
              "IntegrationMethod":"ANY","PayloadFormatVersion":"1.0","TimeoutInMillis":"15000",
@@ -1303,8 +1358,12 @@ class ApiGatewayV2CfnProvisionerTest {
                 .thenReturn(prior);
     }
 
-    private void provisionStageUpdate(String previous, String current) throws Exception {
-        provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage", mapper.readTree(current), engine(), REGION,
+    private static AwsException stageNotFound() {
+        return new AwsException("NotFoundException", "Invalid stage identifier specified", 404);
+    }
+
+    private StackResource provisionStageUpdate(String previous, String current) throws Exception {
+        return provisioner.provision("Stage", "AWS::ApiGatewayV2::Stage", mapper.readTree(current), engine(), REGION,
                 "000000000000", "test-stack", "prod", Map.of(), event -> {}, mapper.readTree(previous));
     }
 

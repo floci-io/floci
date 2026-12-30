@@ -803,7 +803,7 @@ public class ApiGatewayRestApiCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** What {@code lookup} finds, or null when the entity from the previous provision is gone. */
-    private static <T> T findPrior(String description, String id, Supplier<T> lookup) {
+    static <T> T findPrior(String description, String id, Supplier<T> lookup) {
         try {
             return lookup.get();
         } catch (AwsException e) {
