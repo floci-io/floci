@@ -10,6 +10,7 @@ import tools.jackson.databind.node.LongNode;
 import tools.jackson.databind.node.StringNode;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -43,6 +44,14 @@ public interface CfnResourceProvisioner {
         return Map.of();
     }
 
+    /**
+     * GetAtt attributes the registry schema types as arrays of strings, stored as comma-separated text, by resource
+     * type. An empty text is an empty list.
+     */
+    default Map<String, Set<String>> commaListAttributes() {
+        return Map.of();
+    }
+
     /** The JSON type of a stored GetAtt value; most resource attributes are strings. */
     default JsonNode attributeValue(String resourceType, String attributeName, String value) {
         if (integerAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
@@ -54,6 +63,9 @@ public interface CfnResourceProvisioner {
             } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid stored " + resourceType + " attribute " + attributeName, e);
             }
+        }
+        if (commaListAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
+            return StoredJson.MAPPER.valueToTree(value.isEmpty() ? List.of() : List.of(value.split(",")));
         }
         return StringNode.valueOf(value);
     }

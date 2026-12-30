@@ -5,13 +5,13 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.organizations.ManagedPolicyArns;
 import io.floci.aws.services.redshift.TempCredential;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -61,7 +61,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.when;
 
@@ -3351,9 +3350,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aDataApiRequestIsCheckedOnTheClusterOrWorkgroupItNames() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         String name = "res-wg-" + suffix();
         String arn = createWorkgroup(name);
         assertTrue(arn.startsWith(WORKGROUPS), arn);
@@ -3386,9 +3383,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void aRedshiftServerlessResourceTagConditionReadsTheTagsOfTheNamespaceAndTheWorkgroup() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         String tagged = "res-tag-rss-" + suffix();
         String other = "res-tag-rss-" + suffix();
         taggedWorkgroup(tagged, "data");
@@ -3414,9 +3409,7 @@ class IamRequestResourceEnforcementIntegrationTest {
      */
     @Test
     void redshiftServerlessCredentialsAreCheckedOnTheWorkgroupTheRequestNamesAlone() {
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         when(runtime.issueCredential(any(), any(), any(), any(), anyInt()))
                 .thenAnswer(invocation -> new TempCredential("admin", "temporary-password",
                         Instant.now().plusSeconds(900), List.of()));

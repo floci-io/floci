@@ -2,7 +2,6 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessRuntime;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
@@ -12,6 +11,7 @@ import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.RedshiftServerlessRuntimeMocks;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -44,9 +44,6 @@ import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.Mockito.when;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -149,9 +146,7 @@ class SchedulerUniversalExecutionRoleIntegrationTest extends SchedulerExecutionR
     @Test
     void roleAllowedOnItsOwnWorkgroup_reachesTheDataApiInAnotherAccount() {
         String other = "111111111111";
-        when(runtime.start(any(String.class), any(String.class), any(String.class), any(String.class),
-                any(String.class), any(String.class), any(Endpoint.class), anyBoolean(), any(), any()))
-                .thenReturn(new RedshiftServerlessRuntime.Backend("127.0.0.1", 55432));
+        RedshiftServerlessRuntimeMocks.startWithoutDocker(runtime);
         String name = uniqueName("sched-wg");
         try (IamClient otherIam = AwsTestClients.create(IamClient.builder(), other, Region.AWS_GLOBAL);
              RedshiftServerlessClient serverless =
