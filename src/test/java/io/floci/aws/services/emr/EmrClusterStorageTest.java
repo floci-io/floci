@@ -55,6 +55,7 @@ import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import io.floci.core.docker.ContainerTeardown;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -3043,6 +3044,18 @@ class EmrClusterStorageTest {
         verify(lifecycle).removeVolume(historyName);
         verify(lifecycle).removeNetwork(historyName);
         verify(lifecycle, never()).removeVolume("floci-aws-emr-j-2-history");
+    }
+
+    @Test
+    void historyCleanupWarningIncludesTheDockerFailure() {
+        when(docker.listContainersCmd()).thenThrow(new IllegalStateException("Docker went away"));
+        nodeVolumes();
+
+        List<String> warnings = LogCapture.warnings(LogCapture.captureFromThisThread(
+                EmrClusterStorage.class, () -> storage.removeHistoriesBut(Set.of())));
+
+        assertEquals(List.of("Could not remove the containers of EMR clusters' kept histories: Docker went away"),
+                warnings);
     }
 
     private static Container historyContainer(String id, String clusterId) {

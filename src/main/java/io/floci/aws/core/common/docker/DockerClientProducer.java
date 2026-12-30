@@ -620,7 +620,7 @@ public class DockerClientProducer {
             try (FlociDockerHttpClient transport = newPingTransport(clientConfig, PING_TIMEOUT)) {
                 return DockerCircuitBreaker.pingOver(transport).ping();
             } catch (IOException e) {
-                LOG.debugv("Closing the Docker breaker's ping transport failed: {0}", e.getMessage());
+                LOG.debugv("Closing the Docker breaker''s ping transport failed: {0}", e.getMessage());
                 return DockerCircuitBreaker.PingResult.INCONCLUSIVE;
             }
         });

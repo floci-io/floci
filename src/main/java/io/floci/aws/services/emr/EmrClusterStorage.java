@@ -3837,7 +3837,7 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                 }
             }
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not remove the containers of EMR clusters' kept histories: {0}", e.getMessage());
+            LOG.warnv(e, "Could not remove the containers of EMR clusters'' kept histories: {0}", e.getMessage());
         }
     }
 
