@@ -2,11 +2,11 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.DynamoDbRequests;
 import io.floci.aws.testing.NestedTemplates;
 import io.floci.aws.testing.QueryRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.path.xml.XmlPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,9 +15,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
+import static io.floci.aws.services.cloudformation.SsmParameterTestSupport.parameterValue;
 import static io.floci.aws.testing.LogsRequests.logs;
 import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
 import static io.floci.aws.testing.SqsQueueAssertions.queueUrl;
@@ -25,6 +26,7 @@ import static io.floci.aws.testing.SqsQueueAssertions.visibilityTimeout;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * What an update with {@code DisableRollback} leaves when it fails, and the ways on from there: the update that
@@ -176,7 +178,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             update(template(firstQueue, 30, true, 30), "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
-            assertEquals(List.of(), previewed(stable, "Last"));
+            assertNull(CfnRequests.previewUpdate(stackName, "preview", stable).get("Last"));
             update(stable, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -233,7 +235,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
             deleteLogGroup();
-            assertEquals(List.of("Remove"), previewed(retry, "Extra"));
+            assertEquals("Remove", CfnRequests.previewUpdate(stackName, "preview", retry).get("Extra"));
             update(retry, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -254,8 +256,9 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
             assertEquals("60", visibilityTimeout(firstQueue));
 
-            assertEquals(List.of("Modify False"), previewed(stable, "First"));
-            assertEquals(List.of(), previewed(stable, "Last"));
+            Map<String, String> changes = CfnRequests.previewUpdate(stackName, "preview", stable);
+            assertEquals("False", changes.get("First"));
+            assertNull(changes.get("Last"));
             update(stable, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -285,6 +288,71 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         }
     }
 
+    /** The second update is refused before it gets to the rule's targets, or as it puts them. */
+    @ParameterizedTest
+    @CsvSource({"rate(1 day), hourly", "185, 186"})
+    void rollbackStackRestoresTheTargetsOfARuleTheSecondFailedUpdateFailedOn(String accepted, String refused)
+            throws Exception {
+        failTwice("""
+                "Rule":{"Type":"AWS::Events::Rule","Properties":{"Name":"%1$s","ScheduleExpression":"rate(1 day)",
+                  "Targets":[{"Id":"queue","Arn":"arn:aws:sqs:us-east-1:000000000000:%1$s","InputPath":"$.HELD",
+                    "RetryPolicy":{"MaximumRetryAttempts":185}}]}}
+                """.formatted(stackName), accepted, refused,
+                () -> RestAssuredJsonUtils.awsActionJson("AWSEvents", "ListTargetsByRule",
+                        "{\"Rule\":\"%s\"}".formatted(stackName)).path("Targets").path(0).path("InputPath")
+                        .asString("").substring(2));
+    }
+
+    @Test
+    void rollbackStackRestoresAParameterTheSecondFailedUpdateFailedOn() throws Exception {
+        failTwice("""
+                "Parameter":{"Type":"AWS::SSM::Parameter","Properties":{"Name":"%s","Type":"String","Value":"HELD",
+                  "AllowedPattern":"[a-z]+"}}
+                """.formatted(stackName), "[a-z]+", "[0-9]+", () -> parameterValue(stackName));
+    }
+
+    /** The second update tags the table before it is refused the stream. */
+    @Test
+    void rollbackStackRestoresATableTheSecondFailedUpdateFailedOn() throws Exception {
+        failTwice("""
+                "Table":{"Type":"AWS::DynamoDB::Table","Properties":{"TableName":"%s","BillingMode":"PAY_PER_REQUEST",
+                  "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],
+                  "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],"Tags":[{"Key":"held","Value":"HELD"}]}}
+                """.formatted(stackName), "\"Tags\":", """
+                "KinesisStreamSpecification":{"StreamArn":"arn:aws:kinesis:us-east-1:000000000000:stream/%s"},"Tags":
+                """.formatted(stackName),
+                () -> DynamoDbRequests.ddb("ListTagsOfResource",
+                        "{\"ResourceArn\":\"arn:aws:dynamodb:us-east-1:000000000000:table/%s\"}".formatted(stackName))
+                        .statusCode(200).extract().path("Tags[0].Value"));
+    }
+
+    /**
+     * Fails an update after {@code resource} and then one on it, where {@code refused} stands for {@code accepted},
+     * and rolls both back. {@code held} reads the value the resource has for {@code HELD}.
+     */
+    private void failTwice(String resource, String accepted, String refused, Callable<String> held) throws Exception {
+        String stable = template(firstQueue, 30, false, 30);
+        String failing = template(firstQueue, 60, true, 60);
+        try {
+            createStack(withResource(stable, resource.replace("HELD", "stable")));
+            update(withResource(failing, resource.replace("HELD", "first")), "true").statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("first", held.call());
+
+            update(withResource(failing, resource.replace("HELD", "second").replace(accepted, refused)), "true")
+                    .statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
+            assertEquals("first", held.call());
+
+            rollbackStack().statusCode(200);
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+            assertEquals("stable", held.call());
+        } finally {
+            CfnStackWaits.deleteStack(stackName);
+            deleteLogGroup();
+        }
+    }
+
     /**
      * The failed update moved the version that the stable queue name reads, and did not get to rename the queue. The
      * retry gives the queue another timeout too, or not.
@@ -304,8 +372,9 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                     .statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
-            assertEquals(List.of("Modify True"), previewed(retry, "Last"));
-            assertEquals(List.of(), previewed(retry, "Launch"));
+            Map<String, String> changes = CfnRequests.previewUpdate(stackName, "preview", retry);
+            assertEquals("True", changes.get("Last"));
+            assertNull(changes.get("Launch"));
             update(retry, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -350,7 +419,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
                     .replace("\"DependsOn\":\"First\"", "\"DependsOn\":[\"First\",\"Name\"]"), "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
-            assertEquals(List.of("Modify Conditional"), previewed(stable, "Last"));
+            assertEquals("Conditional", CfnRequests.previewUpdate(stackName, "preview", stable).get("Last"));
             update(stable, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -374,7 +443,7 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
             CfnStackWaits.awaitStatus(stackName, "UPDATE_FAILED");
 
             deleteLogGroup();
-            assertEquals(List.of("Modify True"), previewed(retry, "Last"));
+            assertEquals("True", CfnRequests.previewUpdate(stackName, "preview", retry).get("Last"));
             update(retry, "true").statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
@@ -605,22 +674,13 @@ class CloudFormationUpdateDisableRollbackIntegrationTest {
         return template.replace("\"QueueName\":\"" + lastQueue + "\"", "\"QueueName\":" + function);
     }
 
-    /** The action and replacement a change set to {@code template} lists for a resource, nothing when it lists none. */
-    private List<String> previewed(String template, String logicalId) {
-        CfnRequests.cfn("CreateChangeSet", stackName).formParam("ChangeSetName", "preview")
-                .formParam("ChangeSetType", "UPDATE").formParam("TemplateBody", template)
-                .when().post("/").then().statusCode(200);
-        String change = "**.findAll { it.name() == 'ResourceChange' && it.LogicalResourceId == '" + logicalId + "' }";
-        XmlPath described = CfnRequests.cfn("DescribeChangeSet", stackName).formParam("ChangeSetName", "preview")
-                .when().post("/").then().statusCode(200).extract().xmlPath();
-        return described.getList(change + ".collect { (it.Action.text() + ' ' + it.Replacement.text()).trim() }");
+    private static String withKey(String template, String keyProperties) {
+        return withResource(template, "\"Key\":{\"Type\":\"AWS::KMS::Key\",\"Properties\":{%s}}"
+                .formatted(keyProperties));
     }
 
-    private static String withKey(String template, String keyProperties) {
-        return template.replace("{\"Resources\":{", """
-                {"Resources":{
-                  "Key":{"Type":"AWS::KMS::Key","Properties":{%s}},
-                """.formatted(keyProperties));
+    private static String withResource(String template, String resource) {
+        return template.replace("{\"Resources\":{", "{\"Resources\":{" + resource + ",");
     }
 
     private static String parentTemplate(String childUrl) {

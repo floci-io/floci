@@ -4068,9 +4068,11 @@ public class CloudFormationService implements ResourceProvider {
                         // More than one create can fail while the running ones finish.
                         failedResources.add(resource);
                         // A provisioner that keeps the failed attempt's identity and tracking for
-                        // its own rollback is not restored here; the rollback walker owns it.
+                        // its own rollback is not restored here; the rollback walker owns it. With
+                        // rollback disabled none may follow, so what failed is put back at once.
                         if (!isCreate && previousResource != null
-                                && !dispatcher.retainsFailedUpdateState(resource)) {
+                                && (!dispatcher.retainsFailedUpdateState(resource)
+                                        || undoKeptAttempt(stack, previousResource, resource))) {
                             // Provisioners work on a copy of the stored resource metadata. Keep the
                             // last known-good identity and status when an update attempt fails so a
                             // later retry or stack deletion still manages the original resource.
@@ -5039,6 +5041,28 @@ public class CloudFormationService implements ResourceProvider {
                 stack, previousState.resources(), attemptedResourceIds, region, deployment,
                 CloudFormationService::unsupportedRollbackReason);
         finishUpdateRollback(stack, region, previousState, rollbackFailures, null, true);
+    }
+
+    /**
+     * With rollback disabled, undoes a failed update whose attempt its provisioner keeps for the rollback. The
+     * resource is then at what {@code previous} says, which has the snapshot that an earlier paused update left.
+     *
+     * @return false when it is not undone; the attempt then stays, for the rollback to undo it
+     */
+    private boolean undoKeptAttempt(Stack stack, StackResource previous, StackResource attempted) {
+        if (!stack.isRollbackDisabled()
+                || attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR)) {
+            return false;
+        }
+        try {
+            return (attempted.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR)
+                    || dispatcher.rollbackUpdate(attempted))
+                    && Objects.equals(previous.getPhysicalId(), attempted.getPhysicalId());
+        } catch (RuntimeException e) {
+            LOG.errorv("Could not undo the failed update of resource {0}: {1}", attempted.getLogicalId(),
+                    e.getMessage());
+            return false;
+        }
     }
 
     /**
