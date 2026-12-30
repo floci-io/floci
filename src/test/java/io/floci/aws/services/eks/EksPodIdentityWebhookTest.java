@@ -418,6 +418,7 @@ class EksPodIdentityWebhookTest {
         when(endpoint.baseUrl(true)).thenReturn("http://floci.example:4566");
         EksClusterManager clusterManager = Mockito.mock(EksClusterManager.class);
         when(clusterManager.podsResolveThroughFloci(any())).thenReturn(true);
+        when(clusterManager.privateEndpointResolves()).thenReturn(true);
         webhook = new EksPodIdentityWebhook(eks, addons, associations, endpoint, clusterManager);
 
         JsonNode patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
@@ -437,6 +438,13 @@ class EksPodIdentityWebhookTest {
                 admissionReview(Map.of("kind", "Pod", "spec", spec))));
         assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
 
+        // While Floci's DNS server has no address, baseUrl(true) names the Docker host, which pods don't resolve.
+        when(clusterManager.privateEndpointResolves()).thenReturn(false);
+        patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
+                admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
+        assertEquals(2, patch.get(patch.size() - 1).get("value").size(), "credentials only");
+
+        when(clusterManager.privateEndpointResolves()).thenReturn(true);
         when(clusterManager.podsResolveThroughFloci(any())).thenReturn(false);
         patch = patchOf(webhook.review(CLUSTER_NAME, ACCOUNT_ID,
                 admissionReview(pod("checkout", List.of(Map.of("name", "app"))))));
@@ -456,14 +464,6 @@ class EksPodIdentityWebhookTest {
                 Map.of("hostNetwork", true, "dnsPolicy", "ClusterFirstWithHostNet"))));
         assertTrue(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "Default"))));
         assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
-    }
-
-    /** While Floci's DNS server has no address, the name baseUrl(true) gives is the Docker host's: not injected. */
-    @Test
-    void theDockerHostsOwnNameIsNotInjectedAsFlocisName() {
-        assertNull(EksPodIdentityWebhook.byFlocisName("http://floci.example:4566", "http://floci.example:4566"));
-        assertEquals("http://localhost.floci.io:4566",
-                EksPodIdentityWebhook.byFlocisName("http://localhost.floci.io:4566", "http://floci.example:4566"));
     }
 
     /** A hostname URI refuses outright costs the pod only the endpoint, not its credentials. */
