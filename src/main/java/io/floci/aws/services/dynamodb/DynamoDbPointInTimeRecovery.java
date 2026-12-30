@@ -4,6 +4,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
@@ -412,15 +413,6 @@ final class DynamoDbPointInTimeRecovery {
         }
     }
 
-    private void put(String accountId, String storageKey, PointInTimeChange change) {
-        String key = storageKey + "#" + change.getSequence();
-        if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
-            aware.putForAccount(accountId, key, change);
-        } else {
-            store.put(key, change);
-        }
-    }
-
     private void delete(String accountId, String storageKey, PointInTimeChange change) {
         String key = storageKey + "#" + change.getSequence();
         if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
@@ -444,16 +436,23 @@ final class DynamoDbPointInTimeRecovery {
         }
     }
 
-    /** Saves the new bound before deleting changes, so a reload never advertises missing history. */
+    /**
+     * Saves the newest change with the new bound and deletes the trimmed changes in one batch, so a reload never
+     * advertises missing history, and a file store is written once however many changes the trim drops.
+     */
     private void persistTrimmed(String accountId, String storageKey, Changes changes,
                                 List<PointInTimeChange> trimmed) {
         PointInTimeChange newest = changes.list.getLast();
         if (changes.historyStart != null) {
             newest.setHistoryStartDateTime(changes.historyStart);
         }
-        put(accountId, storageKey, newest);
-        for (PointInTimeChange dropped : trimmed) {
-            delete(accountId, storageKey, dropped);
+        StorageBatch<String, PointInTimeChange> batch = StorageBatch.of(
+                Map.of(storageKey + "#" + newest.getSequence(), newest),
+                trimmed.stream().map(dropped -> storageKey + "#" + dropped.getSequence()).toList());
+        if (store instanceof AccountAwareStorageBackend<PointInTimeChange> aware) {
+            aware.applyRemovingLegacy(accountId, batch, Set.of());
+        } else {
+            store.apply(batch);
         }
     }
 
