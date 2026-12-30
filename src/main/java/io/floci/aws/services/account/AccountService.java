@@ -13,6 +13,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.account.model.AcceptedPrimaryEmail;
 import io.floci.aws.services.account.model.AccountInformation;
 import io.floci.aws.services.account.model.AlternateContact;
 import io.floci.aws.services.account.model.ContactInformation;
@@ -71,6 +72,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private static final Duration EMAIL_PASSCODE_LIFETIME = Duration.ofHours(24);
     private static final String UPDATE_PENDING = "PENDING";
     private static final String UPDATE_ACCEPTED = "ACCEPTED";
+    private static final String UPDATE_PENDING_APPROVAL = "PENDING_APPROVAL";
     private static final String UPDATE_COMPLETED = "COMPLETED";
     /** The address the user guide says the passcode for a new primary email comes from. */
     private static final String PASSCODE_SENDER = "no-reply@verify.signin.aws"; // partition-literal: mail sender
@@ -85,6 +87,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     private final AccountAwareStorageBackend<String> accountNames;
     private final AccountAwareStorageBackend<PrimaryEmailUpdate> primaryEmailUpdates;
     private final AccountRegions accountRegions;
+    private final MpaConfigurationService mpaConfigurations;
     private final AccountEventPublisher eventPublisher;
     private final RegionResolver regionResolver;
     private final OrganizationsService organizationsService;
@@ -96,7 +99,8 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
     @Inject
     public AccountService(StorageFactory storageFactory, OrganizationsService organizationsService,
                           SnsService snsService, SesService sesService, AccountRegions accountRegions,
-                          AccountEventPublisher eventPublisher, RegionResolver regionResolver, Clock clock) {
+                          MpaConfigurationService mpaConfigurations, AccountEventPublisher eventPublisher,
+                          RegionResolver regionResolver, Clock clock) {
         this.contacts = storageFactory.create("account", "account-alternate-contacts.json",
                 new TypeReference<Map<String, AlternateContact>>() {});
         this.contactInformation = storageFactory.create("account", "account-contact-information.json",
@@ -109,6 +113,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                 new TypeReference<Map<String, PrimaryEmailUpdate>>() {});
         this.sesService = sesService;
         this.accountRegions = accountRegions;
+        this.mpaConfigurations = mpaConfigurations;
         this.eventPublisher = eventPublisher;
         this.regionResolver = regionResolver;
         this.organizationsService = organizationsService;
@@ -391,7 +396,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
 
     public String getPrimaryEmail(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("GetPrimaryEmail", request);
-        return memberAccount(callerAccountId, request).getEmail();
+        return emailAccount(callerAccountId, request).getEmail();
     }
 
     /**
@@ -400,7 +405,7 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
      */
     public synchronized String startPrimaryEmailUpdate(String callerAccountId, JsonNode request, String region) {
         AccountRequestShapes.check("StartPrimaryEmailUpdate", request);
-        String targetAccountId = memberAccount(callerAccountId, request).getId();
+        String targetAccountId = emailAccount(callerAccountId, request).getId();
         String email = text(request, "PrimaryEmail");
         if (!AccountEmails.isValid(email)) {
             throw validation("PrimaryEmail must be a valid email address.");
@@ -415,14 +420,18 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                         "Your verification code is " + passcode, null, List.of()))
                 .build()));
         primaryEmailUpdates.putForAccount(targetAccountId, PRIMARY_EMAIL_KEY,
-                new PrimaryEmailUpdate(email, passcode, UPDATE_PENDING, clock.instant()));
+                new PrimaryEmailUpdate(email, passcode, UPDATE_PENDING, clock.instant(), null));
         return UPDATE_PENDING;
     }
 
-    /** Changes the email at once, so the update is COMPLETED by the time its status is asked for. */
-    public synchronized String acceptPrimaryEmailUpdate(String callerAccountId, JsonNode request) {
+    /**
+     * Changes the email at once, so the update is COMPLETED by the time its status is asked for. On an account
+     * multi-party approval protects it answers {@code PENDING_APPROVAL} with the approval session it started, which
+     * is approved at once too.
+     */
+    public synchronized AcceptedPrimaryEmail acceptPrimaryEmailUpdate(String callerAccountId, JsonNode request) {
         AccountRequestShapes.check("AcceptPrimaryEmailUpdate", request);
-        String targetAccountId = memberAccount(callerAccountId, request).getId();
+        String targetAccountId = emailAccount(callerAccountId, request).getId();
         PrimaryEmailUpdate update = primaryEmailUpdates.getForAccount(targetAccountId, PRIMARY_EMAIL_KEY)
                 .filter(pending -> UPDATE_PENDING.equals(pending.status()))
                 .orElseThrow(AccountService::primaryEmailUpdateNotFound);
@@ -437,9 +446,10 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
         if (!organizationsService.changeAccountEmail(targetAccountId, update.email())) {
             throw accountNotFound();
         }
+        String sessionArn = mpaConfigurations.startSession(targetAccountId).orElse(null);
         primaryEmailUpdates.putForAccount(targetAccountId, PRIMARY_EMAIL_KEY,
-                new PrimaryEmailUpdate(update.email(), null, UPDATE_COMPLETED, clock.instant()));
-        return UPDATE_ACCEPTED;
+                new PrimaryEmailUpdate(update.email(), null, UPDATE_COMPLETED, clock.instant(), sessionArn));
+        return new AcceptedPrimaryEmail(sessionArn == null ? UPDATE_ACCEPTED : UPDATE_PENDING_APPROVAL, sessionArn);
     }
 
     public PrimaryEmailUpdate getPrimaryEmailUpdateStatus(String callerAccountId, JsonNode request) {
@@ -448,7 +458,11 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                 .orElseThrow(AccountService::primaryEmailUpdateNotFound);
     }
 
-    private OrganizationAccount memberAccount(String callerAccountId, JsonNode request) {
+    /** The account a primary email request acts on: the member it names, or the caller where that is supported. */
+    private OrganizationAccount emailAccount(String callerAccountId, JsonNode request) {
+        if (text(request, "AccountId") == null) {
+            mpaConfigurations.requireProtected(callerAccountId);
+        }
         return organizationsService.findAccount(resolveTargetAccount(callerAccountId, request))
                 .orElseThrow(AccountService::accountNotFound);
     }
@@ -555,12 +569,12 @@ public class AccountService implements Resettable, StoredResourceArns, AccountPl
                 .toString());
     }
 
-    private static String text(JsonNode request, String field) {
+    static String text(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
         return value != null && value.isString() ? value.stringValue(null) : null;
     }
 
-    private static AwsException validation(String message) {
+    static AwsException validation(String message) {
         return new AwsException("ValidationException", message, 400);
     }
 
