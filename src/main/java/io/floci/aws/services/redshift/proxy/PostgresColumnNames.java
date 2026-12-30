@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
+import static io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner.quoteIdentifier;
 import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.closingParen;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
 import static io.floci.aws.services.redshift.proxy.RedshiftQualifySqlRewriter.isIdentifierLike;
@@ -32,11 +33,11 @@ final class PostgresColumnNames {
     private record Name(String sql, boolean strong) {
 
         static Name strong(String identifier) {
-            return new Name(quoted(identifier), true);
+            return new Name(quoteIdentifier(identifier), true);
         }
 
         static Name weak(String identifier) {
-            return new Name(quoted(identifier), false);
+            return new Name(quoteIdentifier(identifier), false);
         }
     }
 
@@ -47,10 +48,6 @@ final class PostgresColumnNames {
     static String of(List<Token> expression) {
         Name name = infer(expression);
         return name == null ? UNNAMED : name.sql();
-    }
-
-    static String quoted(String identifier) {
-        return '"' + identifier.replace("\"", "\"\"") + '"';
     }
 
     private static Name infer(List<Token> tokens) {

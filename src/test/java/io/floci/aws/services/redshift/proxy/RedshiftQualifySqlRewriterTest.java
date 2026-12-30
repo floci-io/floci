@@ -6,6 +6,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -776,6 +777,29 @@ class RedshiftQualifySqlRewriterTest {
         String sql = "SELECT id, 1 AS amt FROM t QUALIFY t.amt = 2 AND amt(id) > 0";
         String out = RedshiftQualifySqlRewriter.rewrite(sql);
         assertTrue(out.contains("(t.amt = 2 AND amt(id) > 0) AS __floci_qpred_1"), out);
+    }
+
+    @Test
+    void handlesWithinGroupInCteDerivedTableAndUnaliasedSubquery() {
+        String cte = RedshiftQualifySqlRewriter.rewrite(
+                "WITH c AS (SELECT id, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) AS names FROM t GROUP BY id) "
+                        + "SELECT * FROM c QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1");
+        assertTrue(cte.contains("c.id AS __floci_qcol_1_1, c.names AS __floci_qcol_1_2"), cte);
+        assertTrue(cte.contains("SELECT __floci_q_1.__floci_qcol_1_1 AS id, __floci_q_1.__floci_qcol_1_2 AS names"), cte);
+        assertFalse(cte.contains("c.WITHIN"), cte);
+
+        String derived = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT * FROM (SELECT id, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) AS names FROM t GROUP BY id) s "
+                        + "QUALIFY ROW_NUMBER() OVER (ORDER BY id) = 1");
+        assertTrue(derived.contains("s.id AS __floci_qcol_1_1, s.names AS __floci_qcol_1_2"), derived);
+        assertTrue(derived.contains("SELECT __floci_q_1.__floci_qcol_1_1 AS id, __floci_q_1.__floci_qcol_1_2 AS names"), derived);
+        assertFalse(derived.contains("s.WITHIN"), derived);
+
+        String unaliased = RedshiftQualifySqlRewriter.rewrite(
+                "SELECT (SELECT LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) FROM t) FROM u "
+                        + "QUALIFY ROW_NUMBER() OVER () = 1");
+        assertTrue(unaliased.startsWith("SELECT __floci_q_1.__floci_qcol_1_1 AS LISTAGG FROM "), unaliased);
+        assertFalse(unaliased.contains("AS WITHIN"), unaliased);
     }
 
     @ParameterizedTest

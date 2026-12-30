@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.redshift.RedshiftDbIdentityProvisioner.quoteIdentifier;
 import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.closingParen;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.applyReplacements;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
@@ -728,7 +729,8 @@ public final class RedshiftQualifySqlRewriter {
             if (depths[i] == 0 && t.kind() == Kind.WORD) {
                 String u = upper(t.text());
                 if (SELECT_TERMINATING_CLAUSES.contains(u) && !isUnreservedName(tokens, i)
-                        && !("FROM".equals(u) && i > cursor && tokens.get(i - 1).keyword("DISTINCT"))) {
+                        && !("FROM".equals(u) && i > cursor && tokens.get(i - 1).keyword("DISTINCT"))
+                        && !("GROUP".equals(u) && (i + 1 >= tokens.size() || !tokens.get(i + 1).keyword("BY")))) {
                     endIdx = i;
                     break;
                 }
@@ -888,7 +890,7 @@ public final class RedshiftQualifySqlRewriter {
                 for (Token name : groupByNames) {
                     if (item.hasExplicitAlias() && name.identifier().equals(item.normalizedAlias())) {
                         // PostgreSQL looks for a FROM column of that name first, then for this alias
-                        colAlias = PostgresColumnNames.quoted(item.normalizedAlias());
+                        colAlias = quoteIdentifier(item.normalizedAlias());
                         groupByAliases.add(new Replacement(name.start(), name.end(), colAlias));
                     }
                 }
@@ -1344,7 +1346,7 @@ public final class RedshiftQualifySqlRewriter {
         }
         String columnsOfFrom = relations.stream().map(relation -> relation.alias() + ".*")
                 .collect(Collectors.joining(", "));
-        String column = PostgresColumnNames.quoted(name);
+        String column = quoteIdentifier(name);
         return "(SELECT (SELECT " + column + " FROM (SELECT " + columnsOfFrom + ") AS __floci_qfrom)"
                 + " FROM (SELECT " + expression + " AS " + column + ") AS __floci_qalias)";
     }
