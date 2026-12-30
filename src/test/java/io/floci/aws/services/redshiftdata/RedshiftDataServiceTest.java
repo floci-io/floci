@@ -567,6 +567,21 @@ class RedshiftDataServiceTest {
     }
 
     @Test
+    void rollbackToSavepointInsideARetainedSessionIsExecuted() {
+        ObjectNode begin = req("BEGIN");
+        begin.put("SessionKeepAliveSeconds", 60);
+        String sessionId = service.executeStatement(begin, REGION).path("SessionId").asString();
+        ObjectNode savepoint = req("SAVEPOINT sp1");
+        savepoint.put("SessionId", sessionId);
+        service.executeStatement(savepoint, REGION);
+        ObjectNode rollback = req("ROLLBACK TO SAVEPOINT sp1");
+        rollback.put("SessionId", sessionId);
+        String id = service.executeStatement(rollback, REGION).path("Id").asString();
+        ObjectNode description = service.describeStatement(idOf(id));
+        assertEquals("FINISHED", description.path("Status").asString(), description.toString());
+    }
+
+    @Test
     void getStatementResultV2ReturnsTypedRecordsByDefault() {
         service.executeStatement(req("create table v2 (id int, name varchar(20))"), REGION);
         service.executeStatement(req("insert into v2 values (1, 'a')"), REGION);

@@ -66,7 +66,8 @@ public class RedshiftDataService implements Resettable, StoredResourceArns {
                     + "|REINDEX\\b[^;]*?\\bCONCURRENTLY\\b)");
     private static final Pattern TRANSACTION_CONTROL = Pattern.compile(
             "(?is)\\A(BEGIN|START\\s+TRANSACTION|COMMIT|END|ROLLBACK|ABORT)(?:\\s+(?:WORK|TRANSACTION))?\\s*;?\\s*\\z");
-    private static final Pattern TRANSACTION_PREFIX = Pattern.compile("(?is)\\A(?:BEGIN|START|COMMIT|END|ROLLBACK|ABORT)\\b");
+    private static final Pattern TRANSACTION_PREFIX = Pattern.compile(
+            "(?is)\\A(?:BEGIN|START|COMMIT|END|ABORT|ROLLBACK(?!\\s+(?:WORK\\s+|TRANSACTION\\s+)?TO\\b))\\b");
     private static final Pattern TRANSACTION_COMMENTS = Pattern.compile("(?s)/\\*.*?\\*/|--[^\\r\\n]*");
 
     private final RedshiftDataResourceResolver resolver;
