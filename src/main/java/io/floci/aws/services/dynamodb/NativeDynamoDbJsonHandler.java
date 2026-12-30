@@ -703,7 +703,8 @@ public class NativeDynamoDbJsonHandler {
         }
         if (exclusiveStart != null) {
             addIfPresent(violations,
-                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart, 3, 255));
+                    SmithyValidationErrors.lengthOutOfRange("exclusiveStartTableName", exclusiveStart,
+                            DynamoDbTableNames.MIN_NAME_LENGTH, DynamoDbTableNames.MAX_NAME_LENGTH));
             if (!DynamoDbTableNames.hasOnlyNameChars(exclusiveStart)) {
                 violations.add(SmithyValidationErrors.pattern("exclusiveStartTableName", exclusiveStart,
                         "[a-zA-Z0-9_.-]+"));
@@ -2862,7 +2863,8 @@ public class NativeDynamoDbJsonHandler {
         if (sourceTableArn != null) {
             source = dynamoDbService.pointInTimeSourceArn(sourceTableArn, region,
                     request.path("SSESpecificationOverride").isObject());
-        } else if (sourceTableName.length() < 3 || 255 < sourceTableName.length()) {
+        } else if (sourceTableName.length() < DynamoDbTableNames.MIN_NAME_LENGTH
+                || DynamoDbTableNames.MAX_NAME_LENGTH < sourceTableName.length()) {
             throw new AwsException("ValidationException",
                     "TableName must be at least 3 characters long and at most 255 characters long", 400);
         } else {

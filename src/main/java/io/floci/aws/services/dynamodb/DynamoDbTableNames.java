@@ -52,7 +52,7 @@ public final class DynamoDbTableNames {
     }
 
     static boolean isValidName(String name) {
-        return 3 <= name.length() && name.length() <= 255 && hasOnlyNameChars(name);
+        return MIN_NAME_LENGTH <= name.length() && name.length() <= MAX_NAME_LENGTH && hasOnlyNameChars(name);
     }
 
     /** Whether the input is a non-empty name rather than a table ARN. */
@@ -71,7 +71,7 @@ public final class DynamoDbTableNames {
         }
         if (input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.lengthOutOfRange("tableName", input, 3, 255));
+                    SmithyValidationErrors.lengthOutOfRange("tableName", input, MIN_NAME_LENGTH, MAX_NAME_LENGTH));
         }
         if (AwsArnUtils.looksLikeArn(input)) {
             throw invalid("TableName must be a short name, not an ARN: " + input);
@@ -275,7 +275,7 @@ public final class DynamoDbTableNames {
         }
         if (input.isEmpty()) {
             throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.lengthOutOfRange("tableName", input, 1, 255));
+                    SmithyValidationErrors.lengthOutOfRange("tableName", input, 1, MAX_NAME_LENGTH));
         }
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseArn(input);
@@ -389,10 +389,12 @@ public final class DynamoDbTableNames {
     private static List<String> violations(String value, String member, String rule, String tableName,
             int length) {
         List<String> violations = new ArrayList<>();
-        if (length < 3) {
-            violations.add(violation(value, member, rule + "have length greater than or equal to 3"));
-        } else if (255 < length) {
-            violations.add(violation(value, member, rule + "have length less than or equal to 255"));
+        if (length < MIN_NAME_LENGTH) {
+            violations.add(violation(value, member,
+                    rule + "have length greater than or equal to " + MIN_NAME_LENGTH));
+        } else if (MAX_NAME_LENGTH < length) {
+            violations.add(violation(value, member,
+                    rule + "have length less than or equal to " + MAX_NAME_LENGTH));
         }
         if (!hasOnlyNameChars(tableName)) {
             violations.add(violation(value, member, rule + "satisfy regular expression pattern: [a-zA-Z0-9_.-]+"));
