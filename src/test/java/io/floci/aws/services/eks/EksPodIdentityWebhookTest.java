@@ -466,6 +466,17 @@ class EksPodIdentityWebhookTest {
         assertFalse(EksPodIdentityWebhook.usesClusterResolvers(Map.of("spec", Map.of("dnsPolicy", "None"))));
     }
 
+    /** A pod resolves localhost and loopback names to itself, so they never go in as Floci's name. */
+    @Test
+    void aHostnameThatNamesThePodItselfIsNotInjected() {
+        for (String own : List.of("http://localhost:4566", "http://floci.localhost:4566", "http://127.0.0.1:4566",
+                "http://[::1]:4566")) {
+            assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566", () -> own), own);
+        }
+        assertEquals("http://localhost.floci.io:4566", EksPodIdentityWebhook.podReachableEndpoint(
+                "http://floci.example:4566", () -> "http://localhost.floci.io:4566"));
+    }
+
     /** A hostname URI refuses outright costs the pod only the endpoint, not its credentials. */
     @Test
     void anUnparseableHostnameLeavesThePodItsCredentials() throws Exception {

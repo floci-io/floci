@@ -6237,6 +6237,19 @@ class EksClusterManagerTest {
         }
 
         @Test
+        void anAdoptedNodeWhoseCommandCannotBeReadHandsItsPodsNoName() {
+            flocisDnsServerIsUp();
+            InspectContainerCmd inspect = Mockito.mock(InspectContainerCmd.class);
+            InspectContainerResponse response = Mockito.mock(InspectContainerResponse.class);
+            when(dockerClient.inspectContainerCmd("cid-1")).thenReturn(inspect);
+            when(response.getHostConfig()).thenReturn(HostConfig.newHostConfig().withDns(new String[] {"172.18.0.2"}));
+            when(response.getConfig()).thenThrow(new IllegalStateException("Docker is not answering"));
+            when(inspect.exec()).thenReturn(response);
+
+            assertFalse(manager.podsResolveThroughFloci(adoptSurvivingCluster()));
+        }
+
+        @Test
         void aNodeAdoptedWhileFlocisDnsIsDownHandsItsPodsNoName() {
             // As the webhook's URL: decided at adoption, from what the server's address was then.
             survivingNodeStartedWith(

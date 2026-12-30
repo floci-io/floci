@@ -1754,8 +1754,11 @@ public class EksClusterManager
         recordClusterNodeInstance(cluster, info.containerId());
         // The manifest written at creation names the address and certificate Floci had then.
         // Before the webhook is registered, which the API server may call at once.
+        // Decided again at every adoption, a rolled-back replacement's included.
         if (survivingPodsResolveThroughFloci(info.containerId())) {
             podsResolvingThroughFloci.add(info.containerId());
+        } else {
+            podsResolvingThroughFloci.remove(info.containerId());
         }
         registerPodIdentityWebhook(info.containerId(), cluster,
                 () -> survivingNodeResolvesThroughFloci(info.containerId()));
@@ -1839,6 +1842,8 @@ public class EksClusterManager
             }
             return false;
         }
+        // The replaced container is not the cluster's any more.
+        podsResolvingThroughFloci.remove(oldId);
         try {
             lifecycleManager.removeIfExistsStrict(backupName, true);
         } catch (RuntimeException cleanup) {
@@ -4536,7 +4541,8 @@ public class EksClusterManager
             String[] cmd = inspect.getConfig() == null ? null : inspect.getConfig().getCmd();
             return cmd != null && Arrays.asList(cmd).contains("--resolv-conf=" + POD_RESOLV_CONF_PATH);
         } catch (Exception e) {
-            LOG.debugv("Could not read the command of k3s container {0}: {1}", containerId, e.getMessage());
+            LOG.warnv("Could not read the command of k3s container {0}, so its pods are not given Floci's hostname "
+                    + "as their endpoint: {1}", containerId, e.getMessage());
             return false;
         }
     }

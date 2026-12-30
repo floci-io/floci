@@ -21,6 +21,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -488,6 +489,20 @@ public class EksPodIdentityWebhook {
         }
     }
 
+    /**
+     * Whether {@code url}'s host is one a pod resolves to itself, before asking any DNS server: {@code localhost} and
+     * names under it, and loopback addresses. A {@code FLOCI_HOSTNAME} of that kind names Floci only to its own host.
+     */
+    static boolean namesThePodItself(String url) {
+        String host = URI.create(url).getHost();
+        if (host == null) {
+            return false;
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.equals("localhost") || lower.endsWith(".localhost") || lower.startsWith("127.")
+                || lower.equals("[::1]");
+    }
+
     /** Whether {@code url}'s host is an IPv4 address; a host {@link URI} can't parse is a name. */
     private static boolean isIpEndpoint(String url) {
         String host = URI.create(url).getHost();
@@ -520,7 +535,7 @@ public class EksPodIdentityWebhook {
             return baseUrl;
         }
         String byName = embeddedDnsUrl.get();
-        if (byName != null) {
+        if (byName != null && !namesThePodItself(byName)) {
             return byName;
         }
         LOG.debugv("EKS pod-identity-webhook: pods cannot resolve {0}, injecting no endpoint", baseUrl);
