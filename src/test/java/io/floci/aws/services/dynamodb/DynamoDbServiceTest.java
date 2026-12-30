@@ -5714,9 +5714,7 @@ class DynamoDbServiceTest {
         StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
         StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
-        DynamoDbService setup = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
-                mapper, 0, 0, 0, clock, Runnable::run);
+        DynamoDbService setup = inlineExportServiceOver(s3, tables, items, changes);
         setup.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
         setup.updateContinuousBackups("Users", true, null, "us-east-1");
@@ -5729,9 +5727,7 @@ class DynamoDbServiceTest {
         capped.recordItem("000000000000", "us-east-1::Users", table, "k", item("userId", "u1"));
         clock.advance(Duration.ofMinutes(20));
 
-        DynamoDbService svc = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
-                mapper, 0, 0, 0, clock, Runnable::run);
+        DynamoDbService svc = inlineExportServiceOver(s3, tables, items, changes);
         Instant earliest = svc.describeContinuousBackups("Users", "us-east-1").window().earliest();
 
         assertEquals(firstChange.truncatedTo(ChronoUnit.SECONDS).plusSeconds(1), earliest);
@@ -5816,13 +5812,28 @@ class DynamoDbServiceTest {
 
     /** Runs each export on the calling thread, with Users created and point-in-time recovery on. */
     private DynamoDbService inlineExportService(S3Service s3) {
+        return inlineExportService(s3, 0, clock);
+    }
+
+    /** {@link #inlineExportService(S3Service)} with the given latest restorable lag and clock. */
+    private DynamoDbService inlineExportService(S3Service s3, int latestRestorableLagSeconds, Clock serviceClock) {
         DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper, 0, 0, 0, clock, Runnable::run);
+                new RegionResolver("us-east-1", "000000000000"), null, null, s3, mapper, 0, 0,
+                latestRestorableLagSeconds, serviceClock, Runnable::run);
         svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
                 List.of(new AttributeDefinition("userId", "S")), 5L, 5L, "us-east-1");
         svc.updateContinuousBackups("Users", true, null, "us-east-1");
         return svc;
+    }
+
+    /** Runs each export on the calling thread, over the tables, items and point-in-time history given. */
+    private DynamoDbService inlineExportServiceOver(S3Service s3, StorageBackend<String, TableDefinition> tables,
+                                                    StorageBackend<String, Map<String, JsonNode>> items,
+                                                    StorageBackend<String, PointInTimeChange> changes) {
+        return new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
+                mapper, 0, 0, 0, clock, Runnable::run);
     }
 
     /** Tables take their creation time from the system clock, so this clock starts after it. */
@@ -6207,13 +6218,7 @@ class DynamoDbServiceTest {
     @Test
     void pointInTimeLatestRestoresBetweenTrimmingWritesNeverMoveTheWindowPastTheClock() {
         String region = "us-east-1";
-        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300, clock,
-                Runnable::run);
-        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
-        svc.updateContinuousBackups("Users", true, null, region);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, clock);
 
         for (int round = 0; round < 6; round++) {
             for (int i = 0; i < 45; i++) {
@@ -6237,13 +6242,7 @@ class DynamoDbServiceTest {
     void pointInTimeLatestRestoresAndExportsBesideASteadyWriterStayAtTheClock() throws InterruptedException {
         String region = "us-east-1";
         Clock wallClock = Clock.systemUTC();
-        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300, wallClock,
-                Runnable::run);
-        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
-        svc.updateContinuousBackups("Users", true, null, region);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, wallClock);
         for (int i = 0; i < 45; i++) {
             svc.putItem("Users", largeUser("u" + i % 5, i), null, null, null, region, null);
         }
@@ -6334,13 +6333,7 @@ class DynamoDbServiceTest {
                 return this;
             }
         };
-        DynamoDbService svc = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(region, "000000000000"), null, null, exportBucket(), mapper, 0, 0, 300,
-                writesAfterNextReading, Runnable::run);
-        svc.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
-        svc.updateContinuousBackups("Users", true, null, region);
+        DynamoDbService svc = inlineExportService(exportBucket(), 300, writesAfterNextReading);
         for (int i = 0; i < 45; i++) {
             svc.putItem("Users", largeUser("u" + i % 5, i), null, null, null, region, null);
         }
@@ -6411,9 +6404,7 @@ class DynamoDbServiceTest {
         StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
         StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
         trimFirstOfThreeWrites(tables, items, changes, Duration.ZERO);
-        DynamoDbService svc = new DynamoDbService(tables, items, new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), changes, new RegionResolver("us-east-1", "000000000000"), null, null, s3,
-                mapper, 0, 0, 0, clock, Runnable::run);
+        DynamoDbService svc = inlineExportServiceOver(s3, tables, items, changes);
 
         DynamoDbPointInTimeRecovery.RestoreWindow window = svc.describeContinuousBackups("Users", "us-east-1").window();
         assertEquals(changes.get("us-east-1::Users#1").orElseThrow().getTime(), window.earliest());
@@ -6440,7 +6431,8 @@ class DynamoDbServiceTest {
         }
         Instant firstWrite = changes.get("us-east-1::Users#0").orElseThrow().getTime();
         new DynamoDbPointInTimeRecovery(changes, "000000000000", Duration.ofMinutes(5),
-                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, false, clock);
+                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, changes instanceof PersistentStorage<?, ?>,
+                clock);
         return firstWrite;
     }
 
