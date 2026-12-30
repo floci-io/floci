@@ -1119,6 +1119,41 @@ class RedshiftServiceTest {
     }
 
     @Test
+    void createClusterRejectsInvalidTagsBeforeStartingContainer() {
+        Map<String, String> blankKey = Map.of(" ", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, blankKey)).getErrorCode());
+
+        Map<String, String> reservedKey = Map.of("AWS:stack", "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, reservedKey)).getErrorCode());
+
+        Map<String, String> nullKey = new HashMap<>();
+        nullKey.put(null, "v");
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, nullKey)).getErrorCode());
+
+        Map<String, String> nullValue = new HashMap<>();
+        nullValue.put("k", null);
+        assertEquals("InvalidTagFault", assertThrows(AwsException.class,
+                () -> service.createClusterWithManagedMasterPassword("c1", "dc2.large", "admin",
+                        null, List.of(), List.of(), null, "us-east-1", null, null, nullValue)).getErrorCode());
+
+        Map<String, String> tooMany = new LinkedHashMap<>();
+        for (int i = 0; i < 51; i++) {
+            tooMany.put("k" + i, "v" + i);
+        }
+        assertEquals("TagLimitExceededFault", assertThrows(AwsException.class,
+                () -> service.createCluster("c1", "dc2.large", "admin", "pw",
+                        null, List.of(), List.of(), null, null, tooMany)).getErrorCode());
+
+        verifyNoInteractions(cm);
+    }
+
+    @Test
     void createClusterPassesNodeTypeToContainerManager() {
         when(cm.start("111111111111", "c-ra3", "admin", "pw"))
                 .thenReturn(new RedshiftContainerHandle("c-ra3", "c-ra3", "localhost", 5432));

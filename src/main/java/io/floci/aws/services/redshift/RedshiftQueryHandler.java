@@ -41,6 +41,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -121,35 +122,14 @@ public class RedshiftQueryHandler {
                 service.describeClusterParameterGroups(parameterGroupName);
             }
             Map<String, String> tags = parseTags(params);
-            Cluster cluster;
-            if (manageMasterPassword) {
-                if (!tags.isEmpty()) {
-                    cluster = service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
+            Cluster cluster = manageMasterPassword
+                    ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
                             clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
                             params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
+                            automatedRetention, tags)
+                    : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
+                            clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
                             automatedRetention, tags);
-                } else {
-                    cluster = automatedRetention == null
-                            ? service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                    params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn)
-                            : service.createClusterWithManagedMasterPassword(identifier, nodeType, masterUsername,
-                                    clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns,
-                                    params.getFirst("MasterPasswordSecretKmsKeyId"), region, defaultIamRoleArn,
-                                    automatedRetention);
-                }
-            } else if (!tags.isEmpty()) {
-                cluster = service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                        clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                        automatedRetention, tags);
-            } else {
-                cluster = automatedRetention == null
-                        ? service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn)
-                        : service.createCluster(identifier, nodeType, masterUsername, masterUserPassword,
-                                clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn,
-                                automatedRetention);
-            }
             String multiAz = params.getFirst("MultiAZ");
             if (hasParameterGroup || multiAz != null) {
                 try {
@@ -2223,12 +2203,26 @@ public class RedshiftQueryHandler {
     }
 
     private static void readTags(MultivaluedMap<String, String> params, String prefix, Map<String, String> tags) {
-        for (int i = 1; ; i++) {
-            String key = params.getFirst(prefix + "." + i + ".Key");
-            if (key == null) {
-                break;
+        String keyPrefix = prefix + ".";
+        String keySuffix = ".Key";
+        TreeSet<Integer> indices = new TreeSet<>();
+        for (String paramName : params.keySet()) {
+            if (!paramName.startsWith(keyPrefix) || !paramName.endsWith(keySuffix)) {
+                continue;
             }
-            String value = params.getFirst(prefix + "." + i + ".Value");
+            String indexPart = paramName.substring(keyPrefix.length(), paramName.length() - keySuffix.length());
+            if (!indexPart.matches("[1-9]\\d*")) {
+                continue;
+            }
+            try {
+                indices.add(Integer.parseInt(indexPart));
+            } catch (NumberFormatException ignored) {
+                throw new AwsException("InvalidParameterValue", "Invalid tag index: " + indexPart, 400);
+            }
+        }
+        for (int index : indices) {
+            String key = params.getFirst(keyPrefix + index + keySuffix);
+            String value = params.getFirst(keyPrefix + index + ".Value");
             tags.put(key, value == null ? "" : value);
         }
     }

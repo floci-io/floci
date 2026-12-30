@@ -72,6 +72,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -496,11 +497,37 @@ public class RedshiftService implements ManagedSecretRotator {
                 vpcSecurityGroupIds, iamRoleArns, defaultIamRoleArn, automatedRetention, null);
     }
 
+    private static final int MAX_RESOURCE_TAGS = 50;
+
+    private static void validateTags(Map<String, String> tags) {
+        if (tags == null || tags.isEmpty()) {
+            return;
+        }
+        if (tags.size() > MAX_RESOURCE_TAGS) {
+            throw new AwsException("TagLimitExceededFault",
+                    "A resource can have at most " + MAX_RESOURCE_TAGS + " tags.", 400);
+        }
+        for (Map.Entry<String, String> entry : tags.entrySet()) {
+            String key = entry.getKey();
+            String value = entry.getValue();
+            if (key == null || key.isBlank()) {
+                throw new AwsException("InvalidTagFault", "Tag key must not be empty.", 400);
+            }
+            if (key.toLowerCase(Locale.ROOT).startsWith("aws:")) {
+                throw new AwsException("InvalidTagFault", "Tag key cannot start with 'aws:'.", 400);
+            }
+            if (value == null) {
+                throw new AwsException("InvalidTagFault", "Tag value must not be null.", 400);
+            }
+        }
+    }
+
     public Cluster createCluster(String identifier, String nodeType, String username, String password,
                                  String clusterSubnetGroupName, List<String> vpcSecurityGroupIds,
                                  List<String> iamRoleArns, String defaultIamRoleArn, Integer automatedRetention,
                                  Map<String, String> tags) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        validateTags(tags);
         // The event is recorded under the cluster lock so a queued delete or reboot cannot log first.
         return mutateCluster(identifier, () -> {
             Cluster cluster = createClusterLocked(identifier, nodeType, username, password,
@@ -635,6 +662,7 @@ public class RedshiftService implements ManagedSecretRotator {
             String kmsKeyId, String region, String defaultIamRoleArn, Integer automatedRetention,
             Map<String, String> tags) {
         validateAutomatedRetention(nodeType, automatedRetention == null ? 1 : automatedRetention);
+        validateTags(tags);
         return mutateCluster(identifier, () -> createClusterWithManagedMasterPasswordLocked(identifier,
                 nodeType, username, clusterSubnetGroupName, vpcSecurityGroupIds, iamRoleArns, kmsKeyId, region,
                 defaultIamRoleArn, automatedRetention, tags));
