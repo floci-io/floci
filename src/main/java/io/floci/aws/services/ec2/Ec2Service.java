@@ -234,6 +234,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             + "|sfr|sgr|sir|tgw|tms|vgw|vol|vpc|vpn|cr|fl|lt|pl|sg|h|i|r)-";
     private static final Pattern ZEROED_IGW_ID = Pattern.compile("igw-0+");
     /** A volume id as AWS forms one; another is malformed rather than missing (measured). */
+    /** An id of the VPC family as AWS forms it: its prefix and 8 or 17 hex digits. */
+    private static final Pattern WELL_FORMED_VPC_FAMILY_ID =
+            Pattern.compile("^(vpc|subnet|igw|sg|rtb)-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern WELL_FORMED_VOLUME_ID = Pattern.compile("^vol-[0-9a-f]{8}([0-9a-f]{9})?$");
     private static final Pattern TAGGABLE_RESOURCE_ID = Pattern.compile(TAGGABLE_RESOURCE_TYPES
             + "(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
@@ -9795,6 +9798,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         answerDryRunBeforeLookups(dryRun, vpcId);
         ensureDefaultResources(region);
         getRequiredVpc(region, vpcId);
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         synchronized (attachmentTopologyLock(region)) {
             requireNoTransitGatewayAttachment(region,
                     attachment -> vpcId.equals(attachment.getVpcId()),
@@ -11294,6 +11300,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (subnets.get(key(region, subnetId)).isEmpty()) {
             throw new AwsException("InvalidSubnetID.NotFound", "The subnet ID '" + subnetId + "' does not exist", 400);
         }
+        if (dryRun) {
+            throw dryRunOperation();
+        }
         synchronized (attachmentTopologyLock(region)) {
             requireNoTransitGatewayAttachment(region,
                     attachment -> attachment.getSubnetIds().contains(subnetId),
@@ -11969,6 +11978,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, groupId))) {
             SecurityGroup sg = getRequiredSecurityGroup(region, groupId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             for (IpPermission perm : permissions) {
                 resolveGroupReferences(region, sg.getVpcId(), perm);
             }
@@ -15167,10 +15179,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * Answers a dry run with DryRunOperation once the request names every id in {@code ids}, before anything is
      * looked up, as AWS answers the VPC, subnet, internet gateway, route and egress revoke calls (measured): a
      * resource that doesn't exist, or one the real call refuses for its state, is answered so too. A request that
-     * leaves an id out goes on to the real call's checks.
+     * leaves an id out, or names one AWS wouldn't form (not measured), goes on to the real call's lookups, which
+     * refuse it as before; each caller answers the dry run after its lookup all the same.
      */
     private static void answerDryRunBeforeLookups(boolean dryRun, String... ids) {
-        if (dryRun && Arrays.stream(ids).noneMatch(id -> id == null || id.isBlank())) {
+        if (dryRun && Arrays.stream(ids)
+                .allMatch(id -> id != null && WELL_FORMED_VPC_FAMILY_ID.matcher(id).matches())) {
             throw dryRunOperation();
         }
     }
@@ -15910,6 +15924,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         answerDryRunBeforeLookups(dryRun, igwId);
         synchronized (attachmentTopologyLock(region)) {
             InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if (!igw.getAttachments().isEmpty()) {
                 throw new AwsException("DependencyViolation",
                         "The internetGateway '" + igwId + "' has dependencies and cannot be deleted.", 400);
@@ -15933,6 +15950,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             getRequiredVpc(region, vpcId);
             InternetGateway igw = getRequiredInternetGateway(region, igwId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             if (!igw.getAttachments().isEmpty()) {
                 throw new AwsException("Resource.AlreadyAssociated", "resource " + igwId
                         + " is already attached to network " + igw.getAttachments().get(0).getVpcId(), 400);
@@ -17375,6 +17395,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         synchronized (lockFor(key(region, routeTableId))) {
             RouteTable current = getRequiredRouteTable(region, routeTableId);
+            if (dryRun) {
+                throw dryRunOperation();
+            }
             List<Route> next = new ArrayList<>(current.getRoutes());
             List<Route> matched = next.stream()
                     .filter(r -> matchesDestination(r, canonicalDestinationCidrBlock, destinationIpv6CidrBlock,

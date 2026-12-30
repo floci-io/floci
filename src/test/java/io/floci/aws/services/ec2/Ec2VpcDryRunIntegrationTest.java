@@ -314,7 +314,15 @@ class Ec2VpcDryRunIntegrationTest {
             "AcceptVpcPeeringConnection | VpcPeeringConnectionId=" + MISSING_PEERING
                     + " | InvalidVpcPeeringConnectionID.NotFound",
             "DeleteVpcPeeringConnection | VpcPeeringConnectionId=" + MISSING_PEERING
-                    + " | InvalidVpcPeeringConnectionID.NotFound"
+                    + " | InvalidVpcPeeringConnectionID.NotFound",
+            // Not measured: an id AWS wouldn't form keeps the error Floci's lookup gives it, on the dry run too.
+            "DeleteVpc | VpcId=vpc-xyz | InvalidVpcID.NotFound",
+            "DeleteSubnet | SubnetId=subnet-xyz | InvalidSubnetID.NotFound",
+            "DeleteInternetGateway | InternetGatewayId=igw-xyz | InvalidInternetGatewayID.NotFound",
+            "AttachInternetGateway | InternetGatewayId=igw-xyz VpcId={vpc} | InvalidInternetGatewayID.NotFound",
+            "DeleteRoute | RouteTableId=rtb-xyz DestinationCidrBlock=10.9.0.0/16 | InvalidRouteTableID.NotFound",
+            "RevokeSecurityGroupEgress | GroupId=sg-xyz IpPermissions.1.IpProtocol=-1"
+                    + " IpPermissions.1.IpRanges.1.CidrIp=0.0.0.0/0 | InvalidGroup.NotFound"
     })
     void aDryRunTheRealCallWouldRefuseKeepsItsError(String action, String params, String code) {
         String before = snapshot();
