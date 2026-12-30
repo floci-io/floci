@@ -152,6 +152,9 @@ from [floci-core](https://github.com/floci-io/floci-core), the library every Flo
 builds on. Fix a bug in those classes there, not with a local copy; floci-aws keeps only its own
 side (`core/storage/`: account and Region scoping, its settings and the factory producer).
 
+Before you write infrastructure code, look for it there. [AGENTS.md](AGENTS.md#shared-code-floci-core) says what to
+do when floci-core has it, will have it in its next release, or does not have it yet.
+
 ## Code Style
 
 [AGENTS.md](AGENTS.md#code-style) carries the full list. The rules worth knowing
