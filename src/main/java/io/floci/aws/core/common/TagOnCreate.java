@@ -1087,7 +1087,9 @@ final class TagOnCreate {
      * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
      * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create normally
      * checks tagging on the resources it makes. Use the operation's own resources when AWS checks tagging
-     * there ({@link Tagging#onOperation}) or when the request names no created resources.
+     * there ({@link Tagging#onOperation}) or when the request names no created resources. Where
+     * {@link Tagging#resourceTagsOnCreate} is set, a check of one of {@link Tagging#sets} also carries that set's tags
+     * as the resource's tags, unless {@code stored} already has the first resource it goes to.
      */
     static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
                                  List<String> created, List<String> resources, String partition, String region,
