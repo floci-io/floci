@@ -210,18 +210,26 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
 
-        // The launch-time public-IP override rides on the primary network
-        // interface spec; absent means the subnet's MapPublicIpOnLaunch default.
-        Boolean associatePublicIp = null;
-        if (props != null) {
-            JsonNode networkInterfaces = props.path("NetworkInterfaces");
-            if (networkInterfaces.isArray() && !networkInterfaces.isEmpty()) {
-                String assocRaw = engine.resolve(networkInterfaces.get(0).path("AssociatePublicIpAddress"));
-                if (assocRaw != null && !assocRaw.isBlank()) {
-                    associatePublicIp = Boolean.parseBoolean(assocRaw);
-                }
+        JsonNode interfaces = props == null ? null : engine.omitNoValue(props.get("NetworkInterfaces"));
+        boolean suppliedInterfaces = interfaces != null && interfaces.isArray() && !interfaces.isEmpty();
+        JsonNode primary = suppliedInterfaces ? primaryNetworkInterface(interfaces, ctx) : null;
+        if (subnetId == null) {
+            // As in RunInstances, supplying interfaces replaces the template's placement.
+            if (suppliedInterfaces) {
+                subnetId = ctx.resolveOptional(primary, "SubnetId");
+            } else if (ltData != null) {
+                LaunchTemplateData.NetworkInterface templatePrimary = ltData.primaryNetworkInterface();
+                subnetId = templatePrimary == null ? null : templatePrimary.getSubnetId();
             }
         }
+        if (props != null && !props.has("SecurityGroupIds")) {
+            securityGroupIds = ctx.resolveStringList(primary, "GroupSet");
+            if (securityGroupIds.isEmpty() && ltData != null) {
+                securityGroupIds = ltData.effectiveSecurityGroupIds();
+            }
+        }
+        String assocRaw = ctx.resolveOptional(primary, "AssociatePublicIpAddress");
+        Boolean associatePublicIp = assocRaw == null || assocRaw.isBlank() ? null : Boolean.parseBoolean(assocRaw);
 
         r.getAttributes().remove(PRIOR_IN_PLACE_ATTR);
         if (ctx.isUpdate()) {
@@ -232,9 +240,6 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         // while the prior instance still holds it, as on AWS, which creates the replacement first.
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
-        if (ltData != null && !props.has("SecurityGroupIds")) {
-            securityGroupIds = ltData.effectiveSecurityGroupIds();
-        }
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
                 associatePublicIp, null, 0, null, metadataOptions, null, encodedUserData, false, null, null,
@@ -315,6 +320,16 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
     /** A property forces replacement only when the template declares a value that differs. */
     private static boolean changed(String declared, String actual) {
         return declared != null && !declared.equals(actual);
+    }
+
+    private static JsonNode primaryNetworkInterface(JsonNode interfaces, ProvisionContext ctx) {
+        for (JsonNode networkInterface : interfaces) {
+            Integer index = ctx.resolveOptionalInt(networkInterface, "DeviceIndex");
+            if (Integer.valueOf(0).equals(index) || (index == null && interfaces.size() == 1)) {
+                return networkInterface;
+            }
+        }
+        return null;
     }
 
     private List<String> resolveSecurityGroupIds(JsonNode props, CloudFormationTemplateEngine engine) {
