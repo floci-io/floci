@@ -256,6 +256,72 @@ class SamTransformIntegrationTest {
     }
 
     @Test
+    void samScheduleEventCreatesTheRuleAndLetsItInvokeTheFunction() {
+        String stackName = "sam-schedule-" + Long.toString(System.nanoTime(), 36);
+        String functionName = stackName + "-fn";
+        String ruleName = stackName + "-rule";
+        stacksToDelete.add(stackName);
+
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", """
+                Transform: AWS::Serverless-2016-10-31
+                Resources:
+                  Fn:
+                    Type: AWS::Serverless::Function
+                    Properties:
+                      FunctionName: %s
+                      Runtime: nodejs22.x
+                      Handler: index.handler
+                      InlineCode: "exports.handler = async () => ({ statusCode: 200 });"
+                      Events:
+                        Daily:
+                          Type: Schedule
+                          Properties:
+                            Name: %s
+                            Schedule: rate(1 day)
+                """.formatted(functionName, ruleName))
+            .formParam("Capabilities.member.1", "CAPABILITY_IAM")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        waitForStackStatus(stackName, "CREATE_COMPLETE");
+
+        String ruleArn = given()
+            .header("X-Amz-Target", "AWSEvents.DescribeRule")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"Name\":\"" + ruleName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ScheduleExpression", equalTo("rate(1 day)"))
+            .body("State", equalTo("ENABLED"))
+            .extract().path("Arn");
+        given()
+            .header("X-Amz-Target", "AWSEvents.ListTargetsByRule")
+            .contentType("application/x-amz-json-1.1")
+            .body("{\"Rule\":\"" + ruleName + "\"}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Targets.Arn", hasItem("arn:aws:lambda:us-east-1:000000000000:function:" + functionName));
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(given()
+        .when()
+            .get("/2015-03-31/functions/" + functionName + "/policy")
+        .then()
+            .statusCode(200)
+            .extract().<String>path("Policy")).path("Statement");
+        assertEquals(1, statements.size());
+        assertEquals("events.amazonaws.com", statements.at("/0/Principal/Service").asString());
+        assertEquals(ruleArn, statements.at("/0/Condition/ArnLike/AWS:SourceArn").asString());
+    }
+
+    @Test
     @Tag("docker")
     void samFunction_withAutoPublishAlias_createsVersionAndAlias() throws Exception {
         String stackName = "sam-alias-stack";

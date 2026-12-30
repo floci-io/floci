@@ -17,8 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule} and {@code CloudWatchEvent}
- * events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM translator expands them:
+ * A SAM function's {@code DeadLetterQueue}, its {@code SNS}, {@code EventBridgeRule}, {@code CloudWatchEvent} and
+ * {@code Schedule} events, and the AWS managed policies of the role SAM creates for it, expanded as AWS's SAM translator expands them:
  * each expectation is what the translator's own tests record it writing for the same template
  * ({@code tests/translator/output} of aws/serverless-application-model: {@code function_with_dlq}, {@code sns},
  * {@code sns_sqs}, {@code sns_existing_sqs}, {@code eventbridgerule_with_dlq}, {@code function_with_tracing} and its
@@ -192,6 +192,33 @@ class SamEventPermissionTransformTest {
                   "Principal":"events.amazonaws.com","SourceArn":{"Fn::GetAtt":["FnOnTerminate","Arn"]},
                   "FunctionName":{"Ref":"Fn"}}}
                 """), resources.path("FnOnTerminatePermission"));
+    }
+
+    @Test
+    void aScheduleEventMakesAScheduledRuleThatMayInvokeTheFunction() {
+        JsonNode resources = expand(",\"Events\":{\"Nightly\":{\"Type\":\"Schedule\",\"Properties\":{"
+                + "\"Schedule\":\"rate(1 minute)\",\"Name\":\"MyRule\",\"Description\":\"Cleanup\",\"Enabled\":false,"
+                + "\"Input\":\"{}\",\"RetryPolicy\":{\"MaximumRetryAttempts\":5},\"DeadLetterConfig\":{\"Arn\":\"ARN\"}}}}",
+                "");
+
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Events::Rule","Properties":{"ScheduleExpression":"rate(1 minute)","Name":"MyRule",
+                  "Description":"Cleanup","State":"DISABLED",
+                  "Targets":[{"Arn":{"Fn::GetAtt":["Fn","Arn"]},"Id":"FnNightlyLambdaTarget","Input":"{}",
+                    "DeadLetterConfig":{"Arn":"ARN"},"RetryPolicy":{"MaximumRetryAttempts":5}}]}}
+                """), resources.path("FnNightly"));
+        assertEquals(mapper.readTree("""
+                {"Type":"AWS::Lambda::Permission","Properties":{"Action":"lambda:InvokeFunction",
+                  "Principal":"events.amazonaws.com","SourceArn":{"Fn::GetAtt":["FnNightly","Arn"]},
+                  "FunctionName":{"Ref":"Fn"}}}
+                """), resources.path("FnNightlyPermission"));
+    }
+
+    @Test
+    void aScheduleEventWithoutAScheduleIsRefused() {
+        assertEquals("Resource with id [FnNightly] is invalid. Missing required property 'Schedule'.",
+                refused(",\"Events\":{\"Nightly\":{\"Type\":\"Schedule\",\"Properties\":{\"Name\":\"MyRule\"}}}")
+                        .getMessage());
     }
 
     @Test
