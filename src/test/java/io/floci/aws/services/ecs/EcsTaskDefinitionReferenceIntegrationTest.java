@@ -9,6 +9,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
 import software.amazon.awssdk.services.ecs.model.InvalidParameterException;
+import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.ecs.model.TaskDefinition;
 
 import java.util.ArrayList;
@@ -70,6 +71,18 @@ class EcsTaskDefinitionReferenceIntegrationTest {
         }
         assertEquals("INACTIVE", client.describeTaskDefinition(request -> request.taskDefinition(revisions.get(1)))
                 .taskDefinition().statusAsString());
+    }
+
+    @Test
+    void runTaskSkipsTheInactiveRevisionForARevisionlessArn() {
+        cluster = client.createCluster(request -> request.clusterName(family)).cluster().clusterArn();
+        Task task = client.runTask(request -> request.cluster(cluster)
+                .taskDefinition(revisionless(revisions.getFirst()))).tasks().getFirst();
+        try {
+            assertEquals(revisions.getFirst(), task.taskDefinitionArn());
+        } finally {
+            client.stopTask(request -> request.cluster(cluster).task(task.taskArn()));
+        }
     }
 
     @Test
