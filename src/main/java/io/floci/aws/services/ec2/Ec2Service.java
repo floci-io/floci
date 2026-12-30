@@ -9232,9 +9232,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As {@link #withCurrentClusterNode}, for IAM, which reads what EC2 holds without changing it: the copy and the
-     * node its cluster serves now are read without the tag lookup that moves tags stored before they were regional,
-     * and the node's own record is left as its cluster keeps it.
+     * Read-only counterpart to {@link #withCurrentClusterNode} for IAM resource checks and network interface
+     * attribute lookups. When the cluster still serves the node, it combines copies of the two records without
+     * migrating legacy tags or modifying the cluster's record.
      */
     private Instance heldInstance(String accountId, String region, Instance stored) {
         if (!stored.isClusterNodeCopy()) {
