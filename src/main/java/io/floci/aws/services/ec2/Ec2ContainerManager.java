@@ -620,6 +620,9 @@ public class Ec2ContainerManager {
         try {
             executor.execute(() -> {
                 try {
+                    if (isLaunchCancelled(instance)) {
+                        return;
+                    }
                     String instanceId = instance.getInstanceId();
                 // IMDS endpoint that this container should use
                 String flociHost = dockerHostResolver.resolve();
