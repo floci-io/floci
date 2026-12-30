@@ -58,9 +58,9 @@ class Ec2NetworkInterfaceAttachmentFilterIntegrationTest {
         assertEquals(List.of(), matchingIds(ec2, ids, name, otherValue), name);
     }
 
-    private static List<String> matchingIds(Ec2Client ec2, Filter ids, String name, String... values) {
+    static List<String> matchingIds(Ec2Client ec2, Filter ids, String name, String... values) {
         Filter attribute = Filter.builder().name(name).values(values).build();
         return ec2.describeNetworkInterfaces(request -> request.filters(ids, attribute)).networkInterfaces()
-                .stream().map(NetworkInterface::networkInterfaceId).toList();
+                .stream().map(NetworkInterface::networkInterfaceId).sorted().toList();
     }
 }

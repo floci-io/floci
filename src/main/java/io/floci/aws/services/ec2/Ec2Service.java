@@ -7344,8 +7344,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The filter names the DescribeNetworkInterfaces API reference lists, plus {@code tag-value}, which
-     * matchesFilters answers for every resource; {@code tag:<key>} rides on tag-key. Every name here has
+     * The filter names the DescribeNetworkInterfaces API reference lists, plus two it leaves out that are
+     * accepted too: {@code group-name}, and {@code tag-value}, which matchesFilters answers for every
+     * resource. {@code tag:<key>} rides on tag-key. Every name here has
      * a matching arm in matchesFilters.
      */
     private static final Set<String> NETWORK_INTERFACE_FILTERS = Set.of(
@@ -20045,8 +20046,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                               Function<NetworkInterfaceAssociation, String> attribute,
                                               List<String> values) {
         return ni.getPrivateIpAddresses().stream()
-                .anyMatch(ip -> ip.isPrimary() && ip.getAssociation() != null
-                        && matchesValue(values, attribute.apply(ip.getAssociation())));
+                .anyMatch(ip -> {
+                    if (!ip.isPrimary() || ip.getAssociation() == null) {
+                        return false;
+                    }
+                    String value = attribute.apply(ip.getAssociation());
+                    return value != null && matchesValue(values, value);
+                });
+    }
+
+    /** The operator of the managed instance an interface is attached to; empty for every other interface. */
+    private Optional<InstanceOperator> interfaceOperator(NetworkInterface ni, String region) {
+        NetworkInterfaceAttachment attachment = ni.getAttachment();
+        if (attachment == null || attachment.getInstanceId() == null) {
+            return Optional.empty();
+        }
+        return instances.get(key(region, attachment.getInstanceId()))
+                .map(Instance::getOperator)
+                .filter(InstanceOperator::isManaged);
     }
 
     private boolean matchesAttachment(NetworkInterface ni, Function<NetworkInterfaceAttachment, String> property,
@@ -20429,21 +20446,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "addresses.primary" -> ni.getPrivateIpAddresses().stream()
                         .anyMatch(ip -> matchesValue(values, String.valueOf(ip.isPrimary())));
                 case "addresses.association.public-ip" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.getAssociation() != null
+                        .anyMatch(ip -> ip.getAssociation() != null && ip.getAssociation().getPublicIp() != null
                                 && matchesValue(values, ip.getAssociation().getPublicIp()));
                 case "addresses.association.owner-id" -> ni.getPrivateIpAddresses().stream()
-                        .anyMatch(ip -> ip.getAssociation() != null
+                        .anyMatch(ip -> ip.getAssociation() != null && ip.getAssociation().getIpOwnerId() != null
                                 && matchesValue(values, ip.getAssociation().getIpOwnerId()));
                 case "availability-zone" -> matchesValue(values, ni.getAvailabilityZone());
                 case "availability-zone-id" -> ni.getAvailabilityZone() != null
                         && matchesValue(values, AvailabilityZoneIds.forZoneName(region, ni.getAvailabilityZone()));
                 case "source-dest-check" -> matchesValue(values, String.valueOf(ni.isSourceDestCheck()));
-                case "requester-id" -> matchesValue(values, ni.getRequesterId());
+                case "requester-id" -> ni.getRequesterId() != null && matchesValue(values, ni.getRequesterId());
                 case "group-name" -> ni.getGroups().stream()
                         .anyMatch(g -> g != null && matchesValue(values, g.getGroupName()));
-                // No interface Floci holds has an operator, so none is managed and none has a principal.
-                case "operator.managed" -> matchesValue(values, "false");
-                case "operator.principal" -> false;
+                // An interface is managed when the instance it is attached to is, as an EKS Auto Mode node's is.
+                case "operator.managed" ->
+                        matchesValue(values, String.valueOf(interfaceOperator(ni, region).isPresent()));
+                case "operator.principal" -> interfaceOperator(ni, region)
+                        .map(InstanceOperator::getPrincipal)
+                        .filter(principal -> matchesValue(values, principal))
+                        .isPresent();
                 case "private-ip-address" ->
                     matchesValue(values, ni.getPrivateIpAddress()) ||
                     ni.getPrivateIpAddresses().stream()
