@@ -233,7 +233,7 @@ public class Ec2InstanceCfnProvisioner implements CfnResourceProvisioner {
         String encodedUserData = userData == null ? null
                 : Base64.getEncoder().encodeToString(userData.getBytes(StandardCharsets.UTF_8));
         if (ltData != null && !props.has("SecurityGroupIds")) {
-            securityGroupIds = ltData.getSecurityGroupIds();
+            securityGroupIds = ltData.effectiveSecurityGroupIds();
         }
         Reservation reservation = ec2Service.runInstances(region, imageId, instanceType, 1, 1, keyName,
                 securityGroupIds, subnetId, null, tags, userData, iamInstanceProfileArn,
