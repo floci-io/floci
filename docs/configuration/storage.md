@@ -1,6 +1,6 @@
 # Storage Modes
 
-Floci supports four storage backends. You can set a global default and override it per service.
+Floci supports four storage backends. You can set a global default and override it for [many of the services](./environment-variables.md#per-service-storage-overrides).
 
 ## Modes
 

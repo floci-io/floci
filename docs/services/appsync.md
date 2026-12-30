@@ -706,13 +706,13 @@ reaches `CREATE_COMPLETE` and nothing is created for it. Set
 
 ## Not Implemented
 
-These AWS AppSync capabilities are not yet implemented and are tracked in future phases:
+These AWS AppSync capabilities are not yet implemented:
 
 - **Data source adapters**: EventBridge, OpenSearch, and Bedrock connectors
-- **Guardrails** (Phase 10): query depth / complexity limits and related errors
-- **Realtime subscriptions** (Phase 11+): WebSocket real-time subscriptions
+- **Guardrails**: query depth / complexity limits and related errors
+- **Realtime subscriptions**: WebSocket real-time subscriptions
 - **Caching**: API-level and per-resolver caching
-- **Merged API source management**: `AssociateMergedGraphqlApi`, `AssociateSourceGraphqlApi`, `StartSchemaMerge`, `ListTypesByAssociation`
+- **Merging source APIs**: `StartSchemaMerge` and `ListTypesByAssociation` (the [associations](#merged-api-associations) themselves are served)
 - **Data source introspection**: `StartDataSourceIntrospection`, `GetDataSourceIntrospection`
 
 ## Configuration
@@ -721,6 +721,10 @@ These AWS AppSync capabilities are not yet implemented and are tracked in future
 |---|---|---|
 | `FLOCI_SERVICES_APPSYNC_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE` | unset | [External Cognito issuers and public keys](#trust-an-external-cognito-pool) |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_IMAGE` | `floci/floci-sidecar-graphql:0.2.1` | Image of the GraphQL sidecar |
+| `FLOCI_SERVICES_APPSYNC_GRAPHQL_URL` | unset | URL of a GraphQL sidecar that already runs; when set, Floci starts no container for it |
+| `FLOCI_SERVICES_APPSYNC_SCHEMA_WORKER_THREADS` | `4` | Worker threads for asynchronous schema creation |
+| `FLOCI_SERVICES_APPSYNC_SCHEMA_WORKER_SHUTDOWN_TIMEOUT_SECONDS` | `30` | Seconds to wait for schema creations in flight on shutdown |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL resolver template may execute |
 | `FLOCI_SERVICES_APPSYNC_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL resolver template may render |
 | `FLOCI_SERVICES_APPSYNC_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL resolver template may spend evaluating |

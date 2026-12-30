@@ -212,8 +212,8 @@ policy.
 | `FLOCI_SERVICES_ORGANIZATIONS_SCP_ENFORCEMENT_ENABLED` | `false` | When `true` (and IAM enforcement is enabled), attached service control policies participate in IAM policy evaluation |
 | `FLOCI_SERVICES_ORGANIZATIONS_MANAGEMENT_ACCOUNT_EMAIL` | unset | Email reported for the organization's management account (`DescribeOrganization` master account, `ListAccounts`). Unset falls back to the built-in default |
 | `FLOCI_SERVICES_ORGANIZATIONS_POST_CLOSURE_PERIOD_DAYS` | `90` | Days a closed account stays in its organization before it is permanently closed and its resources are deleted. `0` ends the period at the next check, which runs once a minute |
-| `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_MODE` | inherits `FLOCI_STORAGE_MODE` | Storage mode override |
-| `FLOCI_STORAGE_SERVICES_ORGANIZATIONS_FLUSH_INTERVAL_MS` | `5000` | Hybrid/WAL flush interval |
+
+Organizations has no storage override of its own: its state follows `FLOCI_STORAGE_MODE`.
 
 ## SCP enforcement
 
