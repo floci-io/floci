@@ -15,7 +15,6 @@ import java.util.regex.Pattern;
  */
 public final class DynamoDbTableNames {
 
-    static final Pattern TABLE_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern KNOWN_PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
     static final String ARN_FORMAT = "'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
@@ -34,8 +33,26 @@ public final class DynamoDbTableNames {
         return resolveInternal(input).name();
     }
 
+    /**
+     * Whether {@code name} holds only what a table or index name can contain: {@code a-z}, {@code A-Z}, {@code 0-9},
+     * {@code _}, {@code -} and {@code .}
+     * (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html).
+     * Every item call asks, so no regex runs.
+     */
+    static boolean hasOnlyNameChars(String name) {
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean allowed = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+                    || c == '_' || c == '-' || c == '.';
+            if (!allowed) {
+                return false;
+            }
+        }
+        return !name.isEmpty();
+    }
+
     static boolean isValidName(String name) {
-        return 3 <= name.length() && name.length() <= 255 && TABLE_NAME_CHARS.matcher(name).matches();
+        return 3 <= name.length() && name.length() <= 255 && hasOnlyNameChars(name);
     }
 
     /** Whether the input is a non-empty name rather than a table ARN. */
@@ -345,7 +362,7 @@ public final class DynamoDbTableNames {
      */
     static List<String> nameViolations(String name, String memberPath) {
         List<String> violations = new ArrayList<>();
-        if (!TABLE_NAME_CHARS.matcher(name).matches()) {
+        if (!hasOnlyNameChars(name)) {
             violations.add(SmithyValidationErrors.pattern(memberPath, name, "[a-zA-Z0-9_.-]+"));
         }
         String lengthViolation = SmithyValidationErrors.lengthOutOfRange(memberPath, name, MIN_NAME_LENGTH,
@@ -377,7 +394,7 @@ public final class DynamoDbTableNames {
         } else if (255 < length) {
             violations.add(violation(value, member, rule + "have length less than or equal to 255"));
         }
-        if (!TABLE_NAME_CHARS.matcher(tableName).matches()) {
+        if (!hasOnlyNameChars(tableName)) {
             violations.add(violation(value, member, rule + "satisfy regular expression pattern: [a-zA-Z0-9_.-]+"));
         }
         return violations;
