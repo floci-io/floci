@@ -21,6 +21,7 @@ import java.util.Optional;
 public class RdsStoredResourceArns implements StoredResourceArns {
     private static final String DOCUMENT_ENGINE = "docdb";
     private static final String CLUSTER_MEMBERS = "DBClusterMembers.DBInstanceIdentifier";
+    private static final String DB_INSTANCE = "db";
 
     private final RdsService rds;
     private final DocDbService documentDb;
@@ -41,6 +42,19 @@ public class RdsStoredResourceArns implements StoredResourceArns {
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return rds.findStoredArn(type, names, region);
+    }
+
+    /**
+     * As {@link #find}, and the DB instance a request names by its resource ID, the one member the table finds a DB
+     * instance by (a point-in-time restore's {@code SourceDbiResourceId}, read where the request leaves its identifier
+     * out), as RDS holds it for the caller; none for a resource ID it holds no instance of.
+     */
+    @Override
+    public Optional<String> findByMembers(String type, List<String> members, List<String> names, String region) {
+        if (DB_INSTANCE.equals(type)) {
+            return names.size() == 1 ? rds.storedInstanceArnByResourceId(names.getFirst(), region) : Optional.empty();
+        }
+        return find(type, names, region);
     }
 
     @Override

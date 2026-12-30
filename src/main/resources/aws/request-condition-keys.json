@@ -28358,6 +28358,18 @@
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
             }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
+            }
           }
         ]
       },
@@ -28379,6 +28391,18 @@
             "type": "db",
             "fill": {
               "DbInstanceName": "SourceDBInstanceIdentifier"
+            }
+          },
+          {
+            "fill": {},
+            "find": [
+              "SourceDbiResourceId"
+            ],
+            "type": "db",
+            "when": {
+              "SourceDBInstanceIdentifier": [
+                null
+              ]
             }
           }
         ]

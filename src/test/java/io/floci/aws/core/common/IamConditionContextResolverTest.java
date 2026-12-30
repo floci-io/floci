@@ -1932,8 +1932,9 @@ class IamConditionContextResolverTest {
      * what its snapshot's record holds, {@code 0} for a snapshot holding no Provisioned IOPS and none for one whose
      * IOPS its record does not know, and a
      * RestoreDBInstanceToPointInTime's {@code rds:DatabaseClass} what the record of the automated backup it names
-     * holds. A member the request gives is read as it is, one holding a blank value gives none, a source the request
-     * names by its whole ARN in another Region is the one at that ARN, and a source no record is held of gives nothing.
+     * holds, or of the instance RDS finds of the resource ID it names. A member the request gives is read as it is, one
+     * holding a blank value gives none, a source the request names by its whole ARN in another Region is the one at
+     * that ARN, and a source no record is held of gives nothing.
      */
     @Test
     void aRestoreOrAReplicaTakesTheKeysOfItsSourceWhereItGivesNone() {
@@ -1951,6 +1952,13 @@ class IamConditionContextResolverTest {
             @Override
             public Optional<String> find(String type, List<String> names, String region) {
                 return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findByMembers(String type, List<String> members, List<String> names,
+                                                  String region) {
+                return "db".equals(type) && List.of("db-SOURCE").equals(names) ? Optional.of(instance)
+                        : Optional.empty();
             }
 
             @Override
@@ -1996,6 +2004,13 @@ class IamConditionContextResolverTest {
                 formRequest("Action=RestoreDBInstanceToPointInTime&Version=2014-10-31&TargetDBInstanceIdentifier=then"
                         + "&UseLatestRestorableTime=true&SourceDBInstanceAutomatedBackupsArn=" + backup));
         assertEquals(List.of("db.t3.micro"), then.get("rds:DatabaseClass"));
+        String byResourceId = "Action=RestoreDBInstanceToPointInTime&Version=2014-10-31"
+                + "&TargetDBInstanceIdentifier=then&UseLatestRestorableTime=true&SourceDbiResourceId=";
+        assertEquals(List.of("db.t3.micro"), reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-SOURCE")).get("rds:DatabaseClass"));
+        Map<String, List<String>> unheld = reading.resolve("rds", "rds:RestoreDBInstanceToPointInTime",
+                formRequest(byResourceId + "db-GONE"));
+        assertTrue(unheld == null || !unheld.containsKey("rds:DatabaseClass"), String.valueOf(unheld));
     }
 
     /**
