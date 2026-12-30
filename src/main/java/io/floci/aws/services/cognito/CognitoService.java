@@ -120,6 +120,7 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.core.common.ReservedTags.rejectUnknownReservedTags;
+import static io.floci.aws.core.common.Strings.blankToNull;
 
 @ApplicationScoped
 public class CognitoService implements ResourceProvider, StoredResourceArns {
@@ -8196,13 +8197,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         return "*".repeat(phoneNumber.length() - 4)
                 + phoneNumber.substring(phoneNumber.length() - 4);
-    }
-
-    private String blankToNull(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value;
     }
 
     private static String trimTrailingSlash(String value) {

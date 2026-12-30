@@ -31,6 +31,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * Provisions {@code AWS::AutoScaling::AutoScalingGroup} and
  * {@code AWS::AutoScaling::LaunchConfiguration}.
@@ -757,9 +759,5 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
         }
-    }
-
-    private String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value;
     }
 }

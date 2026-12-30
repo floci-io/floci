@@ -38,6 +38,8 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 @ApplicationScoped
 public class S3VectorsService implements StoredResourceArns {
 
@@ -367,8 +369,8 @@ public class S3VectorsService implements StoredResourceArns {
      * in its ARN.
      */
     private ResolvedBucket resolvePolicyBucket(String bucketName, String bucketArn, String region) {
-        String name = given(bucketName);
-        String arn = given(bucketArn);
+        String name = blankToNull(bucketName);
+        String arn = blankToNull(bucketArn);
         requireBucketChoice(name, arn);
         return inRequestScope(resolveBucket(name, arn, region, regionResolver::partitionForRegion, "ValidationException"),
                 region);
@@ -381,8 +383,8 @@ public class S3VectorsService implements StoredResourceArns {
      * partition, Region or account is refused ({@link #inRequestScope}).
      */
     public ResolvedBucket bucketTarget(String bucketName, String bucketArn, String region) {
-        String name = given(bucketName);
-        String arn = given(bucketArn);
+        String name = blankToNull(bucketName);
+        String arn = blankToNull(bucketArn);
         requireBucketChoice(name, arn);
         if (arn == null) {
             return new ResolvedBucket(name, region, null);
@@ -446,11 +448,6 @@ public class S3VectorsService implements StoredResourceArns {
     private static boolean followsNamingRules(String name) {
         return NAME.matcher(name).matches() && !IPV4_ADDRESS.matcher(name).matches() && !name.startsWith("sthree-")
                 && !name.endsWith("-s3alias") && !name.endsWith("--x-s3");
-    }
-
-    /** A member's value, or null when the request left it out or empty. */
-    private static String given(String member) {
-        return member == null || member.isBlank() ? null : member;
     }
 
     public static ResolvedBucket resolveBucket(String bucketName, String bucketArn,
@@ -948,9 +945,9 @@ public class S3VectorsService implements StoredResourceArns {
      * ARN is ({@link #inRequestScope}).
      */
     public ResolvedIndex resolveIndexTarget(String bucketName, String indexName, String indexArn, String region) {
-        String bucket = given(bucketName);
-        String index = given(indexName);
-        String arn = given(indexArn);
+        String bucket = blankToNull(bucketName);
+        String index = blankToNull(indexName);
+        String arn = blankToNull(indexArn);
         boolean byArn = arn != null && bucket == null && index == null;
         boolean byName = arn == null && bucket != null && index != null;
         if (!byArn && !byName) {

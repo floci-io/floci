@@ -25,6 +25,8 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static io.floci.aws.core.common.Strings.blankToNull;
+
 /**
  * The IAM roles a request passes to a service, which the caller also needs {@code iam:PassRole} on.
  * The IAM user guide: "To pass a role (and its permissions) to an AWS service, a user must have
@@ -1186,9 +1188,5 @@ final class PassedRoles {
             ctx.setProperty(SENT_JSON_BODY, node);
         }
         return node;
-    }
-
-    private static String blankToNull(String value) {
-        return value == null || value.isBlank() ? null : value;
     }
 }
