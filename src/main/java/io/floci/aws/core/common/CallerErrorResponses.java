@@ -25,8 +25,8 @@ public class CallerErrorResponses {
     /**
      * S3's, S3 Control's and EC2's own form for a request signed for them, the Query one for a request signed for
      * another REST-XML service, as {@link IamEnforcementFilter} answers it, and otherwise that of the protocol the
-     * request is claimed for: by {@link AwsProtocolClaimFilter}, which moves a Query GET to another path then, or
-     * here, ahead of it. One that repeats what names its protocol is answered in JSON.
+     * request is claimed for: by {@link AwsProtocolClaimFilter}, which moves a Query GET to another path then, by its
+     * route once it has one, or here, ahead of both. One that repeats what names its protocol is answered in JSON.
      */
     Response of(ContainerRequestContext ctx, int status, Codes codes, String message) {
         ClaimSignals signals = ClaimSignals.from(ctx);

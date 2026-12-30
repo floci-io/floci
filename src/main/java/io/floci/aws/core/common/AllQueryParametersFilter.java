@@ -10,8 +10,8 @@ import org.jboss.resteasy.reactive.server.core.ResteasyReactiveRequestContext;
 
 /**
  * Gives a request the query parameters the server left out before a filter reads them, since the operation of a Query
- * GET and the credential of a presigned URL may be among them. {@link QueryNameFilter} does so again once the request
- * is matched, and refuses it there where access is checked.
+ * GET and the credential of a presigned URL may be among them. Once the request is matched, {@link QueryNameFilter}
+ * does so again if its URI has been rewritten, and refuses it where access is checked.
  */
 @Provider
 @PreMatching

@@ -12,7 +12,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.dataformat.cbor.CBORMapper;
 
 import java.net.URI;
 import java.util.List;
@@ -27,6 +30,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItems;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * An operation acts on the query parameters its access check has seen: a name that differs from a declared one only
@@ -149,6 +153,31 @@ class QueryNameFilterIntegrationTest {
         given().port(port()).urlEncodingEnabled(false)
                 .get("/" + bucket + KEY + "?" + unknownNames(1024) + "&" + presignedQuery(accessKeyId, "s3")).then()
                 .statusCode(414).body("Error.Code", equalTo("InvalidRequest"));
+    }
+
+    @Test
+    void theRefusalOfAQueryRequestOnlyItsRouteIdentifiesHasTheQueryForm() {
+        given().port(port()).header("Authorization", auth(accessKeyId, "sqs"))
+                .header("Smithy-Protocol", "unrecognised").contentType("application/x-www-form-urlencoded")
+                .body("Action=ListQueues&Version=2012-11-05").urlEncodingEnabled(false)
+                .post("/?" + unknownNames(1025)).then().statusCode(414)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidRequest"))
+                .body("ErrorResponse.Error.Message", equalTo(TOO_MANY));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/, application/x-amz-cbor-1.1",
+            "/service/GraniteServiceVersion20100801/operation/ListMetrics, application/cbor"})
+    void theRefusalOfACborRequestOnlyItsRouteIdentifiesIsCbor(String path, String contentType) {
+        byte[] refusal = given().port(port()).header("Authorization", auth(accessKeyId, "kinesis"))
+                .header("Smithy-Protocol", "unrecognised").header("X-Amz-Target", "Kinesis_20131202.ListStreams")
+                .contentType(contentType).body(new byte[] {(byte) 0xa0}).urlEncodingEnabled(false)
+                .post(path + "?" + unknownNames(1025)).then().statusCode(414).contentType(contentType)
+                .extract().asByteArray();
+
+        JsonNode error = new CBORMapper().readTree(refusal);
+        assertEquals("InvalidRequest", error.path("__type").asString());
+        assertEquals(TOO_MANY, error.path("message").asString());
     }
 
     @Test

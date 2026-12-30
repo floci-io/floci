@@ -56,12 +56,15 @@ public class QueryNameFilter implements ContainerRequestFilter {
     // are instantiated before runtime config mappings exist.
     private final jakarta.inject.Provider<EmulatorConfig> config;
     private final CallerErrorResponses errors;
+    private final ProtocolClaimer claimer;
     private final Map<Method, Set<String>> declaredNames = new ConcurrentHashMap<>();
 
     @Inject
-    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config, CallerErrorResponses errors) {
+    public QueryNameFilter(jakarta.inject.Provider<EmulatorConfig> config, CallerErrorResponses errors,
+                           ProtocolClaimer claimer) {
         this.config = config;
         this.errors = errors;
+        this.claimer = claimer;
     }
 
     @Override
@@ -80,6 +83,7 @@ public class QueryNameFilter implements ContainerRequestFilter {
             request.getUriInfo().getQueryParameters();
         }
         if (cut && accessIsChecked()) {
+            AwsRouteClaimFilter.claim(ctx, resourceInfo, claimer);
             ctx.abortWith(errors.of(ctx, 414, CallerErrorResponses.INVALID_REQUEST,
                     "The request has more than " + DECODED_PARAMETERS + " query parameters."));
             return;
@@ -101,8 +105,10 @@ public class QueryNameFilter implements ContainerRequestFilter {
      * the request's URI has it decoded anew, so they are left out again after it.
      */
     static boolean readAll(ResteasyReactiveRequestContext request, RoutingContext routing) {
-        if (routing.queryParams().entries().size() < DECODED_PARAMETERS) {
-            return false;
+        int read = routing.queryParams().entries().size();
+        if (read != DECODED_PARAMETERS) {
+            // More than the server decodes are there only when an earlier call has read them all.
+            return read > DECODED_PARAMETERS;
         }
         Map<String, List<String>> all = decodeAll(request.getUriInfo().getRequestUri().getRawQuery());
         if (all.values().stream().mapToInt(List::size).sum() <= DECODED_PARAMETERS) {

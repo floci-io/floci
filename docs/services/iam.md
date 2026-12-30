@@ -2664,7 +2664,8 @@ The startup banner reports the effective state (`IAM: policy enforcement enabled
 
 With enforcement on, or with `FLOCI_SERVICES_S3_ENFORCE_AUTH=true`, a request with more than 1,024 query parameters is
 refused with status 414 and the code `InvalidRequest`, except by endpoints that Floci serves outside its REST routes,
-such as CodeArtifact's npm registry.
+such as CodeArtifact's npm registry. An HTTP/1.1 request line of more than 4,096 characters is refused before that,
+with a 414 that has no body.
 
 Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
 context, including calls made with service-role credentials or directly by service principals: the IAM User Guide
