@@ -556,7 +556,7 @@ class DynamoDbPointInTimeRecoveryTest {
             long bytes = store.keys().stream()
                     .map(key -> store.get(key).orElseThrow())
                     .mapToLong(change -> DynamoDbItemSize.calculateItemSize(change.getOldItem())
-                            + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES)
+                            + PointInTimeHistory.CHANGE_OVERHEAD_BYTES)
                     .sum();
             assertTrue(bytes <= cap, "after write " + i + ": " + bytes + " bytes");
         }
@@ -747,7 +747,7 @@ class DynamoDbPointInTimeRecoveryTest {
 
     private long oneChangeBytes() {
         return DynamoDbItemSize.calculateItemSize(item("A"))
-                + DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES;
+                + PointInTimeHistory.CHANGE_OVERHEAD_BYTES;
     }
 
     private DynamoDbPointInTimeRecovery cappedRecovery(StorageBackend<String, PointInTimeChange> storage,

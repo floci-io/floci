@@ -6431,7 +6431,7 @@ class DynamoDbServiceTest {
         }
         Instant firstWrite = changes.get("us-east-1::Users#0").orElseThrow().getTime();
         new DynamoDbPointInTimeRecovery(changes, "000000000000", Duration.ofMinutes(5),
-                2 * DynamoDbPointInTimeRecovery.CHANGE_OVERHEAD_BYTES, changes instanceof PersistentStorage<?, ?>,
+                2 * PointInTimeHistory.CHANGE_OVERHEAD_BYTES, changes instanceof PersistentStorage<?, ?>,
                 clock);
         return firstWrite;
     }
