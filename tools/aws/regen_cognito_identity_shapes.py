@@ -22,6 +22,10 @@ OPERATIONS = (
     "DeleteIdentities",
     "DescribeIdentity",
     "ListIdentities",
+    "LookupDeveloperIdentity",
+    "MergeDeveloperIdentities",
+    "UnlinkDeveloperIdentity",
+    "UnlinkIdentity",
 )
 
 
