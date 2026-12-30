@@ -6524,7 +6524,7 @@ public class Ec2QueryHandler {
             xml.start("attachment")
                     .elem("attachmentId", eni.getAttachmentId())
                     .elem("deviceIndex", String.valueOf(eni.getDeviceIndex()))
-                    .elem("status", "attached");
+                    .elem("status", InstanceNetworkInterface.ATTACHMENT_STATUS);
             if (eni.getAttachTime() != null) {
                 xml.elem("attachTime", eni.getAttachTime());
             }

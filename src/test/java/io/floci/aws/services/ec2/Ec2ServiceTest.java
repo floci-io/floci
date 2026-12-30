@@ -12032,6 +12032,9 @@ class Ec2ServiceTest {
         List<Reservation> nonMatching = service.describeInstances("us-east-1", List.of(), Map.of("instance-type", List.of("c5.large")));
         assertTrue(nonMatching.isEmpty());
 
+        assertTrue(service.describeInstances("us-east-1", List.of(nodeInstance.getInstanceId()),
+                Map.of("network-interface.attachment.status", List.of("attached"))).isEmpty());
+
         List<Instance> statuses = service.describeInstanceStatus("us-east-1", List.of());
         assertEquals(1, statuses.size());
         assertEquals("i-0de1234567890abc", statuses.getFirst().getInstanceId());
