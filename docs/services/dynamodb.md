@@ -1021,13 +1021,16 @@ Application Auto Scaling APIs show what these operations set, and the reverse.
   replica, so `ReplicaUpdates` apply to the region they name, which must be a replica of the table.
 - **Scalable targets.** An update registers the target. Application Auto Scaling uses the DynamoDB
   service linked role for it, as it does for every namespace that has one, whatever `AutoScalingRoleArn`
-  says. `AutoScalingDisabled: true` alone suspends the target's dynamic scaling in and out. Every other
-  update, one that resumes it included, needs `MinimumUnits`, `MaximumUnits` and `ScalingPolicyUpdate`
-  together.
+  says. `AutoScalingDisabled: true` alone suspends the target's dynamic scaling in and out, and changes
+  nothing where no target exists. Every other update, one that resumes it included, needs `MinimumUnits`,
+  `MaximumUnits` and `ScalingPolicyUpdate` together.
 - **Policies.** `ScalingPolicyUpdate` puts a target tracking policy on the predefined metric
   `DynamoDBReadCapacityUtilization` or `DynamoDBWriteCapacityUtilization`, named
   `<metric>:<resource id>` when no `PolicyName` is given. The description lists the target tracking
   policies of each target.
+  `TargetValue` must be between 10 and 90, which is what DynamoDB itself answered in us-east-1. The
+  [developer guide](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/AutoScaling.html)
+  gives 20 to 90 percent.
 - **All or nothing.** Every change is checked before any is applied, so a refused request leaves
   every replica's settings as they were.
 
