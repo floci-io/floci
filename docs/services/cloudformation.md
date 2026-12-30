@@ -1445,6 +1445,9 @@ Each name in `DependsOn`, whether supplied as a string or in a list, must identi
 a resource in the template after its transforms run. An undefined name raises
 `ValidationError` even when an update changes only `DependsOn` in a SAM template or
 an `AWS::Include` snippet. A parameter with the same name does not satisfy the dependency.
+When an update removes two resources, Floci uses their dependencies in the previous template
+to delete the dependent resource first. This also applies when an earlier update added the
+dependency between two existing resources.
 [CloudFormation DependsOn attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-attribute-dependson.html)
 
 ## Depending on a SAM REST API stage
