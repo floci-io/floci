@@ -597,7 +597,7 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static String allowTagged(String action, String key, String value) {
         return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
-                + "\"Condition\":{\"StringEquals\":{\"" + key + "\":\"" + value + "\"}}}";
+                + "\"Condition\":" + EnforcementFixtures.condition("StringEquals", key, value) + "}";
     }
 
     @Test

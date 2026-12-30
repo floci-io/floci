@@ -1510,8 +1510,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@code aws:TagKeys}, the operation as the namespace's {@code CreateAction} key where the tagging action
      * takes one, the values {@code requestContext}, the operation's own action's keys, gives the keys of the request
      * the table says the tagging action takes too ({@link TagOnCreateMembers.Entry#sharedKeys}: {@code sts:TagSession}
-     * an AssumeRole's {@code sts:TransitiveTagKeys}), and the keys that say who is calling. Where any one of the
-     * actions will do ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set lets the request through, and
+     * an AssumeRole's {@code sts:TransitiveTagKeys}), and the keys that say who is calling. A create the table marks
+     * ({@link TagOnCreate.Tagging#resourceTagsOnCreate}) also has each set's tags as {@code aws:ResourceTag/<key>} and
+     * {@code <namespace>:ResourceTag/<key>} while the resource does not exist yet.
+     * Where any one of the actions will do ({@link TagOnCreate.Tagging#anyTagging}), one allowing every set
+     * lets the request through, and
      * one refused by all of them is refused as the first action is. A member AWS checks a tagging action of its own
      * for ({@link TagOnCreate.Tagging#scoped}) is checked for that action alone, the same way. An action the tags need
      * as the namespace's tagging operation needs it ({@link TagOnCreate.Tagging#through}) is checked where that
