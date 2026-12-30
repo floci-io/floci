@@ -344,10 +344,9 @@ MEASURED_ON_OPERATION: dict[str, tuple[str, str]] = {
 MEASURED_RESOURCE_TAGS_ON_CREATE: dict[str, tuple[str, str]] = {
     "secretsmanager:CreateSecret": (
         "secretsmanager:TagResource",
-        "A tagged CreateSecret succeeded for a caller whose only usable secretsmanager:TagResource grant was "
-        "conditioned on aws:ResourceTag. CloudTrail omits tags from CreateSecret records, so they were read from "
-        "the new secret, with no TagResource call recorded for it. "
-        "https://github.com/floci-io/floci/issues/12946",
+        "In us-east-1 on 2026-12-30, a role whose only secretsmanager:TagResource grant required "
+        "aws:ResourceTag/team=blue created a secret tagged team=blue, and was refused secretsmanager:TagResource for one "
+        "tagged team=red. https://github.com/floci-io/floci/issues/12946#issuecomment-8228450968",
     ),
 }
 
