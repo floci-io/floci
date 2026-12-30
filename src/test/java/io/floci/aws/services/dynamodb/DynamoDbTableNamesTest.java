@@ -1,6 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -562,8 +563,8 @@ class DynamoDbTableNamesTest {
                 () -> DynamoDbTableNames.resolve(name)).getMessage());
         assertEquals(nameErrors(name, tableCall), assertThrows(AwsException.class,
                 () -> DynamoDbTableNames.requireShortName(name)).getMessage());
-        assertEquals(nameErrors(name, itemCall), assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireItemCallName(name)).getMessage());
+        assertEquals(nameErrors(name, itemCall), SmithyValidationErrors.validationException(
+                DynamoDbTableNames.nameViolation(name)).getMessage());
     }
 
     @Test
@@ -571,8 +572,8 @@ class DynamoDbTableNamesTest {
         String name = "😀".repeat(128);
         assertEquals(nameErrors(name, "long, pattern"), assertThrows(AwsException.class,
                 () -> DynamoDbTableNames.resolve(name)).getMessage());
-        assertEquals(nameErrors(name, "pattern"), assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.requireItemCallName(name)).getMessage());
+        assertEquals(nameErrors(name, "pattern"), SmithyValidationErrors.validationException(
+                DynamoDbTableNames.nameViolation(name)).getMessage());
     }
 
     @ParameterizedTest

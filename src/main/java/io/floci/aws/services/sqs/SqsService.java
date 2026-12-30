@@ -855,6 +855,7 @@ public class SqsService implements Resettable, ResourceProvider, AccountPurgeabl
 
         requireDeadLetterTarget(redrivePolicy, fifoRequested, region);
         Queue queue = new Queue(queueName, queueUrl);
+        validateFifoThroughput(queue, attributes);
         queue.setAccountId(regionResolver.getAccountId());
         if (attributes != null) {
             queue.getAttributes().putAll(attributes);

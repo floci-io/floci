@@ -105,7 +105,9 @@ A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `
 
 `SetQueueAttributes` cannot change a queue's type. On a FIFO queue, any `FifoQueue` value other than `true` fails with `InvalidAttributeValue` (`Invalid value for the parameter FifoQueue. Reason: Modifying queue type is not supported.`), and `FifoQueue=true` is accepted. On a standard queue, `FifoQueue` fails with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`) whatever its value. The other attributes in a refused call are not stored either. Earlier Floci versions stored the value: a FIFO queue saved with `FifoQueue=false` still works as a FIFO queue and keeps reporting `false` until you set `FifoQueue=true` on it.
 
-`SetQueueAttributes` checks both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
+`CreateQueue` and `SetQueueAttributes` check both throughput settings on a FIFO queue. `DeduplicationScope` accepts `queue` or `messageGroup`. `FifoThroughputLimit` accepts `perQueue` or `perMessageGroupId`. Only `messageGroup` permits `perMessageGroupId`. If you omit the scope on a new queue, it defaults to `queue`. An invalid pair returns `InvalidAttributeValue` and no queue is created.
+
+You can change both settings together. If you change only one, SQS checks it against the current value of the other. An invalid update returns `InvalidAttributeValue` and leaves all attributes unchanged.
 
 `CreateQueue` refuses a queue name AWS does not allow with `InvalidParameterValue`, before it checks the attribute values: a name holds 1 to 80 letters, digits, hyphens and underscores, and a FIFO queue's name also ends in `.fifo`, which counts toward the 80.
 

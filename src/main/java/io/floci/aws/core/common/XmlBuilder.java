@@ -16,6 +16,9 @@ package io.floci.aws.core.common;
  *     .end("CreateQueueResponse")
  *     .build();
  * }</pre>
+ *
+ * <p>Shared code: floci-core has this class too. Replace this copy once {@code floci-core.version} includes it, see
+ * <a href="https://github.com/floci-io/floci/issues/12918">#12918</a>.
  */
 public final class XmlBuilder {
 

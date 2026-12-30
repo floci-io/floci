@@ -3852,7 +3852,7 @@ public class EksClusterManager
         } catch (Exception e) {
             // The relabelling below still runs, so the renamed provisioner keeps the volumes it made; then this try
             // counts as failed.
-            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver's image for cluster {0}: {1}",
+            LOG.warnv("Could not prepare the EKS Auto Mode block storage driver image for cluster {0}: {1}",
                     cluster.getName(), e.getMessage());
             dockerImage = null;
         }

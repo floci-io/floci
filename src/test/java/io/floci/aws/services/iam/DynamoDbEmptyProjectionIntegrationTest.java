@@ -247,7 +247,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
             assertTrue(error.path("message").asString().contains("greater than or equal to 1"), error.toString());
             String member = "BatchGetItem".equals(action)
                     ? "Value at 'RequestItems." + table + ".member.AttributesToGet'"
-                    : "Value '[]' at 'attributesToGet'";
+                    : "Value at 'AttributesToGet'";
             assertTrue(error.path("message").asString().contains(member), error.toString());
         } finally {
             response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
