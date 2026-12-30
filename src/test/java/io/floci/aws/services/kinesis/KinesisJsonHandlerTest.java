@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.TagFixtures.numberedTags;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -300,10 +301,7 @@ class KinesisJsonHandlerTest {
     void resourceTagsEnforceCapacityWithoutPartialWrites() {
         createStream("test-stream");
         ObjectNode request = MAPPER.createObjectNode().put("ResourceARN", STREAM_ARN);
-        ObjectNode tags = request.putObject("Tags");
-        for (int i = 0; i < 50; i++) {
-            tags.put("key" + i, "value");
-        }
+        request.set("Tags", MAPPER.valueToTree(numberedTags(0, 50)));
         assertEquals(200, handler.handle("TagResource", request, REGION).getStatus());
 
         request.set("Tags", MAPPER.createObjectNode().put("overflow", "value"));
@@ -388,9 +386,7 @@ class KinesisJsonHandlerTest {
         createStream("test-stream");
         // A stream persisted before AddTagsToStream enforced the limit can already have 51 tags.
         Map<String, String> legacyTags = service.describeStream("test-stream", REGION).getTags();
-        for (int i = 0; i < 51; i++) {
-            legacyTags.put("key" + i, "old");
-        }
+        legacyTags.putAll(numberedTags(0, 51, "key", "old"));
 
         ObjectNode request = MAPPER.createObjectNode().put("ResourceARN", STREAM_ARN);
         request.putObject("Tags").put("key0", "updated");
@@ -412,10 +408,7 @@ class KinesisJsonHandlerTest {
         createStream("test-stream");
         for (int batch = 0; batch < 5; batch++) {
             ObjectNode add = MAPPER.createObjectNode().put("StreamName", "test-stream");
-            ObjectNode tags = add.putObject("Tags");
-            for (int i = batch * 10; i < (batch + 1) * 10; i++) {
-                tags.put("key" + i, "old");
-            }
+            add.set("Tags", MAPPER.valueToTree(numberedTags(batch * 10, (batch + 1) * 10, "key", "old")));
             assertEquals(200, handler.handle("AddTagsToStream", add, REGION).getStatus());
         }
 
@@ -437,10 +430,7 @@ class KinesisJsonHandlerTest {
     }
 
     private static Stream<Arguments> rejectedRegistrationTags() {
-        ObjectNode tooManyTags = MAPPER.createObjectNode();
-        for (int i = 0; i < 51; i++) {
-            tooManyTags.put("key" + i, "value");
-        }
+        ObjectNode tooManyTags = MAPPER.valueToTree(numberedTags(0, 51));
         return Stream.of(
                 Arguments.of("empty map", MAPPER.createObjectNode(), "InvalidArgumentException"),
                 Arguments.of("invalid key", MAPPER.createObjectNode().put("bad*key", "value"),
@@ -619,10 +609,7 @@ class KinesisJsonHandlerTest {
     @Test
     void createStreamRejectsExcessInitialTagsWithoutLeavingAStream() {
         ObjectNode request = MAPPER.createObjectNode().put("StreamName", "too-many-tags").put("ShardCount", 1);
-        ObjectNode tags = request.putObject("Tags");
-        for (int i = 0; i < 51; i++) {
-            tags.put("tag-" + i, "value");
-        }
+        request.set("Tags", MAPPER.valueToTree(numberedTags(0, 51, "tag-", "value")));
 
         AwsException error = assertThrows(AwsException.class,
                 () -> handler.handle("CreateStream", request, REGION));
