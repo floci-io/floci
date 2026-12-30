@@ -75,7 +75,7 @@ class CopyEtlLoaderTest {
     void cursorSkipsLogicalCsvHeadersAndKeepsPhysicalLineNumbers() throws Exception {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 2");
-        byte[] data = "\"first\r\nline\",h2\r\nsecond,h2\r1,hello\n".getBytes(StandardCharsets.UTF_8);
+        byte[] data = "\"first\r\nline\",h2\r\nsecond,h2\r\n1,hello\n".getBytes(StandardCharsets.UTF_8);
         try (Cursor cursor = new Cursor(spec, data, null, null, null, null)) {
             assertEquals("1,hello\n", new String(cursor.next(), StandardCharsets.UTF_8));
             assertEquals(4, cursor.line());
@@ -107,15 +107,34 @@ class CopyEtlLoaderTest {
     }
 
     @Test
-    void malformedCsvHeaderDoesNotLeakTheTransformMemoryBudget() {
+    void malformedCsvHeaderDoesNotLeakTheTransformMemoryBudget() throws Exception {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 1");
         int available = S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits();
         byte[] data = "\"unterminated\n1,hello\n".getBytes(StandardCharsets.UTF_8);
-        S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                () -> new Cursor(spec, data, null, null, null, null));
-        assertEquals("22P04", error.sqlState());
-        assertEquals(available, S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits());
+        try (Cursor cursor = new Cursor(spec, data, null, null, null, null)) {
+            S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
+                    cursor::next);
+            assertEquals("22P04", error.sqlState());
+            assertEquals(available, S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.availablePermits());
+        }
+    }
+
+    @Test
+    void cursorDoesNotTreatBareCrAsAHeaderDelimiter() throws Exception {
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
+                "COPY events FROM 's3://bucket/data' CSV IGNOREHEADER 1");
+        byte[] data = "name\rAlice\r".getBytes(StandardCharsets.UTF_8);
+        try (Cursor cursor = new Cursor(spec, data, null, null, null, null)) {
+            assertNull(cursor.next());
+        }
+    }
+
+    @Test
+    void malformedCsvHeadersAreRecordedInBulkAndTolerantLoads() throws Exception {
+        for (String options : List.of("CSV IGNOREHEADER 2", "CSV IGNOREHEADER 2 MAXERROR 5")) {
+            runLoad(options, "first,header\n\"unterminated\nAlice\n", 0, 1, true, 1211, "", 2);
+        }
     }
 
     @Test

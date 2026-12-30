@@ -38,16 +38,16 @@ final class CopyRecordReader {
         delimiter = separator.getBytes(StandardCharsets.UTF_8)[0] & 0xff;
     }
 
-    /** Skip logical CSV records, using the same quoting rules and physical line tracking as the data load. */
-    void skipCsvHeaders(int count) throws IOException {
+    /** Skip file headers without retaining CSV bytes; non-CSV input keeps its line-based semantics. */
+    void skipHeaders(int count) throws IOException {
+        if (!csv) {
+            S3CopySimulator.skipLines(input, count);
+            nextLine += count;
+            return;
+        }
         for (int i = 0; i < count; i++) {
-            int[] heldMib = {0};
-            try {
-                if (next(wanted -> CopyEtlLoader.acquireTransformHeap(heldMib, wanted)) == null) {
-                    return;
-                }
-            } finally {
-                S3CopySimulator.COPY_TRANSFORM_HEAP_MIB.release(heldMib[0]);
+            if (readRecord(null, true) == null) {
+                return;
             }
         }
     }
@@ -57,13 +57,18 @@ final class CopyRecordReader {
     }
 
     byte[] next(IntConsumer memoryTracker) throws IOException {
-        ByteArrayOutputStream record = new ByteArrayOutputStream();
+        return readRecord(memoryTracker, false);
+    }
+
+    private byte[] readRecord(IntConsumer memoryTracker, boolean discardHeader) throws IOException {
+        ByteArrayOutputStream record = discardHeader ? null : new ByteArrayOutputStream();
         recordLine = nextLine;
         int quote = 0;
         int depth = 0;
         boolean jsonString = false;
         boolean jsonEscape = false;
         boolean fieldStart = true;
+        boolean seen = false;
         int value;
         while ((value = input.read()) != -1) {
             if (json && !jsonLines && record.size() == 0 && Character.isWhitespace(value)) {
@@ -71,6 +76,7 @@ final class CopyRecordReader {
                 recordLine = nextLine;
                 continue;
             }
+            seen = true;
             append(record, value, memoryTracker);
             if (json) {
                 if (jsonLines && value == '\n') {
@@ -130,18 +136,29 @@ final class CopyRecordReader {
                     int following = input.read();
                     if (following == '\n') {
                         append(record, following, memoryTracker);
-                    } else if (following != -1) {
-                        input.unread(following);
+                    } else {
+                        if (following != -1) {
+                            input.unread(following);
+                        }
+                        // Redshift reserves LF as its line delimiter. A bare CR in a skipped
+                        // header must not expose the remainder as data.
+                        if (discardHeader) {
+                            fieldStart = false;
+                            continue;
+                        }
                     }
                 }
-                return record.toByteArray();
+                return discardHeader ? new byte[0] : record.toByteArray();
             } else {
                 fieldStart = value == delimiter;
             }
         }
         if (quote != 0) {
-            lastRecord = record.toByteArray();
+            lastRecord = discardHeader ? new byte[0] : record.toByteArray();
             throw new S3CopySimulator.S3TransferException("22P04", "COPY quoted field has no closing quote", null);
+        }
+        if (discardHeader) {
+            return seen ? new byte[0] : null;
         }
         if (record.size() == 0) {
             return null;
@@ -166,6 +183,13 @@ final class CopyRecordReader {
     }
 
     private void append(ByteArrayOutputStream record, int value, IntConsumer memoryTracker) {
+        if (record == null) {
+            if (value == '\n') {
+                nextLine++;
+            }
+            afterCarriageReturn = false;
+            return;
+        }
         if (record.size() >= S3CopySimulator.COPY_TRANSFORM_MAX_OBJECT_BYTES) {
             throw new S3CopySimulator.S3TransferException("54000", "COPY record exceeds the transform size limit", null);
         }

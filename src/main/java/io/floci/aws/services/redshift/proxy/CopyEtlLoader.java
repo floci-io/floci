@@ -220,7 +220,7 @@ final class CopyEtlLoader {
                         record = cursor.next();
                     } catch (S3TransferException exception) {
                         recordError(backend, context, spec, key, cursor.line(), cursor.raw(), catalog, exception);
-                        if (isRecordError(exception) && (spec.transforms().ignoreAllErrors()
+                        if (!cursor.headerError() && isRecordError(exception) && (spec.transforms().ignoreAllErrors()
                                 || ++rejected < spec.transforms().maxError())) {
                             continue;
                         }

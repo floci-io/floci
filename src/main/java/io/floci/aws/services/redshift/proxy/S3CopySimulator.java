@@ -559,7 +559,9 @@ public final class S3CopySimulator {
                                         char txStatus, IntConsumer onStatusChange) throws IOException {
         try {
             writeCopyFail(backendOut, cause.getMessage());
-            drainToReadyForQuery(backendDecoder, client, onStatusChange);
+            S3TransferException localFormatError = cause instanceof S3TransferException transfer
+                    && "22P04".equals(transfer.sqlState()) ? transfer : null;
+            drainToReadyForQuery(backendDecoder, client, onStatusChange, localFormatError);
         } catch (IOException backendGone) {
             LOG.debugv(backendGone, "backend unreachable while aborting CopyIn; synthesizing client error");
             closeQuietly(backend);
@@ -699,11 +701,7 @@ public final class S3CopySimulator {
                 } else {
                     // Every object has its own header, as in a parallel load of several files.
                     if (spec.headerLines() > 0) {
-                        if (spec.csv()) {
-                            new CopyRecordReader(in, spec, false).skipCsvHeaders(spec.headerLines());
-                        } else {
-                            skipLines(in, spec.headerLines());
-                        }
+                        new CopyRecordReader(in, spec, false).skipHeaders(spec.headerLines());
                     }
                     InputStream source = in;
                     if (spec.transforms().any()) {
@@ -1041,11 +1039,22 @@ public final class S3CopySimulator {
 
     private static void drainToReadyForQuery(PostgresWireDecoder decoder, Socket client,
                                             IntConsumer onStatusChange) throws IOException {
+        drainToReadyForQuery(decoder, client, onStatusChange, null);
+    }
+
+    private static void drainToReadyForQuery(PostgresWireDecoder decoder, Socket client,
+                                            IntConsumer onStatusChange, S3TransferException localFormatError)
+            throws IOException {
         OutputStream clientOut = client.getOutputStream();
         while (true) {
             PostgresWireDecoder.FrontendMessage message = decoder.nextMessage();
             if (message == null) {
                 return;
+            }
+            if (localFormatError != null && message.type() == 'E'
+                    && "57014".equals(PostgresWire.parseFields(message.body(), 0).get('C'))) {
+                message = new PostgresWireDecoder.FrontendMessage('E',
+                        errorBody(localFormatError.sqlState(), localFormatError.getMessage()));
             }
             clientOut.write(message.toPacketBytes());
             clientOut.flush();
