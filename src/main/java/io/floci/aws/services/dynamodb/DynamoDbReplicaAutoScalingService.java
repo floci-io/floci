@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb;
 
-import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
@@ -138,13 +137,8 @@ public class DynamoDbReplicaAutoScalingService {
     }
 
     private TableDefinition table(JsonNode request, String region) {
-        JsonNode name = request.path("TableName");
-        if (name.isMissingNode() || name.isNull()) {
-            throw new AwsException("ValidationException",
-                    "The parameter 'TableName' is required but was not present in the request", 400);
-        }
         // As given: describeTable resolves an ARN itself and refuses one naming another account.
-        return dynamoDbService.describeTable(JsonNodes.asText(name), region);
+        return dynamoDbService.describeTable(JsonNodes.asText(request.path("TableName")), region);
     }
 
     /**

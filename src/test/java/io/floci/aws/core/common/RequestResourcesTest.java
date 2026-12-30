@@ -263,6 +263,24 @@ class RequestResourcesTest {
         assertEquals(missing, of("ec2:DetachNetworkInterface", json("{\"AttachmentId\":\"eni-attach-missing\"}"), stored));
     }
 
+    /**
+     * RestoreDBClusterFromSnapshot's {@code SnapshotIdentifier} gives a DB cluster snapshot by its name or its ARN
+     * and a DB snapshot by its ARN alone, as its documentation says: a name and a cluster snapshot's ARN name that
+     * cluster snapshot, and a DB snapshot's ARN that DB snapshot and no cluster snapshot of a name.
+     */
+    @Test
+    void aClusterRestoreNamesTheClusterSnapshotByNameOrArnAndADbSnapshotByItsArnAlone() {
+        String prefix = "arn:aws:rds:us-east-1:000000000000:";
+        String restore = "Action=RestoreDBClusterFromSnapshot&DBClusterIdentifier=restored&Engine=aurora-postgresql"
+                + "&SnapshotIdentifier=";
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + "nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "cluster-snapshot:nightly"), Set.copyOf(
+                of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "cluster-snapshot:nightly"))));
+        assertEquals(Set.of(prefix + "cluster:restored", prefix + "snapshot:nightly"),
+                Set.copyOf(of("rds:RestoreDBClusterFromSnapshot", form(restore + prefix + "snapshot:nightly"))));
+    }
+
     @Test
     void ec2ListsUseSdkWireNamesAndIgnoreForgedQuerySpellings() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";

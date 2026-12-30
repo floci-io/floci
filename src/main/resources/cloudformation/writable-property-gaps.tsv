@@ -69,10 +69,7 @@ AWS::AutoScaling::LaunchConfiguration	KernelId	accepted and ignored
 AWS::AutoScaling::LaunchConfiguration	PlacementTenancy	accepted and ignored
 AWS::AutoScaling::LaunchConfiguration	RamDiskId	accepted and ignored
 AWS::AutoScaling::LaunchConfiguration	SpotPrice	accepted and ignored
-AWS::AutoScaling::ScalingPolicy	MetricAggregationType	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::AutoScaling::ScalingPolicy	MinAdjustmentMagnitude	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
 AWS::AutoScaling::ScalingPolicy	PredictiveScalingConfiguration	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
-AWS::AutoScaling::ScalingPolicy	StepAdjustments	accepted and ignored, as the AutoScalingScalingPolicyCfnProvisioner javadoc records
 AWS::Backup::BackupVault	AccessPolicy	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records
 AWS::Backup::BackupVault	LockConfiguration	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records
 AWS::Backup::BackupVault	Notifications	accepted and ignored, as the BackupVaultCfnProvisioner javadoc records

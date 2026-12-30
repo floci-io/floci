@@ -5890,6 +5890,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                     String privateIpAddress,
                                     LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
                                     String instanceInitiatedShutdownBehavior) {
+        return runInstances(region, imageId, instanceType, minCount, maxCount, keyName,
+                securityGroupIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, availabilityZone,
+                metadataOptions, creditSpecificationCpuCredits, encodedUserData, dryRun, hostId, tenancy,
+                blockDeviceMappings, spot, privateIpAddress, capacitySpecification,
+                instanceInitiatedShutdownBehavior, null);
+    }
+
+    Reservation runInstances(String region, String imageId, String instanceType,
+                             int minCount, int maxCount, String keyName,
+                             List<String> securityGroupIds, String subnetId,
+                             String clientToken, List<Tag> instanceTags,
+                             String userData, String iamInstanceProfileArn,
+                             Boolean associatePublicIp, String networkInterfaceId,
+                             int networkInterfaceDeviceIndex, String availabilityZone,
+                             LaunchTemplateData.MetadataOptions metadataOptions,
+                             String creditSpecificationCpuCredits, String encodedUserData, boolean dryRun,
+                             String hostId, String tenancy,
+                             List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings, boolean spot,
+                             String privateIpAddress,
+                             LaunchTemplateData.CapacityReservationSpecification capacitySpecification,
+                             String instanceInitiatedShutdownBehavior, String interfaceDescription) {
         requireShutdownBehavior(instanceInitiatedShutdownBehavior);
         String capacityPreference = capacitySpecification == null
                 || capacitySpecification.getCapacityReservationPreference() == null ? "open"
@@ -6204,7 +6226,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             eni.setSubnetId(finalSubnetId);
                             eni.setVpcId(vpcId);
                             eni.setOwnerId(callerAccountId());
-                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription() : null);
+                            eni.setDescription(suppliedEni != null ? suppliedEni.getDescription() : interfaceDescription);
                             eni.setMacAddress(suppliedEni != null ? suppliedEni.getMacAddress() : randomMac());
                             eni.setPrivateIpAddress(privateIp);
                             eni.setPrivateDnsName(inst.getPrivateDnsName());
@@ -8141,6 +8163,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         for (String id : instanceIds) {
             Instance inst = requireStartableInstance(region, id);
             InstanceState prev = inst.getState();
+            Instant prevLaunchTime = inst.getLaunchTime();
             // Takes back what this start changed; null when it found the instance neither stopped nor stopping.
             Runnable undoStart = null;
             synchronized (capacityReservationLock) {
@@ -8152,6 +8175,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     undoStart = () -> {
                         // Whatever moved the instance on meanwhile, such as a termination, keeps its state.
                         if (inst.compareAndSetState(pending, prev)) {
+                            inst.setLaunchTime(prevLaunchTime);
                             inst.setStartBlockDevices(prevStartDevices);
                             inst.setStateReasonCode(prevReasonCode);
                             inst.setStateReasonMessage(prevReasonMessage);
@@ -8159,6 +8183,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         }
                     };
                     inst.setState(pending);
+                    // LaunchTime is the time of the last launch, which this start now is.
+                    keepAttachTimes(inst);
+                    inst.setLaunchTime(clock.instant());
                     inst.setStateReasonCode(null);
                     inst.setStateReasonMessage(null);
                     inst.setStartBlockDevices(nonRootDevices(inst, instanceVolumeAttachments(List.of(inst))
@@ -8191,7 +8218,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                     throw failure;
                 }
-                containerManager.start(inst, () -> restoreAttachedVolumesForInstance(region, inst));
+                // A container that does not start leaves the instance stopped, with the launch before this one.
+                Runnable restoreLaunchTime = undoStart == null ? null : () -> inst.setLaunchTime(prevLaunchTime);
+                containerManager.start(inst, () -> restoreAttachedVolumesForInstance(region, inst), restoreLaunchTime);
             }
             instances.put(key(region, id), inst);
             Map<String, String> entry = new LinkedHashMap<>();
@@ -8203,6 +8232,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             result.add(entry);
         }
         return result;
+    }
+
+    /**
+     * Stores the attach time on each interface that has none. Such an interface reports the launch time, which a
+     * start is about to move.
+     */
+    private static void keepAttachTimes(Instance instance) {
+        if (instance.getLaunchTime() == null || instance.getNetworkInterfaces() == null) {
+            return;
+        }
+        String attachedAt = ISO_FMT.format(instance.getLaunchTime());
+        for (InstanceNetworkInterface eni : instance.getNetworkInterfaces()) {
+            if (eni.getAttachTime() == null) {
+                eni.setAttachTime(attachedAt);
+            }
+        }
     }
 
     /** Leaves an instance whose firewall could not be restored stopped, its workload never started. */
@@ -9133,21 +9178,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private List<Instance> listExternalInstances(String accountId, String region) {
+        return servedClusterInstances(accountId, region).stream()
+                .map(instance -> copyExternalInstance(accountId, region, instance))
+                .toList();
+    }
+
+    private List<Instance> servedClusterInstances(String accountId, String region) {
         if (testClusterNodeInstanceProvider != null) {
-            return testClusterNodeInstanceProvider.listInstances(accountId, region).stream()
-                    .map(inst -> copyExternalInstance(accountId, region, inst))
-                    .toList();
+            return testClusterNodeInstanceProvider.listInstances(accountId, region);
         }
         if (clusterNodeInstanceProviders == null || clusterNodeInstanceProviders.isUnsatisfied()) {
             return List.of();
         }
         List<Instance> result = new ArrayList<>();
         for (ClusterNodeInstanceProvider provider : clusterNodeInstanceProviders) {
-            List<Instance> list = provider.listInstances(accountId, region);
-            if (list != null && !list.isEmpty()) {
-                for (Instance inst : list) {
-                    result.add(copyExternalInstance(accountId, region, inst));
-                }
+            List<Instance> nodes = provider.listInstances(accountId, region);
+            if (nodes != null) {
+                result.addAll(nodes);
             }
         }
         return result;
@@ -9208,9 +9255,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * As {@link #withCurrentClusterNode}, for IAM, which reads what EC2 holds without changing it: the copy and the
-     * node its cluster serves now are read without the tag lookup that moves tags stored before they were regional,
-     * and the node's own record is left as its cluster keeps it.
+     * Read-only counterpart to {@link #withCurrentClusterNode} for IAM resource checks and network interface
+     * attribute lookups. When the cluster still serves the node, it combines copies of the two records without
+     * migrating legacy tags or modifying the cluster's record.
      */
     private Instance heldInstance(String accountId, String region, Instance stored) {
         if (!stored.isClusterNodeCopy()) {
@@ -10623,33 +10670,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (subnet == null) {
                 continue;
             }
-            NetworkInterface ni = new NetworkInterface();
-            ni.setNetworkInterfaceId(Ec2Ids.eniIdFromSeed(endpoint.getVpcEndpointId() + "|" + subnetId));
-            ni.setSubnetId(subnetId);
-            ni.setVpcId(endpoint.getVpcId());
-            ni.setAvailabilityZone(subnet.getAvailabilityZone());
-            ni.setDescription("VPC Endpoint Interface " + endpoint.getVpcEndpointId());
-            ni.setInterfaceType("vpc_endpoint");
-            // AWS creates an interface endpoint's ENIs on the customer's behalf and reports
-            // them as requester-managed. Set here, on the one derivation, so that the objects
-            // flow-log attribution reads and the ones DescribeNetworkInterfaces answers with
-            // cannot describe the same interface two ways. requesterId is deliberately left
-            // unset -- see NetworkInterface#requesterId.
-            ni.setRequesterManaged(true);
-            // An interface endpoint's security groups are enforced ON its interfaces -- that is
-            // the whole mechanism by which a PrivateLink endpoint is firewalled -- and AWS reports
-            // them in each interface's groupSet. Without them DescribeNetworkInterfaces answered
-            // with an empty groupSet and a group-id filter excluded the very interfaces the group
-            // is attached to. The name is best-effort: it is cosmetic, the id is what filters and
-            // rules match on, and the lookup reads the caller's account while FlowLogService runs
-            // on the default one, so a miss omits the name rather than inventing it.
-            for (String securityGroupId : endpoint.getSecurityGroupIds()) {
-                GroupIdentifier group = new GroupIdentifier();
-                group.setGroupId(securityGroupId);
-                AccountAwareStorageBackend.readInAccount(securityGroups, account, key(region, securityGroupId))
-                        .ifPresent(sg -> group.setGroupName(sg.getGroupName()));
-                ni.getGroups().add(group);
-            }
+            NetworkInterface ni = endpointInterface(endpoint, subnet, account);
             String pinned = endpointPinnedIpv4(endpoint, subnetId);
             Optional<Cidr4> cidr = endpointSubnetCidr(subnet);
             if (pinned != null) {
@@ -10685,6 +10706,41 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             ni.setPrivateIpAddress(endpointFallbackPrivateIp(endpoint, ni.getSubnetId(), usedAddresses));
         }
         return result;
+    }
+
+    private NetworkInterface endpointInterface(VpcEndpoint endpoint, Subnet subnet, String account) {
+        NetworkInterface ni = new NetworkInterface();
+        ni.setNetworkInterfaceId(endpointInterfaceId(endpoint, subnet.getSubnetId()));
+        ni.setSubnetId(subnet.getSubnetId());
+        ni.setVpcId(endpoint.getVpcId());
+        ni.setAvailabilityZone(subnet.getAvailabilityZone());
+        ni.setDescription("VPC Endpoint Interface " + endpoint.getVpcEndpointId());
+        ni.setInterfaceType("vpc_endpoint");
+        // AWS creates an interface endpoint's ENIs on the customer's behalf and reports
+        // them as requester-managed. Set here, on the one derivation, so that the objects
+        // flow-log attribution reads and the ones DescribeNetworkInterfaces answers with
+        // cannot describe the same interface two ways. requesterId is deliberately left
+        // unset -- see NetworkInterface#requesterId.
+        ni.setRequesterManaged(true);
+        // An interface endpoint's security groups are enforced ON its interfaces -- that is
+        // the whole mechanism by which a PrivateLink endpoint is firewalled -- and AWS reports
+        // them in each interface's groupSet. Without them DescribeNetworkInterfaces answered
+        // with an empty groupSet and a group-id filter excluded the very interfaces the group
+        // is attached to. The name is best-effort: it is cosmetic, the id is what filters and
+        // rules match on, and the lookup reads the caller's account while FlowLogService runs
+        // on the default one, so a miss omits the name rather than inventing it.
+        for (String securityGroupId : endpoint.getSecurityGroupIds()) {
+            GroupIdentifier group = new GroupIdentifier();
+            group.setGroupId(securityGroupId);
+            AccountAwareStorageBackend.readInAccount(securityGroups, account, key(endpoint.getRegion(), securityGroupId))
+                    .ifPresent(sg -> group.setGroupName(sg.getGroupName()));
+            ni.getGroups().add(group);
+        }
+        return ni;
+    }
+
+    private static String endpointInterfaceId(VpcEndpoint endpoint, String subnetId) {
+        return Ec2Ids.eniIdFromSeed(endpoint.getVpcEndpointId() + "|" + subnetId);
     }
 
     /**
@@ -18600,25 +18656,30 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                                               String ownerId) {
         List<NetworkInterface> result = new ArrayList<>();
         for (String eniId : endpoint.getNetworkInterfaceIds()) {
-            NetworkInterface ni = requesterManagedInterface(eniId, endpoint.getSubnetId(), endpoint.getVpcId(),
-                    endpoint.getAvailabilityZone(),
-                    "EC2 Instance Connect Endpoint " + endpoint.getInstanceConnectEndpointId(),
-                    "ec2_instance_connect_endpoint", ownerId, endpoint.getPrivateIpAddress());
-            for (String securityGroupId : endpoint.getSecurityGroupIds()) {
-                GroupIdentifier group = new GroupIdentifier();
-                group.setGroupId(securityGroupId);
-                // Read for the account the endpoint was read for, as natNetworkInterfacesOf reads
-                // its subnet: the explicit-account overload may run under another ambient account.
-                String groupKey = key(endpoint.getRegion(), securityGroupId);
-                (securityGroups instanceof AccountAwareStorageBackend<SecurityGroup> aware
-                        ? aware.getForAccount(ownerId, groupKey).or(() -> aware.getLegacyForAccount(ownerId, groupKey))
-                        : securityGroups.get(groupKey))
-                        .ifPresent(sg -> group.setGroupName(sg.getGroupName()));
-                ni.getGroups().add(group);
-            }
-            result.add(ni);
+            result.add(instanceConnectEndpointInterface(endpoint, ownerId, eniId));
         }
         return result;
+    }
+
+    private NetworkInterface instanceConnectEndpointInterface(InstanceConnectEndpoint endpoint, String ownerId,
+                                                               String eniId) {
+        NetworkInterface ni = requesterManagedInterface(eniId, endpoint.getSubnetId(), endpoint.getVpcId(),
+                endpoint.getAvailabilityZone(),
+                "EC2 Instance Connect Endpoint " + endpoint.getInstanceConnectEndpointId(),
+                "ec2_instance_connect_endpoint", ownerId, endpoint.getPrivateIpAddress());
+        for (String securityGroupId : endpoint.getSecurityGroupIds()) {
+            GroupIdentifier group = new GroupIdentifier();
+            group.setGroupId(securityGroupId);
+            // Read for the account the endpoint was read for, as natNetworkInterfacesOf reads
+            // its subnet: the explicit-account overload may run under another ambient account.
+            String groupKey = key(endpoint.getRegion(), securityGroupId);
+            (securityGroups instanceof AccountAwareStorageBackend<SecurityGroup> aware
+                    ? aware.getForAccount(ownerId, groupKey).or(() -> aware.getLegacyForAccount(ownerId, groupKey))
+                    : securityGroups.get(groupKey))
+                    .ifPresent(sg -> group.setGroupName(sg.getGroupName()));
+            ni.getGroups().add(group);
+        }
+        return ni;
     }
 
     // ─── EC2 Instance Connect Endpoints ─────────────────────────────────────
@@ -21783,6 +21844,80 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     // ─── Network Interfaces ──────────────────────────────────────────────────────────
 
+    /** Reads the named interface without seeding defaults or persisting a stale attachment's release. */
+    NetworkInterface networkInterfaceForAttribute(String region, String id) {
+        validateNetworkInterfaceId(id);
+        String account = callerAccountId();
+        Optional<NetworkInterface> stored = AccountAwareStorageBackend.readInAccount(
+                networkInterfaces, account, key(region, id));
+        if (stored.isPresent()) {
+            return releasedIfHostIsGone(account, region, stored.get());
+        }
+        List<Instance> regionalInstances = AccountAwareStorageBackend.readAllInAccount(instances, account,
+                k -> k.startsWith(region + "::"));
+        for (Instance record : regionalInstances) {
+            Instance host = heldInstance(account, region, record);
+            if (host.getState() != null && "terminated".equals(host.getState().getName())) {
+                continue;
+            }
+            InstanceNetworkInterface eni = instanceCopy(host, id);
+            if (eni != null) {
+                return synthesizeImplicitNetworkInterface(host, eni, region, account);
+            }
+        }
+        for (Instance node : servedClusterInstances(account, region)) {
+            InstanceNetworkInterface eni = instanceCopy(node, id);
+            if (eni != null) {
+                return synthesizeImplicitNetworkInterface(node, eni, region, account);
+            }
+        }
+        return managedInterfaceForAttribute(region, account, id);
+    }
+
+    boolean interfaceLaunchAssignsPublicIp(String region, NetworkInterfaceAttachment attachment) {
+        if (attachment == null || attachment.getDeviceIndex() != 0 || attachment.getInstanceId() == null) {
+            return false;
+        }
+        String account = callerAccountId();
+        String id = attachment.getInstanceId();
+        return AccountAwareStorageBackend.readInAccount(instances, account, key(region, id))
+                .or(() -> clusterInstance(account, region, id)).map(Instance::isAssociatePublicIp).orElse(false);
+    }
+
+    private NetworkInterface managedInterfaceForAttribute(String region, String account, String id) {
+        Predicate<String> regional = k -> k.startsWith(region + "::");
+        for (VpcEndpoint endpoint : AccountAwareStorageBackend.readAllInAccount(vpcEndpoints, account, regional)) {
+            if (!"Interface".equalsIgnoreCase(endpoint.getVpcEndpointType())) {
+                continue;
+            }
+            for (String subnetId : endpoint.getSubnetIds()) {
+                if (id.equals(endpointInterfaceId(endpoint, subnetId))) {
+                    Optional<Subnet> subnet = AccountAwareStorageBackend.readInAccount(
+                            subnets, account, key(region, subnetId));
+                    if (subnet.isPresent()) {
+                        return endpointInterface(endpoint, subnet.get(), account);
+                    }
+                }
+            }
+        }
+        for (NatGateway gateway : AccountAwareStorageBackend.readAllInAccount(natGateways, account, regional)) {
+            if (gateway.getNatGatewayAddresses().stream().anyMatch(address -> id.equals(address.getNetworkInterfaceId()))) {
+                for (NetworkInterface ni : natNetworkInterfacesOf(gateway, account)) {
+                    if (id.equals(ni.getNetworkInterfaceId())) {
+                        return ni;
+                    }
+                }
+            }
+        }
+        for (InstanceConnectEndpoint endpoint : AccountAwareStorageBackend.readAllInAccount(instanceConnectEndpoints,
+                account, regional)) {
+            if (endpoint.getNetworkInterfaceIds().contains(id)) {
+                return instanceConnectEndpointInterface(endpoint, account, id);
+            }
+        }
+        throw networkInterfaceNotFound(id);
+    }
+
     public NetworkInterfaceListResult describeNetworkInterfaces(String region, List<String> networkInterfaceIds,
                                                                  Map<String, List<String>> filters) {
         return describeNetworkInterfaces(callerAccountId(), region, networkInterfaceIds, filterList(filters), 0, null);
@@ -21959,10 +22094,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         // Phase 6: validate NetworkInterfaceId format
         for (String id : networkInterfaceIds) {
-            if (!id.startsWith("eni-")) {
-                throw new AwsException("InvalidNetworkInterfaceID.Malformed",
-                        "Invalid id: \"" + id + "\" (expecting \"eni-...\")", 400);
-            }
+            validateNetworkInterfaceId(id);
         }
 
         if (!readOnly) {
@@ -22354,7 +22486,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         att.setStatus("attached");
         att.setInstanceId(inst.getInstanceId());
         att.setInstanceOwnerId(eni.getOwnerId());
-        if (inst.getLaunchTime() != null) {
+        // The interface was attached at the first launch; a later start moves only the launch time.
+        if (eni.getAttachTime() != null) {
+            att.setAttachTime(eni.getAttachTime());
+        } else if (inst.getLaunchTime() != null) {
             att.setAttachTime(ISO_FMT.format(inst.getLaunchTime()));
         }
         att.setDeleteOnTermination(eni.isDeleteOnTermination());
@@ -23532,6 +23667,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 "Network interface '" + networkInterfaceId + "' is currently in use.", 400);
     }
 
+    private static void validateNetworkInterfaceId(String id) {
+        if (!id.startsWith("eni-")) {
+            throw new AwsException("InvalidNetworkInterfaceId.Malformed",
+                    "Invalid id: \"" + id + "\" (expecting \"eni-...\")", 400);
+        }
+    }
+
     private static AwsException networkInterfaceNotFound(String networkInterfaceId) {
         return new AwsException("InvalidNetworkInterfaceID.NotFound",
                 "The network interface ID '" + networkInterfaceId + "' does not exist", 400);
@@ -23617,9 +23759,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (attachment == null || attachment.getInstanceId() == null) {
             return false;
         }
-        Instance host = instances instanceof AccountAwareStorageBackend<Instance> aware
-                ? aware.getForAccount(accountId, key(region, attachment.getInstanceId())).orElse(null)
-                : instances.get(key(region, attachment.getInstanceId())).orElse(null);
+        Instance host = AccountAwareStorageBackend.readInAccount(instances, accountId,
+                key(region, attachment.getInstanceId())).orElse(null);
         return host == null || host.getState() == null
                 || "terminated".equals(host.getState().getName());
     }

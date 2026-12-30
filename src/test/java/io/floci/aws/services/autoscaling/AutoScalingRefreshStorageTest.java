@@ -614,6 +614,33 @@ class AutoScalingRefreshStorageTest {
                 parameter.getMessage());
     }
 
+    @Test
+    void theCooldownOfATerminationSurvivesAFailedReplacementLaunch() throws IOException {
+        setUp("persistent");
+        when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity.", 500));
+        group.getInstances().getFirst().setHealthStatus("Unhealthy");
+        group.setPolicyCooldown(600);
+        reconciler.reconcile(group);
+        assertTrue(group.getInstances().isEmpty());
+        restart("persistent");
+        assertNotNull(group.getCooldownStartedAt());
+        assertNull(group.getPolicyCooldown(), "the policy did not ask for this termination");
+    }
+
+    @Test
+    void removingAnInstanceThatWasAlreadyGoneStartsNoCooldown() {
+        setUp("persistent");
+        when(ec2.runInstances(eq(REGION), any(), any(), anyInt(), anyInt(), any(), anyList(), any(), any(),
+                anyList(), any(), any(), any(), any(), anyInt(), any(), any(), any(), any(), anyBoolean(), any(), any(), any(), eq(false), isNull(), isNull()))
+                .thenThrow(new AwsException("InsufficientInstanceCapacity", "No capacity.", 500));
+        when(ec2.instanceContainerLiveness("i-original")).thenReturn(ContainerLiveness.NOT_RUNNING);
+        reconciler.reconcile(group);
+        assertTrue(group.getInstances().isEmpty());
+        assertNull(group.getCooldownStartedAt());
+    }
+
     private static InstanceRefresh refreshToVersion(String version) {
         InstanceRefresh refresh = new InstanceRefresh();
         refresh.setDesiredLaunchTemplateVersion(version);

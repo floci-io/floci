@@ -64,6 +64,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
     static final String HEALTH_UPDATE_SNAPSHOT_ATTR = "__FlociTargetGroupHealthUpdateSnapshot";
     /** The values the attributes an update changed had before it, a JSON object of key to value. */
     static final String ATTRIBUTES_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2AttributesUpdateSnapshot";
+    /** The tags an update changed on a kept load balancer or target group, as they were before it. */
+    static final String TAGS_UPDATE_SNAPSHOT_ATTR = "__FlociElbV2TagsUpdateSnapshot";
+    /** The tag keys the template declared at the last successful provision, which an update removes once dropped. */
+    static final String TAG_KEYS_ATTR = "__FlociElbV2TagKeys";
+    /** The ARN of an entity a create found under its name instead of making it: its tags are never the stack's. */
+    private static final String FOUND_ARN_ATTR = "__FlociElbV2FoundArn";
     /** Prefixes one uses attribute per subnet a load balancer is on, numbered from 1. */
     private static final String USED_SUBNET_ATTR_PREFIX = CfnRollback.USES_ATTR_PREFIX + "Subnet.";
     /**
@@ -104,6 +110,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().remove(CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(HEALTH_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
+        r.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
         r.getAttributes().remove(CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR);
         switch (r.getResourceType()) {
             case LOAD_BALANCER -> provisionLoadBalancer(r, props, ctx);
@@ -187,6 +194,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(HEALTH_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
+        resource.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
         resource.getAttributes().remove(CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR);
         DECLARED_TARGETS.clearPrior(resource);
     }
@@ -202,7 +210,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.carryFailedUndoSnapshot(previous, attempted,
                 CfnRollback.TARGET_GROUP_TARGETS_UPDATE_SNAPSHOT_ATTR,
                 CfnRollback.LISTENER_CERTIFICATES_UPDATE_SNAPSHOT_ATTR, HEALTH_UPDATE_SNAPSHOT_ATTR,
-                ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
+                ATTRIBUTES_UPDATE_SNAPSHOT_ATTR, TAGS_UPDATE_SNAPSHOT_ATTR);
     }
 
     /**
@@ -230,7 +238,6 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             return restorePriorLoadBalancer(resource);
         }
         if (TARGET_GROUP.equals(resource.getResourceType())) {
-            restorePriorAttributes(resource);
             restorePriorTargetGroup(resource);
             return true;
         }
@@ -241,47 +248,30 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         return false;
     }
 
-    /**
-     * Puts back what an update changed on a kept load balancer: the attributes, and the subnets it
-     * was moved off. Both are tried, and a failure of either propagates once the other has run, as
-     * for a target group.
-     */
+    /** Puts back what an update changed on a kept load balancer: the attributes, the tags and the subnets. */
     private boolean restorePriorLoadBalancer(StackResource resource) {
-        RuntimeException failure = null;
-        try {
-            restorePriorAttributes(resource);
-        } catch (RuntimeException e) {
-            failure = e;
-        }
-        try {
-            restorePriorSubnets(resource);
-        } catch (RuntimeException e) {
-            if (failure == null) {
-                failure = e;
-            } else if (failure != e) {
-                failure.addSuppressed(e);
-            }
-        }
-        if (failure != null) {
-            throw failure;
-        }
+        restoreAll(() -> restorePriorAttributes(resource), () -> restorePriorTags(resource),
+                () -> restorePriorSubnets(resource));
         return true;
     }
 
     private void restorePriorTargetGroup(StackResource resource) {
+        restoreAll(() -> restorePriorAttributes(resource), () -> restorePriorRegistrations(resource),
+                () -> restorePriorTags(resource), () -> restorePriorHealth(resource));
+    }
+
+    /** Tries every restore, and propagates the first failure once the others have run. */
+    private static void restoreAll(Runnable... restores) {
         RuntimeException failure = null;
-        try {
-            restorePriorRegistrations(resource);
-        } catch (RuntimeException e) {
-            failure = e;
-        }
-        try {
-            restorePriorHealth(resource);
-        } catch (RuntimeException e) {
-            if (failure == null) {
-                failure = e;
-            } else if (failure != e) {
-                failure.addSuppressed(e);
+        for (Runnable restore : restores) {
+            try {
+                restore.run();
+            } catch (RuntimeException e) {
+                if (failure == null) {
+                    failure = e;
+                } else if (failure != e) {
+                    failure.addSuppressed(e);
+                }
             }
         }
         if (failure != null) {
@@ -398,9 +388,12 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteLoadBalancer(ctx.region(), arn),
                 () -> restorePriorLoadBalancer(r),
-                () -> applyDeclaredAttributes(r, props, "LoadBalancerAttributes", ctx, createdBalancer, arn,
-                        () -> elbV2Service.describeLoadBalancerAttributes(ctx.region(), arn),
-                        changes -> elbV2Service.modifyLoadBalancerAttributes(ctx.region(), arn, changes)));
+                () -> {
+                    applyDeclaredAttributes(r, props, "LoadBalancerAttributes", ctx, createdBalancer, arn,
+                            () -> elbV2Service.describeLoadBalancerAttributes(ctx.region(), arn),
+                            changes -> elbV2Service.modifyLoadBalancerAttributes(ctx.region(), arn, changes));
+                    reconcileTags(r, ctx, createdBalancer, arn, tags);
+                });
     }
 
     private static List<String> subnetIds(LoadBalancer lb) {
@@ -527,10 +520,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
         boolean createdGroup = created;
         CfnRollback.guarded(r, ctx, created,
                 () -> elbV2Service.deleteTargetGroup(ctx.region(), group.getTargetGroupArn()),
-                () -> {
-                    restorePriorAttributes(r);
-                    restorePriorTargetGroup(r);
-                },
+                () -> restorePriorTargetGroup(r),
                 () -> {
                     String groupArn = group.getTargetGroupArn();
                     applyDeclaredAttributes(r, props, "TargetGroupAttributes", ctx, createdGroup, groupArn,
@@ -546,6 +536,7 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
                                 healthyThreshold, unhealthyThreshold, httpCode, grpcCode);
                     }
                     reconcileTargets(r, group, targets, ctx);
+                    reconcileTags(r, ctx, createdGroup, groupArn, tags);
                 });
         DECLARED_TARGETS.record(r, ctx, attributesBefore, declaredRecord);
     }
@@ -599,6 +590,44 @@ public class ElbV2CfnProvisioner implements CfnResourceProvisioner {
             }
         }
         resource.getAttributes().remove(ATTRIBUTES_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    /**
+     * Brings the tags of a kept load balancer or target group to the template's, leaving one added outside the stack.
+     * A created one already has them, and one the stack found under its name keeps its own.
+     */
+    private void reconcileTags(StackResource r, ProvisionContext ctx, boolean created, String arn,
+                               Map<String, String> desired) {
+        if (!created) {
+            if (!ctx.reusesPriorEntity(arn)) {
+                r.getAttributes().put(FOUND_ARN_ATTR, arn);
+            }
+            if (arn.equals(r.getAttributes().get(FOUND_ARN_ATTR))) {
+                return;
+            }
+            Set<String> owned = Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx);
+            ObjectNode snapshot = MAPPER.createObjectNode();
+            Ec2Tags.snapshotOwned(snapshot, owned, desired, elbV2Service.describeTags(List.of(arn)).get(arn),
+                    r.getAttributes().get(TAG_KEYS_ATTR));
+            r.getAttributes().put(TAGS_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+            writeTags(arn, owned, desired);
+        }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
+    }
+
+    private void restorePriorTags(StackResource resource) {
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, TAGS_UPDATE_SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return;
+        }
+        writeTags(resource.getPhysicalId(), Ec2Tags.touchedKeys(snapshot), CfnRollback.snapshotTags(snapshot));
+        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        resource.getAttributes().remove(TAGS_UPDATE_SNAPSHOT_ATTR);
+    }
+
+    private void writeTags(String arn, Set<String> managedKeys, Map<String, String> desired) {
+        CfnRollback.reconcileTags(managedKeys, desired, dropped -> elbV2Service.removeTags(List.of(arn), dropped),
+                added -> elbV2Service.addTags(List.of(arn), added));
     }
 
     /**

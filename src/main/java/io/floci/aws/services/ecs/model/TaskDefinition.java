@@ -47,6 +47,8 @@ public class TaskDefinition {
     public int getRevision() { return revision; }
     public void setRevision(int revision) { this.revision = revision; }
 
+    public String familyRevision() { return family + ":" + revision; }
+
     public String getStatus() { return status; }
     public void setStatus(String status) { this.status = status; }
 

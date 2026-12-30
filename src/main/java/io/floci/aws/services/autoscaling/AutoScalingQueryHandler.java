@@ -122,6 +122,7 @@ public class AutoScalingQueryHandler {
                 // Scaling policies
                 case "PutScalingPolicy"             -> handlePutScalingPolicy(p, region);
                 case "DeletePolicy"                 -> handleDeletePolicy(p, region);
+                case "ExecutePolicy"                -> handleExecutePolicy(p, region);
                 case "DescribePolicies"             -> handleDescribePolicies(p, region);
                 case "PutScheduledUpdateGroupAction" -> handlePutScheduledUpdateGroupAction(p, region);
                 case "DeleteScheduledAction"         -> handleDeleteScheduledAction(p, region);
@@ -1222,10 +1223,13 @@ public class AutoScalingQueryHandler {
                 p.getFirst("PolicyName"),
                 p.getFirst("PolicyType"),
                 p.getFirst("AdjustmentType"),
-                intParam(p, "ScalingAdjustment", 0),
-                intParam(p, "Cooldown", 300),
+                parseOptionalInt(p.getFirst("ScalingAdjustment"), "ScalingAdjustment"),
+                parseOptionalInt(p.getFirst("Cooldown"), "Cooldown"),
                 nullableIntParam(p, "EstimatedInstanceWarmup"),
-                parseTargetTrackingConfiguration(p));
+                parseTargetTrackingConfiguration(p),
+                new ScalingPolicy.Steps(parseStepAdjustments(p),
+                        parseOptionalInt(p.getFirst("MinAdjustmentMagnitude"), "MinAdjustmentMagnitude"),
+                        p.getFirst("MetricAggregationType"), nullableBoolParam(p, "Enabled")));
         return ok(new XmlBuilder()
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
@@ -1235,6 +1239,37 @@ public class AutoScalingQueryHandler {
                   .end("PutScalingPolicyResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("PutScalingPolicyResponse").build());
+    }
+
+    private List<ScalingPolicy.StepAdjustment> parseStepAdjustments(MultivaluedMap<String, String> p) {
+        List<ScalingPolicy.StepAdjustment> steps = new ArrayList<>();
+        for (AwsQueryLists.IndexedMember step : AwsQueryLists.members(p, "StepAdjustments", null)) {
+            String member = step.prefix() + ".";
+            steps.add(new ScalingPolicy.StepAdjustment(parseOptionalDouble(p, member + "MetricIntervalLowerBound"),
+                    parseOptionalDouble(p, member + "MetricIntervalUpperBound"),
+                    parseOptionalInt(p.getFirst(member + "ScalingAdjustment"), member + "ScalingAdjustment")));
+        }
+        return steps;
+    }
+
+    private static Double parseOptionalDouble(MultivaluedMap<String, String> p, String name) {
+        String value = p.getFirst(name);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return Double.valueOf(value);
+        } catch (NumberFormatException e) {
+            throw new AwsException("ValidationError", name + " must be a number.", 400);
+        }
+    }
+
+    private Response handleExecutePolicy(MultivaluedMap<String, String> p, String region) {
+        AutoScalingRequestShapes.check("ExecutePolicy", p);
+        service.executePolicy(region, p.getFirst("AutoScalingGroupName"), p.getFirst("PolicyName"),
+                Boolean.TRUE.equals(nullableBoolParam(p, "HonorCooldown")),
+                parseOptionalDouble(p, "MetricValue"), parseOptionalDouble(p, "BreachThreshold"));
+        return emptyResponse("ExecutePolicyResponse");
     }
 
     private Response handleDeletePolicy(MultivaluedMap<String, String> p, String region) {
@@ -1259,8 +1294,22 @@ public class AutoScalingQueryHandler {
                .elem("PolicyARN", policy.getPolicyArn())
                .elem("AutoScalingGroupName", policy.getAutoScalingGroupName())
                .elem("PolicyType", policy.getPolicyType() != null ? policy.getPolicyType() : "SimpleScaling")
-               .elem("ScalingAdjustment", String.valueOf(policy.getScalingAdjustment()))
-               .elem("Cooldown", String.valueOf(policy.getCooldown()));
+               .elem("ScalingAdjustment", intString(policy.getScalingAdjustment()))
+               .elem("Cooldown", intString(policy.getCooldown()))
+               .elem("MinAdjustmentMagnitude", intString(policy.getMinAdjustmentMagnitude()))
+               .elem("MetricAggregationType", policy.getMetricAggregationType())
+               .elem("Enabled", String.valueOf(!Boolean.FALSE.equals(policy.getEnabled())));
+            if (!policy.getStepAdjustments().isEmpty()) {
+                xml.start("StepAdjustments");
+                for (ScalingPolicy.StepAdjustment step : policy.getStepAdjustments()) {
+                    xml.start("member")
+                       .elem("MetricIntervalLowerBound", doubleString(step.metricIntervalLowerBound()))
+                       .elem("MetricIntervalUpperBound", doubleString(step.metricIntervalUpperBound()))
+                       .elem("ScalingAdjustment", intString(step.scalingAdjustment()))
+                       .end("member");
+                }
+                xml.end("StepAdjustments");
+            }
             if (policy.getAdjustmentType() != null) { xml.elem("AdjustmentType", policy.getAdjustmentType()); }
             if (policy.getEstimatedInstanceWarmup() != null) {
                 xml.elem("EstimatedInstanceWarmup", String.valueOf(policy.getEstimatedInstanceWarmup()));
@@ -2366,6 +2415,10 @@ public class AutoScalingQueryHandler {
                             + "' failed to satisfy constraint: Member must be a valid boolean");
         }
         return parseOptionalBoolean(val, key);
+    }
+
+    private static String doubleString(Double value) {
+        return value != null ? String.valueOf(value) : null;
     }
 
     private String intString(Integer value) {

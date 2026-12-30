@@ -2651,6 +2651,27 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void containerModeStartThatFailsPutsTheEarlierLaunchTimeBack() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = containerModeService(containerManager);
+        String region = "us-east-1";
+        String subnetId = publicSubnet(service, region, "10.248.0.0/24");
+        Instance instance = runningContainerInstance(service, region, subnetId, null);
+        Instant firstLaunch = Instant.parse("2031-03-04T05:06:07Z");
+        instance.setLaunchTime(firstLaunch);
+        instance.setState(InstanceState.stopped());
+
+        service.startInstances(region, List.of(instance.getInstanceId()));
+
+        assertNotEquals(firstLaunch, instance.getLaunchTime(), "the start stamps its own launch time");
+        ArgumentCaptor<Runnable> onFailedStart = ArgumentCaptor.forClass(Runnable.class);
+        verify(containerManager).start(eq(instance), any(), onFailedStart.capture());
+        // What the container manager runs when the container does not start and the instance is stopped again.
+        onFailedStart.getValue().run();
+        assertEquals(firstLaunch, instance.getLaunchTime());
+    }
+
+    @Test
     void disassociatingAnAddressOnASecondaryInterfaceLeavesThePrimaryPublicAddressAlone() {
         Ec2Service service = mockModeService();
         String region = "us-east-1";
@@ -3079,7 +3100,10 @@ class Ec2ServiceTest {
 
     /** Ec2Service in container mode, with a container manager whose containers answer on loopback. */
     private static Ec2Service containerModeService() {
-        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        return containerModeService(mock(Ec2ContainerManager.class));
+    }
+
+    private static Ec2Service containerModeService(Ec2ContainerManager containerManager) {
         when(containerManager.reachablePublicAddress(any())).thenAnswer(invocation -> {
             Instance instance = invocation.getArgument(0);
             return instance.getDockerContainerId() == null ? null : "127.0.0.1";

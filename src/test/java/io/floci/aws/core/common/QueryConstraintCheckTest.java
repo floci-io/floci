@@ -643,4 +643,23 @@ class QueryConstraintCheckTest {
                         "Entries.member.1.Values.member.2", "b",
                         "Entries.member.1.Values.member.3", "c")));
     }
+
+    @Test
+    void readsADoubleWithoutARangeAndRefusesToLoadOneWithARange() {
+        String model = """
+                {
+                  "operations": {"Run": "RunRequest"},
+                  "shapes": {
+                    "RunRequest": {"type": "structure", "required": ["Metric"], "members": {"Metric": "metricType"}},
+                    "metricType": {"type": "double"%s}
+                  }
+                }
+                """;
+        QueryConstraintCheck check = QueryConstraintCheck.of(MAPPER.readTree(model.formatted("")));
+        assertEquals(1, check.violations("Run", params()).size());
+        assertEquals(List.of(), check.violations("Run", params("Metric", "59.5")));
+
+        assertThrows(IllegalStateException.class,
+                () -> QueryConstraintCheck.of(MAPPER.readTree(model.formatted(", \"min\": 0"))));
+    }
 }

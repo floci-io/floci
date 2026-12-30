@@ -506,6 +506,44 @@ def test_a_resource_member_taking_only_an_arn_holds_the_resource_the_action_acts
     assert entry["located"] == {"Resource": "?Resource"}
 
 
+def test_a_member_documented_to_take_one_type_by_its_name_and_another_by_its_arn_alone_reads_each_so():
+    """DocumentDB's RestoreDBClusterFromSnapshot `SnapshotIdentifier`, which its lead names a `snapshot` by, says it
+    takes a cluster snapshot by its name or its ARN and a snapshot by its ARN alone."""
+    documentation = ("<p>The identifier for the snapshot or cluster snapshot to restore from.</p> <p>You can use "
+                     "either the name or the Amazon Resource Name (ARN) to specify a cluster snapshot. However, you "
+                     "can use only the ARN to specify a snapshot.</p>")
+    model = {"metadata": {"apiVersion": "2014-10-31", "protocol": "query"},
+             "operations": {"RestoreDBClusterFromSnapshot": {"input": {"shape": "In"}}},
+             "shapes": {"In": {"type": "structure", "members": {
+                            "SnapshotIdentifier": {"shape": "String", "documentation": documentation}}},
+                        "String": {"type": "string"}}}
+    formats = {"cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:${ClusterSnapshotName}",
+               "snapshot": "arn:${Partition}:rds:${Region}:${Account}:snapshot:${SnapshotName}"}
+    read = [{"type": "snapshot", "fill": {}, "find": ["SnapshotIdentifier"]}]
+    types = ["cluster-snapshot", "snapshot"]
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # Each model sharing the namespace is read, whichever comes first: RDS's "DB cluster snapshot" names no type.
+    rds = json.loads(json.dumps(model))
+    rds["shapes"]["In"]["members"]["SnapshotIdentifier"]["documentation"] = documentation.replace(
+        "cluster snapshot", "DB cluster snapshot").replace("a snapshot", "a DB snapshot")
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"rds": rds}) == read
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats,
+                            {"rds": rds, "docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {"ClusterSnapshotName": "SnapshotIdentifier"}},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # A type of more than one variable a name fills none of alone is found by its service by the member.
+    two = dict(formats, **{"cluster-snapshot": "arn:${Partition}:rds:${Region}:${Account}:cluster-snapshot:"
+                                               "${ClusterId}/${ClusterSnapshotName}"})
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, two, {"docdb": model}) == [
+        {"type": "cluster-snapshot", "fill": {}, "find": ["SnapshotIdentifier"]},
+        {"types": ["snapshot"], "arn": "SnapshotIdentifier"}]
+    # A member saying neither is read as it was.
+    model["shapes"]["In"]["members"]["SnapshotIdentifier"]["documentation"] = "<p>The identifier for the snapshot.</p>"
+    assert r.with_specified(read, "rds:RestoreDBClusterFromSnapshot", types, formats, {"docdb": model}) == read
+
+
 def reference(namespace: str, operations: dict[str, list[str]], resources: dict[str, str]) -> dict:
     """A Service Reference document: each operation its own action, acting on the types given."""
     return {"Name": namespace,

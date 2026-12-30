@@ -477,6 +477,32 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void queuedLaunchLeavesTerminationToTeardownWhenNoPortIsFree() {
+        ExecutorService executor = mock(ExecutorService.class);
+        LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
+        when(harness.portAllocator().allocate(anyInt(), anyInt()))
+                .thenThrow(new RuntimeException("No free port available in range 2200-2299"));
+        Instance instance = instance("i-queued-launch");
+        try {
+            harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+            ArgumentCaptor<Runnable> launch = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).execute(launch.capture());
+
+            harness.manager().terminate(instance);
+            launch.getValue().run();
+
+            assertEquals("shutting-down", instance.getState().getName());
+            verify(harness.portAllocator(), never()).allocate(anyInt(), anyInt());
+            ArgumentCaptor<Runnable> teardown = ArgumentCaptor.forClass(Runnable.class);
+            verify(executor).submit(teardown.capture());
+            teardown.getValue().run();
+            assertEquals("terminated", instance.getState().getName());
+        } finally {
+            harness.manager().stop();
+        }
+    }
+
+    @Test
     void queuedStartDoesNotRestartTheGuestAfterTerminationBegins() {
         ExecutorService executor = mock(ExecutorService.class);
         LaunchHarness harness = launchHarness(executor, Duration.ofSeconds(5));
@@ -526,6 +552,24 @@ class Ec2ContainerManagerTest {
         } finally {
             harness.manager().stop();
         }
+    }
+
+    @Test
+    void aContainerThatDoesNotStartRunsTheFailedStartHookOnceTheInstanceIsStopped() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        when(dockerClient.startContainerCmd(TEST_CONTAINER_ID)).thenThrow(new IllegalStateException("daemon refused"));
+        Ec2ContainerManager manager = managerWith(mock(ContainerLifecycleManager.class), dockerClient,
+                mock(Ec2MetadataServer.class));
+        Instance instance = new Instance();
+        instance.setInstanceId("i-start-refused");
+        instance.setDockerContainerId(TEST_CONTAINER_ID);
+        List<String> events = new CopyOnWriteArrayList<>();
+
+        manager.start(instance, () -> events.add("postStart"),
+                () -> events.add("failed while " + instance.getState().getName()));
+
+        awaitUntil(() -> !events.isEmpty(), Duration.ofSeconds(5));
+        assertEquals(List.of("failed while stopped"), events);
     }
 
     @Test
