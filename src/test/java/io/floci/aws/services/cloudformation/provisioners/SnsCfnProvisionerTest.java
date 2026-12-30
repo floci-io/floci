@@ -929,7 +929,7 @@ class SnsCfnProvisionerTest {
 
     @Test
     void subscriptionUpdateSetsMutableAttributesOnThePriorIdentity() {
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
 
@@ -937,7 +937,7 @@ class SnsCfnProvisionerTest {
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
                  "RawMessageDelivery":true,"FilterPolicyScope":"MessageBody",
                  "RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
-                """), subscriptionUpdate(null));
+                """), subscriptionUpdate("arn:prior", null));
 
         verify(sns, never()).subscribe(anyString(), anyString(), anyString(), anyString(), anyMap());
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicy", "{\"kind\":[\"updated\"]}", REGION);
@@ -953,9 +953,9 @@ class SnsCfnProvisionerTest {
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
 
-        provisioner.provision(existingSubscription(), props("""
+        provisioner.provision(existingSubscription("arn:prior"), props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e",
                  "FilterPolicy":{"kind":["created"]},"RawMessageDelivery":true,
                  "FilterPolicyScope":"MessageBody","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
@@ -974,9 +974,9 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e",
                         "FilterPolicy", "{\"kind\":[\"external\"]}"));
 
-        provisioner.provision(existingSubscription(), props("""
+        provisioner.provision(existingSubscription("arn:prior"), props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
 
@@ -990,11 +990,11 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "sqs", "Endpoint", "e"));
         when(sns.subscribe("t", "sqs", "replacement", REGION, Map.of("RawMessageDelivery", "true")))
                 .thenReturn(subscription("arn:replacement"));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"replacement","RawMessageDelivery":true}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
 
@@ -1005,10 +1005,10 @@ class SnsCfnProvisionerTest {
         // A replacement that only adopted a subscription somebody else made is not unsubscribed on rollback.
         doReturn(new SnsService.SubscriptionCreation(subscription("arn:adopted"), false))
                 .when(sns).subscribeWithStatus("t", "sqs", "adopted", REGION, Map.of());
-        StackResource adopting = existingSubscription();
+        StackResource adopting = existingSubscription("arn:prior");
         provisioner.provision(adopting, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"adopted"}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e"}
                 """)));
         assertEquals("arn:adopted", adopting.getPhysicalId());
@@ -1022,11 +1022,11 @@ class SnsCfnProvisionerTest {
     void missingPriorSubscriptionDoesNotAdoptAnotherCallersSubscription() {
         when(sns.getSubscriptionAttributes("arn:prior", REGION))
                 .thenThrow(new AwsException("NotFound", "Subscription does not exist.", 404));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":true}
-                """), subscriptionUpdate(null)));
+                """), subscriptionUpdate("arn:prior", null)));
 
         assertEquals("NotFound", error.getErrorCode());
         assertEquals("arn:prior", resource.getPhysicalId());
@@ -1040,11 +1040,11 @@ class SnsCfnProvisionerTest {
                 .thenReturn(Map.of("TopicArn", "t", "Protocol", "firehose", "Endpoint", "e"));
         doThrow(new AwsException("InvalidParameter", "A role is required.", 400)).when(sns)
                 .setSubscriptionAttribute("arn:prior", "SubscriptionRoleArn", "", REGION);
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"firehose","Endpoint":"e","RawMessageDelivery":true}
-                """), subscriptionUpdate(props("""
+                """), subscriptionUpdate("arn:prior", props("""
                 {"TopicArn":"t","Protocol":"firehose","Endpoint":"e",
                  "SubscriptionRoleArn":"arn:aws:iam::000000000000:role/previous"}
                 """))));
@@ -1063,11 +1063,11 @@ class SnsCfnProvisionerTest {
         Subscription stored = subscription("arn:prior");
         stored.getAttributes().put("FilterPolicy", null);
         when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
         provisioner.provision(resource, props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","RawMessageDelivery":false,
                  "FilterPolicy":{"kind":["updated"]},"FilterPolicyScope":"MessageBody"}
-                """), subscriptionUpdate(null));
+                """), subscriptionUpdate("arn:prior", null));
 
         assertTrue(provisioner.rollbackUpdate(resource));
 
@@ -1088,14 +1088,14 @@ class SnsCfnProvisionerTest {
         when(sns.listSubscriptionsByTopic("t", REGION)).thenReturn(List.of(stored));
         doThrow(new AwsException("InvalidParameter", "Invalid parameter: RedrivePolicy", 400)).when(sns)
                 .setSubscriptionAttribute(eq("arn:prior"), eq("RedrivePolicy"), anyString(), eq(REGION));
-        StackResource resource = existingSubscription();
+        StackResource resource = existingSubscription("arn:prior");
 
         JsonNode refused = props("""
                 {"TopicArn":"t","Protocol":"sqs","Endpoint":"e","FilterPolicy":{"kind":["updated"]},
                  "FilterPolicyScope":"MessageAttributes","RedrivePolicy":{"deadLetterTargetArn":"arn:dlq"}}
                 """);
         assertRefused("InvalidParameter", "Invalid parameter: RedrivePolicy",
-                () -> provisioner.provision(resource, refused, subscriptionUpdate(null)));
+                () -> provisioner.provision(resource, refused, subscriptionUpdate("arn:prior", null)));
 
         verify(sns).restoreSubscriptionFilterPolicy("arn:prior", "", REGION);
         verify(sns).setSubscriptionAttribute("arn:prior", "FilterPolicyScope", "MessageBody", REGION);
@@ -1117,13 +1117,8 @@ class SnsCfnProvisionerTest {
         String legacy = "{\"color\":[{\"unknown\":\"blue\"}]}";
         stored.getAttributes().put("FilterPolicy", legacy);
         assertEquals(legacy, liveService.getSubscriptionAttributes(arn, REGION).get("FilterPolicy"));
-        StackResource resource = new StackResource();
-        resource.setLogicalId("Sub");
-        resource.setResourceType("AWS::SNS::Subscription");
-        resource.setPhysicalId(arn);
-        resource.setAttributes(new HashMap<>(Map.of("Arn", arn)));
-        ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000", "my-stack", arn,
-                event -> { }, null);
+        StackResource resource = existingSubscription(arn);
+        ProvisionContext update = subscriptionUpdate(arn, null);
         liveProvisioner.provision(resource, props("""
                 {"TopicArn":"%s","Protocol":"sqs","Endpoint":"%s","FilterPolicy":{"color":["red"]}}
                 """.formatted(topic, endpoint)), update);
@@ -1133,17 +1128,17 @@ class SnsCfnProvisionerTest {
         assertThrows(AwsException.class, () -> liveService.setSubscriptionAttribute(arn, "FilterPolicy", legacy, REGION));
     }
 
-    private static StackResource existingSubscription() {
+    private static StackResource existingSubscription(String arn) {
         StackResource resource = new StackResource();
         resource.setLogicalId("Sub");
         resource.setResourceType("AWS::SNS::Subscription");
-        resource.setPhysicalId("arn:prior");
-        resource.setAttributes(new HashMap<>(Map.of("Arn", "arn:prior")));
+        resource.setPhysicalId(arn);
+        resource.setAttributes(new HashMap<>(Map.of("Arn", arn)));
         return resource;
     }
 
-    private ProvisionContext subscriptionUpdate(JsonNode priorProperties) {
-        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", "arn:prior",
+    private ProvisionContext subscriptionUpdate(String arn, JsonNode priorProperties) {
+        return new ProvisionContext(engine, REGION, "000000000000", "my-stack", arn,
                 event -> { }, priorProperties);
     }
 
