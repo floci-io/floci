@@ -1156,6 +1156,14 @@ class RedshiftInterceptorDockerNightlyIntegrationTest {
                 assertFalse(rs.next());
             }
 
+            try (ResultSet rs = s.executeQuery("SELECT grp AS g, id AS i, SUM(amt) FROM " + src
+                    + " GROUP BY GROUPING SETS ((g, i), (g)) QUALIFY ROW_NUMBER() OVER (ORDER BY SUM(amt) DESC) = 1")) {
+                assertTrue(rs.next());
+                assertEquals("b", rs.getString(1));
+                assertEquals(85, rs.getInt(3));
+                assertFalse(rs.next());
+            }
+
             // The column id hides the alias, which would order by amt and give 40.
             try (ResultSet rs = s.executeQuery("SELECT amt AS id, ts AS seq FROM " + src
                     + " QUALIFY ROW_NUMBER() OVER (ORDER BY id DESC, seq) = 1")) {

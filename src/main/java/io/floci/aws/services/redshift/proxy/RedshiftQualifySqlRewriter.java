@@ -7,6 +7,7 @@ import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.Replacement;
 import io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.RoutineContext;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -948,6 +949,7 @@ public final class RedshiftQualifySqlRewriter {
             inner.append(" WHERE ").append(sliceTrimmed(sql, block.whereSpan()));
         }
         if (block.groupBySpan() != null) {
+            groupByAliases.sort(Comparator.comparingInt(Replacement::start));
             inner.append(" GROUP BY ").append(applyReplacements(groupBySql, groupByAliases));
         }
         if (block.havingSpan() != null) {

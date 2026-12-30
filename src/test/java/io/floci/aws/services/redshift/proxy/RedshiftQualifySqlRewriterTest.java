@@ -306,6 +306,17 @@ class RedshiftQualifySqlRewriterTest {
         assertTrue(out.contains("GROUP BY \"" + alias + "\")"), out);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "GROUPING SETS ((g, i), (g)) | GROUPING SETS ((\"g\", \"i\"), (\"g\"))",
+            "i, g, i                     | \"i\", \"g\", \"i\""
+    })
+    void groupByRepeatsAliasesInAnyOrder(String groupBy, String expected) {
+        String out = RedshiftQualifySqlRewriter.rewrite("SELECT grp AS g, id AS i, SUM(amt) FROM t GROUP BY " + groupBy
+                + " QUALIFY RANK() OVER (ORDER BY SUM(amt)) = 1");
+        assertTrue(out.contains("GROUP BY " + expected + ") AS __floci_q_1"), out);
+    }
+
     /** What an alias becomes when only PostgreSQL knows whether {@code FROM} has a column of that name. */
     private static String columnOrAlias(String columnsOfFrom, String alias, String expression) {
         return "(SELECT (SELECT \"" + alias + "\" FROM (SELECT " + columnsOfFrom + ") AS __floci_qfrom) FROM (SELECT "
