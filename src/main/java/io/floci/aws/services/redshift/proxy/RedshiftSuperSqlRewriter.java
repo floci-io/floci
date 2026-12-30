@@ -19,6 +19,8 @@ import java.util.regex.Pattern;
 
 import static io.floci.aws.services.redshift.proxy.RedshiftAggregateSqlRewriter.closingParen;
 import static io.floci.aws.services.redshift.proxy.RedshiftDateSqlRewriter.isSymbol;
+import static io.floci.aws.services.redshift.proxy.RedshiftQualifySqlRewriter.aliasStart;
+import static io.floci.aws.services.redshift.proxy.RedshiftQualifySqlRewriter.firstPositive;
 
 /**
  * Rewrites Redshift PartiQL path navigation ({@code doc.a[0].b}, {@code doc['k']}, {@code JSON_PARSE(...).a})
@@ -48,12 +50,6 @@ public final class RedshiftSuperSqlRewriter {
             "join", "inner", "left", "right", "full", "cross", "natural");
 
     private static final Set<String> SET_OPERATORS = Set.of("union", "intersect", "except");
-
-    private static final Set<String> EXPR_LEADING_KEYWORDS = Set.of(
-            "select", "distinct", "all", "where", "and", "or", "not", "on", "having",
-            "group", "order", "by", "when", "then", "else", "case", "between", "in",
-            "like", "ilike", "is", "as", "set", "returning", "values", "limit", "offset",
-            "over", "partition", "filter", "exists", "any", "some");
 
     record TableRef(String schema, String table) {
     }
@@ -939,16 +935,6 @@ public final class RedshiftSuperSqlRewriter {
         }
     }
 
-    private static int firstPositive(int... indices) {
-        int best = Integer.MAX_VALUE;
-        for (int idx : indices) {
-            if (idx >= 0 && idx < best) {
-                best = idx;
-            }
-        }
-        return best;
-    }
-
     private static void rewriteQueryBranch(String sql, List<Token> tokens, int start, int end,
                                            SuperColumnResolver resolver,
                                            Map<String, Set<String>> cteMap,
@@ -1304,22 +1290,10 @@ public final class RedshiftSuperSqlRewriter {
             }
 
             // Detect explicit AS alias or trailing implicit alias
-            String outputName = null;
-            int exprEnd = item.end;
-            if (item.end - item.start >= 3 && tokens.get(item.end - 2).keyword("AS")
-                    && isIdent(tokens.get(item.end - 1))) {
-                outputName = tokens.get(item.end - 1).identifier();
-                exprEnd = item.end - 2;
-            } else if (item.end - item.start >= 2 && isIdent(tokens.get(item.end - 1))
-                    && !isSymbol(tokens.get(item.end - 2), ".")
-                    && !tokens.get(item.end - 2).keyword("CAST")
-                    && !tokens.get(item.end - 2).keyword("END")
-                    && !isTrailingTypeWord(tokens, item.start, item.end)
-                    && !isDoubleColonBefore(tokens, item.end - 1)
-                    && !isOperatorOrKeywordBefore(tokens.get(item.end - 2))) {
-                outputName = tokens.get(item.end - 1).identifier();
-                exprEnd = item.end - 1;
-            }
+            List<Token> itemTokens = tokens.subList(item.start, item.end);
+            int aliasIdx = aliasStart(itemTokens);
+            String outputName = aliasIdx < itemTokens.size() ? itemTokens.getLast().identifier() : null;
+            int exprEnd = item.start + aliasIdx;
 
             if (explicitCols != null && idx < explicitCols.size()) {
                 outputName = explicitCols.get(idx);
@@ -1558,22 +1532,10 @@ public final class RedshiftSuperSqlRewriter {
             if (item.start >= item.end) {
                 continue;
             }
-            int exprEnd = item.end;
-            boolean hasAlias = false;
-            if (item.end - item.start >= 3 && tokens.get(item.end - 2).keyword("AS")
-                    && isIdent(tokens.get(item.end - 1))) {
-                hasAlias = true;
-                exprEnd = item.end - 2;
-            } else if (item.end - item.start >= 2 && isIdent(tokens.get(item.end - 1))
-                    && !isSymbol(tokens.get(item.end - 2), ".")
-                    && !tokens.get(item.end - 2).keyword("CAST")
-                    && !tokens.get(item.end - 2).keyword("END")
-                    && !isTrailingTypeWord(tokens, item.start, item.end)
-                    && !isDoubleColonBefore(tokens, item.end - 1)
-                    && !isOperatorOrKeywordBefore(tokens.get(item.end - 2))) {
-                hasAlias = true;
-                exprEnd = item.end - 1;
-            }
+            List<Token> itemTokens = tokens.subList(item.start, item.end);
+            int aliasIdx = aliasStart(itemTokens);
+            boolean hasAlias = aliasIdx < itemTokens.size();
+            int exprEnd = item.start + aliasIdx;
             int beforeCount = replacements.size();
             rewriteExpressions(sql, tokens, item.start, item.end, resolver, scope, depth, replacements);
             if (!hasAlias && replacements.size() == beforeCount + 1) {
@@ -1595,18 +1557,6 @@ public final class RedshiftSuperSqlRewriter {
                 }
             }
         }
-    }
-
-    private static boolean isTrailingTypeWord(List<Token> tokens, int itemStart, int itemEnd) {
-        if (itemEnd - itemStart < 2) {
-            return false;
-        }
-        Token last = tokens.get(itemEnd - 1);
-        Token prev = tokens.get(itemEnd - 2);
-        return (last.keyword("PRECISION") && prev.keyword("DOUBLE"))
-                || (last.keyword("VARYING")
-                        && (prev.keyword("CHARACTER") || prev.keyword("CHAR") || prev.keyword("BIT")))
-                || (last.keyword("ZONE") && prev.keyword("TIME"));
     }
 
     private static String tryRewriteSingleSuperExpr(String sql, List<Token> tokens, int start, int end,
@@ -2069,10 +2019,6 @@ public final class RedshiftSuperSqlRewriter {
                 && tokens.get(i).end() == tokens.get(i + 1).start();
     }
 
-    private static boolean isDoubleColonBefore(List<Token> tokens, int i) {
-        return i >= 2 && isDoubleColonAt(tokens, i - 2);
-    }
-
     private static boolean isPrecededByDot(List<Token> tokens, int i) {
         return i > 0 && isSymbol(tokens.get(i - 1), ".");
     }
@@ -2087,12 +2033,5 @@ public final class RedshiftSuperSqlRewriter {
 
     private static boolean isSetOperator(Token tok) {
         return tok.kind() == Kind.WORD && SET_OPERATORS.contains(tok.identifier());
-    }
-
-    private static boolean isOperatorOrKeywordBefore(Token tok) {
-        if (tok.kind() == Kind.SYMBOL) {
-            return !isSymbol(tok, ")") && !isSymbol(tok, "]");
-        }
-        return tok.kind() == Kind.WORD && EXPR_LEADING_KEYWORDS.contains(tok.identifier());
     }
 }
