@@ -21737,6 +21737,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .filter(volume -> volume.getRestoreSnapshotId() != null && "available".equals(volume.getState()))
                     .ifPresent(volume -> restoreLaunchVolumeData(callerAccountId(), storeKey, volume));
         }
+        if (dryRun) {
+            // A dry run reserves no device, so an attachment in progress answers it as a finished one does, and it
+            // never makes a real attach of the device wait or fail.
+            return withVolumeLock(volumeId, () -> attachVolumeToInstance(region, volumeId, instanceId, device, true));
+        }
         return withVolumeLock(volumeId, () -> {
             String normalizedDevice = device.startsWith("/") ? device : "/dev/" + device;
             VolumeDevice target = new VolumeDevice(callerAccountId(), region, instanceId, normalizedDevice);
@@ -21745,7 +21750,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         "The device '" + device + "' is already in use by an attachment in progress", 400);
             }
             try {
-                return attachVolumeToInstance(region, volumeId, instanceId, device, dryRun);
+                return attachVolumeToInstance(region, volumeId, instanceId, device, false);
             } finally {
                 pendingVolumeAttachments.remove(target);
             }

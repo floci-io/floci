@@ -8321,6 +8321,48 @@ class Ec2ServiceTest {
         assertEquals(1, stored.getAttachments().size());
     }
 
+    /**
+     * A dry run attaching another volume to a device an attachment in progress holds is answered as it is once that
+     * attachment is done, with DryRunOperation, before the device's use is checked (measured for a volume in use).
+     */
+    @Test
+    void aDryRunAttachToADeviceWithAnAttachmentInProgressIsAnsweredWithDryRunOperation() throws Exception {
+        VolumeAttachmentFixture fixture = volumeAttachmentFixture();
+        Ec2VolumeBlockDeviceManager blockDevices = fixture.blockDevices();
+        Ec2Service service = fixture.service();
+        Instance instance = fixture.instance();
+        Volume volume = fixture.volume();
+        Volume other = service.createVolume("us-east-1", instance.getPlacement().getAvailabilityZone(), "gp3", 1,
+                false, 0, null, null, List.of());
+        CountDownLatch attaching = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(blockDevices.attachVolume(any(), any(), anyString())).thenAnswer(invocation -> {
+            attaching.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return Optional.of("/dev/xvdf");
+        });
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<VolumeAttachment> attach = executor.submit(() -> service.attachVolume("us-east-1",
+                    volume.getVolumeId(), instance.getInstanceId(), "/dev/xvdf"));
+            assertTrue(attaching.await(10, TimeUnit.SECONDS));
+
+            AwsException pending = assertThrows(AwsException.class, () -> service.attachVolume("us-east-1",
+                    other.getVolumeId(), instance.getInstanceId(), "/dev/xvdf", true));
+            assertEquals("DryRunOperation", pending.getErrorCode());
+
+            release.countDown();
+            assertEquals("attached", attach.get(10, TimeUnit.SECONDS).getState());
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+        AwsException done = assertThrows(AwsException.class, () -> service.attachVolume("us-east-1",
+                other.getVolumeId(), instance.getInstanceId(), "/dev/xvdf", true));
+        assertEquals("DryRunOperation", done.getErrorCode());
+        verify(blockDevices, times(1)).attachVolume(any(), any(), anyString());
+    }
+
     @Test
     void detachDuringARestoreRemovesTheDeviceAfterTheRestoreCreatesIt() throws Exception {
         VolumeAttachmentFixture fixture = volumeAttachmentFixture();
