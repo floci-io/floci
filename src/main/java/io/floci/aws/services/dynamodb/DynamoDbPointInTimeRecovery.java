@@ -37,6 +37,14 @@ final class DynamoDbPointInTimeRecovery {
     static final long DEFAULT_MAX_HISTORY_BYTES = 16L * 1024 * 1024;
     static final long CHANGE_OVERHEAD_BYTES = 1024;
 
+    /**
+     * The most changes a trim deletes one by one, after a put that saves the newest change with the new bound. A larger
+     * trim goes as one batch, since in the persistent storage mode each put or delete rewrites the file. A smaller one
+     * stays out of a batch, since a batch copies the whole history store in the memory and hybrid modes and syncs the
+     * disk in the wal mode.
+     */
+    private static final int MAX_CHANGES_TRIMMED_ONE_BY_ONE = 16;
+
     record RestoreWindow(Instant earliest, Instant latest) {}
 
     /** The requested time needs history that the history size cap already dropped. */
@@ -464,9 +472,8 @@ final class DynamoDbPointInTimeRecovery {
 
     /**
      * Saves the newest change with the new bound before the trimmed changes are deleted, so a reload never advertises
-     * missing history. A trim that drops more than one change goes as one batch, so a file store is written once
-     * however many it drops. Every other write keeps its put and delete: a batch copies the whole store in the memory
-     * and hybrid modes and syncs the disk in the wal mode.
+     * missing history. A trim of more than {@link #MAX_CHANGES_TRIMMED_ONE_BY_ONE} changes, such as the startup trim of
+     * a history far over the cap, goes as one batch, so a file store is written once however many it drops.
      */
     private void persistTrimmed(String accountId, String storageKey, Changes changes,
                                 List<PointInTimeChange> trimmed) {
@@ -474,7 +481,7 @@ final class DynamoDbPointInTimeRecovery {
         if (changes.historyStart != null) {
             newest.setHistoryStartDateTime(changes.historyStart);
         }
-        if (trimmed.size() <= 1) {
+        if (trimmed.size() <= MAX_CHANGES_TRIMMED_ONE_BY_ONE) {
             put(accountId, storageKey, newest);
             for (PointInTimeChange dropped : trimmed) {
                 delete(accountId, storageKey, dropped);

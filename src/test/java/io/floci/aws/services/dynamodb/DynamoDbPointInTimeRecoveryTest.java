@@ -16,6 +16,7 @@ import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -601,7 +602,7 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void startupTrimmingSavesTheNewBoundInTheWriteThatDeletesOldChanges() {
+    void startupTrimmingSavesTheNewBoundBeforeDeletingOldChanges() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         RecordingStorage recording = new RecordingStorage();
@@ -620,7 +621,7 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @Test
-    void onlyATrimOfMoreThanOneChangeGoesAsOneBatch() {
+    void onlyATrimOfMoreThanSixteenChangesGoesAsOneBatch() {
         table.setPointInTimeRecoveryEnabled(true);
         table.setPointInTimeRecoveryStartDateTime(clock.instant());
         RecordingStorage recording = new RecordingStorage();
@@ -643,6 +644,29 @@ class DynamoDbPointInTimeRecoveryTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"16, 0, 17", "17, 1, 1"})
+    void aWriteSendsABatchOnlyWhenItsTrimDropsMoreThanSixteenChanges(int dropped, int batches, int writes) {
+        table.setPointInTimeRecoveryEnabled(true);
+        table.setPointInTimeRecoveryStartDateTime(clock.instant());
+        RecordingStorage recording = new RecordingStorage();
+        int atTheCap = 20;
+        DynamoDbPointInTimeRecovery capped = cappedRecovery(recording, atTheCap);
+        for (int i = 0; i < atTheCap; i++) {
+            capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
+        }
+        Instant lastDropped = recording.get(TABLE_KEY + "#" + (dropped - 1)).orElseThrow().getTime();
+        int seeded = recording.writes;
+
+        JsonNode asLargeAsTheDroppedChanges = item("A" + "A".repeat((dropped - 1) * (int) oneChangeBytes()));
+        capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", asLargeAsTheDroppedChanges);
+
+        assertEquals(atTheCap - dropped + 1, recording.keys().size(), "changes kept");
+        assertEquals(batches, recording.batches, "batches");
+        assertEquals(writes, recording.writes - seeded, "writes of the trim");
+        assertEquals(lastDropped.plusMillis(1), recording.newestSavedByFirstDelete.getHistoryStartDateTime());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"memory", "persistent", "hybrid", "wal"})
     void trimmingKeepsTheSameHistoryInEveryStorageMode(String mode, @TempDir Path directory) {
         table.setPointInTimeRecoveryEnabled(true);
@@ -653,11 +677,11 @@ class DynamoDbPointInTimeRecoveryTest {
             AccountAwareStorageBackend<PointInTimeChange> history = openHistory(factory);
             DynamoDbPointInTimeRecovery uncapped =
                     new DynamoDbPointInTimeRecovery(history, ACCOUNT, Duration.ofMinutes(5), clock);
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 20; i++) {
                 uncapped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
                 clock.advance(Duration.ofSeconds(1));
             }
-            lastDropped = history.getForAccount(ACCOUNT, TABLE_KEY + "#3").orElseThrow().getTime();
+            lastDropped = history.getForAccount(ACCOUNT, TABLE_KEY + "#18").orElseThrow().getTime();
 
             DynamoDbPointInTimeRecovery capped = cappedRecovery(history, 2);
             capped.recordItem(ACCOUNT, TABLE_KEY, table, "k", item("A"));
@@ -677,13 +701,16 @@ class DynamoDbPointInTimeRecoveryTest {
         }
     }
 
-    /** The history of five changes trimmed on load to #3 and #4, and then to #4 and #5 by a sixth change. */
+    /**
+     * The history of twenty changes trimmed on load to #18 and #19, a trim of eighteen that goes as one batch, and then
+     * to #19 and #20 by a twenty-first change, with a put and a delete.
+     */
     private void assertTrimmedHistory(AccountAwareStorageBackend<PointInTimeChange> history,
                                       DynamoDbPointInTimeRecovery recovery, Instant lastDropped) {
-        assertEquals(Set.of(ACCOUNT + "/" + TABLE_KEY + "#4", ACCOUNT + "/" + TABLE_KEY + "#5"),
+        assertEquals(Set.of(ACCOUNT + "/" + TABLE_KEY + "#19", ACCOUNT + "/" + TABLE_KEY + "#20"),
                 history.scanAllAccountsRaw().keySet());
         assertEquals(lastDropped.plusMillis(1),
-                history.getForAccount(ACCOUNT, TABLE_KEY + "#5").orElseThrow().getHistoryStartDateTime());
+                history.getForAccount(ACCOUNT, TABLE_KEY + "#20").orElseThrow().getHistoryStartDateTime());
         assertEquals(secondAfter(lastDropped), recovery.window(ACCOUNT, TABLE_KEY, table).earliest());
     }
 
