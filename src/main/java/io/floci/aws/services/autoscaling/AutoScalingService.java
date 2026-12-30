@@ -883,6 +883,15 @@ public class AutoScalingService implements PassedRoleLookup {
         }
     }
 
+    /** Runs {@code work} on the group while nothing else changes it. */
+    <T> T withGroup(String region, String name, Function<AutoScalingGroup, T> work) {
+        synchronized (lockFor(asgKey(region, name))) {
+            AutoScalingGroup asg = requireGroup(region, name, launchedGroupNotFound(name));
+            refuseForEksGroup(asg);
+            return work.apply(asg);
+        }
+    }
+
     void reconcileIfPresent(AutoScalingGroup asg, Runnable reconciliation) {
         String key = asgKey(asg.getRegion(), asg.getAutoScalingGroupName());
         synchronized (lockFor(key)) {
@@ -920,7 +929,7 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     /** Sets the capacity a scaling activity asks for; {@code policyCooldown} is that of the policy asking, if any. */
-    private static void resize(AutoScalingGroup asg, int desiredCapacity, Integer policyCooldown) {
+    static void resize(AutoScalingGroup asg, int desiredCapacity, Integer policyCooldown) {
         if (asg.getDesiredCapacity() != desiredCapacity) {
             asg.setDesiredCapacity(desiredCapacity);
             asg.setPolicyCooldown(policyCooldown);
@@ -1578,7 +1587,7 @@ public class AutoScalingService implements PassedRoleLookup {
         return "EnteringStandby".equals(lifecycleState) || "Standby".equals(lifecycleState);
     }
 
-    private static void requireDesiredCapacityWithinBounds(AutoScalingGroup asg, int newDesired, String change) {
+    static void requireDesiredCapacityWithinBounds(AutoScalingGroup asg, int newDesired, String change) {
         if (newDesired < asg.getMinSize() || newDesired > asg.getMaxSize()) {
             throw new AwsException("ValidationError", "AutoScalingGroup " + asg.getAutoScalingGroupName()
                     + " has min-size=" + asg.getMinSize() + ", max-size=" + asg.getMaxSize()
@@ -2893,7 +2902,11 @@ public class AutoScalingService implements PassedRoleLookup {
         requireGroup(region, name, "AutoScalingGroup name not found - null");
     }
 
-    private AutoScalingGroup requireGroup(String region, String name, String refusal) {
+    static String launchedGroupNotFound(String name) {
+        return "AutoScalingGroup not found - No such Auto Scaling group: " + name;
+    }
+
+    AutoScalingGroup requireGroup(String region, String name, String refusal) {
         AutoScalingGroup asg = groups.get(asgKey(region, name));
         if (asg == null) {
             throw new AwsException("ValidationError", refusal, 400);

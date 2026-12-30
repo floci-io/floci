@@ -11,6 +11,7 @@
     "DescribeAccountSettings": "DescribeAccountSettingsType",
     "DescribeNotificationConfigurations": "DescribeNotificationConfigurationsType",
     "ExecutePolicy": "ExecutePolicyType",
+    "LaunchInstances": "LaunchInstancesRequest",
     "PutNotificationConfiguration": "PutNotificationConfigurationType",
     "RollbackInstanceRefresh": "RollbackInstanceRefreshType"
   },
@@ -36,6 +37,16 @@
     },
     "AutoScalingNotificationTypes": {
       "type": "list",
+      "member": "XmlStringMaxLen255"
+    },
+    "AvailabilityZoneIdsLimit1": {
+      "type": "list",
+      "max": 1,
+      "member": "XmlStringMaxLen255"
+    },
+    "AvailabilityZonesLimit1": {
+      "type": "list",
+      "max": 1,
       "member": "XmlStringMaxLen255"
     },
     "BatchDeleteScheduledActionType": {
@@ -72,6 +83,12 @@
         "AutoScalingGroupName": "XmlStringMaxLen255",
         "WaitForTransitioningInstances": "BooleanType"
       }
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "[A-Za-z0-9\\-_\\/]+"
     },
     "DeleteNotificationConfigurationType": {
       "type": "structure",
@@ -120,6 +137,23 @@
     "IncludeManagedResources": {
       "type": "boolean"
     },
+    "LaunchInstancesRequest": {
+      "type": "structure",
+      "required": [
+        "AutoScalingGroupName",
+        "RequestedCapacity",
+        "ClientToken"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "RequestedCapacity": "RequestedCapacity",
+        "ClientToken": "ClientToken",
+        "AvailabilityZones": "AvailabilityZonesLimit1",
+        "AvailabilityZoneIds": "AvailabilityZoneIdsLimit1",
+        "SubnetIds": "SubnetIdsLimit1",
+        "RetryStrategy": "RetryStrategy"
+      }
+    },
     "MaxRecords": {
       "type": "integer"
     },
@@ -139,11 +173,22 @@
         "NotificationTypes": "AutoScalingNotificationTypes"
       }
     },
+    "RequestedCapacity": {
+      "type": "integer",
+      "min": 1
+    },
     "ResourceName": {
       "type": "string",
       "min": 1,
       "max": 1600,
       "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
+    },
+    "RetryStrategy": {
+      "type": "string",
+      "enum": [
+        "retry-with-group-configuration",
+        "none"
+      ]
     },
     "RollbackInstanceRefreshType": {
       "type": "structure",
@@ -175,6 +220,11 @@
     "ScheduledUpdateGroupActionRequests": {
       "type": "list",
       "member": "ScheduledUpdateGroupActionRequest"
+    },
+    "SubnetIdsLimit1": {
+      "type": "list",
+      "max": 1,
+      "member": "XmlStringMaxLen255"
     },
     "XmlString": {
       "type": "string",
