@@ -6888,21 +6888,16 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
                         "The specified copy range is invalid for the source object size", 400);
             }
             if (last >= sourceSize) {
-                throw new AwsException("InvalidArgument",
-                        "Range specified is not valid for source object of size: " + sourceSize, 400,
-                        argument(header));
+                throw S3ArgumentRefusals.invalidArgument(
+                        "Range specified is not valid for source object of size: " + sourceSize, HEADER, header);
             }
             return new CopySourceRange(first, last);
         }
 
         private static AwsException malformed(String header) {
-            return new AwsException("InvalidArgument", "The x-amz-copy-source-range value must be of the form"
+            return S3ArgumentRefusals.invalidArgument("The x-amz-copy-source-range value must be of the form"
                     + " bytes=first-last where first and last are the zero-based offsets of the first and last"
-                    + " bytes to copy", 400, argument(header));
-        }
-
-        private static Map<String, Object> argument(String header) {
-            return Map.of("ArgumentName", HEADER, "ArgumentValue", header);
+                    + " bytes to copy", HEADER, header);
         }
     }
 
@@ -8704,10 +8699,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
         }
         String keyId = key.text();
         if (!isKmsEncryption(value)) {
-            throw new AwsException("InvalidArgument",
+            throw S3ArgumentRefusals.invalidArgument(
                     "a KMSMasterKeyID is not applicable if the default sse algorithm is not aws:kms"
-                            + " or aws:kms:dsse", 400,
-                    Map.of("ArgumentName", "ApplyServerSideEncryptionByDefault"));
+                            + " or aws:kms:dsse", "ApplyServerSideEncryptionByDefault", null);
         }
         if (hasControlCharacter(keyId)) {
             throw new AwsException("InvalidArgument",
@@ -9679,9 +9673,9 @@ public class S3Service implements Resettable, ResourceProvider, AccountPurgeable
     }
 
     private static AwsException malformedEncryptionContext(String header) {
-        return new AwsException("InvalidArgument", "The header '" + ENCRYPTION_CONTEXT_HEADER + "' shall be"
-                + " Base64-encoded UTF-8 string holding JSON which represents a string-string map", 400,
-                Map.of("ArgumentName", ENCRYPTION_CONTEXT_HEADER, "ArgumentValue", header));
+        return S3ArgumentRefusals.invalidArgument("The header '" + ENCRYPTION_CONTEXT_HEADER + "' shall be"
+                + " Base64-encoded UTF-8 string holding JSON which represents a string-string map",
+                ENCRYPTION_CONTEXT_HEADER, header);
     }
 
     /**
