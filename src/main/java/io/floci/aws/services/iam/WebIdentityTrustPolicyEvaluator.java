@@ -43,8 +43,9 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     /**
-     * Returns true if {@code trustPolicyDocument} allows a web-identity token from
-     * {@code oidcProviderArn} with the given claim context to assume the role.
+     * Returns true if {@code trustPolicyDocument} allows a web-identity token of
+     * {@code federatedPrincipal}, the OIDC provider's ARN or an identity pool's issuer name, with the given
+     * claim context to assume the role.
      *
      * <p>{@code claims} holds the OIDC condition context keyed <em>without</em> the provider
      * prefix — {@code sub}, {@code aud} — which this evaluator resolves against policy keys of the
@@ -59,11 +60,19 @@ public class WebIdentityTrustPolicyEvaluator {
      * {@code sts:RoleAuthorizedByIdp}. An explicit {@code Deny} wins over any {@code Allow}, per AWS
      * precedence.
      */
-    public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
+    public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName,
                           Map<String, List<String>> requestKeys) {
-        return allows(WEB_IDENTITY_ACTION, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims,
-                roleSessionName, requestKeys);
+        return allows(trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName, requestKeys,
+                List.of());
+    }
+
+    /** As above, by a statement that has a condition on one of {@code requiredKeys}, where there are any. */
+    public boolean allows(String trustPolicyDocument, String federatedPrincipal, String issuerKeyPrefix,
+                          Map<String, List<String>> claims, String roleSessionName,
+                          Map<String, List<String>> requestKeys, List<String> requiredKeys) {
+        return allows(WEB_IDENTITY_ACTION, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims,
+                roleSessionName, requestKeys, requiredKeys);
     }
 
     /**
@@ -72,17 +81,17 @@ public class WebIdentityTrustPolicyEvaluator {
      * ({@code sts:SetSourceIdentity}, {@code sts:TagSession}), read on the same document with the same principal
      * and the same conditions as the assume itself.
      */
-    public boolean allowsCompanion(String action, String trustPolicyDocument, String oidcProviderArn,
+    public boolean allowsCompanion(String action, String trustPolicyDocument, String federatedPrincipal,
                                    String issuerKeyPrefix, Map<String, List<String>> claims, String roleSessionName,
                                    Map<String, List<String>> requestKeys) {
-        return allows(action, trustPolicyDocument, oidcProviderArn, issuerKeyPrefix, claims, roleSessionName,
-                requestKeys);
+        return allows(action, trustPolicyDocument, federatedPrincipal, issuerKeyPrefix, claims, roleSessionName,
+                requestKeys, List.of());
     }
 
-
-    private boolean allows(String action, String trustPolicyDocument, String oidcProviderArn,
+    private boolean allows(String action, String trustPolicyDocument, String federatedPrincipal,
                            String issuerKeyPrefix, Map<String, List<String>> claims,
-                           String roleSessionName, Map<String, List<String>> requestKeys) {
+                           String roleSessionName, Map<String, List<String>> requestKeys,
+                           List<String> requiredKeys) {
         if (trustPolicyDocument == null || trustPolicyDocument.isBlank()) {
             return false;
         }
@@ -103,28 +112,35 @@ public class WebIdentityTrustPolicyEvaluator {
         boolean allow = false;
         if (statements.isArray()) {
             for (JsonNode stmt : statements) {
-                switch (evaluate(action, stmt, oidcProviderArn, context, version)) {
+                switch (evaluate(action, stmt, federatedPrincipal, context, version)) {
                     case DENY -> { return false; }
-                    case ALLOW -> allow = true;
+                    case ALLOW -> allow |= evaluatesOneOf(stmt, requiredKeys);
                     case NO_MATCH -> { }
                 }
             }
             return allow;
         }
         if (statements.isObject()) {
-            return evaluate(action, statements, oidcProviderArn, context, version) == Match.ALLOW;
+            return evaluate(action, statements, federatedPrincipal, context, version) == Match.ALLOW
+                    && evaluatesOneOf(statements, requiredKeys);
         }
         return false;
     }
 
+    private static boolean evaluatesOneOf(JsonNode stmt, List<String> keys) {
+        return keys.isEmpty() || stmt.path("Condition").valueStream()
+                .flatMap(operator -> operator.properties().stream())
+                .anyMatch(condition -> keys.stream().anyMatch(condition.getKey()::equalsIgnoreCase));
+    }
+
     private enum Match { ALLOW, DENY, NO_MATCH }
 
-    private Match evaluate(String action, JsonNode stmt, String oidcProviderArn, Map<String, List<String>> context,
+    private Match evaluate(String action, JsonNode stmt, String federatedPrincipal, Map<String, List<String>> context,
                            String version) {
         if (!actionApplies(stmt, action)) {
             return Match.NO_MATCH;
         }
-        if (!matchesFederatedPrincipal(stmt.get("Principal"), oidcProviderArn)) {
+        if (!matchesFederatedPrincipal(stmt.get("Principal"), federatedPrincipal)) {
             return Match.NO_MATCH;
         }
         if (!policyEvaluator.conditionMatches(stmt, context, version)) {
@@ -165,11 +181,12 @@ public class WebIdentityTrustPolicyEvaluator {
     }
 
     /**
-     * Matches {@code Principal.Federated} against the OIDC provider ARN. Only the federated
+     * Matches {@code Principal.Federated} against the token's: the ARN of its OIDC provider, or the
+     * issuer's name for an identity pool. Only the federated
      * principal type can match a web-identity caller — an {@code AWS} principal never does.
      */
-    private boolean matchesFederatedPrincipal(JsonNode principalNode, String oidcProviderArn) {
-        if (principalNode == null || oidcProviderArn == null) {
+    private boolean matchesFederatedPrincipal(JsonNode principalNode, String federatedPrincipal) {
+        if (principalNode == null || federatedPrincipal == null) {
             return false;
         }
         if (principalNode.isString()) {
@@ -183,11 +200,11 @@ public class WebIdentityTrustPolicyEvaluator {
             return false;
         }
         if (federated.isString()) {
-            return federatedMatches(JsonNodes.asText(federated), oidcProviderArn);
+            return federatedMatches(JsonNodes.asText(federated), federatedPrincipal);
         }
         if (federated.isArray()) {
             for (JsonNode entry : federated) {
-                if (entry.isString() && federatedMatches(JsonNodes.asText(entry), oidcProviderArn)) {
+                if (entry.isString() && federatedMatches(JsonNodes.asText(entry), federatedPrincipal)) {
                     return true;
                 }
             }
@@ -195,8 +212,8 @@ public class WebIdentityTrustPolicyEvaluator {
         return false;
     }
 
-    private boolean federatedMatches(String declared, String oidcProviderArn) {
-        return "*".equals(declared) || declared.equals(oidcProviderArn);
+    private boolean federatedMatches(String declared, String federatedPrincipal) {
+        return "*".equals(declared) || declared.equals(federatedPrincipal);
     }
 
     /**
