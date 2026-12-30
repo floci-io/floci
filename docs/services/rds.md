@@ -131,6 +131,7 @@ emulator restart. Query retained samples through the [Performance Insights API](
 | `ModifyCertificates` | Set or remove the account's default certificate authority for new instances |
 | `CreateEventSubscription` | Create an event notification subscription (stored, nothing is published) |
 | `DescribeEventSubscriptions` | List subscriptions, or the one the request names |
+| `DescribeEventCategories` | List the event categories of every source type, or of the one the request names; see [Event notification subscriptions](#event-notification-subscriptions) |
 | `ModifyEventSubscription` | Update the members the request names |
 | `DeleteEventSubscription` | Delete a subscription |
 | `CreateDBClusterEndpoint` | Create an Aurora custom endpoint (`READER` or `ANY`) with a static or exclusion member list; see [Cluster endpoints](#cluster-endpoints) |
@@ -435,6 +436,15 @@ member. Adding an id twice is a no-op, because the model declares no fault that 
 `SnsTopicArn` is required and is not resolved against the SNS service. `SourceType` is checked
 against the model's valid values, and a request naming `SourceIds` must also name the `SourceType`
 they belong to, as the model requires. An omitted `Enabled` activates the subscription.
+
+`DescribeEventCategories` answers with the categories the RDS and the Aurora user guides publish,
+taken together, for every source type except `zero-etl`, which has none published.
+The Aurora guide's DB shard group categories are left out too, because the subscription operations do
+not take `db-shard-group` as a source type. Create and modify
+refuse a category the subscription's `SourceType` does not have with `SubscriptionCategoryNotFound`,
+or one no source type has when the subscription names none. The case of a category is ignored, and it
+is reported as sent. Categories of a `zero-etl` subscription are not checked. AWS may list fewer
+categories in a Region than its guides do, and the wording of the refusal was not compared with AWS.
 
 ## Configuration
 
