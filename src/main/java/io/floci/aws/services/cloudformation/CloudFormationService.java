@@ -4705,7 +4705,7 @@ public class CloudFormationService implements ResourceProvider {
                 }
             } catch (RuntimeException e) {
                 // The provisioner resolves it again, and fails the resource with the reason.
-                LOG.debugv(e, "Property {0} did not resolve, so its handler's calls are decided without it",
+                LOG.debugv(e, "Property {0} did not resolve, so its handler''s calls are decided without it",
                         property.getKey());
             }
         }

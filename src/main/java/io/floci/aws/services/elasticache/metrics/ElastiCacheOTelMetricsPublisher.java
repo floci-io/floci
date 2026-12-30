@@ -164,7 +164,7 @@ public class ElastiCacheOTelMetricsPublisher {
         try {
             groups = elastiCache.runningGroups();
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Listing the running replication groups failed; this tick''s metrics are dropped");
+            LOG.warnv(e, "Listing the running replication groups failed; this tick's metrics are dropped");
             return;
         }
         try {
