@@ -91,9 +91,10 @@ Amplify Gen 3 hosts web apps by environment. An app starts with the environments
 | `ListGitBranches` | Lists the branches of a repository, in pages. |
 | `GetFile` | Returns a file of up to 1 MiB from a branch. |
 | `GetFolder` | Lists what is directly inside a folder of a branch. |
+| `ListTagsForResource` | Lists the tags of an app, an environment, a deployment or a domain. |
+| `TagResource` | Adds or replaces tags on an app, an environment, a deployment or a domain. |
+| `UntagResource` | Removes tags from an app, an environment, a deployment or a domain. |
 <!-- floci:actions:end -->
-
-`TagResource`, `UntagResource` and `ListTagsForResource` work on apps, environments, deployments and domains.
 
 ## Usage
 

@@ -181,8 +181,8 @@ changed platform takes effect with the next job.
 - A server that has exited is started again by the next request. One that does not start or fails a request is answered
   with `500`, and one that takes longer than 15 minutes with `504`.
 - The environment variables of the app are for its builds and do not reach the server, as on AWS. Have a build command
-  write what it needs to a file the server reads. It does get a Region, placeholder credentials and `AWS_ENDPOINT_URL`,
-  so that an AWS SDK reaches Floci.
+  write what it needs to a file the server reads. It does get a Region, credentials ([Roles](#roles)) and
+  `AWS_ENDPOINT_URL`, so that an AWS SDK reaches Floci.
 - What the server writes goes to the log group `/aws/amplify/<appId>`, in a stream whose name starts with the branch.
 
 ### Custom domains

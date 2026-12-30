@@ -389,9 +389,9 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AWS Backup | In-process | Vaults, backup plans, selections, simulated job lifecycle, recovery points |
 | Amazon Data Lifecycle Manager | In-process | Lifecycle policy and tag management; schedules are stored but do not create snapshots or AMIs |
 | AWS Signer | In-process | Signing profiles with versioning, cross-account permissions, the three AWS signing platforms, and signing job records; a job completes as `Succeeded` without producing a signature or writing to S3 |
-| AWS Amplify | In-process, Docker for builds | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites are served by host name, with access logs |
+| AWS Amplify | In-process, Docker for builds and servers | Hosting apps, branches, builds of a repository, manual deployments, webhooks, backend environments and tags; deployed sites and server-side rendered apps are served by host name and custom domain, with access logs; web ACLs are attached but filter nothing |
 | AWS Amplify Backend | In-process | Backend environments shared with AWS Amplify, jobs, Amplify Studio config and challenge codes; AWS refuses the other changes through its API, and so does Floci |
-| AWS Amplify Gen 3 | In-process | Apps with their production, preview and custom environments, environment variables, tags and plan violations |
+| AWS Amplify Gen 3 | In-process, Docker for builds, servers and backends | Apps with their production, preview and custom environments, deployments from uploads and Git, gradual rollouts, custom domains, access control, network connectors and integrations; backends with a PostgreSQL database, migrations, Data API and user sign-in |
 | AWS Amplify UI Builder | In-process, Docker for code generation | Components, forms and themes with their exports, React code generation, feature flags and tags |
 | IAM Roles Anywhere | In-process | Control plane for trust anchors, profiles, attribute mappings, CRLs, subjects, notification settings, and tags; `CreateSession` data plane is out of scope |
 | AWS FIS | In-process | All 26 management APIs for templates, experiments, target accounts, action and target discovery, safety lever, tagging, and pagination; the API error and Kinesis throttling actions fail the calls they target, and every other action is a safe control-plane simulation |
@@ -430,7 +430,8 @@ Floci runs real Docker containers when in-process emulation would provide insuff
 | Neptune (openCypher) | `neo4j:5-community` | Neo4j backend when `FLOCI_SERVICES_NEPTUNE_DB_TYPE=neo4j`; openCypher over Bolt |
 | DocumentDB | `mongo:7.0` | MongoDB engine; MongoDB wire protocol on port 27017 |
 | MSK | `redpandadata/redpanda:v26.3.1` | Kafka-compatible broker via Redpanda |
-| AWS Amplify | `node:22` | Builds of a connected app; set another image with `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` |
+| AWS Amplify | `node:22`; `node:20`, `node:22` or `node:24` for servers | Builds of a connected app, whose image `FLOCI_SERVICES_AMPLIFY_DEFAULT_BUILD_IMAGE` sets; servers of server-side rendered apps |
+| AWS Amplify Gen 3 | `node:24`, `postgres:17-alpine`, `postgrest/postgrest:v14.18`, `node:24-alpine` | Builds and servers; the PostgreSQL database of a backend, its Data API via PostgREST, and its sign-in via Better Auth |
 | AWS Amplify UI Builder | `node:22-alpine` | Code generation jobs; set another image with `FLOCI_SERVICES_AMPLIFYUIBUILDER_CODEGEN_IMAGE` |
 | Amazon MQ | `rabbitmq:3-management` | RabbitMQ broker; AMQP on port 5672, management console on 15672 |
 | Managed Service for Apache Flink | `apache/flink:<version>` | Apache Flink JobManager; image chosen per RuntimeEnvironment (FLINK-1_15 … FLINK-1_20, FLINK-2_0 … FLINK-2_3) |

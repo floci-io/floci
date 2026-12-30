@@ -239,6 +239,15 @@ services:
     doc: docs/services/amplifygen3.md
     sources:
       - { path: services/amplifygen3/AmplifyGen3Controller.java, mode: rest }
+      - { path: core/common/SharedTagsController.java, mode: rest }
+    rename_actions:
+      ListTags: ListTagsForResource
+      TagResourcePost: TagResource
+    exclude_actions:
+      - ListTagsByQuery
+      - TagResourceByBody
+      - TagResourcePut
+      - UntagResourceByQuery
   - service: amplifyuibuilder
     doc: docs/services/amplifyuibuilder.md
     sources:
