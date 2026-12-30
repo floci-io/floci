@@ -10,6 +10,7 @@
     "DeleteNotificationConfiguration": "DeleteNotificationConfigurationType",
     "DescribeAccountSettings": "DescribeAccountSettingsType",
     "DescribeNotificationConfigurations": "DescribeNotificationConfigurationsType",
+    "ExecutePolicy": "ExecutePolicyType",
     "PutNotificationConfiguration": "PutNotificationConfigurationType",
     "RollbackInstanceRefresh": "RollbackInstanceRefreshType"
   },
@@ -100,11 +101,30 @@
         "MaxRecords": "MaxRecords"
       }
     },
+    "ExecutePolicyType": {
+      "type": "structure",
+      "required": [
+        "PolicyName"
+      ],
+      "members": {
+        "AutoScalingGroupName": "XmlStringMaxLen255",
+        "PolicyName": "ResourceName",
+        "HonorCooldown": "HonorCooldown",
+        "MetricValue": "MetricScale",
+        "BreachThreshold": "MetricScale"
+      }
+    },
+    "HonorCooldown": {
+      "type": "boolean"
+    },
     "IncludeManagedResources": {
       "type": "boolean"
     },
     "MaxRecords": {
       "type": "integer"
+    },
+    "MetricScale": {
+      "type": "double"
     },
     "PutNotificationConfigurationType": {
       "type": "structure",
@@ -118,6 +138,12 @@
         "TopicARN": "XmlStringMaxLen255",
         "NotificationTypes": "AutoScalingNotificationTypes"
       }
+    },
+    "ResourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*"
     },
     "RollbackInstanceRefreshType": {
       "type": "structure",

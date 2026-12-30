@@ -365,6 +365,7 @@ public class AutoScalingReconciler {
                         asgService.completeActivity(standbyActivityId, "Successful", null);
                     } else {
                         asgInst.setHealthStatus("Healthy");
+                        startCooldown(asg);
                         recordSuccess(asg, Type.LAUNCH, "Launching a new EC2 instance: " + asgInst.getInstanceId(),
                                 SCALE_OUT_CAUSE, List.of(asgInst));
                     }
@@ -468,6 +469,10 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         asgService.cancelStandbyMoves(unhealthy);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        if (!stillThere.isEmpty()) {
+            asg.setPolicyCooldown(null);
+            startCooldown(asg);
+        }
         asgService.saveAutoScalingGroupIfPresent(asg);
         String now = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
         for (AsgInstance instance : unhealthy) {
@@ -580,6 +585,8 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromTargetGroups(elbV2Service, asg, instanceIds);
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
         asg.getInstances().removeIf(instance -> instanceIds.contains(instance.getInstanceId()));
+        asg.setPolicyCooldown(null);
+        startCooldown(asg);
         asgService.saveAutoScalingGroupIfPresent(asg);
         recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s) for refresh: " + instanceIds,
                 "An instance refresh requested replacement of active instances.",
@@ -914,6 +921,7 @@ public class AutoScalingReconciler {
         AutoScalingService.deregisterFromClassicLoadBalancers(elbClassicService, asg, instanceIds);
 
         asg.getInstances().removeIf(i -> instanceIds.contains(i.getInstanceId()));
+        startCooldown(asg);
         asgService.saveAutoScalingGroupIfPresent(asg);
         recordSuccess(asg, Type.TERMINATE, "Terminating EC2 instance(s): " + instanceIds,
                 "An instance was terminated in response to a desired capacity change.", toTerminate);
@@ -921,6 +929,11 @@ public class AutoScalingReconciler {
 
     private static List<AsgInstance> withIds(List<AsgInstance> instances, List<String> instanceIds) {
         return instances.stream().filter(instance -> instanceIds.contains(instance.getInstanceId())).toList();
+    }
+
+    /** A cooldown runs from the end of the last launch or termination. Called before the group is saved. */
+    private static void startCooldown(AutoScalingGroup asg) {
+        asg.setCooldownStartedAt(Instant.now());
     }
 
     private void recordSuccess(AutoScalingGroup asg, Type type, String description, String cause,
