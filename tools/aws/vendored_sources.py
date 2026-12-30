@@ -140,11 +140,23 @@ def _wait_for(error: OSError, attempt: int, now: Callable[[], float]) -> float:
     return float(2 ** attempt)
 
 
-def member_lines(members: dict, indent: str) -> list[str]:
+def member_lines(members: dict, indent: str, opened: int = 0) -> list[str]:
     """The members of a JSON object with a line to each, the last without a comma, so a changed member is a changed
-    line of the vendored file."""
-    lines = [f"{indent}{json.dumps(name)}: {json.dumps(value)}" for name, value in members.items()]
-    return [line + "," for line in lines[:-1]] + lines[-1:]
+    line of the vendored file. The objects on the next `opened` levels are written the same way."""
+    lines = []
+    for index, (name, value) in enumerate(members.items()):
+        comma = "," if index < len(members) - 1 else ""
+        if opened and value and isinstance(value, dict):
+            lines += [f"{indent}{json.dumps(name)}: {{", *member_lines(value, indent + "  ", opened - 1),
+                      f"{indent}}}{comma}"]
+        else:
+            lines.append(f"{indent}{json.dumps(name)}: {json.dumps(value)}{comma}")
+    return lines
+
+
+def render_rows(document: dict, opened: int = 1) -> str:
+    """The text of a vendored file whose sections have an entry to a line; `opened` as in member_lines."""
+    return "\n".join(["{", *member_lines(document, "  ", opened), "}"]) + "\n"
 
 
 def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:

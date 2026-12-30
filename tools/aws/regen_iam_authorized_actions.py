@@ -9601,7 +9601,8 @@ def _forwarded_unless_holds(unless) -> bool:
 
 
 def render(document: dict) -> str:
-    return json.dumps(document, indent=2) + "\n"
+    """The document with each action on a line of its own."""
+    return vendored_sources.render_rows(document, 2)
 
 
 def _valid_requires(requires: object) -> bool:

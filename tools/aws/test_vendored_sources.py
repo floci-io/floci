@@ -29,12 +29,15 @@ import fetch_iam_principal_types
 import fetch_instance_scheduler_permissions
 import fetch_lambda_permissions
 import fetch_iam_slr_refusals
+import fetch_required_resource_types
 import fetch_resource_policy_requirements
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import fetch_tagging_api_permissions
 import fetch_tagging_api_request_keys
+import regen_iam_authorized_actions
+import regen_request_condition_keys
 import vendored_sources
 
 FETCHERS = (fetch_bedrock_guardrail_permissions, fetch_bedrock_managed_agents_routes, fetch_bedrock_prompt_permissions,
@@ -370,3 +373,29 @@ def test_each_member_has_a_line_and_the_last_no_comma():
     assert vendored_sources.member_lines({"A": {"type": "string"}, "B": [1, 2]}, "    ") == [
         '    "A": {"type": "string"},', '    "B": [1, 2]']
     assert vendored_sources.member_lines({}, "  ") == []
+
+
+def test_an_opened_object_has_a_line_for_each_of_its_members():
+    document = {"_source": {"pages": ["one", "two"]}, "types": {"A": {"b": [1, {"c": None}]}, "D": {}}, "none": {},
+                "said": "\u201cso\u201d"}
+    assert vendored_sources.render_rows(document) == r"""{
+  "_source": {
+    "pages": ["one", "two"]
+  },
+  "types": {
+    "A": {"b": [1, {"c": null}]},
+    "D": {}
+  },
+  "none": {},
+  "said": "\u201cso\u201d"
+}
+"""
+    for opened in range(5):
+        assert json.dumps(json.loads(vendored_sources.render_rows(document, opened))) == json.dumps(document)
+
+
+@pytest.mark.parametrize("generator", [fetch_required_resource_types, regen_iam_authorized_actions,
+                                       regen_request_condition_keys], ids=lambda module: module.__name__)
+def test_a_vendored_table_is_as_its_generator_writes_it(generator):
+    text = generator.OUTPUT.read_text(encoding="utf-8")
+    assert generator.render(json.loads(text)) == text

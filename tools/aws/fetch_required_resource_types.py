@@ -36,7 +36,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from vendored_sources import fetch_url
+from vendored_sources import fetch_url, render_rows
 
 # The namespaces the source is granted for, each with its page of the Service Authorization Reference.
 PAGES = {
@@ -127,6 +127,11 @@ def stale(vendored: dict, pages: dict[str, str]) -> bool:
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
+def render(document: dict) -> str:
+    """The document with each action on a line of its own."""
+    return render_rows(document, 3)
+
+
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--verify", action="store_true", help="online: the vendored file matches the pages")
@@ -146,7 +151,7 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         print(f"{OUTPUT.relative_to(REPO_ROOT)} matches {', '.join(PAGES.values())}")
         return 0
     built = build(pages)
-    OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
+    OUTPUT.write_text(render(built), encoding="utf-8")
     actions = sum(len(entry["actions"]) for entry in built["namespaces"].values())
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({actions} actions over {len(built['namespaces'])} namespaces)")
     return 0
