@@ -1040,12 +1040,8 @@ public class Ec2QueryHandler {
         // With a primary interface spec the groups travel on it: Terraform's aws_instance sends that
         // shape whenever private_ip or associate_public_ip_address is set. A spec with another device
         // index is a secondary interface, whose groups are not the instance's.
-        if (networkInterfaceDeviceIndex == 0 && !getList(p, "SecurityGroupId").isEmpty()
-                && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level security groups may not be specified on "
-                            + "the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstanceGroups(!getList(p, "SecurityGroupId").isEmpty(),
+                networkInterfaceDeviceIndex == 0 && !getList(p, "NetworkInterface.1.SecurityGroupId").isEmpty());
         List<String> sgIds = Ec2LaunchTemplateInputs.requestSecurityGroupIds(p);
 
         // UserData is base64-encoded in the wire format
@@ -1083,14 +1079,8 @@ public class Ec2QueryHandler {
                 : Ec2LaunchTemplateInputs.taken(launchTemplateData, p);
         boolean anyInterfaces = suppliedInterfaces
                 || launchTemplateData != null && !launchTemplateData.getNetworkInterfaces().isEmpty();
-        if (p.getFirst("SubnetId") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level subnet ID may not be specified on the same request", 400);
-        }
-        if (p.getFirst("PrivateIpAddress") != null && anyInterfaces) {
-            throw new AwsException("InvalidParameterCombination",
-                    "Network interfaces and an instance-level private IP address may not be specified on the same request", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInstancePlacement(p.getFirst("SubnetId"), p.getFirst("PrivateIpAddress"),
+                anyInterfaces);
         if (launchTemplateData != null) {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
@@ -1155,11 +1145,7 @@ public class Ec2QueryHandler {
             }
         }
 
-        // AWS only allows DeleteOnTermination=true for a newly created interface.
-        if (Boolean.TRUE.equals(explicitDeleteOnTermination) && networkInterfaceId != null && !networkInterfaceId.isBlank()) {
-            throw new AwsException("InvalidParameterCombination",
-                    "You can specify true for DeleteOnTermination only when creating a new network interface.", 400);
-        }
+        Ec2LaunchTemplateInputs.validateInterfaceDeletion(networkInterfaceId, explicitDeleteOnTermination);
 
         String shutdownBehavior = p.getFirst("InstanceInitiatedShutdownBehavior");
         if (shutdownBehavior == null && launchTemplateData != null) {
