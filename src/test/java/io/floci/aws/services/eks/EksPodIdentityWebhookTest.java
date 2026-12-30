@@ -469,8 +469,8 @@ class EksPodIdentityWebhookTest {
     /** A pod resolves localhost and loopback names to itself, so they never go in as Floci's name. */
     @Test
     void aHostnameThatNamesThePodItselfIsNotInjected() {
-        for (String own : List.of("http://localhost:4566", "http://floci.localhost:4566", "http://127.0.0.1:4566",
-                "http://[::1]:4566")) {
+        // Without ports: the class dials nothing (ParallelLocksInventoryTest reads host:port text as dialing).
+        for (String own : List.of("http://localhost", "http://floci.localhost", "http://127.0.0.1", "http://[::1]")) {
             assertNull(EksPodIdentityWebhook.podReachableEndpoint("http://floci.example:4566", () -> own), own);
         }
         assertEquals("http://localhost.floci.io:4566", EksPodIdentityWebhook.podReachableEndpoint(
