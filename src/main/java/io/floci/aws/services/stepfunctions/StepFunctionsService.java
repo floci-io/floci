@@ -1355,9 +1355,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /** ListExecutions declares InvalidArn, not DescribeStateMachine's InvalidName, for a malformed alias qualifier. */
-    private void requireStateMachineForListing(String stateMachineArn) {
+    private void requireStateMachineForListing(String stateMachineArn, boolean hasRedriveFilter) {
         try {
             StateMachine machine = describeStateMachine(stateMachineArn);
+            if (hasRedriveFilter) {
+                throw new AwsException("ValidationException",
+                        "RedriveFilter cannot be applied to ListExecutions call with StateMachine ARN", 400);
+            }
             if ("EXPRESS".equals(machine.getType())) {
                 throw new AwsException("StateMachineTypeNotSupported",
                         "This operation is not supported by this type of state machine", 400);
@@ -1372,9 +1376,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /** Returns a filtered, newest-first page of executions for the ListExecutions API. */
     public PaginatedResult<ExecutionSnapshot> listExecutions(String stateMachineArn, String statusFilter,
-                                                              Integer maxResults, String nextToken) {
+                                                              boolean hasRedriveFilter, Integer maxResults,
+                                                              String nextToken) {
         if (stateMachineArn != null) {
-            requireStateMachineForListing(stateMachineArn);
+            requireStateMachineForListing(stateMachineArn, hasRedriveFilter);
         }
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken, LIST_EXECUTIONS_MAX_TOKEN_LENGTH);
         List<ExecutionSnapshot> matching = listExecutions(stateMachineArn).stream()
