@@ -370,9 +370,9 @@ class RedshiftDataSessions implements AutoCloseable {
             for (String field : TARGET_FIELDS) {
                 JsonNode value = request.get(field);
                 if (value != null && !Objects.equals(value, parameters.get(field))
-                        && !("WorkgroupName".equals(field) && parameters.has(field) && value.isString()
+                        && !("WorkgroupName".equals(field) && target.workgroupName() != null && value.isString()
                         && (target.arn().equals(value.stringValue(null))
-                        || Objects.equals(target.workgroupName(), value.stringValue(null))))) {
+                        || target.workgroupName().equals(value.stringValue(null))))) {
                     throw validation(field + " does not match the session");
                 }
             }

@@ -288,15 +288,32 @@ class RedshiftDataSessionServiceTest {
         }
     }
 
-    @Test
-    void provisionedSessionRejectsClusterArnAsWorkgroup() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"omitted", "null", "", " "})
+    void provisionedSessionRejectsClusterArnAsWorkgroup(String initialField) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            String session = fixture.service.executeStatement(fixture.request("SELECT 1")
-                    .put("SessionKeepAliveSeconds", 60), "us-east-1").path("SessionId").asString();
-            AwsException error = assertThrows(AwsException.class, () -> fixture.service.executeStatement(
-                    fixture.reuse(session, "SELECT 2").put("WorkgroupName",
-                            "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse"), "us-east-1"));
-            assertEquals("ValidationException", error.getErrorCode());
+            ObjectNode create = fixture.request("CREATE LOCAL TEMPORARY TABLE staging(id integer)")
+                    .put("SessionKeepAliveSeconds", 60);
+            if ("null".equals(initialField)) {
+                create.putNull("WorkgroupName");
+            } else if (!"omitted".equals(initialField)) {
+                create.put("WorkgroupName", initialField);
+            }
+            String session = fixture.service.executeStatement(create, "us-east-1").path("SessionId").asString();
+            String clusterArn = "arn:aws:redshift:us-east-1:000000000000:cluster:warehouse";
+            ObjectNode single = fixture.reuse(session, "INSERT INTO staging VALUES (99)")
+                    .put("WorkgroupName", clusterArn);
+            ObjectNode batch = fixture.reuse(session, "unused").put("WorkgroupName", clusterArn);
+            batch.remove("Sql");
+            batch.putArray("Sqls").add("INSERT INTO staging VALUES (99)");
+            assertAll(
+                    () -> assertEquals("ValidationException", assertThrows(AwsException.class,
+                            () -> fixture.service.executeStatement(single, "us-east-1")).getErrorCode()),
+                    () -> assertEquals("ValidationException", assertThrows(AwsException.class,
+                            () -> fixture.service.batchExecuteStatement(batch, "us-east-1")).getErrorCode()));
+            ObjectNode query = fixture.service.executeStatement(fixture.reuse(session, "SELECT COUNT(*) FROM staging"), "us-east-1");
+            ObjectNode result = fixture.service.getStatementResult(fixture.mapper.createObjectNode().put("Id", query.path("Id").asString()));
+            assertEquals(0, result.path("Records").get(0).get(0).path("longValue").asInt());
         }
     }
 
