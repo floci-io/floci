@@ -368,6 +368,12 @@ floci:
     log-max-file: "3"     # Number of rotated log files to retain per container
 ```
 
+## Sharing a Docker daemon
+
+When two Floci containers use the same Docker daemon, publishing their APIs on different host ports gives each API its own address. Both still use the same default name for the ECR registry container. Two deployments that use the same account, Region and resource name also generate the same MWAA container names and Flink savepoint volume name.
+
+Set `FLOCI_DOCKER_RESOURCE_NAMESPACE` to a different value for each deployment before creating these resources. For example, namespaces `blue` and `green` give the default ECR registry containers the names `floci-aws-blue-ecr-registry` and `floci-aws-green-ecr-registry`. A [native binary running outside a container](../getting-started/installation.md#where-state-goes) already defaults to `host-<port>`.
+
 ## Container Labels
 
 Every container and volume Floci creates carries three reserved labels for discovery and cleanup:
