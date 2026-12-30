@@ -5,6 +5,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
@@ -12,6 +13,7 @@ import io.floci.aws.services.floci.ui.UiInfoContributor;
 import io.floci.core.docker.ContainerTeardown;
 import io.floci.core.lifecycle.InitLifecycleState;
 import io.floci.core.lifecycle.Resettable;
+import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageFactory;
 import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.inject.Instance;
@@ -355,7 +357,7 @@ class EmulatorInfoControllerTest {
         try {
             new EmulatorInfoController(serviceRegistry, initLifecycleState, factory,
                     resettables, containerTeardowns, certificateAuthority, config, infoContributors,
-                    new AwsResetPreservedPaths(resetConfig)).reset();
+                    new AwsResetPreservedPaths(resetConfig, mock(ServiceConfigAccess.class))).reset();
         } finally {
             factory.shutdownAll();
         }
@@ -372,11 +374,55 @@ class EmulatorInfoControllerTest {
         assertTrue(Files.exists(dockerLogins));
     }
 
+    /** A run in memory writes no file, so what lies in its data directory is an earlier run's, or a seed. */
+    @Test
+    void resetInMemoryKeepsTheStoresOfAnEarlierRun() throws IOException {
+        TypeReference<Map<String, String>> type = new TypeReference<>() {};
+        StorageFactory earlier = new StorageFactory(settings("persistent"));
+        try {
+            earlier.create("ssm", "ssm-parameters.json", type).put("parameter", "value");
+            earlier.create("sqs", "sqs-queues.json", type).put("queue", "value");
+        } finally {
+            earlier.shutdownAll();
+        }
+        Path journal = Files.writeString(tempDir.resolve("s3-objects.wal"), "journal");
+        EmulatorConfig resetConfig = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(resetConfig.storage().persistentPath()).thenReturn(tempDir.toString());
+        when(resetConfig.storage().mode()).thenReturn("memory");
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory inMemory = new StorageFactory(settings("memory"));
+        try {
+            StorageBackend<String, String> used = inMemory.create("ssm", "ssm-parameters.json", type);
+            used.put("parameter", "of this run");
+            new EmulatorInfoController(serviceRegistry, initLifecycleState, inMemory,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors,
+                    new AwsResetPreservedPaths(resetConfig, mock(ServiceConfigAccess.class))).reset();
+            assertEquals(Optional.empty(), used.get("parameter"));
+        } finally {
+            inMemory.shutdownAll();
+        }
+
+        StorageFactory again = new StorageFactory(settings("persistent"));
+        try {
+            assertEquals(Optional.of("value"), again.create("ssm", "ssm-parameters.json", type).get("parameter"));
+            assertEquals(Optional.of("value"), again.create("sqs", "sqs-queues.json", type).get("queue"));
+            assertTrue(Files.exists(journal));
+        } finally {
+            again.shutdownAll();
+        }
+    }
+
     private StorageSettings persistentSettings() {
+        return settings("persistent");
+    }
+
+    private StorageSettings settings(String mode) {
         StorageSettings settings = mock(StorageSettings.class);
         when(settings.persistentPath()).thenReturn(tempDir.toString());
         when(settings.configPrefix()).thenReturn("floci");
-        lenient().when(settings.mode()).thenReturn("persistent");
+        lenient().when(settings.mode()).thenReturn(mode);
         return settings;
     }
 

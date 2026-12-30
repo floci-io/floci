@@ -45,7 +45,9 @@ curl -s http://localhost:4566/_floci/health
 
 `POST /_floci/state/reset` clears every service's state, stops the containers Floci started, and runs each service's bootstrap again, so the emulator looks freshly started. It answers 409 and changes nothing when a service cannot be reset, such as DynamoDB with the DynamoDB Local backend.
 
-Reset also removes persisted JSON stores and WAL files for services not used since startup. It keeps the local CA,
+Reset also removes persisted JSON stores and WAL files for services not used since startup. The files of a service that
+keeps its state in memory stay: with `FLOCI_STORAGE_MODE=memory`, a reset leaves what an earlier run with another storage
+mode kept in the same directory, and the [seed files](shared-core.md#memory-seed-files). Reset keeps the local CA,
 cached AWS price lists under `<persistent-path>/pricing`, and the files set in `AI_MOCK_CONFIG`, `SFN_MOCK_CONFIG`,
 the Pricing snapshot path, `FLOCI_SERVICES_IAM_PARTNER_PERMISSION_BOUNDARIES_PATH`,
 `FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH`, `FLOCI_SERVICES_APPSYNC_TRUSTED_COGNITO_POOLS_FILE`,
