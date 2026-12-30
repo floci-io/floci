@@ -4331,9 +4331,7 @@ public class RedshiftService implements ManagedSecretRotator {
 
     public List<TaggedResource> describeTags(String resourceName, String resourceType,
                                              List<String> tagKeys, List<String> tagValues) {
-        BiPredicate<String, String> tagFilter = (key, value) ->
-                (tagKeys == null || tagKeys.isEmpty() || tagKeys.contains(key))
-                        && (tagValues == null || tagValues.isEmpty() || tagValues.contains(value));
+        BiPredicate<String, String> tagFilter = RedshiftTags.filter(tagKeys, tagValues);
         List<TaggedResource> result = new ArrayList<>();
         if (resourceName != null && !resourceName.isBlank()) {
             TagHandle handle = resolveTagHandle(resourceName);
