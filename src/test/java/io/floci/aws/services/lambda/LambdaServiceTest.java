@@ -3842,6 +3842,20 @@ class LambdaServiceTest {
         assertEquals(Map.of(second, 0.1), alias.getRoutingConfig());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t"})
+    void weightedAliasTreatsBlankDeadLetterTargetAsUnconfigured(String target) {
+        String fn = "weighted-blank-dlq";
+        service.createFunction(REGION, baseRequest(fn));
+        String first = service.publishVersion(REGION, fn, "first").getVersion();
+        service.updateFunctionConfiguration(REGION, fn, Map.of("DeadLetterConfig", Map.of("TargetArn", target)));
+        String second = service.publishVersion(REGION, fn, "second").getVersion();
+
+        LambdaAlias alias = service.createAlias(REGION, fn, "live", first, null, Map.of(second, 0.1));
+        assertEquals(first, alias.getFunctionVersion());
+        assertEquals(Map.of(second, 0.1), alias.getRoutingConfig());
+    }
+
     @Test
     void weightedAliasRequiresTwoDistinctPublishedVersions() {
         String fn = "weighted-published";
