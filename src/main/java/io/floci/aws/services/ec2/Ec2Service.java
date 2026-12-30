@@ -8801,8 +8801,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         resolveInstanceBlockDeviceMappings(region, instanceId, changes);
     }
 
-    public void modifyInstanceBlockDeviceMappings(String region, String instanceId,
-                                                  List<InstanceBlockDeviceMappingChange> changes) {
+    /** Returns the flags before the change, keyed by volume ID so a stack rollback targets the same volumes. */
+    public Map<String, Boolean> modifyInstanceBlockDeviceMappings(String region, String instanceId,
+                                                                  List<InstanceBlockDeviceMappingChange> changes) {
+        Map<String, Boolean> previous = new LinkedHashMap<>();
         Map<String, InstanceBlockDeviceMappingChange> byVolume =
                 resolveInstanceBlockDeviceMappings(region, instanceId, changes);
         for (Map.Entry<String, InstanceBlockDeviceMappingChange> entry : byVolume.entrySet()) {
@@ -8818,10 +8820,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .orElseThrow(() -> new AwsException("InvalidParameterValue",
                                 "The volume '" + volumeId + "' is not attached to instance '"
                                         + instanceId + "'.", 400));
+                previous.put(volumeId, attachment.isDeleteOnTermination());
                 attachment.setDeleteOnTermination(change.deleteOnTermination());
                 volumes.put(key(region, volumeId), volume);
             });
         }
+        return previous;
     }
 
     private Map<String, InstanceBlockDeviceMappingChange> resolveInstanceBlockDeviceMappings(
