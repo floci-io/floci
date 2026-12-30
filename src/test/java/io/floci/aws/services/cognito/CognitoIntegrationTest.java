@@ -1693,6 +1693,7 @@ class CognitoIntegrationTest {
                   "UserPoolId": "%s",
                   "GroupName": "admin",
                   "Description": "Admin group",
+                  "RoleArn": "arn:aws:iam::000000000000:role/admin",
                   "Precedence": 1
                 }
                 """.formatted(poolId));
@@ -1791,6 +1792,11 @@ class CognitoIntegrationTest {
                 "JWT payload should contain cognito:groups claim");
         assertTrue(payload.path("cognito:groups").toString().contains("\"admin\""),
                 "JWT payload should contain admin group");
+
+        JsonNode idToken = decodeJwtPayload(authResponse.jsonPath().getString("AuthenticationResult.IdToken"));
+        assertEquals("[\"arn:aws:iam::000000000000:role/admin\"]", idToken.path("cognito:roles").toString());
+        assertEquals("arn:aws:iam::000000000000:role/admin", idToken.path("cognito:preferred_role").asString());
+        assertFalse(payload.has("cognito:roles"), "the role claims are the ID token's");
     }
 
     @Test

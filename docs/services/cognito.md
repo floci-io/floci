@@ -1226,9 +1226,10 @@ Floci mirrors AWS's access-token / ID-token split:
   sign-in, the granted OAuth scopes for an authorization code), `client_id`, `cognito:groups`,
   `jti`/`origin_jti`. It does **not** carry `cognito:username` or user attributes like `email`.
 - **ID token:** `sub`, `cognito:username`, `aud`, and readable user attributes (`email`,
-  `email_verified`, `phone_number`, `custom:*`, ...). Attribute claims are filtered by the app client's
-  `ReadAttributes` (an unset/empty list means all attributes are readable). `identities` is an array
-  of objects in the token, where the user attribute holds the same array as JSON text.
+  `email_verified`, `phone_number`, `custom:*`, ...), with the claims of the user's groups. Attribute
+  claims are filtered by the app client's `ReadAttributes` (an unset/empty list means all attributes
+  are readable). `identities` is an array of objects in the token, where the user attribute holds the
+  same array as JSON text.
 - **Both tokens:** `auth_time` is when the user signed in, as on AWS. Tokens from an authorization
   code carry the time the user signed in at the login page or the identity provider, also when a
   managed login session skipped the form, and tokens from `REFRESH_TOKEN_AUTH`,
@@ -1365,6 +1366,11 @@ http://localhost:4566/$POOL_ID/.well-known/jwks.json
 ```
 
 Tokens include the `cognito:groups` claim as a JSON array when the authenticated user belongs to one or more groups.
+The ID token also carries the IAM roles of those groups in `cognito:roles`, and in `cognito:preferred_role` the role of
+the group with the lowest `Precedence`, which is left out when groups tied at that precedence have different roles. A
+pre token generation trigger that answers `groupOverrideDetails` replaces all three claims: what it leaves out is in no
+token, and an empty object removes them. Suppressing `cognito:groups` removes the role claims with it, and a claim the
+trigger both suppresses and replaces is suppressed.
 
 Tokens issued by Cognito auth flows and the OAuth token endpoint use the emulator base URL plus the pool id:
 
