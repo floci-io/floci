@@ -650,7 +650,7 @@ class CognitoIdentityIntegrationTest {
             .body("IdentityPoolId", equalTo(identityPoolId))
             .body("IdentityPoolName", equalTo("floci integration pool renamed"))
             .body("AllowUnauthenticatedIdentities", equalTo(false))
-            .body("AllowClassicFlow", equalTo(false))
+            .body("AllowClassicFlow", nullValue())
             .body("CognitoIdentityProviders", emptyIterable())
             .body("SupportedLoginProviders.keySet()", emptyIterable())
             .body("IdentityPoolTags.keySet()", emptyIterable());
@@ -1006,10 +1006,19 @@ class CognitoIdentityIntegrationTest {
         String forged = live.substring(0, live.lastIndexOf('.') + 1) + "Zm9yZ2Vk";
         getId(unchecked, provider, forged).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
-                .body("message", equalTo("Invalid login token. Couldn't verify signed token."));
+                .body("message", equalTo("Invalid login token. Token signature invalid."));
         getId(unchecked, provider, accessTokens.get("signed-out")).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
                 .body("message", equalTo("Invalid login token. Missing a required claim: aud"));
+        String identity = identities.get("signed-out");
+        action("GetOpenIdToken").body("{\"IdentityId\": \"%s\", \"Logins\": {\"%s\": \"%s\"}}"
+                        .formatted(identity, provider, live)).when().post("/").then().statusCode(200)
+                .body("IdentityId", equalTo(identity)).body("Token", matchesPattern("[\\w-]+\\.[\\w-]+\\.[\\w-]+"));
+        action("GetOpenIdToken").body("{\"IdentityId\": \"not-a-well-formed-identity-id\"}").when().post("/").then()
+                .statusCode(400).body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value 'not-a-well-formed-identity-id' at "
+                        + "'identityId' failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                        + "[\\w-]+:[0-9a-f-]+"));
         getId(identityPool(provider, "anotherappclient", false), provider, live).statusCode(400)
                 .body("__type", equalTo("NotAuthorizedException"))
                 .body("message", equalTo("Token is not from a supported provider of this identity pool."));
