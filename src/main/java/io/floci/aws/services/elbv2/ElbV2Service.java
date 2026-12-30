@@ -1086,8 +1086,14 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
 
     public void modifyTargetGroupAttributes(String region, String arn, Map<String, String> newAttrs) {
         TargetGroup tg = requireTargetGroup(region, arn);
-        tg.getAttributes().putAll(newAttrs);
-        persistRegion(targetGroups, region);
+        requireBooleanAttribute(newAttrs, ElbV2DataPlane.LAMBDA_MULTI_VALUE_HEADERS_ATTRIBUTE);
+        synchronized (tg) {
+            // Published as a new map: a request on a listener reads the attributes without this lock.
+            Map<String, String> updated = new LinkedHashMap<>(tg.getAttributes());
+            updated.putAll(newAttrs);
+            tg.setAttributes(updated);
+            persistRegion(targetGroups, region);
+        }
     }
 
     // ── Listeners ─────────────────────────────────────────────────────────────
