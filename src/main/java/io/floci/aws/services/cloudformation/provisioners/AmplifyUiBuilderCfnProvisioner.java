@@ -10,7 +10,6 @@ import io.floci.aws.services.amplifyuibuilder.model.UiEntity;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -30,7 +29,7 @@ import java.util.function.Supplier;
  * template has, and drives the tags to the template's.
  */
 @ApplicationScoped
-public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
+public class AmplifyUiBuilderCfnProvisioner implements CfnSnapshotUndo {
 
     private static final String COMPONENT = "AWS::AmplifyUIBuilder::Component";
     private static final String FORM = "AWS::AmplifyUIBuilder::Form";
@@ -198,38 +197,18 @@ public class AmplifyUiBuilderCfnProvisioner implements CfnResourceProvisioner {
     // -------------------------------------------------------------- rollback
 
     @Override
-    public void clearUpdate(StackResource resource) {
-        resource.getAttributes().remove(SNAPSHOT);
-        ReplacementCleanup.clear(resource);
+    public String snapshotAttribute() {
+        return SNAPSHOT;
     }
 
-    @Override
-    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
-        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT);
-    }
-
-    /** With neither a replacement nor a snapshot the update failed before it changed anything. */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        if (!ReplacementCleanup.rollback(resource, this::delete)) {
-            restoreSnapshot(resource);
-        }
-        return true;
+        return undoUpdate(resource);
     }
 
-    /** The snapshot is spent only once it was written back, so that a restore that fails can be tried again. */
-    private void restoreSnapshot(StackResource resource) {
-        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT);
-        if (snapshot == null) {
-            return;
-        }
-        try {
-            uiBuilder.restore(MAPPER.treeToValue(snapshot, UiEntity.class));
-        } catch (JacksonException e) {
-            throw new IllegalStateException("Could not read the Amplify UI Builder update snapshot for "
-                    + resource.getLogicalId(), e);
-        }
-        resource.getAttributes().remove(SNAPSHOT);
+    @Override
+    public void restore(StackResource resource, JsonNode snapshot) {
+        uiBuilder.restore(MAPPER.treeToValue(snapshot, UiEntity.class));
     }
 
     /** The primary identifier of the three resource schemas. */

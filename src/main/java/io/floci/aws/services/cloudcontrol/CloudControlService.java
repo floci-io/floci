@@ -901,6 +901,8 @@ public class CloudControlService {
             case "AWS::VerifiedPermissions::PolicyTemplate" -> "PolicyTemplateId";
             case "AWS::VerifiedPermissions::Policy" -> "PolicyId";
             case "AWS::S3Tables::TableBucket" -> "TableBucketARN";
+            case "AWS::ECR::RegistryScanningConfiguration", "AWS::ECR::ReplicationConfiguration" -> "RegistryId";
+            case "AWS::ECR::PullTimeUpdateExclusion" -> "PrincipalArn";
             default -> "Id";
         };
     }
