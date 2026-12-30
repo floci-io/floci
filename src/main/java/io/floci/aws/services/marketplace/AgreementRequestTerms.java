@@ -1,5 +1,6 @@
 package io.floci.aws.services.marketplace;
 
+import io.floci.aws.core.common.ApiShapeConverter;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -20,7 +21,12 @@ final class AgreementRequestTerms {
 
     static ArrayNode resolve(ObjectMapper mapper, JsonNode requested, JsonNode offer) {
         JsonNode details = offer == null ? mapper.createObjectNode() : offer.path("DetailsDocument");
-        JsonNode terms = details.has("OfferTerms") ? details.path("OfferTerms") : details.path("Terms");
+        JsonNode offered = details.has("OfferTerms") ? details.path("OfferTerms") : details.path("Terms");
+        // Catalog terms use Type, Id and Price. Keep existing camelCase terms and SDK unions intact.
+        ArrayNode terms = mapper.createArrayNode();
+        for (JsonNode term : offered) {
+            terms.add(term.has("Type") ? ApiShapeConverter.convert(term, ApiShapeConverter.OMIT_NULL_PROPERTIES) : term);
+        }
         ArrayNode result = mapper.createArrayNode();
         for (JsonNode term : requested) {
             JsonNode resolved = resolveTerm(mapper, term, terms);
@@ -33,9 +39,8 @@ final class AgreementRequestTerms {
         JsonNode config = term.path("configuration");
         for (JsonNode offered : terms) {
             String type = JsonNodes.asText(offered.path("type"), "");
-            // Catalog offers use either a flat type or the SDK's single-member union.
             String key = type.isEmpty() ? offered.propertyNames().stream().findFirst().orElse("")
-                    : Character.toLowerCase(type.charAt(0)) + type.substring(1);
+                    : ApiShapeConverter.lowerFirst(type);
             JsonNode detail = type.isEmpty() ? offered.path(key) : offered;
             if (TYPES.contains(key) && term.hasNonNull("id") && term.get("id").equals(detail.get("id"))) {
                 ObjectNode value = (ObjectNode) detail.deepCopy();

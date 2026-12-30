@@ -227,7 +227,9 @@ public class MarketplaceAgreementService implements Resettable {
         if (!id.matches("ar-[A-Za-z0-9]{1,61}")) {
             throw validation("agreementRequestId is invalid.");
         }
-        return object(agreementRequests, id, "Agreement request");
+        JsonNode record = agreementRequests.get(id).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Agreement request " + id + " does not exist.", 404));
+        return storedObject(record, "Agreement request");
     }
 
     private static String requestStatus(JsonNode record) {
@@ -906,7 +908,10 @@ public class MarketplaceAgreementService implements Resettable {
         if (id == null || id.isBlank()) {
             throw validation(kind + " identifier is required.");
         }
-        JsonNode node = store.get(id).orElseThrow(() -> notFound(kind, id));
+        return storedObject(store.get(id).orElseThrow(() -> notFound(kind, id)), kind);
+    }
+
+    private static ObjectNode storedObject(JsonNode node, String kind) {
         if (!node.isObject()) {
             throw new AwsException("InternalServerException", "Stored " + kind + " is invalid.", 500);
         }

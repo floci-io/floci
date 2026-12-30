@@ -214,6 +214,29 @@ class MarketplaceAgreementServiceTest {
     }
 
     @Test
+    void catalogTermsUseAgreementFieldNamesAndPrices() {
+        catalog.put("offer-1", mapper.readTree("""
+                {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
+                 "AgreementProposalId":"ap-1","Terms":[
+                 {"Type":"FixedUpfrontPricingTerm","Id":"fixed","CurrencyCode":"USD","Price":"200.00"},
+                 {"Type":"ConfigurableUpfrontPricingTerm","Id":"seats","CurrencyCode":"USD",
+                  "RateCards":[{"Selector":{"Value":"P1Y"},"RateCard":[{"DimensionKey":"seat","Price":"2.50"}]}]}]}}
+                """));
+        JsonNode created = call("CreateAgreementRequest", mapper.readTree("""
+                {"intent":"NEW","agreementProposalIdentifier":"ap-1","requestedTerms":[{"id":"fixed"},
+                 {"id":"seats","configuration":{"configurableUpfrontPricingTermConfiguration":{
+                 "selectorValue":"P1Y","dimensions":[{"dimensionKey":"seat","dimensionValue":3}]}}}]}
+                """));
+        JsonNode terms = call("GetAgreementRequestTerms", created).get("terms");
+        assertEquals(mapper.readTree("""
+                {"type":"FixedUpfrontPricingTerm","id":"fixed","currencyCode":"USD","price":"200.00"}
+                """), terms.at("/0/fixedUpfrontPricingTerm"));
+        assertEquals("2.50", terms.at("/1/configurableUpfrontPricingTerm/rateCards/0/rateCard/0/price").asString());
+        assertEquals("207.50", created.at("/chargeSummary/newAgreementValue").asString());
+        assertEquals(created.get("chargeSummary"), call("GetAgreementRequest", created).get("chargeSummary"));
+    }
+
+    @Test
     void requestKeepsOfferTermsAndPriceAcrossCatalogEditsAndRetries() {
         catalog.put("offer-1", mapper.readTree("""
                 {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{

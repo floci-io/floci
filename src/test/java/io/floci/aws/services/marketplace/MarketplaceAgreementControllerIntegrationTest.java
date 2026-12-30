@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasKey;
@@ -104,6 +105,18 @@ class MarketplaceAgreementControllerIntegrationTest {
                 .statusCode(200)
                 .body("status", equalTo("CANCELLED"));
         rpc("GetAgreementContacts", agreement).statusCode(200).body("$", not(hasKey("acceptorContact")));
+    }
+
+    @Test
+    void missingAgreementRequestsReturn404WhileMalformedIdsReturn400() {
+        for (String action : new String[] {"GetAgreementRequest", "GetAgreementRequestTerms", "CancelAgreementRequest"}) {
+            rpc(action, "{\"agreementRequestId\":\"ar-unknown\"}")
+                    .statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+            rpc(action, "{\"agreementRequestId\":\"bad\"}")
+                    .statusCode(400).body("__type", containsString("ValidationException"));
+        }
+        rpc("DescribeAgreement", "{\"agreementId\":\"agr-unknown\"}")
+                .statusCode(400).body("__type", containsString("ResourceNotFoundException"));
     }
 
     @Test
