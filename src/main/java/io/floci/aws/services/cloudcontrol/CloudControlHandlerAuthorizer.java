@@ -172,6 +172,17 @@ public class CloudControlHandlerAuthorizer {
         };
     }
 
+    /** What decides an update before its handler runs. */
+    @FunctionalInterface
+    interface UpdateAuthorization {
+
+        /**
+         * Why a call the update handler makes to take a resource from {@code before} to {@code after} is refused, or
+         * empty when none is; {@code model} is the properties the resource is known by.
+         */
+        Optional<Refusal> refusal(JsonNode model, JsonNode before, JsonNode after);
+    }
+
     /** What decides a create before its handler runs. */
     @FunctionalInterface
     interface CreateAuthorization {
@@ -277,6 +288,20 @@ public class CloudControlHandlerAuthorizer {
     Optional<Refusal> refusal(String typeName, Handler handler, String identifier, JsonNode model, String roleArn,
                               String region, String accountId) {
         return refusal(typeName, handler, identifier, model, principal(roleArn, region), region, accountId);
+    }
+
+    /**
+     * Why a call the update handler makes to take the resource {@code identifier} names from {@code before} to
+     * {@code after} is refused, or empty: its own call, then those changing the resource's tags, in the order a
+     * stack's update decides them.
+     *
+     * @param model as for {@link #refusal}
+     */
+    Optional<Refusal> updateRefusal(String typeName, String identifier, JsonNode model, JsonNode before,
+                                    JsonNode after, String roleArn, String region, String accountId) {
+        HandlerPrincipal principal = principal(roleArn, region);
+        return refusal(typeName, Handler.UPDATE, identifier, model, principal, region, accountId)
+                .or(() -> taggingRefusal(typeName, identifier, model, before, after, principal, region, accountId));
     }
 
     /** As above, decided as {@code principal}. */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vendor the Cloud Control API constraints of the request tracking operations from botocore's Apache-2.0 service model.
+"""Vendor the Cloud Control API constraints of the request tracking operations and UpdateResource from botocore's Apache-2.0 service model.
 
 CloudControlRequestShapes checks the operations listed here through RequestConstraintCheck using the model's
 types, required members, bounds, patterns and enums.
@@ -22,6 +22,7 @@ OPERATIONS = (
     "CancelResourceRequest",
     "GetResourceRequestStatus",
     "ListResourceRequests",
+    "UpdateResource",
 )
 
 # The order AWS lists the values of a violated enum in, from the answers recorded in
@@ -39,7 +40,7 @@ def prepare(model: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     return request_shapes.main(argv, script=__file__, model=MODEL, output=OUTPUT,
-                               description=__doc__, operations=OPERATIONS, prepare=prepare)
+                               description=__doc__, operations=OPERATIONS, prepare=prepare, sensitive=True)
 
 
 if __name__ == "__main__":

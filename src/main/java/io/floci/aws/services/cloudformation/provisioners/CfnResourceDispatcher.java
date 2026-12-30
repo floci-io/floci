@@ -40,6 +40,7 @@ public class CfnResourceDispatcher {
     /** The stack and logical id a resource created with no enclosing stack is provisioned, and named, under. */
     private static final String STANDALONE_STACK = "cloudcontrol";
     private static final String STANDALONE_RESOURCE = "resource";
+    private static final int MAX_CLEANUP_ATTEMPTS = 3;
 
     /** The service segment of a stub's {@code Arn} attribute: the mark of a resource nothing was created for. */
     private static final String STUB_ARN_SERVICE = "stub";
@@ -178,7 +179,7 @@ public class CfnResourceDispatcher {
     }
 
     /**
-     * {@code inStack} is false for Cloud Control's {@code CreateResource}, which has no stack events to
+     * {@code inStack} is false for Cloud Control's requests, which have no stack events to
      * name an ignored property in, so the properties Floci does not apply are neither named nor refused.
      */
     private StackResource provision(String logicalId, String resourceType, JsonNode properties,
@@ -395,6 +396,61 @@ public class CfnResourceDispatcher {
             CfnRollback.commitCreate(resource);
         }
         return resource;
+    }
+
+    /**
+     * Updates in place a resource {@link #provisionStandalone} created, the Cloud Control {@code UpdateResource} path,
+     * from {@code priorProperties} to {@code properties}. The caller refuses a change that would need a new resource.
+     *
+     * <p>A failed update comes back {@code CREATE_FAILED} with the physical id it had and with the attributes to keep:
+     * those it had, and what the attempt left for a later update or delete to clean up. As in AWS, what the attempt had
+     * already changed stays changed, unless the provisioner undoes it.
+     */
+    public StackResource updateStandalone(String resourceType, JsonNode properties, JsonNode priorProperties,
+                                          String region, String accountId, String physicalId,
+                                          Map<String, String> attributes) {
+        CloudFormationTemplateEngine engine = CloudFormationTemplateEngine.standalone(accountId, region,
+                STANDALONE_STACK, objectMapper,
+                value -> dynamicReferences.resolveDynamicReferences(value, region, false));
+        StackResource updated = provision(STANDALONE_RESOURCE, resourceType, properties, engine, region, accountId,
+                STANDALONE_STACK, physicalId, attributes, event -> {}, priorProperties,
+                PropertyChanges.between(resourceType, true, priorProperties, properties, null, null, false),
+                null, null, null, false, null);
+        if ("CREATE_FAILED".equals(updated.getStatus())) {
+            return failedStandaloneUpdate(updated, physicalId, attributes);
+        }
+        UpdateCleanupResult cleanup = completeUpdate(updated);
+        while (cleanup.applicable() && !cleanup.complete() && cleanup.attempts() < MAX_CLEANUP_ATTEMPTS) {
+            cleanup = completeUpdate(updated);
+        }
+        if (cleanup.applicable() && !cleanup.complete()) {
+            LOG.warnv("Could not delete {0} {1}, which an update displaced: {2}", resourceType,
+                    cleanup.previousPhysicalId(), cleanup.failureReason());
+        }
+        clearUpdate(updated);
+        CfnRollback.commitCreate(updated);
+        return updated;
+    }
+
+    private StackResource failedStandaloneUpdate(StackResource attempted, String physicalId,
+                                                 Map<String, String> attributes) {
+        if (retainsFailedUpdateState(attempted)) {
+            try {
+                rollbackUpdate(attempted);
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "Could not undo the failed update of {0} {1}", attempted.getResourceType(), physicalId);
+            }
+            return attempted;
+        }
+        StackResource kept = new StackResource();
+        kept.setLogicalId(attempted.getLogicalId());
+        kept.setResourceType(attempted.getResourceType());
+        kept.setPhysicalId(physicalId);
+        kept.setAttributes(new HashMap<>(attributes));
+        mergeFailedUpdateResourceTracking(kept, attempted);
+        kept.setStatus(attempted.getStatus());
+        kept.setStatusReason(attempted.getStatusReason());
+        return kept;
     }
 
     /** A name of the form {@link #provisionStandalone} generates for a resource whose properties give it none. */

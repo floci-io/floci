@@ -10,6 +10,11 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.CreateAuthorization;
 import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.Refusal;
+import io.floci.aws.services.cloudcontrol.CloudControlHandlerAuthorizer.UpdateAuthorization;
+import io.floci.aws.services.cloudformation.CfnCreateOnlyProperties;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions;
+import io.floci.aws.services.cloudformation.CfnHandlerPermissions.Handler;
+import io.floci.aws.services.cloudformation.CfnUpdateRules;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -48,6 +53,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -98,10 +104,12 @@ public class CloudControlService {
 
     /** RequestToken → request. Cloud Control is async; clients poll by token. */
     private final Map<String, PersistedRequest> requests = new ConcurrentHashMap<>();
-    /** Held to move a create between waiting, running, cancelled and finished. */
+    /** Held to move a request between waiting, running, cancelled and finished. */
     private final Object requestLock = new Object();
-    /** The creates a worker has begun, which a cancellation lets finish. Guarded by {@link #requestLock}. */
+    /** The requests a worker has begun, which a cancellation lets finish. Guarded by {@link #requestLock}. */
     private final Set<String> running = new HashSet<>();
+    /** The token of the update or delete acting on a resource, by its key. Guarded by {@link #requestLock}. */
+    private final Map<String, String> claims = new HashMap<>();
     private final SignedMarkers listMarkers = new SignedMarkers(MAX_NEXT_TOKEN_LENGTH);
     private final Clock clock;
     /** Token insertion order, so the map can be bounded without losing in-flight requests. */
@@ -170,7 +178,7 @@ public class CloudControlService {
             created.put(createdKey(accountId, persisted.region(), persisted.typeName(), persisted.identifier()),
                     new CreatedResource(persisted.requestToken(), accountId,
                             persisted.attributes() == null ? Map.of() : Map.copyOf(persisted.attributes()),
-                            persisted.model()));
+                            persisted.model(), persisted.desiredState(), persisted.physicalId()));
         }
         List<AccountAwareStorageBackend.AccountEntry<PersistedRequest>> persistedRequests = new ArrayList<>();
         for (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry
@@ -223,7 +231,7 @@ public class CloudControlService {
                 continue;
             }
             if ("IN_PROGRESS".equals(normalized.operationStatus())
-                    && "CREATE".equals(normalized.operation())
+                    && ("CREATE".equals(normalized.operation()) || "UPDATE".equals(normalized.operation()))
                     && persisted.desiredStateJson() != null) {
                 JsonNode props;
                 try {
@@ -232,7 +240,15 @@ public class CloudControlService {
                     record(normalized.failed("Persisted DesiredState is not valid JSON."), attributesOf(persisted));
                     continue;
                 }
-                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
+                if ("UPDATE".equals(normalized.operation())) {
+                    synchronized (requestLock) {
+                        claims.put(createdKey(accountId, persisted.region(), normalized.typeName(),
+                                normalized.identifier()), requestToken);
+                    }
+                    submitUpdate(persisted.region(), normalized, props, true);
+                } else {
+                    submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
+                }
             }
         }
         trimPersistedRequests();
@@ -251,16 +267,25 @@ public class CloudControlService {
                                 CreatedResource resource) {
         createdStore.putForAccount(accountId, region + "|" + typeName + "|" + identifier,
                 new PersistedCreatedResource(resource.requestToken(), accountId, region, typeName, identifier,
-                        resource.attributes(), resource.model()));
+                        resource.attributes(), resource.model(), resource.desiredState(), resource.physicalId()));
     }
 
     private void removePersistedCreated(String accountId, String region, String typeName, String identifier) {
         createdStore.deleteForAccount(accountId, region + "|" + typeName + "|" + identifier);
     }
 
-    /** Create-time state for a resource this service provisioned. */
-    private record CreatedResource(String requestToken, String accountId,
-                                   Map<String, String> attributes, String model) {}
+    /**
+     * State of a resource this service provisioned. {@code desiredState} is what an update patches and
+     * {@code physicalId} what the provisioner knows the resource by; both are null for a resource an earlier Floci
+     * recorded.
+     */
+    private record CreatedResource(String requestToken, String accountId, Map<String, String> attributes,
+                                   String model, String desiredState, String physicalId) {
+
+        CreatedResource withAttributes(Map<String, String> kept) {
+            return new CreatedResource(requestToken, accountId, kept, model, desiredState, physicalId);
+        }
+    }
 
     @RegisterForReflection
     record PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt,
@@ -277,7 +302,14 @@ public class CloudControlService {
     @RegisterForReflection
     record PersistedCreatedResource(String requestToken, String accountId, String region, String typeName,
                                             String identifier, Map<String, String> attributes,
-                                            String model) {}
+                                            String model,
+                                            @JsonInclude(JsonInclude.Include.NON_NULL) String desiredState,
+                                            @JsonInclude(JsonInclude.Include.NON_NULL) String physicalId) {
+        PersistedCreatedResource(String requestToken, String accountId, String region, String typeName,
+                                 String identifier, Map<String, String> attributes, String model) {
+            this(requestToken, accountId, region, typeName, identifier, attributes, model, null, null);
+        }
+    }
 
     private static String createdKey(String accountId, String region, String typeName, String identifier) {
         return accountId + "|" + region + "|" + typeName + "|" + identifier;
@@ -418,7 +450,7 @@ public class CloudControlService {
                 try {
                     provisioner.deleteStandalone(pending.typeName(), pending.identifier(), region, interruptedAttributes);
                 } catch (Exception e) {
-                    recordCreateFailure(pending, "Could not clean up the interrupted create: " + e.getMessage(),
+                    recordFailure(pending, "Could not clean up the interrupted create: " + e.getMessage(),
                             interruptedAttributes);
                     return;
                 }
@@ -431,6 +463,13 @@ public class CloudControlService {
                 provisionCreate(region, attempt, props);
             }
         });
+        submit(pending, task, replay);
+    }
+
+    /** Hands a request's work to a worker, or refuses the request when no more can wait for one. */
+    private void submit(ProgressEvent pending, Runnable task, boolean replay) {
+        String accountId = pending.accountId();
+        String token = pending.requestToken();
         try {
             executor.submit(task);
         } catch (RejectedExecutionException e) {
@@ -446,15 +485,191 @@ public class CloudControlService {
             }
             // The queue is full. Drop the pending token so it is not left unfulfillable and report
             // the async API's backpressure error rather than leaking a raw 500.
-            requests.remove(token);
-            requestOrder.remove(token);
-            requestStore.deleteForAccount(accountId == null ? DEFAULT_ACCOUNT : accountId, token);
+            forget(accountId, token);
             throw new AwsException("ThrottlingException",
                     "Cloud Control is at capacity; retry the request.", 400);
         }
     }
 
-    /** Whether a worker may run the create, which it may not once the create was cancelled while it waited. */
+    /** Drops a request no worker will run. */
+    private void forget(String accountId, String token) {
+        release(token);
+        requests.remove(token);
+        requestOrder.remove(token);
+        requestStore.deleteForAccount(accountId == null ? DEFAULT_ACCOUNT : accountId, token);
+    }
+
+    /**
+     * Cloud Control {@code UpdateResource}: {@code patchDocument} is applied to the desired state the resource has,
+     * and a worker then takes the resource to the result. As in AWS, a patch that cannot be carried out is refused at
+     * once, a failure of the type's handler ends the request FAILED, and what the handler had changed is not rolled
+     * back.
+     *
+     * <p>Only a resource {@code CreateResource} made can be updated: the provisioner is given every property, and Floci
+     * does not know all of those of a resource made another way.
+     */
+    ProgressEvent updateResource(String region, String accountId, String typeName, String identifier,
+                                 String patchDocument, UpdateAuthorization authorization) {
+        requireUpdatable(typeName);
+        CloudControlPatch patch = CloudControlPatch.parse(patchDocument);
+        String key = createdKey(accountId, region, typeName, identifier);
+        CreatedResource state = created.get(key);
+        String reported = requireHeld(region, accountId, typeName, identifier, state);
+        ObjectNode before = (ObjectNode) mapper.readTree(state.desiredState());
+        ObjectNode after = patch.desiredState(typeName, before,
+                (ObjectNode) mapper.readTree(reported));
+        Optional<Refusal> refusal = authorization.refusal(modelOf(state), before, after);
+        String token = UUID.randomUUID().toString();
+        long now = clock.millis();
+        ProgressEvent pending = new ProgressEvent(typeName, identifier, token, "UPDATE", "IN_PROGRESS", null, null,
+                accountId).at(now);
+        synchronized (requestLock) {
+            claim(key, identifier, token);
+            boolean accepted = false;
+            try {
+                if (created.get(key) != state) {
+                    // Another request changed or deleted the resource since the patch was applied to it.
+                    throw concurrentOperation(identifier, null);
+                }
+                if (refusal.isPresent()) {
+                    release(token);
+                    record(region, pending.failed(CloudControlHandlerRefusals.failedCallCode(),
+                            CloudControlHandlerRefusals.failedCall(refusal.get().request().call())));
+                } else {
+                    PersistedRequest request = new PersistedRequest(pending, region, after.toString(), now);
+                    persistRequest(request);
+                    remember(request);
+                    submitUpdate(region, pending, after, false);
+                }
+                accepted = true;
+            } finally {
+                if (!accepted) {
+                    forget(accountId, token);
+                }
+            }
+        }
+        return pending.withModel(submittedModel(typeName, identifier, after));
+    }
+
+    private void requireUpdatable(String typeName) {
+        boolean published = CfnHandlerPermissions.isPublished(typeName);
+        if (published && CfnHandlerPermissions.of(typeName, Handler.UPDATE).isEmpty()) {
+            throw new AwsException("UnsupportedActionException",
+                    "Resource type " + typeName + " does not support UPDATE action", 400);
+        }
+        if (!provisioner.provisions(typeName)) {
+            throw published
+                    ? new AwsException("UnsupportedActionException",
+                            "UpdateResource is not supported for resource type " + typeName + ".", 400)
+                    : new AwsException("TypeNotFoundException", "The type '" + typeName + "' cannot be found.", 400);
+        }
+    }
+
+    /** The model of a resource whose desired state Floci holds, as a read reports it. */
+    private String requireHeld(String region, String accountId, String typeName, String identifier,
+                               CreatedResource state) {
+        List<ResourceDescription> listed = RequestScopes.callAs(accountId, () -> resourcesForType(region, typeName));
+        String reported = listed == null ? (state == null ? null : state.model())
+                : listed.stream().filter(resource -> identifier.equals(resource.identifier()))
+                        .map(ResourceDescription::properties).findFirst().orElse(null);
+        if (reported == null) {
+            throw CloudControlHandlerRefusals.notFound(typeName, identifier);
+        }
+        if (state == null || state.desiredState() == null || !mapper.readTree(state.desiredState()).isObject()) {
+            throw new AwsException("UnsupportedActionException", "UpdateResource is not supported for " + identifier
+                    + ": Floci holds no desired state for a resource that CreateResource did not make.", 400);
+        }
+        return reported;
+    }
+
+    /** Takes the resource for the request {@code token}, "one resource operation at a time". */
+    private void claim(String key, String identifier, String token) {
+        synchronized (requestLock) {
+            String holding = claims.putIfAbsent(key, token);
+            if (holding != null) {
+                throw concurrentOperation(identifier, holding);
+            }
+        }
+    }
+
+    private void release(String token) {
+        synchronized (requestLock) {
+            claims.values().remove(token);
+        }
+    }
+
+    private static AwsException concurrentOperation(String identifier, String holding) {
+        return new AwsException("ConcurrentOperationException", "Concurrent operation found for resource " + identifier
+                + (holding == null ? "" : " with RequestToken " + holding), 400);
+    }
+
+    /**
+     * The model an update asks for, as its first event reports it: the desired state without what no read reports, and
+     * with the identifier where it is one property the desired state leaves out.
+     */
+    private String submittedModel(String typeName, String identifier, ObjectNode desiredState) {
+        CfnUpdateRules rules = CfnUpdateRules.of(typeName);
+        ObjectNode model = desiredState.deepCopy();
+        rules.writeOnly().forEach(property -> CfnCreateOnlyProperties.removeAt(property, model));
+        if (rules.primaryIdentifier().size() == 1 && !rules.primaryIdentifier().getFirst().contains("/")
+                && !model.has(rules.primaryIdentifier().getFirst())) {
+            model.put(rules.primaryIdentifier().getFirst(), identifier);
+        }
+        return propertiesString(model);
+    }
+
+    private void submitUpdate(String region, ProgressEvent pending, JsonNode desiredState, boolean replay) {
+        submit(pending, () -> RequestScopes.runAs(pending.accountId(), region, () -> {
+            if (begin(pending.requestToken()) && !executor.isShutdown()) {
+                provisionUpdate(region, pending, desiredState);
+            }
+        }), replay);
+    }
+
+    private void provisionUpdate(String region, ProgressEvent pending, JsonNode desiredState) {
+        String typeName = pending.typeName();
+        String accountId = pending.accountId();
+        String key = createdKey(accountId, region, typeName, pending.identifier());
+        CreatedResource state = created.get(key);
+        try {
+            if (state == null || state.desiredState() == null) {
+                recordFailure(pending, "Resource of type '" + typeName + "' with identifier '" + pending.identifier()
+                        + "' was not found.", Map.of());
+                return;
+            }
+            JsonNode before = mapper.readTree(state.desiredState());
+            String identifier = pending.identifier();
+            if (!before.equals(desiredState)) {
+                StackResource resource = provisioner.updateStandalone(typeName, desiredState, before, region, accountId,
+                        state.physicalId(), state.attributes());
+                Map<String, String> attributes = Map.copyOf(resource.getAttributes());
+                if ("CREATE_FAILED".equals(resource.getStatus())) {
+                    keep(region, typeName, identifier, state.withAttributes(attributes));
+                    recordFailure(pending, resource.getStatusReason(), Map.of());
+                    return;
+                }
+                identifier = identifierOf(typeName, resource.getPhysicalId(), desiredState);
+                keep(region, typeName, identifier, new CreatedResource(state.requestToken(), accountId, attributes,
+                        resourceModel(region, typeName, resource.getPhysicalId(), desiredState),
+                        desiredState.toString(), resource.getPhysicalId()));
+                if (!identifier.equals(pending.identifier())) {
+                    created.remove(key);
+                    removePersistedCreated(accountId, region, typeName, pending.identifier());
+                }
+            }
+            settle(new ProgressEvent(typeName, identifier, pending.requestToken(), "UPDATE", "SUCCESS", null, null,
+                    accountId), Map.of());
+        } catch (Exception e) {
+            recordFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
+        }
+    }
+
+    private void keep(String region, String typeName, String identifier, CreatedResource resource) {
+        created.put(createdKey(resource.accountId(), region, typeName, identifier), resource);
+        persistCreated(resource.accountId(), region, typeName, identifier, resource);
+    }
+
+    /** Whether a worker may run the request, which it may not once the request was cancelled while it waited. */
     private boolean begin(String token) {
         synchronized (requestLock) {
             return "IN_PROGRESS".equals(statusOf(token)) && running.add(token);
@@ -476,13 +691,14 @@ public class CloudControlService {
         }
     }
 
-    /** Records how a running create ended, as cancelled when it was cancelled meanwhile. */
+    /** Records how a running request ended, as cancelled when it was cancelled meanwhile. */
     private void settle(ProgressEvent outcome, Map<String, String> deleteAttributes) {
         synchronized (requestLock) {
             ProgressEvent settled = cancelling(outcome.requestToken())
                     ? outcome.cancelled("CANCEL_COMPLETE") : outcome;
             record(settled, deleteAttributes);
             running.remove(outcome.requestToken());
+            release(outcome.requestToken());
         }
     }
 
@@ -503,19 +719,18 @@ public class CloudControlService {
             if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
                 recordProvisioningFailure(pending, resource, props);
             } else if (resource == null || resource.getPhysicalId() == null) {
-                recordCreateFailure(pending, "CreateResource is not supported for " + typeName + ".", Map.of());
+                recordFailure(pending, "CreateResource is not supported for " + typeName + ".", Map.of());
             } else {
                 String identifier = identifierOf(typeName, resource.getPhysicalId(), props);
                 String model = resourceModel(region, typeName, resource.getPhysicalId(), props);
-                CreatedResource createdResource = new CreatedResource(pending.requestToken(), accountId,
-                        resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model);
-                created.put(createdKey(accountId, region, typeName, identifier), createdResource);
-                persistCreated(accountId, region, typeName, identifier, createdResource);
+                keep(region, typeName, identifier, new CreatedResource(pending.requestToken(), accountId,
+                        resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model,
+                        props.toString(), resource.getPhysicalId()));
                 settle(new ProgressEvent(typeName, identifier, pending.requestToken(),
                         "CREATE", "SUCCESS", null, model, accountId), Map.of());
             }
         } catch (Exception e) {
-            recordCreateFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
+            recordFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
         }
     }
 
@@ -523,20 +738,20 @@ public class CloudControlService {
         Map<String, String> attributes = resource.getAttributes();
         if (resource.getPhysicalId() == null || attributes == null
                 || !"true".equals(attributes.get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-            recordCreateFailure(pending, resource.getStatusReason(), Map.of());
+            recordFailure(pending, resource.getStatusReason(), Map.of());
             return;
         }
         String identifier = identifierOf(pending.typeName(), resource.getPhysicalId(), props);
-        recordCreateFailure(pending.withIdentifier(identifier), resource.getStatusReason(), Map.copyOf(attributes));
+        recordFailure(pending.withIdentifier(identifier), resource.getStatusReason(), Map.copyOf(attributes));
     }
 
     /**
-     * Records a create as FAILED, unless Cloud Control is shutting down. Shutdown interrupts in-flight
+     * Records a create or an update as FAILED, unless Cloud Control is shutting down. Shutdown interrupts in-flight
      * provisioning, so a failure then is the shutdown's, not the request's: the request stays
-     * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue. A
-     * cancelled create has nothing to replay, so it ends here either way.
+     * persisted as IN_PROGRESS and replays on the next start, like a request still in the queue. A
+     * cancelled one has nothing to replay, so it ends here either way.
      */
-    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+    private void recordFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
         // A worker interrupted by the shutdown may need a file channel to persist its state.
         boolean interrupted = executor.isShutdown() && Thread.interrupted();
         try {
@@ -707,11 +922,22 @@ public class CloudControlService {
      */
     ProgressEvent deleteResource(String region, String accountId, String typeName, String identifier,
                                  Function<JsonNode, Optional<Refusal>> authorization) {
+        String token = UUID.randomUUID().toString();
+        claim(createdKey(accountId, region, typeName, identifier), identifier, token);
+        try {
+            return deleteClaimed(region, accountId, typeName, identifier, token, authorization);
+        } finally {
+            release(token);
+        }
+    }
+
+    private ProgressEvent deleteClaimed(String region, String accountId, String typeName, String identifier,
+                                        String token, Function<JsonNode, Optional<Refusal>> authorization) {
         String key = createdKey(accountId, region, typeName, identifier);
         CreatedResource state = created.get(key);
         Optional<Refusal> refusal = authorization.apply(modelOf(state));
         if (refusal.isPresent()) {
-            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(), "DELETE",
+            return record(region, new ProgressEvent(typeName, identifier, token, "DELETE",
                     "IN_PROGRESS", null, null, accountId)
                     .failed(CloudControlHandlerRefusals.failedCallCode(),
                             CloudControlHandlerRefusals.failedCall(refusal.get().request().call())));
@@ -725,7 +951,7 @@ public class CloudControlService {
                 .filter(request -> accountId.equals(request.event().accountId())).toList();
         if (state == null && owned.isEmpty() && (!matching.isEmpty()
                 || hasCreatedResourceForAnotherAccount(region, typeName, identifier, accountId))) {
-            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
+            return record(region, new ProgressEvent(typeName, identifier, token,
                     "DELETE", "FAILED", "Resource belongs to another account.", null, accountId));
         }
         boolean custom = typeName != null
@@ -735,7 +961,7 @@ public class CloudControlService {
                 && (custom || ATTRIBUTE_BACKED_DELETES.contains(typeName))) {
             // The delete would no-op. Reporting SUCCESS over a resource that is still there is the
             // worse failure, so surface it instead.
-            return record(region, new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
+            return record(region, new ProgressEvent(typeName, identifier, token,
                     "DELETE", "FAILED",
                     "DeleteResource for " + typeName + " needs create-time state that Cloud Control does "
                     + "not hold for " + identifier + ".", null, accountId));
@@ -744,9 +970,9 @@ public class CloudControlService {
         for (PersistedRequest partial : owned) {
             RequestScopes.runAs(accountId, region,
                     () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
-            String token = partial.event().requestToken();
-            requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
-            partialCreates.remove(token);
+            String createToken = partial.event().requestToken();
+            requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + createToken);
+            partialCreates.remove(createToken);
         }
         if (deleteFromCreatedStateOrIdentifier) {
             RequestScopes.runAs(accountId, region,
@@ -755,7 +981,7 @@ public class CloudControlService {
             removePersistedCreated(accountId, region, typeName, identifier);
         }
         return record(region, new ProgressEvent(typeName, identifier,
-                UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
+                token, "DELETE", "SUCCESS", null, null, accountId));
     }
 
     private JsonNode modelOf(CreatedResource state) {
@@ -793,9 +1019,9 @@ public class CloudControlService {
     }
 
     /**
-     * Cloud Control {@code CancelResourceRequest}. A create still waiting for a worker is cancelled at once and makes
-     * nothing. One a worker is running cannot be interrupted safely, so it is CANCEL_IN_PROGRESS until the call to
-     * the service returns, then CANCEL_COMPLETE, and what that call made stays, as nothing is rolled back.
+     * Cloud Control {@code CancelResourceRequest}. A create or update still waiting for a worker is cancelled at once
+     * and makes nothing. One a worker is running cannot be interrupted safely, so it is CANCEL_IN_PROGRESS until the
+     * call to the service returns, then CANCEL_COMPLETE, and what that call made stays, as nothing is rolled back.
      */
     ProgressEvent cancelRequest(String region, String accountId, String requestToken) {
         synchronized (requestLock) {
@@ -803,9 +1029,14 @@ public class CloudControlService {
             ProgressEvent event = request.event();
             return switch (event.operationStatus()) {
                 case "CANCEL_IN_PROGRESS", "CANCEL_COMPLETE" -> event;
-                case "IN_PROGRESS" -> record(event.cancelled(
-                        running.contains(requestToken) ? "CANCEL_IN_PROGRESS" : "CANCEL_COMPLETE"),
-                        attributesOf(request));
+                case "IN_PROGRESS" -> {
+                    boolean begun = running.contains(requestToken);
+                    if (!begun) {
+                        release(requestToken);
+                    }
+                    yield record(event.cancelled(begun ? "CANCEL_IN_PROGRESS" : "CANCEL_COMPLETE"),
+                            attributesOf(request));
+                }
                 default -> throw new AwsException("ValidationException",
                         "Request " + requestToken + " is already in status " + event.operationStatus(), 400);
             };
@@ -1027,6 +1258,11 @@ public class CloudControlService {
         ProgressEvent at(long epochMillis) {
             return new ProgressEvent(typeName, identifier, requestToken, operation, operationStatus, statusMessage,
                     resourceModel, accountId, errorCode, epochMillis);
+        }
+
+        ProgressEvent withModel(String model) {
+            return new ProgressEvent(typeName, identifier, requestToken, operation, operationStatus, statusMessage,
+                    model, accountId, errorCode, eventTime);
         }
 
         boolean unfinished() {
