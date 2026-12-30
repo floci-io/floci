@@ -772,6 +772,23 @@
     "required": ["VpcId"],
     "types": {"AttachmentType": "string", "InternetGatewayId": "string", "VpcId": "string", "VpnGatewayId": "string"}
   },
+  "AWS::ECR::PullTimeUpdateExclusion": {
+    "primaryIdentifier": ["PrincipalArn"],
+    "required": ["PrincipalArn"],
+    "types": {"PrincipalArn": "string"}
+  },
+  "AWS::ECR::RegistryScanningConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["Rules", "ScanType"],
+    "types": {"RegistryId": "string", "Rules": "array", "ScanType": "string"}
+  },
+  "AWS::ECR::ReplicationConfiguration": {
+    "primaryIdentifier": ["RegistryId"],
+    "readOnly": ["RegistryId"],
+    "required": ["ReplicationConfiguration"],
+    "types": {"RegistryId": "string", "ReplicationConfiguration": "object"}
+  },
   "AWS::ECR::Repository": {
     "primaryIdentifier": ["RepositoryName"],
     "readOnly": ["Arn", "RepositoryUri"],
