@@ -2985,6 +2985,16 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void aRollbackOfAnUpdateThatTurnedPasswordManagementOnIsNotCompleteBecauseTheSecretStays() {
+        StackResource r = updateClusterInPlace(mock(DbCluster.class), "{" + CLUSTER_BASE + "}",
+                "{" + CLUSTER_BASE + ",\"ManageMasterUserPassword\":true}");
+        DbCluster live = new DbCluster();
+        when(rdsService.getDbCluster("mycluster", "us-east-1")).thenReturn(live);
+
+        assertFalse(provisioner.rollbackUpdate(r), "management has no rollback here");
+    }
+
+    @Test
     void aPasswordSecretThatLostItsKeyDoesNotBlockAnUpdateToANewPassword() {
         SecretVersion version = mock(SecretVersion.class);
         when(version.getSecretString()).thenReturn("{\"other\":\"x\"}");

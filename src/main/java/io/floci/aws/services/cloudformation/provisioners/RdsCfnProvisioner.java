@@ -825,9 +825,9 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
         }
 
         ObjectNode record(String region, ProvisionContext ctx, List<DbRoleAssociation> rolesAdded,
-                          List<DbRoleAssociation> rolesRemoved) {
+                          List<DbRoleAssociation> rolesRemoved, boolean otherChanges) {
             ObjectNode n = MAPPER.createObjectNode().put("region", region).put("cluster", true)
-                    .put("otherChanges", false).put("password", masterPassword)
+                    .put("otherChanges", otherChanges).put("password", masterPassword)
                     .put("iam", iamAuthentication).put("deletionProtection", deletionProtection)
                     .put("httpEndpoint", httpEndpoint);
             // A property the previous template did not declare is not sent back on rollback.
@@ -1000,6 +1000,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 : declaredByPreviousTemplate(DbClusterInPlaceState.of(cluster), ctx, region);
         // the role changes the update made and has not undone, so a failed update puts them back
         RoleReconcile roleChanges = new RoleReconcile(null, new ArrayList<>(), new ArrayList<>());
+        // the record cannot put a managed-password change back, so a rollback must not claim to have
+        boolean managedPasswordChanged = false;
         try {
             if (cluster != null) {
                 Boolean manageChange = manageMasterUserPasswordChange(props, ctx);
@@ -1011,6 +1013,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                         parseServerlessV2Capacity(props, "MaxCapacity", engine),
                         parseServerlessV2SecondsUntilAutoPause(props, engine),
                         manageChange, masterUserSecretKmsKeyId(props, engine), region);
+                managedPasswordChanged = manageChange != null;
             } else {
                 Double serverlessV2MinCapacity = parseServerlessV2Capacity(props, "MinCapacity", engine);
                 Double serverlessV2MaxCapacity = parseServerlessV2Capacity(props, "MaxCapacity", engine);
@@ -1057,7 +1060,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
                 // update added or removed, not a diff against a prior snapshot a third party could
                 // have changed by the time a sibling resource's failure triggers a stack rollback.
                 r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR,
-                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed()).toString());
+                        stateBefore.record(region, ctx, roleChange.added(), roleChange.removed(), managedPasswordChanged).toString());
             }
             ASSOCIATED_ROLES.record(r, ctx, attributesBefore, associatedRolesRecord(roles));
             // EnableHttpEndpoint updates with no interruption; a template that leaves it out wants it off.
@@ -1069,7 +1072,7 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             }
         } catch (RuntimeException e) {
             if (!created) {
-                restoreFailedClusterUpdate(r, stateBefore, ctx, region, id, roleChanges, e);
+                restoreFailedClusterUpdate(r, stateBefore, ctx, region, id, roleChanges, managedPasswordChanged, e);
             }
             throw e;
         }
@@ -1291,8 +1294,10 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
      * carried to the restored resource for a retry.
      */
     private void restoreFailedClusterUpdate(StackResource r, DbClusterInPlaceState stateBefore, ProvisionContext ctx,
-                                            String region, String id, RoleReconcile roleChanges, RuntimeException failure) {
-        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed());
+                                            String region, String id, RoleReconcile roleChanges,
+                                            boolean managedPasswordChanged, RuntimeException failure) {
+        ObjectNode record = stateBefore.record(region, ctx, roleChanges.added(), roleChanges.removed(),
+                managedPasswordChanged);
         boolean restored;
         try {
             restored = DbClusterInPlaceState.restore(rdsService, id, record);
@@ -1300,6 +1305,8 @@ public class RdsCfnProvisioner implements CfnResourceProvisioner {
             LOG.warnv("Could not restore DB cluster {0} after a failed update: {1}", id, restoreFailure.getMessage());
             restored = false;
         }
+        // a managed-password change is not put back, so the rollback has not completed
+        restored &= !managedPasswordChanged;
         if (!restored) {
             // kept, and carried to the restored resource, so ContinueUpdateRollback can try again
             r.getAttributes().put(DB_INSTANCE_PRIOR_IN_PLACE_ATTR, record.toString());
