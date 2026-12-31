@@ -1,11 +1,12 @@
 {
   "_source": {
     "generator": "tools/aws/regen_cognito_identity_shapes.py",
-    "botocore": "botocore 1.45.9 (local/aws/botocore)"
+    "botocore": "botocore 1.45.9 (installed package)"
   },
   "operations": {
     "DeleteIdentities": "DeleteIdentitiesInput",
     "DescribeIdentity": "DescribeIdentityInput",
+    "GetCredentialsForIdentity": "GetCredentialsForIdentityInput",
     "GetOpenIdToken": "GetOpenIdTokenInput",
     "ListIdentities": "ListIdentitiesInput",
     "LookupDeveloperIdentity": "LookupDeveloperIdentityInput",
@@ -14,6 +15,11 @@
     "UnlinkIdentity": "UnlinkIdentityInput"
   },
   "shapes": {
+    "ARNString": {
+      "type": "string",
+      "min": 20,
+      "max": 2048
+    },
     "DeleteIdentitiesInput": {
       "type": "structure",
       "required": [
@@ -42,6 +48,17 @@
       "type": "string",
       "min": 1,
       "max": 1024
+    },
+    "GetCredentialsForIdentityInput": {
+      "type": "structure",
+      "required": [
+        "IdentityId"
+      ],
+      "members": {
+        "IdentityId": "IdentityId",
+        "Logins": "LoginsMap",
+        "CustomRoleArn": "ARNString"
+      }
     },
     "GetOpenIdTokenInput": {
       "type": "structure",

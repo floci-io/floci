@@ -667,8 +667,8 @@ class CognitoIdentityIntegrationTest {
     @Test
     @Order(15)
     void unimplementedOperationReturnsUnknownOperation() {
-        action("GetCredentialsForIdentity")
-            .body("{\"IdentityId\": \"us-east-1:00000000-0000-0000-0000-000000000000\"}")
+        action("NoSuchOperation")
+            .body("{}")
         .when()
             .post("/")
         .then()
