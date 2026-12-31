@@ -16,8 +16,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.countedUnits;
-import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.handle;
 import static io.floci.aws.services.dynamodb.ContributorInsightsRequests.json;
+import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -61,7 +61,7 @@ class DynamoDbKeyUsageLifecycleTest {
     }
 
     private void call(String action, String request) {
-        handle(handler, action, request);
+        handle(handler, action, json(request), "us-east-1");
     }
 
     private void insights(String action, String indexName, String mode) {
@@ -215,7 +215,8 @@ class DynamoDbKeyUsageLifecycleTest {
             insights("ENABLE", null, null);
         });
 
-        JsonNode answer = handle(handler, "BatchGetItem", "{'RequestItems':{'Orders':{'Keys':[{'pk':{'S':'p'}}]}}}");
+        JsonNode answer = handle(handler, "BatchGetItem",
+                json("{'RequestItems':{'Orders':{'Keys':[{'pk':{'S':'p'}}]}}}"), "us-east-1");
         assertEquals("p", answer.at("/Responses/Orders/0/pk/S").asString());
     }
 

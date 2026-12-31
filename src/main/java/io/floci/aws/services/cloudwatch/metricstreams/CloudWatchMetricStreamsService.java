@@ -23,7 +23,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * CloudWatch metric streams. A stream is pure metadata here: Floci stores the definition and
@@ -36,7 +35,7 @@ public class CloudWatchMetricStreamsService {
     private static final Logger LOG = Logger.getLogger(CloudWatchMetricStreamsService.class);
 
     /** The OutputFormat values PutMetricStream documents. */
-    private static final Set<String> OUTPUT_FORMATS = Set.of("json", "opentelemetry0.7", "opentelemetry1.0");
+    private static final List<String> OUTPUT_FORMATS = List.of("opentelemetry1.0", "json", "opentelemetry0.7");
 
     /** ListMetricStreams documents MaxResults as 1 to 500. */
     private static final int MAX_PAGE = 500;
@@ -73,8 +72,8 @@ public class CloudWatchMetricStreamsService {
         requireParameter(stream.getRoleArn(), "RoleArn");
         requireParameter(stream.getOutputFormat(), "OutputFormat");
         if (!OUTPUT_FORMATS.contains(stream.getOutputFormat())) {
-            throw new AwsException("InvalidParameterValue",
-                    "OutputFormat must be one of json, opentelemetry0.7 or opentelemetry1.0.", 400);
+            throw SmithyValidationErrors.validationError(
+                    SmithyValidationErrors.notInEnum(stream.getOutputFormat(), "outputFormat", OUTPUT_FORMATS));
         }
         if (!stream.getIncludeFilters().isEmpty() && !stream.getExcludeFilters().isEmpty()) {
             throw new AwsException("InvalidParameterCombination",

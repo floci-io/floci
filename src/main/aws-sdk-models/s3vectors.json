@@ -34,7 +34,7 @@
   "DeleteVectorBucketPolicyInput": {"type": "structure", "members": {"vectorBucketName": {"shape": "string", "sdkName": "VectorBucketName"}, "vectorBucketArn": {"shape": "string", "sdkName": "VectorBucketArn"}}},
   "DeleteVectorsInput": {"type": "structure", "members": {"vectorBucketName": {"shape": "string", "sdkName": "VectorBucketName"}, "indexName": {"shape": "string", "sdkName": "IndexName"}, "indexArn": {"shape": "string", "sdkName": "IndexArn"}, "keys": {"shape": "DeleteVectorsInputList", "sdkName": "Keys"}}},
   "DeleteVectorsInputList": {"type": "list", "member": "string"},
-  "Document": {"type": "structure", "members": {}},
+  "Document": {"type": "structure", "members": {}, "document": true},
   "EncryptionConfiguration": {"type": "structure", "members": {"sseType": {"shape": "string", "sdkName": "SseType"}, "kmsKeyArn": {"shape": "string", "sdkName": "KmsKeyArn"}}},
   "Float32VectorData": {"type": "list", "member": "float"},
   "GetIndexInput": {"type": "structure", "members": {"vectorBucketName": {"shape": "string", "sdkName": "VectorBucketName"}, "indexName": {"shape": "string", "sdkName": "IndexName"}, "indexArn": {"shape": "string", "sdkName": "IndexArn"}}},
@@ -76,6 +76,6 @@
   "UpdateMetadataConfigurationInput": {"type": "structure", "members": {"vectorBucketName": {"shape": "string", "sdkName": "VectorBucketName"}, "indexName": {"shape": "string", "sdkName": "IndexName"}, "indexArn": {"shape": "string", "sdkName": "IndexArn"}, "add": {"shape": "MetadataConfigurationAdd", "sdkName": "Add"}, "delete": {"shape": "MetadataConfigurationDelete", "sdkName": "Delete"}}},
   "VectorBucketLoggingStatus": {"type": "structure", "members": {"loggingEnabled": {"shape": "LoggingEnabled", "sdkName": "LoggingEnabled"}}},
   "VectorData": {"type": "structure", "members": {"float32": {"shape": "Float32VectorData", "sdkName": "Float32"}}},
-  "VectorMetadata": {"type": "structure", "members": {}}
+  "VectorMetadata": {"type": "structure", "members": {}, "document": true}
  }
 }

@@ -189,9 +189,7 @@ AWS::EC2::Instance	Tenancy	accepted and ignored
 AWS::EC2::Instance	Volumes	accepted and ignored
 AWS::EC2::LaunchTemplate	TagSpecifications	accepted and ignored
 AWS::EC2::LaunchTemplate	VersionDescription	accepted and ignored
-AWS::EC2::NatGateway	AvailabilityZoneAddresses	accepted and ignored
 AWS::EC2::NatGateway	MaxDrainDurationSeconds	accepted and ignored
-AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored

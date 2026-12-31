@@ -523,7 +523,10 @@ class DynamoDbTest {
                 .tableName(STRONG_TABLE_NAME)
                 .multiRegionConsistency(MultiRegionConsistency.STRONG)
                 .replicaUpdates(ReplicationGroupUpdate.builder()
-                        .create(CreateReplicationGroupMemberAction.builder().regionName(replicaRegion).build())
+                        .create(CreateReplicationGroupMemberAction.builder()
+                                .regionName(replicaRegion)
+                                .tableClassOverride(TableClass.STANDARD_INFREQUENT_ACCESS)
+                                .build())
                         .build())
                 .globalTableWitnessUpdates(GlobalTableWitnessGroupUpdate.builder()
                         .create(CreateGlobalTableWitnessGroupMemberAction.builder().regionName(witnessRegion).build())
@@ -536,6 +539,11 @@ class DynamoDbTest {
             assertThat(witness.regionName()).isEqualTo(witnessRegion);
             assertThat(witness.witnessStatus()).isEqualTo(WitnessStatus.ACTIVE);
         });
+        assertThat(strong.replicas())
+                .filteredOn(replica -> replicaRegion.equals(replica.regionName()))
+                .singleElement()
+                .satisfies(replica -> assertThat(replica.replicaTableClassSummary().tableClass())
+                        .isEqualTo(TableClass.STANDARD_INFREQUENT_ACCESS));
 
         ddb.updateTable(UpdateTableRequest.builder()
                 .tableName(STRONG_TABLE_NAME)

@@ -17,6 +17,9 @@ public final class SpectrumStatementParser {
     private static final String INVALID_VALUE = "22023";
 
     public Optional<SpectrumStatement> parse(String sql) {
+        if (!startsWithCreateExternal(sql)) {
+            return Optional.empty();
+        }
         List<Token> tokens = new Tokenizer(sql).tokenize();
         Cursor cursor = new Cursor(tokens);
         if (cursor.peekKeyword("CREATE") && cursor.peekKeyword(1, "EXTERNAL") && cursor.peekKeyword(2, "SCHEMA")) {
@@ -29,6 +32,11 @@ public final class SpectrumStatementParser {
             throw unsupported("unsupported CREATE EXTERNAL statement");
         }
         return Optional.empty();
+    }
+
+    private static boolean startsWithCreateExternal(String sql) {
+        List<SpectrumSqlLexer.Token> tokens = SpectrumSqlLexer.tokenize(sql, 2).tokens();
+        return tokens.size() > 1 && tokens.get(0).isWord("create") && tokens.get(1).isWord("external");
     }
 
     private SpectrumStatement.CreateSchema parseSchema(Cursor cursor) {

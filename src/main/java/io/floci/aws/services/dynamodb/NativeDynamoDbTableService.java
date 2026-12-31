@@ -44,7 +44,7 @@ import java.util.Set;
 public class NativeDynamoDbTableService {
 
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
-    private static final String SSE_TYPE_KMS = "KMS";
+    static final String SSE_TYPE_KMS = "KMS";
     // AWS says "enable" on Disable and Update too.
     private static final String DESTINATION_STATE = "Table is not in a valid state to enable Kinesis Streaming Destination: ";
     // The order AWS prints the enum constraint in.
@@ -96,7 +96,8 @@ public class NativeDynamoDbTableService {
                               List<GsiThroughputUpdate> gsiUpdates,
                               List<DynamoDbService.VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                               List<String> replicaAdds, List<String> replicaRemoves, List<String> replicaUpdates,
-                              TableSettings settings, WarmThroughput warmThroughput, boolean indexWindows,
+                              List<DynamoDbReplicaSettings> replicaSettings, TableSettings settings,
+                              WarmThroughput warmThroughput, boolean indexWindows,
                               ConsistencyChange consistency) {}
 
     /** What an UpdateTable changes about multi-Region strong consistency, beside its replicas. */
@@ -463,8 +464,8 @@ public class NativeDynamoDbTableService {
                 throughput(spec.capacity()), null, warm(spec.warm()))));
         TableSettings settings = new TableSettings(null, null, null, null, null, null, null, null, null);
         return updateTable(new UpdateTableRequest(tableName, throughput(change.table().capacity()), List.of(),
-                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), settings,
-                warm(change.table().warm()), false, ConsistencyChange.NONE), region);
+                List.of(), List.of(), indexUpdates, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                settings, warm(change.table().warm()), false, ConsistencyChange.NONE), region);
     }
 
     /** The UpdateTable that turns server-side encryption on, with the checks of the API. */
@@ -484,7 +485,7 @@ public class NativeDynamoDbTableService {
     /** An UpdateTable that carries only {@code settings}. */
     private TableDefinition updateSettings(String tableName, TableSettings settings, String region) {
         return updateTable(new UpdateTableRequest(tableName, null, List.of(), List.of(), List.of(), List.of(),
-                List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), settings, null, false,
                 ConsistencyChange.NONE), region);
     }
 
@@ -526,6 +527,10 @@ public class NativeDynamoDbTableService {
             }
             DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
                     request.consistency().witnessRemove());
+            request.replicaSettings().forEach(replica -> {
+                replica.requireToFit(current);
+                requireKeyTypeOfTable(replica, current, addRegions.contains(replica.region()));
+            });
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -619,6 +624,9 @@ public class NativeDynamoDbTableService {
                 table.setSseType(null);
                 table.setKmsMasterKeyArn(null);
             }
+            if (!isCustomerKey(table.getKmsMasterKeyArn(), table)) {
+                table.getReplicaKmsKeys().clear();
+            }
         }
 
         if (request.consistency().strong()) {
@@ -636,6 +644,11 @@ public class NativeDynamoDbTableService {
 
         if (replicaUpdates) {
             table = dynamoDbService.applyReplicaUpdates(tableName, addRegions, removeRegions, updateRegions, region);
+            if (!request.replicaSettings().isEmpty()) {
+                table = dynamoDbService.updateReplicaSettings(tableName, region, stored -> request.replicaSettings()
+                        .stream().filter(replica -> !replica.region().equals(stored.getGlobalTableHomeRegion()))
+                        .forEach(replica -> applyReplicaSettings(replica, stored)));
+            }
         }
         return table;
     }
@@ -949,10 +962,39 @@ public class NativeDynamoDbTableService {
         if (kmsMasterKeyId == null) {
             return defaultKmsMasterKeyArn(tableArn);
         }
-        AwsArnUtils.Arn table = AwsArnUtils.parse(tableArn);
+        return namedKmsKeyArn(kmsMasterKeyId, tableArn, AwsArnUtils.parse(tableArn).region());
+    }
+
+    private String namedKmsKeyArn(String kmsMasterKeyId, String tableArn, String region) {
         return Optional.ofNullable(kmsService)
-                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, table.accountId(), table.region()))
+                .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, AwsArnUtils.parse(tableArn).accountId(),
+                        region))
                 .orElse(kmsMasterKeyId);
+    }
+
+    /** A new replica without a key gets the AWS managed one, or the AWS owned one of a table without KMS. */
+    private void requireKeyTypeOfTable(DynamoDbReplicaSettings replica, TableDefinition table, boolean added) {
+        String key = replica.kmsMasterKeyId();
+        if (key == null && !added) {
+            return;
+        }
+        boolean customerKey = key != null
+                && isCustomerKey(namedKmsKeyArn(key, table.getTableArn(), replica.region()), table);
+        if (key != null && !table.isSseEnabled() || customerKey != isCustomerKey(table.getKmsMasterKeyArn(), table)) {
+            throw DynamoDbUpdateTableChecks.replicaKeyOfAnotherType();
+        }
+    }
+
+    private boolean isCustomerKey(String keyArn, TableDefinition table) {
+        return keyArn != null && !keyArn.equals(defaultKmsMasterKeyArn(table.getTableArn()))
+                && (kmsService == null || !kmsService.isAwsManagedKey(keyArn));
+    }
+
+    private void applyReplicaSettings(DynamoDbReplicaSettings settings, TableDefinition table) {
+        String key = settings.kmsMasterKeyId();
+        DynamoDbReplicaSettings resolved = key == null ? settings
+                : settings.withKey(namedKmsKeyArn(key, table.getTableArn(), settings.region()));
+        resolved.applyTo(table);
     }
 
     /** CreateTable's checks on the members of {@code SSESpecification}, in the order DynamoDB reports them. */

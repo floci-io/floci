@@ -6,12 +6,12 @@ import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.Certificate;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.RdsMockProfile;
+import io.floci.aws.testing.VertxFutures;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpClientOptions;
@@ -89,6 +89,7 @@ class ElbV2AccessLogsIntegrationTest {
     private static final String AUTH =
             "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20261101/us-east-1/elasticloadbalancing/aws4_request";
     private static final long HTTP2_CANCEL = 0x8;
+    private static final Duration CLOSE_WAIT = Duration.ofSeconds(5);
 
     @Inject
     Vertx vertx;
@@ -281,7 +282,7 @@ class ElbV2AccessLogsIntegrationTest {
             assertEquals(List.of("-1", "-1", "460", "-"), logged.subList(6, 10));
             assertEquals("0", logged.get(11));
         } finally {
-            close(silent.close());
+            VertxFutures.await(silent.close(), CLOSE_WAIT);
         }
     }
 
@@ -301,7 +302,7 @@ class ElbV2AccessLogsIntegrationTest {
             assertEquals("-", logged.get(4));
             assertEquals(List.of("-1", "-1", "-1", "460", "-"), logged.subList(5, 10));
         } finally {
-            close(noHandshake.close());
+            VertxFutures.await(noHandshake.close(), CLOSE_WAIT);
         }
     }
 
@@ -316,7 +317,7 @@ class ElbV2AccessLogsIntegrationTest {
             assertEquals("127.0.0.1:" + streaming.actualPort(), logged.get(4));
             assertEquals(List.of("206", "206"), logged.subList(8, 10));
         } finally {
-            close(streaming.close());
+            VertxFutures.await(streaming.close(), CLOSE_WAIT);
         }
     }
 
@@ -374,7 +375,7 @@ class ElbV2AccessLogsIntegrationTest {
                     .until(() -> entriesOf(bucket, "/cancelled ").size() == 1);
             return logged.getFirst();
         } finally {
-            close(client.close());
+            VertxFutures.await(client.close(), CLOSE_WAIT);
             deleteListener(httpsListener);
             deleteTargetGroup(group);
             acmService.deleteCertificate(certificate.getArn(), "us-east-1");
@@ -392,10 +393,6 @@ class ElbV2AccessLogsIntegrationTest {
 
     private static HttpServer listening(HttpServer server) throws Exception {
         return server.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-    }
-
-    private static void close(Future<Void> closing) throws Exception {
-        closing.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
     }
 
     private String createHttpsListener(int port, String certificateArn, String targetGroup) {

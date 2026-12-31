@@ -60,6 +60,35 @@ class CodeStoreTest {
         assertEquals("a", Files.readString(store.getCodePath(ACCOUNT_A, REGION, "shared-name").resolve("index.js")));
     }
 
+    // Catches: a run in memory that writes over or deletes the code of the functions another run kept.
+    @Test
+    void aRunInMemoryLeavesTheCodeAnotherRunKept(@TempDir Path baseDir) throws IOException {
+        Path kept = new CodeStore(baseDir).getCodePath(ACCOUNT_A, REGION, "shared-name");
+        writeHandler(kept, "kept");
+        CodeStore memory = new CodeStore(baseDir, true);
+        Path code = memory.getCodePath(ACCOUNT_A, REGION, "shared-name");
+
+        writeHandler(code, "memory");
+        assertTrue(memory.exists(ACCOUNT_A, REGION, "shared-name"));
+        memory.delete(ACCOUNT_A, REGION, "shared-name");
+        memory.deleteLegacy(ACCOUNT_A);
+
+        assertFalse(Files.exists(code));
+        assertEquals("kept", Files.readString(kept.resolve("index.js")));
+    }
+
+    // A run in memory can start from the kept records, whose functions have their code where it was.
+    @Test
+    void aRunInMemoryPublishesTheCodeAnotherRunKept(@TempDir Path baseDir) throws IOException {
+        Path kept = new CodeStore(baseDir).getCodePath(ACCOUNT_A, REGION, "seeded");
+        writeHandler(kept, "kept");
+
+        Path version = new CodeStore(baseDir, true).copyForVersion(ACCOUNT_A, REGION, "seeded", "1", kept);
+
+        assertTrue(version.startsWith(baseDir.resolve("@memory")));
+        assertEquals("kept", Files.readString(version.resolve("index.js")));
+    }
+
     @Test
     void accountSegmentIsSanitizedLikeTheFunctionName(@TempDir Path baseDir) {
         CodeStore store = new CodeStore(baseDir);

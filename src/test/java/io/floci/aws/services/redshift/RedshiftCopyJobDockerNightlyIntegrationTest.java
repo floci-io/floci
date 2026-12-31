@@ -103,4 +103,33 @@ class RedshiftCopyJobDockerNightlyIntegrationTest {
             assertEquals("42704", missing.getSQLState());
         }
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"simple", "extended"})
+    void reportsUnsupportedJsonNullMarkerToTheClient(String mode) throws Exception {
+        cluster = RedshiftTestCluster.create(service, "copy-job-json-null");
+        try (Connection connection = cluster.connect(RedshiftTestCluster.MASTER_USER, mode);
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE public.events (id integer)");
+            String invalidCopy = COPY + " FORMAT AS JSON 'auto' NULL AS 'N/A'";
+            SQLException direct = assertThrows(SQLException.class, () -> statement.execute(invalidCopy));
+            assertEquals("0A000", direct.getSQLState());
+            assertTrue(direct.getMessage().contains("NULL AS is not supported with JSON COPY"));
+
+            statement.execute(invalidCopy + " JOB CREATE invalid_job");
+            statement.execute(COPY + " FORMAT AS AVRO 'auto' JOB CREATE avro_job");
+            SQLException run = assertThrows(SQLException.class,
+                    () -> statement.execute("COPY JOB RUN invalid_job"));
+            assertEquals("0A000", run.getSQLState());
+            assertTrue(run.getMessage().contains("NULL AS is not supported with JSON COPY"));
+            assertTrue(run.getMessage().contains("Recreate the job without NULL AS"));
+            for (String jobName : new String[]{"invalid_job", "avro_job"}) {
+                try (ResultSet jobs = statement.executeQuery("COPY JOB SHOW " + jobName)) {
+                    assertTrue(jobs.next());
+                    assertEquals(jobName, jobs.getString("job_name").trim());
+                    assertFalse(jobs.next());
+                }
+            }
+        }
+    }
 }

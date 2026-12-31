@@ -1634,6 +1634,27 @@ class RdsCfnProvisionerTest {
     }
 
     @Test
+    void anUpdateThatDropsMoreThanTwentyParametersResetsThemInBatchesOfTwenty() {
+        DbParameterGroup group = new DbParameterGroup("my-pg", "postgres16", "params");
+        StringBuilder recorded = new StringBuilder("{");
+        for (int i = 0; i < 45; i++) {
+            group.getParameters().put("p" + i, "v");
+            recorded.append(i == 0 ? "" : ",").append("\"p").append(i).append("\":\"v\"");
+        }
+        recorded.append("}");
+        when(rdsService.getDbParameterGroup("my-pg", "us-east-1")).thenReturn(group);
+
+        provisionExisting("Pg", "AWS::RDS::DBParameterGroup", """
+                {"DBParameterGroupName":"my-pg","Family":"postgres16","Description":"params",
+                 "Parameters":{"work_mem":"4096"}}
+                """, "us-east-1", "my-pg", Map.of("__FlociDbParameterGroupParameters", recorded.toString()));
+
+        ArgumentCaptor<List<String>> batches = ArgumentCaptor.forClass(List.class);
+        verify(rdsService, times(3)).resetDbParameterGroup(eq("my-pg"), eq(false), batches.capture(), eq("us-east-1"));
+        assertEquals(List.of(20, 20, 5), batches.getAllValues().stream().map(List::size).toList());
+    }
+
+    @Test
     void aParameterRestoreThatFailedIsRetriedWhenTheRollbackIsContinued() {
         when(rdsService.modifyDbParameterGroup(any(), any(), any(), any()))
                 .thenThrow(new AwsException("InternalFailure", "write failed", 500));
