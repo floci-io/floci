@@ -940,6 +940,13 @@ class Ec2NetworkCfnProvisionerTest {
         zone.put("AvailabilityZoneId", "use1-az1");
         provisioner.provision(prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of()), props, ctx(NAT_ID));
 
+        // One address listed twice is refused, not taken for two the gateway holds.
+        zone.withArray("AllocationIds").add(ALLOC_ID);
+        AwsException twice = assertThrows(AwsException.class, () -> provisioner.provision(
+                prior("AWS::EC2::NatGateway", "Nat", NAT_ID, Map.of()), props, ctx(NAT_ID)));
+        assertEquals("InvalidParameterValue", twice.getErrorCode());
+        zone.withArray("AllocationIds").remove(1);
+
         zone.put("AvailabilityZoneId", "use1-az2");
         ObjectNode automatic = mapper.createObjectNode().put("AvailabilityMode", "regional").put("VpcId", VPC_ID);
         for (ObjectNode changed : List.of(props, automatic)) {

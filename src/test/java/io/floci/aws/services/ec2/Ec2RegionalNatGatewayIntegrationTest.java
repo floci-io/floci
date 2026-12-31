@@ -1,8 +1,11 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +27,9 @@ class Ec2RegionalNatGatewayIntegrationTest {
     private static final String REGION = "us-east-1";
     private static final String ZONE_A = "us-east-1a";
     private static final String ZONE_B = "us-east-1b";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
     void anAutomaticGatewayServesTheZonesOfTheVpcsSubnetsAndFollowsThem() {
@@ -137,6 +143,7 @@ class Ec2RegionalNatGatewayIntegrationTest {
         // Private subnets of every zone route to the one gateway id.
         String privateTable = call("CreateRouteTable", Map.of("VpcId", network.vpcId()))
                 .getString("CreateRouteTableResponse.routeTable.routeTableId");
+        deleteAfterwards("DeleteRouteTable", "RouteTableId", privateTable);
         call("CreateRoute", Map.of("RouteTableId", privateTable, "DestinationCidrBlock", "0.0.0.0/0",
                 "NatGatewayId", natId));
         call("DeleteNatGateway", Map.of("NatGatewayId", natId));
@@ -218,29 +225,45 @@ class Ec2RegionalNatGatewayIntegrationTest {
 
     private record Network(String vpcId, String internetGatewayId) {}
 
-    private static Network network() {
+    private Network network() {
         String vpcId = vpc();
         String igwId = call("CreateInternetGateway", Map.of())
                 .getString("CreateInternetGatewayResponse.internetGateway.internetGatewayId");
+        deleteAfterwards("DeleteInternetGateway", "InternetGatewayId", igwId);
         call("AttachInternetGateway", Map.of("VpcId", vpcId, "InternetGatewayId", igwId));
+        cleanup.register(() -> send("DetachInternetGateway", Map.of("VpcId", vpcId, "InternetGatewayId", igwId)));
         return new Network(vpcId, igwId);
     }
 
-    private static String vpc() {
-        return call("CreateVpc", Map.of("CidrBlock", "10.97.0.0/16")).getString("CreateVpcResponse.vpc.vpcId");
+    private String vpc() {
+        String vpcId = call("CreateVpc", Map.of("CidrBlock", "10.97.0.0/16")).getString("CreateVpcResponse.vpc.vpcId");
+        deleteAfterwards("DeleteVpc", "VpcId", vpcId);
+        return vpcId;
     }
 
-    private static String subnet(Network network, int index, String zone) {
-        return call("CreateSubnet", Map.of("VpcId", network.vpcId(), "CidrBlock", "10.97." + index + ".0/24",
+    private String subnet(Network network, int index, String zone) {
+        String subnetId = call("CreateSubnet", Map.of("VpcId", network.vpcId(), "CidrBlock", "10.97." + index + ".0/24",
                 "AvailabilityZone", zone)).getString("CreateSubnetResponse.subnet.subnetId");
+        deleteAfterwards("DeleteSubnet", "SubnetId", subnetId);
+        return subnetId;
     }
 
-    private static String allocate() {
-        return call("AllocateAddress", Map.of("Domain", "vpc")).getString("AllocateAddressResponse.allocationId");
+    private String allocate() {
+        String allocationId = call("AllocateAddress", Map.of("Domain", "vpc"))
+                .getString("AllocateAddressResponse.allocationId");
+        deleteAfterwards("ReleaseAddress", "AllocationId", allocationId);
+        return allocationId;
     }
 
-    private static XmlPath nat(Map<String, String> params) {
-        return call("CreateNatGateway", params).setRootPath("CreateNatGatewayResponse.natGateway");
+    private XmlPath nat(Map<String, String> params) {
+        XmlPath created = call("CreateNatGateway", params).setRootPath("CreateNatGatewayResponse.natGateway");
+        deleteAfterwards("DeleteNatGateway", "NatGatewayId", created.getString("natGatewayId"));
+        return created;
+    }
+
+    /** Deletes the resource after the test, which may have deleted it already. */
+    private void deleteAfterwards(String action, String parameter, String id) {
+        cleanup.register(() -> send(action, Map.of(parameter, id)));
     }
 
     private static XmlPath describe(String natGatewayId) {
@@ -257,13 +280,17 @@ class Ec2RegionalNatGatewayIntegrationTest {
                 "Filter.1.Value.1", allocationId)).getString("DescribeAddressesResponse.addressesSet"));
     }
 
+    private static Response send(String action, Map<String, String> params) {
+        return ec2(action, ACCOUNT_ID, REGION).formParams(params).post("/");
+    }
+
     private static XmlPath call(String action, Map<String, String> params) {
-        return ec2(action, ACCOUNT_ID, REGION).formParams(params).post("/")
+        return send(action, params)
                 .then().log().ifValidationFails().statusCode(200).extract().xmlPath();
     }
 
     private static void refused(String action, Map<String, String> params, String code) {
-        String answer = ec2(action, ACCOUNT_ID, REGION).formParams(params).post("/")
+        String answer = send(action, params)
                 .then().statusCode(400).extract().xmlPath().getString("Response.Errors.Error.Code");
         assertEquals(code, answer, action + " " + params);
     }

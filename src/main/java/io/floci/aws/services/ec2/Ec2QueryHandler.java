@@ -5338,14 +5338,10 @@ public class Ec2QueryHandler {
     }
 
     private NatGateway createRegionalNatGateway(MultivaluedMap<String, String> p, String region, List<Tag> tags) {
-        Map<String, String> zonalOnly = new LinkedHashMap<>();
-        for (String name : List.of("SubnetId", "AllocationId", "PrivateIpAddress", "SecondaryPrivateIpAddressCount")) {
-            zonalOnly.put(name, p.getFirst(name));
-        }
-        for (String name : List.of("SecondaryAllocationId", "SecondaryPrivateIpAddress")) {
-            zonalOnly.put(name, String.join(",", getList(p, name)));
-        }
-        Ec2Service.requireRegionalNatGatewayRequest(p.getFirst("ConnectivityType"), zonalOnly);
+        Ec2Service.requireRegionalNatGatewayRequest(p.getFirst("ConnectivityType"), p.getFirst("SubnetId"),
+                p.getFirst("AllocationId"), p.getFirst("PrivateIpAddress"),
+                p.getFirst("SecondaryPrivateIpAddressCount"), getList(p, "SecondaryAllocationId"),
+                getList(p, "SecondaryPrivateIpAddress"));
         List<NatGatewayZoneAddress> zoneAddresses = new ArrayList<>();
         for (int i = 1; ; i++) {
             String prefix = "AvailabilityZoneAddress." + i + ".";

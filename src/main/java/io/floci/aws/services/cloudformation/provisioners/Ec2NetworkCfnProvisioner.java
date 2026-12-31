@@ -30,7 +30,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -782,21 +783,19 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * that changes it fails rather than leaving the gateway on its old addresses.
      */
     private void provisionRegionalNatGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
-        Map<String, String> zonalOnly = new LinkedHashMap<>();
-        for (String name : List.of("SubnetId", "AllocationId", "PrivateIpAddress", "SecondaryPrivateIpAddressCount")) {
-            zonalOnly.put(name, ctx.resolveOptional(props, name));
-        }
-        for (String name : List.of("SecondaryAllocationIds", "SecondaryPrivateIpAddresses")) {
-            zonalOnly.put(name, String.join(",", ctx.resolveStringList(props, name)));
-        }
-        Ec2Service.requireRegionalNatGatewayRequest(ctx.resolveOptional(props, "ConnectivityType"), zonalOnly);
+        Ec2Service.requireRegionalNatGatewayRequest(ctx.resolveOptional(props, "ConnectivityType"),
+                ctx.resolveOptional(props, "SubnetId"), ctx.resolveOptional(props, "AllocationId"),
+                ctx.resolveOptional(props, "PrivateIpAddress"),
+                ctx.resolveOptional(props, "SecondaryPrivateIpAddressCount"),
+                ctx.resolveStringList(props, "SecondaryAllocationIds"),
+                ctx.resolveStringList(props, "SecondaryPrivateIpAddresses"));
         String vpcId = ctx.resolveOptional(props, "VpcId");
         require(NAT_GATEWAY, "VpcId", vpcId);
         List<NatGatewayZoneAddress> zoneAddresses = zoneAddresses(props, ctx);
         NatGateway existing = ctx.isUpdate() ? findNatGateway(ctx.priorPhysicalId(), ctx.region()) : null;
         boolean reuse = existing != null && "regional".equals(existing.getAvailabilityMode())
                 && vpcId.equals(existing.getVpcId());
-        if (reuse && !holdsZoneAddresses(existing, zoneAddresses)) {
+        if (reuse && !holdsZoneAddresses(ctx.region(), existing, zoneAddresses)) {
             throw new AwsException("UnsupportedOperation", "Changing the AvailabilityZoneAddresses of a regional NAT "
                     + "gateway in place is not supported.", 400);
         }
@@ -849,18 +848,18 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /** Whether the gateway already has the Elastic IPs the template lists for each zone, or neither lists any. */
-    private static boolean holdsZoneAddresses(NatGateway nat, List<NatGatewayZoneAddress> zoneAddresses) {
+    private static boolean holdsZoneAddresses(String region, NatGateway nat,
+                                              List<NatGatewayZoneAddress> zoneAddresses) {
         if (nat.isAutoProvisionZones() || zoneAddresses.isEmpty()) {
             return nat.isAutoProvisionZones() && zoneAddresses.isEmpty();
         }
-        int listed = zoneAddresses.stream().mapToInt(zone -> zone.allocationIds().size()).sum();
-        return listed == nat.getNatGatewayAddresses().size() && zoneAddresses.stream().allMatch(zone ->
-                zone.allocationIds().stream().allMatch(id -> nat.getNatGatewayAddresses().stream().anyMatch(held ->
-                        id.equals(held.getAllocationId())
-                                && (zone.availabilityZone() == null
-                                        || zone.availabilityZone().equals(held.getAvailabilityZone()))
-                                && (zone.availabilityZoneId() == null
-                                        || zone.availabilityZoneId().equals(held.getAvailabilityZoneId())))));
+        Map<String, Set<String>> held = new HashMap<>();
+        nat.getNatGatewayAddresses().forEach(address -> held
+                .computeIfAbsent(address.getAvailabilityZone(), zone -> new HashSet<>()).add(address.getAllocationId()));
+        Map<String, Set<String>> listed = new HashMap<>();
+        Ec2Service.natGatewayZones(region, zoneAddresses)
+                .forEach((zone, allocationIds) -> listed.put(zone, new HashSet<>(allocationIds)));
+        return held.equals(listed);
     }
 
     private void provisionEip(StackResource r, JsonNode props, ProvisionContext ctx) {
