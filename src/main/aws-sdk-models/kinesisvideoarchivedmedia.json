@@ -2,8 +2,8 @@
  "metadata": {"protocol": "rest-json", "endpointPrefix": "kinesisvideo"},
  "operations": {
   "getClip": {"method": "POST", "uri": "/getClip", "input": "GetClipInput"},
-  "getDASHStreamingSessionURL": {"method": "POST", "uri": "/getDASHStreamingSessionURL", "input": "GetDASHStreamingSessionURLInput"},
-  "getHLSStreamingSessionURL": {"method": "POST", "uri": "/getHLSStreamingSessionURL", "input": "GetHLSStreamingSessionURLInput"},
+  "getDASHStreamingSessionURL": {"method": "POST", "uri": "/getDASHStreamingSessionURL", "input": "GetDASHStreamingSessionURLInput", "sdkName": "GetDashStreamingSessionUrl"},
+  "getHLSStreamingSessionURL": {"method": "POST", "uri": "/getHLSStreamingSessionURL", "input": "GetHLSStreamingSessionURLInput", "sdkName": "GetHlsStreamingSessionUrl"},
   "getImages": {"method": "POST", "uri": "/getImages", "input": "GetImagesInput"},
   "getMediaForFragmentList": {"method": "POST", "uri": "/getMediaForFragmentList", "input": "GetMediaForFragmentListInput"},
   "listFragments": {"method": "POST", "uri": "/listFragments", "input": "ListFragmentsInput"}

@@ -235,7 +235,7 @@
   "GatewayTestTrafficHeader": {"type": "structure", "members": {"name": {"shape": "string", "sdkName": "Name"}, "values": {"shape": "StringList", "sdkName": "Values"}}},
   "GetTaskProtectionRequest": {"type": "structure", "members": {"cluster": {"shape": "string", "sdkName": "Cluster"}, "tasks": {"shape": "StringList", "sdkName": "Tasks"}}},
   "HealthCheck": {"type": "structure", "members": {"command": {"shape": "StringList", "sdkName": "Command"}, "interval": {"shape": "integer", "sdkName": "Interval"}, "timeout": {"shape": "integer", "sdkName": "Timeout"}, "retries": {"shape": "integer", "sdkName": "Retries"}, "startPeriod": {"shape": "integer", "sdkName": "StartPeriod"}}},
-  "HookDetails": {"type": "structure", "members": {}},
+  "HookDetails": {"type": "structure", "members": {}, "document": true},
   "HostEntry": {"type": "structure", "members": {"hostname": {"shape": "string", "sdkName": "Hostname"}, "ipAddress": {"shape": "string", "sdkName": "IpAddress"}}},
   "HostEntryList": {"type": "list", "member": "HostEntry"},
   "HostSharedAlbConfiguration": {"type": "structure", "members": {"networkConfiguration": {"shape": "GatewayElbNetworkConfiguration", "sdkName": "NetworkConfiguration"}, "scheme": {"shape": "string", "sdkName": "Scheme"}, "webACLArn": {"shape": "string", "sdkName": "WebACLArn"}, "accessLogs": {"shape": "GatewayElbAccessLogConfiguration", "sdkName": "AccessLogs"}, "port": {"shape": "integer", "sdkName": "Port"}, "protocol": {"shape": "string", "sdkName": "Protocol"}, "maxAlbCount": {"shape": "integer", "sdkName": "MaxAlbCount"}, "httpDesync": {"shape": "string", "sdkName": "HttpDesync"}, "testTrafficRules": {"shape": "GatewayAlbTestTrafficRules", "sdkName": "TestTrafficRules"}}},

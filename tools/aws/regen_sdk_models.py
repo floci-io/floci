@@ -16,7 +16,9 @@ service (`regen_eventbridgev2_universal_targets.py` gives the rule). An operatio
 with the first letter lowered, and a line holds one operation or one shape, so a botocore bump shows as the lines of the
 operations and shapes that changed. A member that is a plain scalar names its type in place of a shape. A structure
 member carries as `sdkName` the name the AWS SDK for Java gives it, which is how a universal target's Input names it,
-where that is not the model's name, and as `sdkAliases` the other names AWS takes for it.
+where that is not the model's name, and as `sdkAliases` the other names AWS takes for it. An operation carries as
+`sdkName` the name its request class is made of in the same case. A member the SDK streams is marked `streaming`, and a
+structure that holds any JSON value `document`.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0, https://github.com/boto/botocore), the
 latest API version of each. They are located, in order, at `--botocore-data`, the `local/aws/botocore` checkout, then the
@@ -34,7 +36,8 @@ import sys
 from pathlib import Path
 
 import vendored_sources
-from regen_eventbridgev2_universal_targets import action_name, load_models, member_name, service_name
+from regen_eventbridgev2_universal_targets import (action_name, load_models, member_name, sdk_name, service_name,
+                                                   streamed)
 from regen_partitions import resolve_botocore_data
 from request_shapes import reached, referred
 from served_namespaces import CATALOG, credential_scopes, rpc_v2_services
@@ -102,6 +105,8 @@ def reduce(model: dict) -> dict:
             entry.update({trait: spec[trait] for trait in REST_MEMBER if trait in spec})
         if query and wire_name(key, spec) != key:
             entry["locationName"] = wire_name(key, spec)
+        if streamed(model, spec):
+            entry["streaming"] = True
         name = member_name(model, owner, key)
         if name != key:
             entry["sdkName"] = name
@@ -120,6 +125,8 @@ def reduce(model: dict) -> dict:
             kept["members"] = {key: named(name, key, spec) for key, spec in shape.get("members", {}).items()}
             if rest and "payload" in shape:
                 kept["payload"] = shape["payload"]
+            if shape.get("document"):
+                kept["document"] = True
         elif shape["type"] == "list":
             kept["member"] = ref(shape["member"]["shape"])
             if protocol in ("query", "rest-xml") and "locationName" in traits(shape["member"]):
@@ -151,6 +158,8 @@ def reduce(model: dict) -> dict:
                 call.update(namespace(operation["input"]))
                 if "locationName" in operation["input"]:
                     call["locationName"] = operation["input"]["locationName"]
+        if sdk_name(name) != name:
+            call["sdkName"] = sdk_name(name)
         operations[action_name(name)] = call
     inputs = [operation["input"] for operation in operations.values() if "input" in operation]
     kept = {name: entry(name)
