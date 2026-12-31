@@ -9,6 +9,8 @@ import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -82,15 +84,34 @@ class RedshiftDataSqlParametersTest {
         }
     }
 
-    @Test
-    void parseParametersReadsNameValueObjectsAndRejectsDuplicates() {
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "zzz   | Parameters list doesn't contain all parameters. Missing parameters: [i]",
+            "i,x   | Parameters list contains unused parameters. Unused parameters: [x]",
+            "i,i   | Found duplicate named parameter \"i\"",
+            "i,x,y | Parameters list contains unused parameters. Unused parameters: [x, y]"
+    })
+    void namesThatDoNotMatchTheSqlAreRefusedWithAwsMessages(String names, String message) {
         ObjectNode request = om.createObjectNode();
-        ArrayNode params = request.putArray("Parameters");
-        params.addObject().put("name", "id").put("value", "1");
-        params.addObject().put("name", "id").put("value", "2");
+        ArrayNode parameters = request.putArray("Parameters");
+        for (String name : names.split(",")) {
+            parameters.addObject().put("name", name).put("value", "1");
+        }
+
         AwsException e = assertThrows(AwsException.class,
-                () -> RedshiftDataSqlParameters.parseParameters(request, "Parameters"));
+                () -> RedshiftDataSqlParameters.parseParameters(request, List.of("select id from t where id = :i")));
+
         assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    @Test
+    void aStructColumnNeedsNoParameters() {
+        String table = "CREATE EXTERNAL TABLE spectrum.customers (name struct<given:varchar(20), family:varchar(20)>) "
+                + "STORED AS PARQUET LOCATION 's3://bucket/customers/'";
+
+        assertEquals(Map.of(), RedshiftDataSqlParameters.parseParameters(om.createObjectNode(), List.of(table)));
     }
 
     @Test

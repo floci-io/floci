@@ -427,10 +427,14 @@ class RedshiftDataServiceTest {
             "[{\"name\":\"id\",\"value\":\"\"}]", "[{\"name\":\"bad-name\",\"value\":\"42\"}]",
             "[{\"name\":\"id\",\"value\":\"1\"},{\"name\":\"id\",\"value\":\"2\"}]"
     })
-    void invalidBatchParameterObjectsAreRejectedBeforeExecution(String json) throws Exception {
-        ObjectNode request = batchReq("SELECT 1", "SELECT :id");
-        request.set("Parameters", om.readTree(json));
-        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(request, REGION));
+    void invalidParameterObjectsAreRejectedBeforeExecution(String json) throws Exception {
+        ObjectNode batch = batchReq("SELECT 1", "SELECT :id");
+        batch.set("Parameters", om.readTree(json));
+        ObjectNode single = req("SELECT :id");
+        single.set("Parameters", om.readTree(json));
+        AwsException error = assertThrows(AwsException.class, () -> service.batchExecuteStatement(batch, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        error = assertThrows(AwsException.class, () -> service.executeStatement(single, REGION));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
     }
@@ -441,6 +445,25 @@ class RedshiftDataServiceTest {
                 () -> service.batchExecuteStatement(batchReq("SELECT 1", "SELECT :missing"), REGION));
         assertEquals("ValidationException", error.getErrorCode());
         verifyNoInteractions(factory);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SELECT :id, :missing", "SELECT 1"})
+    void executeStatementRefusesMismatchedParametersWithoutStoringAStatement(String sql) {
+        ObjectNode request = req(sql);
+        request.putArray("Parameters").addObject().put("name", "id").put("value", "42");
+        AwsException error = assertThrows(AwsException.class, () -> service.executeStatement(request, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        verifyNoInteractions(factory);
+        assertTrue(service.listStatements(om.createObjectNode()).path("Statements").isEmpty());
+    }
+
+    @Test
+    void executeStatementRefusesANamedPlaceholderWithoutParameters() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.executeStatement(req("SELECT :missing AS x"), REGION));
+        assertEquals("Parameters list doesn't contain all parameters. Missing parameters: [missing]",
+                error.getMessage());
     }
 
     @Test
