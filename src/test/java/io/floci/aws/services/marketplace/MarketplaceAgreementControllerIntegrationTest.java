@@ -115,8 +115,10 @@ class MarketplaceAgreementControllerIntegrationTest {
             rpc(action, "{\"agreementRequestId\":\"bad\"}")
                     .statusCode(400).body("__type", containsString("ValidationException"));
         }
-        rpc("DescribeAgreement", "{\"agreementId\":\"agr-unknown\"}")
-                .statusCode(400).body("__type", containsString("ResourceNotFoundException"));
+        for (String action : new String[] {"DescribeAgreement", "GetAgreementContacts"}) {
+            rpc(action, "{\"agreementId\":\"agr-unknown\"}")
+                    .statusCode(404).body("__type", containsString("ResourceNotFoundException"));
+        }
     }
 
     @Test

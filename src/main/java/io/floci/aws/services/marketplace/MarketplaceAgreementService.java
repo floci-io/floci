@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -227,9 +228,7 @@ public class MarketplaceAgreementService implements Resettable {
         if (!id.matches("ar-[A-Za-z0-9]{1,61}")) {
             throw validation("agreementRequestId is invalid.");
         }
-        JsonNode record = agreementRequests.get(id).orElseThrow(() ->
-                new AwsException("ResourceNotFoundException", "Agreement request " + id + " does not exist.", 404));
-        return storedObject(record, "Agreement request");
+        return object(agreementRequests, id, "Agreement request");
     }
 
     private static String requestStatus(JsonNode record) {
@@ -266,7 +265,22 @@ public class MarketplaceAgreementService implements Resettable {
         ObjectNode record = requireAgreementRequest(request);
         JsonNode terms = record.has("terms") ? record.get("terms")
                 : AgreementRequestTerms.resolve(mapper, record.path("requestedTerms"), new Offers().find(record));
-        return pageWithLimit("terms", nodes(terms), request, requestPageSize(request, 10, 50));
+        ObjectNode page = pageWithLimit("terms", nodes(terms), request, requestPageSize(request, 10, 50));
+        // Convert on the response copy so previously stored Catalog dates work too.
+        for (JsonNode term : page.path("terms")) {
+            for (JsonNode charge : term.at("/paymentScheduleTerm/schedule")) {
+                if (!(charge instanceof ObjectNode item) || !item.path("chargeDate").isString()) {
+                    continue;
+                }
+                try {
+                    Instant date = Instant.parse(item.get("chargeDate").stringValue());
+                    item.put("chargeDate", EpochSeconds.fromInstant(date));
+                } catch (DateTimeParseException | ArithmeticException ignored) {
+                    // Preserve unrecognized or out-of-range Catalog values.
+                }
+            }
+        }
+        return page;
     }
 
     private static int requestPageSize(JsonNode request, int minimum, int defaultSize) {
@@ -908,10 +922,7 @@ public class MarketplaceAgreementService implements Resettable {
         if (id == null || id.isBlank()) {
             throw validation(kind + " identifier is required.");
         }
-        return storedObject(store.get(id).orElseThrow(() -> notFound(kind, id)), kind);
-    }
-
-    private static ObjectNode storedObject(JsonNode node, String kind) {
+        JsonNode node = store.get(id).orElseThrow(() -> notFound(kind, id));
         if (!node.isObject()) {
             throw new AwsException("InternalServerException", "Stored " + kind + " is invalid.", 500);
         }
@@ -995,7 +1006,7 @@ public class MarketplaceAgreementService implements Resettable {
     }
 
     private static AwsException notFound(String kind, String id) {
-        return new AwsException("ResourceNotFoundException", kind + " " + id + " does not exist.", 400);
+        return new AwsException("ResourceNotFoundException", kind + " " + id + " does not exist.", 404);
     }
 
     @Override

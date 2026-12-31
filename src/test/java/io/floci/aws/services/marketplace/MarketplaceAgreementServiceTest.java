@@ -214,6 +214,23 @@ class MarketplaceAgreementServiceTest {
     }
 
     @Test
+    void paymentScheduleReturnsChargeDatesAsEpochSeconds() {
+        catalog.put("offer-1", mapper.readTree("""
+                {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
+                 "AgreementProposalId":"ap-1","Terms":[{"Type":"PaymentScheduleTerm","Id":"schedule",
+                 "Schedule":[{"ChargeDate":"2020-12-01T00:00:00.000Z","ChargeAmount":"100.00"},
+                             {"ChargeDate":1609459200,"ChargeAmount":"50.00"}]}]}}
+                """));
+        JsonNode created = call("CreateAgreementRequest", mapper.readTree("""
+                {"intent":"NEW","agreementProposalIdentifier":"ap-1","requestedTerms":[{"id":"schedule"}]}
+                """));
+        JsonNode schedule = call("GetAgreementRequestTerms", created).at("/terms/0/paymentScheduleTerm/schedule");
+        assertEquals(1606780800d, schedule.at("/0/chargeDate").doubleValue());
+        assertEquals("100.00", schedule.at("/0/chargeAmount").asString());
+        assertEquals(1609459200, schedule.at("/1/chargeDate").intValue());
+    }
+
+    @Test
     void catalogTermsUseAgreementFieldNamesAndPrices() {
         catalog.put("offer-1", mapper.readTree("""
                 {"EntityType":"Offer@1.0","EntityId":"offer-1","DetailsDocument":{
