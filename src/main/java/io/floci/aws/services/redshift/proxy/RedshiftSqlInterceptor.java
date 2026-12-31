@@ -187,8 +187,8 @@ public final class RedshiftSqlInterceptor {
         s = ENCODE_PATTERN.matcher(s).replaceAll("");
         if (!TABLE_FROM_QUERY_PATTERN.matcher(s).find()) {
             s = VARBYTE_TYPE_PATTERN.matcher(s).replaceAll("$1varbyte");
-            s = rewriteIdentityColumns(s);
         }
+        s = rewriteIdentityColumns(s);
         s = DOUBLE_COMMA_PATTERN.matcher(s).replaceAll(",");
         s = COMMA_CLOSE_PAREN_PATTERN.matcher(s).replaceAll(")");
         return s;
@@ -199,11 +199,11 @@ public final class RedshiftSqlInterceptor {
      * column attributes inside a {@code CREATE TABLE} column list into PostgreSQL identity clauses.
      */
     private static String rewriteIdentityColumns(String maskedDdl) {
-        if (!maskedDdl.toLowerCase(Locale.ROOT).contains("identity")) {
+        if (!RedshiftDateSqlRewriter.containsIgnoreCase(maskedDdl, "identity")) {
             return maskedDdl;
         }
         List<Token> tokens = RedshiftAuditSql.tokens(maskedDdl);
-        if (tokens.isEmpty() || !tokens.getFirst().keyword("CREATE")) {
+        if (tokens.isEmpty() || !tokens.getFirst().keyword("CREATE") || isTableFromQuery(tokens)) {
             return maskedDdl;
         }
         List<RedshiftDateSqlRewriter.Replacement> replacements = new ArrayList<>();
@@ -217,7 +217,7 @@ public final class RedshiftSqlInterceptor {
             if (tok.kind() == Kind.INVALID) {
                 break;
             }
-            if (isSymbol(tok, "(")) {
+            if (RedshiftDateSqlRewriter.isSymbol(tok, "(")) {
                 depth++;
                 if (depth == 1 && !enteredColumnList) {
                     enteredColumnList = true;
@@ -226,7 +226,7 @@ public final class RedshiftSqlInterceptor {
                 }
                 continue;
             }
-            if (isSymbol(tok, ")")) {
+            if (RedshiftDateSqlRewriter.isSymbol(tok, ")")) {
                 if (depth > 0) {
                     depth--;
                     if (depth == 0 && enteredColumnList) {
@@ -238,7 +238,7 @@ public final class RedshiftSqlInterceptor {
             if (depth != 1) {
                 continue;
             }
-            if (isSymbol(tok, ",")) {
+            if (RedshiftDateSqlRewriter.isSymbol(tok, ",")) {
                 columnStart = i + 1;
                 sawDefaultInColumn = false;
                 continue;
@@ -283,8 +283,35 @@ public final class RedshiftSqlInterceptor {
     private record ParsedIdentityArgs(long seed, long step, int closeParenIndex) {
     }
 
-    private static boolean isSymbol(Token tok, String symbol) {
-        return tok != null && tok.kind() == Kind.SYMBOL && symbol.equals(tok.text());
+    private static boolean isTableFromQuery(List<Token> tokens) {
+        int depth = 0;
+        for (int i = 0; i < tokens.size(); i++) {
+            Token tok = tokens.get(i);
+            if (tok.kind() == Kind.INVALID) {
+                return true;
+            }
+            if (RedshiftDateSqlRewriter.isSymbol(tok, "(")) {
+                depth++;
+                continue;
+            }
+            if (RedshiftDateSqlRewriter.isSymbol(tok, ")")) {
+                if (depth > 0) {
+                    depth--;
+                }
+                continue;
+            }
+            if (depth == 0 && tok.keyword("AS")) {
+                int next = i + 1;
+                while (next < tokens.size() && RedshiftDateSqlRewriter.isSymbol(tokens.get(next), "(")) {
+                    next++;
+                }
+                if (next < tokens.size()
+                        && (tokens.get(next).keyword("SELECT") || tokens.get(next).keyword("WITH"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isPrecededByKeyword(List<Token> tokens, int index, String keyword) {
@@ -310,14 +337,14 @@ public final class RedshiftSqlInterceptor {
             return true;
         }
         Token prev = tokens.get(index - 1);
-        return isSymbol(prev, ".")
+        return RedshiftDateSqlRewriter.isSymbol(prev, ".")
                 || prev.keyword("CONSTRAINT")
                 || prev.keyword("REFERENCES")
                 || prev.keyword("DEFAULT");
     }
 
     private static ParsedIdentityArgs parseIdentityArgs(List<Token> tokens, int openParenIndex) {
-        if (openParenIndex >= tokens.size() || !isSymbol(tokens.get(openParenIndex), "(")) {
+        if (openParenIndex >= tokens.size() || !RedshiftDateSqlRewriter.isSymbol(tokens.get(openParenIndex), "(")) {
             return null;
         }
         int cursor = openParenIndex + 1;
@@ -326,7 +353,7 @@ public final class RedshiftSqlInterceptor {
             return null;
         }
         cursor = seed.nextIndex();
-        if (cursor >= tokens.size() || !isSymbol(tokens.get(cursor), ",")) {
+        if (cursor >= tokens.size() || !RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), ",")) {
             return null;
         }
         ParsedSignedLong step = parseSignedLong(tokens, cursor + 1);
@@ -334,7 +361,7 @@ public final class RedshiftSqlInterceptor {
             return null;
         }
         cursor = step.nextIndex();
-        if (cursor >= tokens.size() || !isSymbol(tokens.get(cursor), ")")) {
+        if (cursor >= tokens.size() || !RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), ")")) {
             return null;
         }
         return new ParsedIdentityArgs(seed.value(), step.value(), cursor);
@@ -349,7 +376,8 @@ public final class RedshiftSqlInterceptor {
         }
         String sign = "";
         int cursor = index;
-        if (isSymbol(tokens.get(cursor), "-") || isSymbol(tokens.get(cursor), "+")) {
+        if (RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), "-")
+                || RedshiftDateSqlRewriter.isSymbol(tokens.get(cursor), "+")) {
             sign = tokens.get(cursor).text();
             cursor++;
         }
