@@ -790,6 +790,81 @@ class SageMakerServiceTest {
         return endpoint;
     }
 
+    @Test
+    void describeAndListTrainingJobIncludeHyperParametersRoleLastModifiedAndTransitions() throws Exception {
+        InMemoryStorage<String, TrainingJobResource> jobs = new InMemoryStorage<>();
+        SageMakerService service = service(jobs);
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"job-meta",
+                 "RoleArn":"arn:aws:iam::000000000000:role/sm-train",
+                 "HyperParameters":{"epochs":"3","lr":"0.01"},
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        JsonNode initial = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-meta\"}"), "us-east-1");
+        assertEquals("arn:aws:iam::000000000000:role/sm-train", initial.path("RoleArn").asString());
+        assertEquals("3", initial.path("HyperParameters").path("epochs").asString());
+        assertEquals("0.01", initial.path("HyperParameters").path("lr").asString());
+        assertTrue(initial.path("LastModifiedTime").asDouble() >= initial.path("CreationTime").asDouble());
+        assertEquals(1, initial.path("SecondaryStatusTransitions").size());
+        assertEquals("Starting", initial.path("SecondaryStatusTransitions").get(0).path("Status").asString());
+        assertTrue(initial.path("SecondaryStatusTransitions").get(0).has("StartTime"));
+        assertFalse(initial.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+
+        TrainingJobResource stored = jobs.scan(k -> true).get(0);
+        long t1 = stored.creationTime + 2_000L;
+        long t2 = stored.creationTime + 5_000L;
+        stored.recordSecondaryStatus("Training", t1, null);
+        stored.trainingJobStatus = "Completed";
+        stored.trainingEndTime = t2;
+        stored.recordSecondaryStatus("Completed", t2, null);
+        service.updateTrainingJob(stored);
+
+        JsonNode finished = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-meta\"}"), "us-east-1");
+        assertEquals(3, finished.path("SecondaryStatusTransitions").size());
+        assertEquals("Starting", finished.path("SecondaryStatusTransitions").get(0).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(0).has("EndTime"));
+        assertEquals("Training", finished.path("SecondaryStatusTransitions").get(1).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(1).has("EndTime"));
+        assertEquals("Completed", finished.path("SecondaryStatusTransitions").get(2).path("Status").asString());
+        assertTrue(finished.path("SecondaryStatusTransitions").get(2).has("EndTime"));
+        assertTrue(finished.path("LastModifiedTime").asDouble() >= finished.path("TrainingEndTime").asDouble());
+
+        JsonNode listOut = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1");
+        JsonNode summary = listOut.path("TrainingJobSummaries").get(0);
+        assertTrue(summary.has("TrainingEndTime"));
+        assertTrue(summary.has("LastModifiedTime"));
+        assertEquals(finished.path("TrainingEndTime").asDouble(), summary.path("TrainingEndTime").asDouble());
+        assertEquals(finished.path("LastModifiedTime").asDouble(), summary.path("LastModifiedTime").asDouble());
+    }
+
+    @Test
+    void stopTrainingJobUpdatesTransitionsAndSummaryTimestamps() throws Exception {
+        SageMakerService service = service();
+        service.createTrainingJob(mapper.readTree("""
+                {"TrainingJobName":"job-stop",
+                 "RoleArn":"arn:aws:iam::000000000000:role/sm-stop",
+                 "AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
+                 "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"}}
+                """), "us-east-1");
+
+        service.stopTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
+
+        JsonNode described = service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"job-stop\"}"), "us-east-1");
+        assertEquals("Stopped", described.path("TrainingJobStatus").asString());
+        assertEquals(2, described.path("SecondaryStatusTransitions").size());
+        assertEquals("Stopped", described.path("SecondaryStatusTransitions").get(1).path("Status").asString());
+        assertTrue(described.has("TrainingEndTime"));
+        assertTrue(described.has("LastModifiedTime"));
+
+        JsonNode summary = service.listTrainingJobs(mapper.readTree("{}"), "us-east-1")
+                .path("TrainingJobSummaries").get(0);
+        assertEquals("Stopped", summary.path("TrainingJobStatus").asString());
+        assertTrue(summary.has("TrainingEndTime"));
+        assertTrue(summary.has("LastModifiedTime"));
+    }
+
     private static TrainingJobResource trainingJob(String status) {
         TrainingJobResource job = new TrainingJobResource();
         job.trainingJobName = "demo-job";
