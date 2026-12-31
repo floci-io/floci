@@ -4,10 +4,13 @@ import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.MutableClock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
+import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.ListMessageMoveTasksResultEntry;
@@ -21,8 +24,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -118,6 +123,19 @@ class SqsListMessageMoveTasksIntegrationTest {
         assertEquals(all.getFirst().startedTimestamp(), latest.getLong(QUERY_ENTRY + ".StartedTimestamp"));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 11})
+    void maxResultsOutsideOneToTenIsRefused(int maxResults) {
+        String message = "Value for parameter MaxResults is invalid. Reason: You must enter a number that's between 1 "
+                + "and 10.";
+
+        assertAwsError("InvalidParameterValue", 400, message, () -> listed(maxResults));
+
+        listOverQuery(maxResults).statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("InvalidParameterValue"))
+                .body("ErrorResponse.Error.Message", equalTo(message));
+    }
+
     /** Moves 100 messages at one per second, so the task is still running when a slow test run lists it. */
     private String startTaskThatKeepsRunning() {
         List<SendMessageBatchRequestEntry> batch = IntStream.range(0, 10)
@@ -144,11 +162,15 @@ class SqsListMessageMoveTasksIntegrationTest {
     }
 
     private XmlPath listedOverQuery(Integer maxResults) {
+        return listOverQuery(maxResults).statusCode(200).extract().xmlPath();
+    }
+
+    private ValidatableResponse listOverQuery(Integer maxResults) {
         Map<String, String> params = maxResults == null
                 ? Map.of("Action", "ListMessageMoveTasks", "SourceArn", deadLetterArn)
                 : Map.of("Action", "ListMessageMoveTasks", "SourceArn", deadLetterArn,
                         "MaxResults", maxResults.toString());
-        return given().formParams(params).when().post("/").then().statusCode(200).extract().xmlPath();
+        return given().formParams(params).when().post("/").then();
     }
 
     private String createQueue(String role, Map<QueueAttributeName, String> attributes) {

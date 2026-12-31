@@ -538,12 +538,10 @@ public class SqsQueryHandler {
 
     private Response handleListMessageMoveTasks(MultivaluedMap<String, String> params, String region) {
         String sourceArn = getParam(params, "SourceArn");
-        int maxResults = getIntParam(params, "MaxResults", SqsService.DEFAULT_LIST_MOVE_TASKS_RESULTS);
-        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, region);
+        Integer maxResults = getOptionalIntParam(params, "MaxResults");
+        List<SqsService.MoveTask> tasks = sqsService.listMessageMoveTasks(sourceArn, maxResults, region);
         XmlBuilder xml = new XmlBuilder();
-        int count = 0;
         for (SqsService.MoveTask t : tasks) {
-            if (count++ >= maxResults) break;
             xml.start("ListMessageMoveTasksResultEntry");
             if (t.listedTaskHandle() != null) {
                 xml.elem("TaskHandle", t.listedTaskHandle());
