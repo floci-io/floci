@@ -396,4 +396,21 @@ class RdsDefaultDbParameterGroupIntegrationTest {
             }
         }
     }
+
+    @Test
+    void clusterResetRefusesResetAllTogetherWithNames() {
+        try (RdsClient client = rdsClient("us-east-1", "111111111111")) {
+            client.createDBClusterParameterGroup(r -> r.dbClusterParameterGroupName("reset-scope-cpg")
+                    .dbParameterGroupFamily("aurora-mysql8.0").description("d"));
+            try {
+                assertEquals("InvalidParameterCombination", assertThrows(RdsException.class, () ->
+                        client.resetDBClusterParameterGroup(r -> r.dbClusterParameterGroupName("reset-scope-cpg")
+                                .resetAllParameters(true)
+                                .parameters(p -> p.parameterName("max_connections").applyMethod("immediate"))))
+                        .awsErrorDetails().errorCode());
+            } finally {
+                client.deleteDBClusterParameterGroup(r -> r.dbClusterParameterGroupName("reset-scope-cpg"));
+            }
+        }
+    }
 }

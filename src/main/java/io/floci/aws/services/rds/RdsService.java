@@ -4877,7 +4877,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             instance.setParameterGroupName(dbParameterGroupName);
         } else if (!isBlank(resolvedScaling.engineVersion())
                 && isDefaultParameterGroupName(instance.getParameterGroupName())) {
-            // an instance on a default group follows it to the default of the version it moves to
+            // an instance on a default group follows it to the default of the version the request names
             instance.setParameterGroupName(null);
         }
         if (optionGroupName != null && !optionGroupName.isBlank()) {
@@ -10037,6 +10037,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "The default DB cluster parameter group cannot be modified.", 400);
         }
         DbClusterParameterGroup group = getDbClusterParameterGroup(name, effectiveRegion);
+        requireResetScope(resetAllParameters, parameterNames);
         resetParameters(group.getParameters(), resetAllParameters, parameterNames);
         resetParameters(group.getApplyMethods(), resetAllParameters, parameterNames);
         putClusterParameterGroupForRegion(name, effectiveRegion, group);
