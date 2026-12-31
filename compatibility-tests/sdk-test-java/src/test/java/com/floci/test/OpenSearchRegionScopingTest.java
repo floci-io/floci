@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.opensearch.model.ResourceAlreadyExistsExc
 import software.amazon.awssdk.services.opensearch.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.opensearch.model.UpdateDomainConfigRequest;
 
+import java.time.Duration;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,7 +30,7 @@ class OpenSearchRegionScopingTest {
 
     @Test
     @DisplayName("A domain is invisible outside its region and the same name coexists in two regions")
-    void domainIsScopedToItsRegion() {
+    void domainIsScopedToItsRegion() throws InterruptedException {
         Region other = PeerRegions.require();
         try (OpenSearchClient home = TestFixtures.openSearchClient(); OpenSearchClient away = clientFor(other)) {
             try {
@@ -70,6 +71,8 @@ class OpenSearchRegionScopingTest {
 
                 away.deleteDomain(DeleteDomainRequest.builder().domainName(SHARED_NAME).build());
                 assertThat(isGoneOrDeleting(away, SHARED_NAME)).isTrue();
+                TestFixtures.await(() -> isGone(away, SHARED_NAME), "OpenSearch domain " + SHARED_NAME,
+                        "deleted", Duration.ofMinutes(5).toNanos(), 500);
                 assertThat(home.describeDomain(DescribeDomainRequest.builder().domainName(SHARED_NAME).build())
                         .domainStatus().arn()).isEqualTo(sharedArn);
             } finally {
@@ -104,6 +107,16 @@ class OpenSearchRegionScopingTest {
                     .domainStatus().deleted());
         } catch (ResourceNotFoundException expected) {
             // The deletion already finished.
+            return true;
+        }
+    }
+
+    private static boolean isGone(OpenSearchClient client, String name) {
+        try {
+            client.describeDomain(DescribeDomainRequest.builder().domainName(name).build());
+            return false;
+        } catch (ResourceNotFoundException expected) {
+            // The deletion finished.
             return true;
         }
     }
