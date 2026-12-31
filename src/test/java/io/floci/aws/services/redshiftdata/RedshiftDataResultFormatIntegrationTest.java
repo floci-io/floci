@@ -46,7 +46,8 @@ class RedshiftDataResultFormatIntegrationTest {
 
     @BeforeEach
     void setUp() throws SQLException {
-        RedshiftDataIntegrationFixture.configure(resolver, factory, regions);
+        RedshiftDataIntegrationFixture.configureH2(factory);
+        RedshiftDataIntegrationFixture.configureResolver(resolver, regions);
     }
 
     @AfterEach

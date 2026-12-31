@@ -48,7 +48,8 @@ class RedshiftDataSessionIntegrationTest {
 
     @BeforeEach
     void setup() throws Exception {
-        RedshiftDataIntegrationFixture.configure(resolver, factory, regions);
+        RedshiftDataIntegrationFixture.configureH2(factory);
+        RedshiftDataIntegrationFixture.configureResolver(resolver, regions);
         data = client("test", Region.US_EAST_1);
     }
 

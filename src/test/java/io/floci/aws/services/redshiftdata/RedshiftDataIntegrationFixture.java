@@ -11,6 +11,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.sql.SQLException;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -20,17 +21,23 @@ final class RedshiftDataIntegrationFixture {
     private RedshiftDataIntegrationFixture() {
     }
 
-    static void configure(RedshiftDataResourceResolver resolver, RedshiftDataConnectionFactory factory,
-                          RegionResolver regions) throws SQLException {
+    static void configureH2(RedshiftDataConnectionFactory factory) throws SQLException {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
         when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
-        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
-            JsonNode request = invocation.getArgument(0);
-            String region = invocation.getArgument(1);
+    }
+
+    static void configureResolver(RedshiftDataResourceResolver resolver, RegionResolver regions) {
+        configureResolver(resolver, (request, region) -> {
             boolean serverless = request.has("WorkgroupName");
-            String arn = AwsArnUtils.Arn.of(serverless ? "redshift-serverless" : "redshift", region,
+            return AwsArnUtils.Arn.of(serverless ? "redshift-serverless" : "redshift", region,
                     regions.getAccountId(), serverless ? "workgroup/12345678-1234-1234-1234-123456789012" : "cluster:warehouse").toString();
+        });
+    }
+
+    static void configureResolver(RedshiftDataResourceResolver resolver, BiFunction<JsonNode, String, String> targetArn) {
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
+            String arn = targetArn.apply(invocation.getArgument(0), invocation.getArgument(1));
             return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin", "password");
         });
     }
