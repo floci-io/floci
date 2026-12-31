@@ -1,8 +1,10 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.dynamodb.NativeDynamoDbJsonHandler;
 import io.restassured.response.ValidatableResponse;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
@@ -38,6 +40,18 @@ public final class DynamoDbRequests {
                 .body(body)
                 .when().post("/")
                 .then();
+    }
+
+    /** Gives a request to a handler that runs without a server, and reads the answer as a client would. */
+    public static JsonNode handle(NativeDynamoDbJsonHandler handler, String action, JsonNode request, String region) {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        try {
+            return mapper.readTree(mapper.writeValueAsString(handler.handle(action, request, region).getEntity()));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     public static void awaitCompletedExport(String exportArn) {

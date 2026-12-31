@@ -527,7 +527,10 @@ public class NativeDynamoDbTableService {
             }
             DynamoDbService.requireWholeStrongGroup(current, addRegions, removeRegions,
                     request.consistency().witnessRemove());
-            request.replicaSettings().forEach(replica -> replica.requireToFit(current));
+            request.replicaSettings().forEach(replica -> {
+                replica.requireToFit(current);
+                requireKeyTypeOfTable(replica, current, addRegions.contains(replica.region()));
+            });
         }
 
         // Validated up front, same as the replica check above: updateTable and the mutations that
@@ -620,6 +623,8 @@ public class NativeDynamoDbTableService {
                 table.setSseEnabled(false);
                 table.setSseType(null);
                 table.setKmsMasterKeyArn(null);
+            }
+            if (!isCustomerKey(table.getKmsMasterKeyArn(), table)) {
                 table.getReplicaKmsKeys().clear();
             }
         }
@@ -965,6 +970,24 @@ public class NativeDynamoDbTableService {
                 .flatMap(kms -> kms.findKeyArnOfAccount(kmsMasterKeyId, AwsArnUtils.parse(tableArn).accountId(),
                         region))
                 .orElse(kmsMasterKeyId);
+    }
+
+    /** A new replica without a key gets the AWS managed one, or the AWS owned one of a table without KMS. */
+    private void requireKeyTypeOfTable(DynamoDbReplicaSettings replica, TableDefinition table, boolean added) {
+        String key = replica.kmsMasterKeyId();
+        if (key == null && !added) {
+            return;
+        }
+        boolean customerKey = key != null
+                && isCustomerKey(namedKmsKeyArn(key, table.getTableArn(), replica.region()), table);
+        if (key != null && !table.isSseEnabled() || customerKey != isCustomerKey(table.getKmsMasterKeyArn(), table)) {
+            throw DynamoDbUpdateTableChecks.replicaKeyOfAnotherType();
+        }
+    }
+
+    private boolean isCustomerKey(String keyArn, TableDefinition table) {
+        return keyArn != null && !keyArn.equals(defaultKmsMasterKeyArn(table.getTableArn()))
+                && (kmsService == null || !kmsService.isAwsManagedKey(keyArn));
     }
 
     private void applyReplicaSettings(DynamoDbReplicaSettings settings, TableDefinition table) {

@@ -2436,7 +2436,7 @@ public class NativeDynamoDbJsonHandler {
         }
 
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
-        // An Update of the home Region changes the table itself, and is all that the request may hold.
+        // An Update of the home Region changes the table itself. Updates of other Regions may stand beside it.
         DynamoDbReplicaSettings home = before == null ? null : replicaSettings.stream()
                 .filter(replica -> replica.region().equals(before.getGlobalTableHomeRegion())).findFirst().orElse(null);
         if (home != null) {

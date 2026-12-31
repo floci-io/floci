@@ -182,10 +182,11 @@ final class DynamoDbUpdateTableChecks {
                 + "PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput");
     }
 
-    // AWS documents that the replicas share one type of key, but not this message.
-    static AwsException replicaKeyWithoutKms() {
-        return invalidReplicaUpdate(
-                "KMSMasterKeyId of a replica can only be specified when the table uses KMS encryption.");
+    // The guide words the rule so, but AWS does not document the message:
+    // https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/globaltables-security.html#globaltables-kms
+    static AwsException replicaKeyOfAnotherType() {
+        return invalidReplicaUpdate("All replicas in a global table must be configured with the same type of KMS key "
+                + "(AWS owned key, AWS managed key, or Customer managed key).");
     }
 
     static void requireSeparateGlobalTableChange(JsonNode request, boolean hasWitness) {

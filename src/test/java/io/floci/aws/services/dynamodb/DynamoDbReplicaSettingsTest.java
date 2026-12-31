@@ -3,13 +3,14 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.core.storage.InMemoryStorage;
-import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static io.floci.aws.testing.DynamoDbRequests.handle;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -25,7 +26,7 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void describeTableShowsTheSettingsOfAReplica() {
         createProvisionedTable();
-        encryptWithKms();
+        encryptWithCustomerKey();
         updateReplica("Create", "us-east-1", """
                 "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/mine",
                 "ProvisionedThroughputOverride":{"ReadCapacityUnits":7},
@@ -101,15 +102,40 @@ class DynamoDbReplicaSettingsTest {
                 {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE","ReplicaTableClassSummary":{"TableClass":"STANDARD"}}""");
     }
 
-    @Test
-    void aTableWithoutKmsDropsTheKeyOfAReplica() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Enabled\":false}", "{\"Enabled\":true}"})
+    void aTableWithoutACustomerKeyDropsTheKeyOfAReplica(String withoutCustomerKey) {
         createProvisionedTable();
-        encryptWithKms();
+        encryptWithCustomerKey();
         updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/mine\"");
-        updateTable("\"SSESpecification\":{\"Enabled\":false}");
+        updateTable("\"SSESpecification\":" + withoutCustomerKey);
 
         assertReplicas("""
                 {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE"}""");
+    }
+
+    @Test
+    void aReplicaWithAnotherTypeOfKeyIsNotAdded() {
+        String message = "All replicas in a global table must be configured with the same type of KMS key "
+                + "(AWS owned key, AWS managed key, or Customer managed key).";
+        createProvisionedTable();
+        assertAddsNoReplica("\"KMSMasterKeyId\":\"alias/mine\"", message);
+        updateTable("\"SSESpecification\":{\"Enabled\":true}");
+        assertAddsNoReplica("\"KMSMasterKeyId\":\"alias/mine\"", message);
+        encryptWithCustomerKey();
+        assertAddsNoReplica("\"TableClassOverride\":\"STANDARD\"", message);
+    }
+
+    @Test
+    void anUpdateWithoutAKeyKeepsTheCustomerKeyOfAReplica() {
+        createProvisionedTable();
+        encryptWithCustomerKey();
+        updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/mine\"");
+        updateReplica("Update", "us-east-1", "\"TableClassOverride\":\"STANDARD\"");
+
+        assertReplicas("""
+                {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE","KMSMasterKeyId":"alias/mine",
+                 "ReplicaTableClassSummary":{"TableClass":"STANDARD"}}""");
     }
 
     @Test
@@ -125,7 +151,7 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void anUpdateOfTheHomeRegionLeavesTheOtherReplicas() {
         createProvisionedTable();
-        encryptWithKms();
+        encryptWithCustomerKey();
         updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/mine\"");
         updateReplica("Update", "eu-west-1", """
                 "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/home",
@@ -182,17 +208,17 @@ class DynamoDbReplicaSettingsTest {
     @Test
     void aReplicaAddedAgainStartsWithoutSettings() {
         createProvisionedTable();
-        encryptWithKms();
+        encryptWithCustomerKey();
         updateReplica("Create", "us-east-1", """
                 "TableClassOverride":"STANDARD_INFREQUENT_ACCESS","KMSMasterKeyId":"alias/mine",
                 "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":8}}]""");
         updateReplica("Create", "us-west-2", "\"KMSMasterKeyId\":\"alias/other\"");
         updateTable("\"ReplicaUpdates\":[{\"Delete\":{\"RegionName\":\"us-east-1\"}}]");
-        updateTable("\"ReplicaUpdates\":[{\"Create\":{\"RegionName\":\"us-east-1\"}}]");
+        updateReplica("Create", "us-east-1", "\"KMSMasterKeyId\":\"alias/again\"");
 
         assertReplicas("""
                 {"RegionName":"us-west-2","ReplicaStatus":"ACTIVE","KMSMasterKeyId":"alias/other"},
-                {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE"}""");
+                {"RegionName":"us-east-1","ReplicaStatus":"ACTIVE","KMSMasterKeyId":"alias/again"}""");
     }
 
     @ParameterizedTest
@@ -200,7 +226,6 @@ class DynamoDbReplicaSettingsTest {
             "OnDemandThroughputOverride":{"MaxReadRequestUnits":1},"GlobalSecondaryIndexes":[{"IndexName":"other","OnDemandThroughputOverride":{"MaxReadRequestUnits":1}}] | Requested resource not found: Index other for table Tbl
             "ProvisionedThroughputOverride":{"ReadCapacityUnits":1} | One or more parameter values were invalid: Neither ReadCapacityUnits nor WriteCapacityUnits can be specified when BillingMode is PAY_PER_REQUEST
             "GlobalSecondaryIndexes":[{"IndexName":"byA","ProvisionedThroughputOverride":{"ReadCapacityUnits":1}}] | One or more parameter values were invalid: The only Updates for index: byA when TableThroughputMode is PAY_PER_REQUEST can be to OnDemandThroughput, WarmThroughput
-            "KMSMasterKeyId":"alias/mine" | KMSMasterKeyId of a replica can only be specified when the table uses KMS encryption.
             """)
     void aSettingAnOnDemandTableCannotHaveAddsNoReplica(String settings, String message) {
         createOnDemandTable();
@@ -227,8 +252,8 @@ class DynamoDbReplicaSettingsTest {
         assertEquals(false, describedTable().has("Replicas"));
     }
 
-    private void encryptWithKms() {
-        updateTable("\"SSESpecification\":{\"Enabled\":true}");
+    private void encryptWithCustomerKey() {
+        updateTable("\"SSESpecification\":{\"Enabled\":true,\"KMSMasterKeyId\":\"alias/table\"}");
     }
 
     private void createProvisionedTable() {
@@ -266,13 +291,6 @@ class DynamoDbReplicaSettingsTest {
 
     private JsonNode call(String action, String members) {
         String body = "{\"TableName\":\"Tbl\"" + (members == null ? "" : "," + members) + "}";
-        try {
-            Response response = handler.handle(action, mapper.readTree(body), "eu-west-1");
-            return mapper.readTree(response.getEntity().toString());
-        } catch (AwsException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+        return handle(handler, action, mapper.readTree(body), "eu-west-1");
     }
 }

@@ -100,9 +100,6 @@ record DynamoDbReplicaSettings(String region, String tableClass, String kmsMaste
             }
             DynamoDbCapacityQuotas.requireWithinIndexQuota(indexName, index.limits().provisioned(), null, region);
         }
-        if (kmsMasterKeyId != null && !table.isSseEnabled()) {
-            throw DynamoDbUpdateTableChecks.replicaKeyWithoutKms();
-        }
     }
 
     /** The values that {@code table} has now for what these settings change. */
