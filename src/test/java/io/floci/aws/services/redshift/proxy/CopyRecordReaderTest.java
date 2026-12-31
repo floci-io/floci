@@ -34,6 +34,38 @@ class CopyRecordReaderTest {
         assertNull(next(reader));
     }
 
+    @Test
+    void tolerantJsonKeepsNestedValuesAndSkipsOnlyWhitespaceBetweenRecords() throws IOException {
+        String nested = "{\r\n\"id\":1,\n\"nested\":\n{\"array\":[\n{\"name\":\"a}b\\\"c\"},\n{}\n]}\n}";
+        CopyRecordReader reader = reader(" \n" + nested + "\n  \t\n{\"id\":2}", "FORMAT JSON 'auto'");
+        assertEquals(nested + "\n", next(reader));
+        assertEquals(2, reader.recordLine());
+        assertEquals("{\"id\":2}\n", next(reader));
+        assertEquals(11, reader.recordLine());
+        assertNull(next(reader));
+    }
+
+    @Test
+    void tolerantJsonDoesNotMoveNextRecordIndentationIntoErrorDiagnostic() throws IOException {
+        CopyRecordReader reader = reader("{\n\"name\":\"bad\"\n  {\"name\":\"good\"}\n", "FORMAT JSON 'auto'");
+        assertEquals("{\n\"name\":\"bad\"\n", next(reader));
+        assertEquals(1, reader.recordLine());
+        assertEquals("{\"name\":\"good\"}\n", next(reader));
+        assertEquals(3, reader.recordLine());
+        assertNull(next(reader));
+    }
+
+    @Test
+    void tolerantJsonRetainsMalformedStringThroughClosingObject() throws IOException {
+        String malformed = "{\"name\":\"bad}\n{continuation\"}";
+        CopyRecordReader reader = reader(malformed + "\n{\"name\":\"good\"}\n", "FORMAT JSON 'auto'");
+        assertEquals(malformed + "\n", next(reader));
+        assertEquals(1, reader.recordLine());
+        assertEquals("{\"name\":\"good\"}\n", next(reader));
+        assertEquals(3, reader.recordLine());
+        assertNull(next(reader));
+    }
+
     private static CopyRecordReader reader(String content, String options) {
         CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
                 "COPY events FROM 's3://bucket/data' " + options);

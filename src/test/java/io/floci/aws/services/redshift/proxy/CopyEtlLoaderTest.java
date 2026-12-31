@@ -18,6 +18,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -27,13 +29,120 @@ import static org.mockito.Mockito.*;
 @ResourceLock(ParallelLocks.REDSHIFT_COPY_LIMITS)
 class CopyEtlLoaderTest {
     @Test
-    void bulkLoadingDecodesEscapedDecimalsUsingCatalogScales() throws Exception {
+    void prettyJsonUsesLogicalRecordsWithAndWithoutErrorTolerance() throws Exception {
+        String data = "{\n\"id\":1,\n\"name\":\"first}\"\n}\n{\"id\":2,\"name\":\"second\"}";
+        for (String options : List.of("", " MAXERROR 5", " IGNOREALLERRORS")) {
+            List<CopyLoadError> errors = new ArrayList<>();
+            ByteArrayOutputStream copied = loadJson(options, data, 2, false, errors);
+            assertEquals("1,first}\n2,second\n", copied.toString(StandardCharsets.UTF_8));
+            assertTrue(errors.isEmpty());
+        }
+    }
+
+    @Test
+    void malformedJsonObjectCountsOneErrorAndPreservesFollowingRecord() throws Exception {
+        String data = "{\"id\":1,\"name\":\"first\"}\n"
+                + "{\n\"id\": invalid\n}\n{\"id\":3,\"name\":\"third\"}\n";
+        List<CopyLoadError> errors = new ArrayList<>();
+        ByteArrayOutputStream copied = loadJson(" MAXERROR 2", data, 2, false, errors);
+        assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+        assertEquals(1, errors.size());
+        assertEquals(4, errors.getFirst().lineNumber());
+        errors.clear();
+        loadJson(" MAXERROR 1", data, 0, true, errors);
+        assertEquals(1, errors.size());
+        assertEquals(4, errors.getFirst().lineNumber());
+    }
+
+    @Test
+    void incompleteJsonDoesNotConsumeNextObject() throws Exception {
+        String data = "{\"id\":1,\"name\":\"first\"}\n"
+                + "{\n\"id\":2\n{\"id\":3,\"name\":\"third\"}\n";
+        List<CopyLoadError> errors = new ArrayList<>();
+        ByteArrayOutputStream copied = loadJson(" MAXERROR 2", data, 2, false, errors);
+        assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+        assertEquals(1, errors.size());
+        assertEquals(3, errors.getFirst().lineNumber());
+    }
+
+    @Test
+    void truncatedJsonStringDoesNotConsumeNextObject() throws Exception {
+        for (String newline : List.of("\n", "\r\n")) {
+            String data = "{\"id\":1,\"name\":\"first\"}\n"
+                    + "{\"id\":2,\"name\":\"tru" + newline
+                    + "{\"id\":3,\"name\":\"third\"}\n";
+            for (String options : List.of(" MAXERROR 2", " IGNOREALLERRORS")) {
+                List<CopyLoadError> errors = new ArrayList<>();
+                ByteArrayOutputStream copied = loadJson(options, data, 2, false, errors);
+                assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+                assertEquals(1, errors.size());
+                assertEquals(2, errors.getFirst().lineNumber());
+            }
+        }
+    }
+
+    @Test
+    void truncatedNestedJsonStringDoesNotConsumeNextObject() throws Exception {
+        for (String newline : List.of("\n", "\r\n")) {
+            String data = "{\"id\":1,\"name\":\"first\"}\n"
+                    + "{\"id\":2,\"meta\":{\"k\":\"tru" + newline
+                    + "{\"id\":3,\"name\":\"third\"}\n";
+            for (String options : List.of(" MAXERROR 2", " IGNOREALLERRORS")) {
+                List<CopyLoadError> errors = new ArrayList<>();
+                ByteArrayOutputStream copied = loadJson(options, data, 2, false, errors);
+                assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+                assertEquals(1, errors.size());
+                assertEquals(2, errors.getFirst().lineNumber());
+            }
+        }
+    }
+
+    @Test
+    void literalNewlineInJsonStringCountsAsOneRejectedObject() throws Exception {
+        for (String newline : List.of("\n", "\r\n")) {
+            String data = "{\"id\":1,\"name\":\"first\"}\n"
+                    + "{\"id\":2,\"name\":\"bad}" + newline + "{continuation\"}\n"
+                    + "{\"id\":3,\"name\":\"third\"}\n";
+            List<CopyLoadError> errors = new ArrayList<>();
+            ByteArrayOutputStream copied = loadJson(" MAXERROR 2", data, 2, false, errors);
+            assertEquals("1,first\n3,third\n", copied.toString(StandardCharsets.UTF_8));
+            assertEquals(1, errors.size());
+            assertEquals(3, errors.getFirst().lineNumber());
+        }
+    }
+
+    private static ByteArrayOutputStream loadJson(String options, String data, long expectedCount, boolean failure,
+                                                   List<CopyLoadError> errors) throws Exception {
+        CopyRun result = executeCopy("COPY events(id,name) FROM 's3://bucket/data' FORMAT JSON 'auto'" + options,
+                data.getBytes(StandardCharsets.UTF_8), "application/json",
+                fake -> fake.countRowsWith(rows -> rows.lines().count()), sql -> {
+                    if (sql.startsWith("SELECT a.attname")) {
+                        return List.of(Arrays.asList("id", null, "23", null),
+                                Arrays.asList("name", null, "25", null));
+                    }
+                    return standardCatalog(sql);
+                }, errors, failure);
+        if (!failure) {
+            assertEquals(expectedCount, result.rows());
+        }
+        return result.copied();
+    }
+
+    private record CopyRun(ByteArrayOutputStream copied, long rows, int copyCommands, int rowSavepoints,
+                            S3CopySimulator.S3TransferException error) {
+    }
+
+    private static List<List<String>> standardCatalog(String sql) {
+        return sql.startsWith("SELECT (SELECT oid") ? List.of(List.of("10", "42", "99")) : List.of();
+    }
+
+    private static CopyRun executeCopy(String statement, byte[] data, String contentType,
+                                       Consumer<FakeCopyBackend> configure, Function<String, List<List<String>>> catalog,
+                                       List<CopyLoadError> errors, boolean failure) throws Exception {
         S3Service s3 = mock(S3Service.class);
         when(s3.objectExists("bucket", "data")).thenReturn(true);
-        when(s3.getObject("bucket", "data")).thenReturn(new S3Object("bucket", "data",
-                "12\\.345\n\\0612.345\n12\\056345\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
-                "COPY events FROM 's3://bucket/data'");
+        when(s3.getObject("bucket", "data")).thenReturn(new S3Object("bucket", "data", data, contentType));
+        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(statement);
         ByteArrayOutputStream copied = new ByteArrayOutputStream();
         try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
                 Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
@@ -41,23 +150,43 @@ class CopyEtlLoaderTest {
             server.setSoTimeout(5000);
             client.setTcpNoDelay(true);
             FakeCopyBackend fake = new FakeCopyBackend(server);
-            fake.countRowsWith(rows -> rows.lines().count());
+            configure.accept(fake);
             CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
                 try {
-                    fake.serveUntilSync(copied, sql -> { }, sql -> sql.startsWith("SELECT a.attname")
-                            ? List.of(Arrays.asList("amount", null, "1700", "2")) : List.of());
+                    fake.serveUntilSync(copied, sql -> { }, catalog);
                 } catch (Exception exception) {
                     throw new AssertionError(exception);
                 }
             });
             CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
-            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-            backend.finish(false);
+            if (errors != null) {
+                backend.loadErrorSink(errors::add);
+            }
+            S3CopySimulator.S3TransferException error = null;
+            long rows = 0;
+            if (failure) {
+                error = assertThrows(S3CopySimulator.S3TransferException.class,
+                        () -> CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
+            } else {
+                rows = CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false);
+            }
+            backend.finish(failure);
             backend.synchronize();
             serving.get(5, TimeUnit.SECONDS);
-            assertEquals("12.34\n12.34\n12.34\n", copied.toString(StandardCharsets.UTF_8));
-            assertEquals(1, fake.copyCommands());
+            return new CopyRun(copied, rows, fake.copyCommands(), fake.rowSavepoints(), error);
         }
+    }
+
+    @Test
+    void bulkLoadingDecodesEscapedDecimalsUsingCatalogScales() throws Exception {
+        CopyRun result = executeCopy("COPY events FROM 's3://bucket/data'",
+                "12\\.345\n\\0612.345\n12\\056345\n".getBytes(StandardCharsets.UTF_8), "text/plain",
+                fake -> fake.countRowsWith(rows -> rows.lines().count()),
+                sql -> sql.startsWith("SELECT a.attname")
+                        ? List.of(Arrays.asList("amount", null, "1700", "2")) : List.of(), null, false);
+        assertEquals(3, result.rows());
+        assertEquals("12.34\n12.34\n12.34\n", result.copied().toString(StandardCharsets.UTF_8));
+        assertEquals(1, result.copyCommands());
     }
 
     @Test
@@ -195,38 +324,14 @@ class CopyEtlLoaderTest {
     }
     @Test
     void diagnosticsDoNotTurnAnOrdinaryLoadIntoPerRowBackendCommands() throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        when(s3.objectExists("bucket", "data")).thenReturn(true);
-        when(s3.getObject("bucket", "data")).thenReturn(new S3Object("bucket", "data",
-                "1\n2\n3\n".getBytes(StandardCharsets.UTF_8), "text/plain"));
-        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
-                "COPY events FROM 's3://bucket/data'");
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
-            client.setSoTimeout(5000);
-            server.setSoTimeout(5000);
-            client.setTcpNoDelay(true);
-            FakeCopyBackend fake = new FakeCopyBackend(server);
-            fake.countRowsWith(rows -> rows.lines().count());
-            CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
-                try {
-                    fake.serveUntilSync(new ByteArrayOutputStream(), sql -> { },
-                            sql -> sql.startsWith("SELECT (SELECT oid") ? List.of(List.of("10", "42", "99")) : List.of());
-                } catch (Exception exception) {
-                    throw new AssertionError(exception);
-                }
-            });
-            CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
-            backend.loadErrorSink(errors::add);
-            assertEquals(3, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-            backend.finish(false);
-            backend.synchronize();
-            serving.get(5, TimeUnit.SECONDS);
-            assertEquals(1, fake.copyCommands());
-            assertEquals(0, fake.rowSavepoints());
-            assertTrue(errors.isEmpty());
-        }
+        CopyRun result = executeCopy("COPY events FROM 's3://bucket/data'",
+                "1\n2\n3\n".getBytes(StandardCharsets.UTF_8), "text/plain",
+                fake -> fake.countRowsWith(rows -> rows.lines().count()), CopyEtlLoaderTest::standardCatalog, errors, false);
+        assertEquals(3, result.rows());
+        assertEquals(1, result.copyCommands());
+        assertEquals(0, result.rowSavepoints());
+        assertTrue(errors.isEmpty());
     }
 
     @Test
@@ -265,38 +370,14 @@ class CopyEtlLoaderTest {
         try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
             gzip.write("1\nbad\n2\n".getBytes(StandardCharsets.UTF_8));
         }
-        S3Service s3 = mock(S3Service.class);
-        when(s3.objectExists("bucket", "data")).thenReturn(true);
-        when(s3.getObject("bucket", "data")).thenReturn(new S3Object("bucket", "data",
-                compressed.toByteArray(), "application/gzip"));
-        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
-                "COPY events FROM 's3://bucket/data' GZIP IGNOREALLERRORS");
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
-            client.setSoTimeout(5000);
-            server.setSoTimeout(5000);
-            client.setTcpNoDelay(true);
-            CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
-                try {
-                    FakeCopyBackend fake = new FakeCopyBackend(server);
-                    fake.rejectRows(row -> row.startsWith("bad"));
-                    fake.serveUntilSync(new ByteArrayOutputStream(), sql -> { },
-                            sql -> sql.startsWith("SELECT (SELECT oid") ? List.of(List.of("10", "42", "99")) : List.of());
-                } catch (Exception exception) {
-                    throw new AssertionError(exception);
-                }
-            });
-            CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
-            backend.loadErrorSink(errors::add);
-            assertEquals(2, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-            backend.finish(false);
-            backend.synchronize();
-            serving.get(5, TimeUnit.SECONDS);
-            assertEquals(1, errors.size());
-            assertEquals("bad", errors.getFirst().rawLine());
-            assertEquals(2, errors.getFirst().lineNumber());
-        }
+        CopyRun result = executeCopy("COPY events FROM 's3://bucket/data' GZIP IGNOREALLERRORS",
+                compressed.toByteArray(), "application/gzip", fake -> fake.rejectRows(row -> row.startsWith("bad")),
+                CopyEtlLoaderTest::standardCatalog, errors, false);
+        assertEquals(2, result.rows());
+        assertEquals(1, errors.size());
+        assertEquals("bad", errors.getFirst().rawLine());
+        assertEquals(2, errors.getFirst().lineNumber());
     }
 
     @Test
@@ -361,52 +442,27 @@ class CopyEtlLoaderTest {
 
     private static void runLoad(String options, String data, long expectedCount, int expectedErrors, boolean failure,
                                  int code, String expectedRaw, long expectedLine, int backendLine) throws Exception {
-        S3Service s3 = mock(S3Service.class);
-        when(s3.objectExists("bucket", "data")).thenReturn(true);
-        when(s3.getObject("bucket", "data")).thenReturn(new S3Object("bucket", "data",
-                data.getBytes(StandardCharsets.UTF_8), "text/plain"));
-        CopyStatementParser.S3CopyFrom spec = (CopyStatementParser.S3CopyFrom) CopyStatementParser.parse(
-                "COPY events FROM 's3://bucket/data' " + options);
         List<CopyLoadError> errors = new ArrayList<>();
-        try (ServerSocket listener = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
-                Socket client = new Socket("localhost", listener.getLocalPort()); Socket server = listener.accept()) {
-            client.setSoTimeout(5000);
-            server.setSoTimeout(5000);
-            client.setTcpNoDelay(true);
-            CompletableFuture<Void> serving = CompletableFuture.runAsync(() -> {
-                try {
-                    FakeCopyBackend fake = new FakeCopyBackend(server);
+        CopyRun result = executeCopy("COPY events FROM 's3://bucket/data' " + options,
+                data.getBytes(StandardCharsets.UTF_8), "text/plain", fake -> {
                     fake.rejectRows(row -> row.startsWith("bad"));
                     fake.reportedErrorLine(backendLine);
-                    fake.serveUntilSync(new ByteArrayOutputStream(), sql -> { },
-                            sql -> sql.startsWith("SELECT (SELECT oid") ? List.of(List.of("10", "42", "99")) : List.of());
-                } catch (Exception exception) {
-                    throw new AssertionError(exception);
-                }
-            });
-            CopyBackendSession backend = new CopyBackendSession(client, frame -> { });
-            backend.loadErrorSink(errors::add);
-            if (failure) {
-                S3CopySimulator.S3TransferException error = assertThrows(S3CopySimulator.S3TransferException.class,
-                        () -> CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-                assertEquals((code == 1211 || code == 1200) ? "22P04" : "22P02", error.sqlState());
-            } else {
-                assertEquals(expectedCount, CopyEtlLoader.execute(backend, spec, s3, null, new RedshiftRoleCaller(null, List.of()), false));
-            }
-            backend.finish(failure);
-            backend.synchronize();
-            serving.get(5, TimeUnit.SECONDS);
-            assertEquals(expectedErrors, errors.size());
-            for (CopyLoadError error : errors) {
-                assertEquals("s3://bucket/data", error.filename());
-                assertEquals((code == 1211 || code == 1200) ? "" : "id", error.column());
-                assertEquals(expectedRaw, error.rawLine());
-                assertEquals((code == 1211 || code == 1200) ? "" : "bad", error.rawFieldValue());
-                assertEquals(code, error.code());
-                assertEquals(42, error.context().sessionId());
-                assertEquals(99, error.context().tableId());
-            }
-            assertEquals(expectedLine, errors.getFirst().lineNumber());
+                }, CopyEtlLoaderTest::standardCatalog, errors, failure);
+        if (failure) {
+            assertEquals((code == 1211 || code == 1200) ? "22P04" : "22P02", result.error().sqlState());
+        } else {
+            assertEquals(expectedCount, result.rows());
         }
+        assertEquals(expectedErrors, errors.size());
+        for (CopyLoadError error : errors) {
+            assertEquals("s3://bucket/data", error.filename());
+            assertEquals((code == 1211 || code == 1200) ? "" : "id", error.column());
+            assertEquals(expectedRaw, error.rawLine());
+            assertEquals((code == 1211 || code == 1200) ? "" : "bad", error.rawFieldValue());
+            assertEquals(code, error.code());
+            assertEquals(42, error.context().sessionId());
+            assertEquals(99, error.context().tableId());
+        }
+        assertEquals(expectedLine, errors.getFirst().lineNumber());
     }
 }

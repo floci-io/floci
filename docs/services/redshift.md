@@ -1714,11 +1714,14 @@ order) through its own S3 service and streams the rows into the backing PostgreS
   sensitivity. `FORMAT AS JSON 'auto ignorecase'` performs case-insensitive key matching. Input
   objects can be separated by any whitespace, including multiline pretty-printed JSON. Non-object root
   values abort the load. Redshift does not support `NULL AS` with JSON input. When columns are not
-  specified in the COPY statement, table column names and order are automatically discovered from the
-  database catalog when the statement executes, through Simple Query, Extended Query and the Data API.
-  Nested objects and arrays are serialized as JSON strings.
-  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, input is processed as JSON lines so a malformed line can be skipped;
-  multiline pretty-printed JSON is supported only without error tolerance.
+  specified in the COPY statement, table column names and
+  order are automatically discovered from the database catalog when the statement executes, through
+  Simple Query, Extended Query and the Data API. Nested objects and arrays are serialized as JSON strings.
+  With `MAXERROR` greater than 1 or `IGNOREALLERRORS`, multiline objects are still read as logical
+  JSON records. Malformed records can be skipped when the next boundary is unambiguous. A new
+  object starting on a later physical line can be recovered after a truncated string, including
+  within a nested object. If a new object could be a legal nested value, recovery may consume it
+  with the malformed record.
 - `MANIFEST` resolves file keys from a JSON manifest file (`{"entries": [{"url": "s3://...", "mandatory": boolean}]}`),
   compatible with output from `UNLOAD ... MANIFEST`. Missing files marked `mandatory: true` abort the load.
   When `mandatory` is omitted, it defaults to `false`. All entries in the manifest must reside in the same S3
