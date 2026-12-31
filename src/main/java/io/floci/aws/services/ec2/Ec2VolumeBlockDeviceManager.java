@@ -1172,7 +1172,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         activeLoopDevices.clear();
         // The records are gone, so the next reset finds here what this one cannot delete.
         Set<String> files = storedFiles;
-        undeletedFiles.addAll(files);
+        files.forEach(this::remember);
         storedVolumes = Set.of();
         storedFiles = Set.of();
         if (files.isEmpty() || !isAvailable()) {

@@ -832,13 +832,21 @@ class Ec2VolumeBlockDeviceManagerTest {
 
     /**
      * Every Floci without a resource namespace of its own uses the same helper, so another one's shutdown takes it away.
-     * This one's files end with its records all the same. A run that wrote none creates no helper for its records.
+     * This one's files end with its records all the same, also one whose write ended after EC2 reported its records. A
+     * run that wrote none creates no helper for its records.
      */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void shutdownCreatesTheHelperToDeleteTheFilesItWrote(boolean wrote, @TempDir Path directory) {
+    @ValueSource(strings = {"before the report", "after the report", "never"})
+    void shutdownCreatesTheHelperToDeleteTheFilesItWrote(String written, @TempDir Path directory) {
         ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
-        if (wrote) {
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of());
+        if ("before the report".equals(written)) {
+            manager.createVolume("vol-own", 1);
+        }
+        manager.stored(List.of("vol-recorded"), List.of());
+        manager.forgottenAtShutdown();
+        if ("after the report".equals(written)) {
             manager.createVolume("vol-own", 1);
         }
         helperToBeCreatedOn(directory);
@@ -849,14 +857,11 @@ class Ec2VolumeBlockDeviceManagerTest {
         InspectContainerCmd inspect = dockerClient.inspectContainerCmd("floci-aws-ec2-volume-helper");
         doThrow(new NotFoundException("no such container")).doReturn(created).when(inspect).exec();
 
-        manager.beginShutdown();
-        manager.attachedAtShutdown(Map.of());
-        manager.stored(List.of("vol-own"), List.of());
-        manager.forgottenAtShutdown();
         manager.stopManagedContainers();
 
+        boolean wrote = !"never".equals(written);
         verify(lifecycleManager, wrote ? times(1) : never()).stopAndRemove(CREATED_HELPER_ID, null, 0);
-        assertEquals(wrote ? List.of("/volumes/vol-own.raw") : List.of(),
+        assertEquals(wrote ? List.of("/volumes/vol-own.raw", "/volumes/vol-recorded.raw") : List.of(),
                 commands.stream().flatMap(command -> command.stream().skip(4)).toList());
     }
 
@@ -1007,6 +1012,23 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         assertEquals(List.of("/volumes/snapshots/snap-own.raw.zst", "/volumes/vol-own.raw"),
                 commands.getFirst().subList(4, commands.getFirst().size()));
+    }
+
+    /** Without block devices there are no files, and a reset after each test would add the names of its volumes. */
+    @Test
+    void nothingIsRememberedWithBlockDevicesOff() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(false);
+        assertFalse(manager.deleteVolume("vol-1"));
+        assertFalse(manager.deleteSnapshotData("snap-1"));
+        manager.stored(List.of("vol-2"), List.of("snap-2"));
+        manager.clear();
+        when(config.services().ec2().volumeBlockDevices()).thenReturn(true);
+
+        manager.stored(List.of(), List.of());
+        manager.clear();
+
+        assertEquals(List.of(), commands);
     }
 
     @Test
