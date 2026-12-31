@@ -12,12 +12,14 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.ListMessageMoveTasksResultEntry;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.sqs.model.SendMessageBatchRequestEntry;
 
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -116,11 +118,13 @@ class SqsListMessageMoveTasksIntegrationTest {
         assertEquals(all.getFirst().startedTimestamp(), latest.getLong(QUERY_ENTRY + ".StartedTimestamp"));
     }
 
-    /** One message moves at once and the next only a second later, so the task is still running when it is listed. */
+    /** Moves 100 messages at one per second, so the task is still running when a slow test run lists it. */
     private String startTaskThatKeepsRunning() {
+        List<SendMessageBatchRequestEntry> batch = IntStream.range(0, 10)
+                .mapToObj(i -> SendMessageBatchRequestEntry.builder().id("m" + i).messageBody("message").build())
+                .toList();
         for (int i = 0; i < 10; i++) {
-            String body = "message-" + i;
-            sqs.sendMessage(r -> r.queueUrl(deadLetterUrl).messageBody(body));
+            sqs.sendMessageBatch(r -> r.queueUrl(deadLetterUrl).entries(batch));
         }
         return sqs.startMessageMoveTask(r -> r.sourceArn(deadLetterArn).destinationArn(destinationArn)
                 .maxNumberOfMessagesPerSecond(1)).taskHandle();
