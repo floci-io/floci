@@ -73,9 +73,8 @@ final class RedshiftDataFieldMapper {
     }
 
     /**
-     * The text Redshift returns for a {@code SUPER} value, which reaches the driver as the {@code jsonb} text of a
-     * domain over {@code jsonb}: the same document without the spacing {@code jsonb} prints, as {@code JSON_SERIALIZE}
-     * writes it. Only space outside a string literal is separator, so dropping it leaves numbers and text as they are.
+     * The text Redshift returns for a {@code SUPER} value: the {@code jsonb} text the driver gives, without the
+     * spacing {@code jsonb} prints, as {@code JSON_SERIALIZE} writes it. Only space outside a string is separator.
      */
     static String compactSuperText(String jsonbText) {
         StringBuilder compact = new StringBuilder(jsonbText.length());
